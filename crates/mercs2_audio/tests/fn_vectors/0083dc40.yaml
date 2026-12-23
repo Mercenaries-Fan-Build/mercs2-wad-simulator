@@ -1,0 +1,42 @@
+name: wave release, 0x83DC40 + 0x83DC72 (slot +0x0C of the wave vtable 0xBE24D0)
+function: 0x0083dc40
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave. 0x83DC40 ends in a JMP to the SecuROM hop 0x581C6D (`test [0x245D99C],eax`, the word is 0x0000FFFC),
+# which jumps to 0x83DC72 with those flags; 0x83DC72 has no entry of its own, so both are run from 0x83DC40.
+# +0x18 -> the data object {vtable, u16 holders<<2|flags at +4}, here a global at 0x01990000: delete (vtable +4 (1))
+# when no holder is left. +0x20/+0x24/+0x28: 0x833380 with ecx = 0x12/0x13/0x14, edi = the word (stubbed). +0x30
+# -> an object at 0x01990100: its vtable +0 (1). Then slots +0x08 (empty) and +0xB4 (state 0) of the vtable 0xBE24D0.
+# Cases: no data, last holder, not last, holder count 0 (wraps), each buffer and the filter empty and held.
+stubs:
+  - {name: release_buffer, at: 0x00833380, convention: cdecl, args: [{name: reason, reg: ecx}, {name: record, reg: edi}], returns: 0}
+  - {name: delete_data, convention: thiscall, args: [{name: object}, {name: flag}], returns: 0}
+  - {name: delete_filter, convention: thiscall, args: [{name: object}, {name: flag}], returns: 0}
+args:
+  - name: obj
+    kind: this
+    size: 0x120
+    fill: 0xCD
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BE24D0, max: 0x00BE24D0, default: 0x00BE24D0, edges: none}
+      - {name: data, offset: 0x18, kind: int, min: 0x01990000, max: 0x01990000, default: 0x01990000, edges: none}
+      - {name: b0, offset: 0x20, kind: int, min: 0, max: 0x7FFFFFFF, default: 0}
+      - {name: b1, offset: 0x24, kind: int, min: 0, max: 0x7FFFFFFF, default: 0}
+      - {name: b2, offset: 0x28, kind: int, min: 0, max: 0x7FFFFFFF, default: 0}
+      - {name: filter, offset: 0x30, kind: int, min: 0x01990100, max: 0x01990100, default: 0x01990100, edges: none}
+  - {name: data_obj, kind: global, address: 0x01990000, size: 8, fields: [{name: vt, offset: 0, kind: int, default: 0x01990200, edges: none, min: 0x01990200, max: 0x01990200}, {name: refs, offset: 4, kind: u16, default: 4}]}
+  - {name: filter_obj, kind: global, address: 0x01990100, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x01990300, edges: none, min: 0x01990300, max: 0x01990300}]}
+  - {name: data_vt, kind: global, address: 0x01990200, size: 8, fields: [{name: delete, offset: 4, kind: stub, to: delete_data}]}
+  - {name: filter_vt, kind: global, address: 0x01990300, size: 4, fields: [{name: delete, offset: 0, kind: stub, to: delete_filter}]}
+capture: ["out:obj", "out:data_obj", calls]
+generate: {seed: 83840, count: 60, edges: true}
+cases:
+  - {}
+  - {data_obj: {refs: 4}, obj: {b0: 0x1000, b1: 0x2000, b2: 0x3000}}
+  - {data_obj: {refs: 7}, obj: {b0: 0x1000}}
+  - {data_obj: {refs: 8}, obj: {b1: 0x2000}}
+  - {data_obj: {refs: 0}, obj: {b2: 0x3000}}
+  - {data_obj: {refs: 0xFFFF}}
+  - {obj: {data: 0, filter: 0}}
+  - {obj: {data: 0, b0: 1, b1: 2, b2: 3}}
+  - {obj: {filter: 0, b0: 1}, data_obj: {refs: 6}}
