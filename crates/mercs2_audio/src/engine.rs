@@ -49,7 +49,7 @@ use crate::spatial::{ListenerSet, Listener};
 use crate::stream::{StreamError, StreamTable, StreamedPcm, AUDIO_DIR};
 use crate::unplayed::{Unplayed, UnplayedLog};
 use crate::vo::{VoCue, VoEnd, VoLine, VoManager, VoPriority};
-use crate::voice::{VoiceId, VoicePool, VoiceRequest};
+use crate::voice::{InstanceState, VoiceId, VoicePool, VoiceRequest};
 use crate::wave::{DecodedClip, WaveError, Wavebank};
 
 /// The not-played reason of a streamed wave the stream table has no entry left for (`0x02D70000`
@@ -142,6 +142,8 @@ pub struct ResolvedChoice {
     pub positional: bool,
     /// The group's 3D parameters, which a positional instance's wave takes (`0x00837C08`).
     pub wave3d: Wave3d,
+    /// The group's `+0x10` priority (`FUN_00837E10`).
+    pub priority: f32,
 }
 
 /// One sound a cue fires.
@@ -405,7 +407,8 @@ pub enum CueError {
         /// Why.
         error: Box<CueError>,
     },
-    /// The voice pool refused the voice (every voice outranks it).
+    /// The pool the start takes from is empty: no cue instance ([`AudioEngine::CUE_CAPACITY`]) or, for an explicit
+    /// sample source, no voice.
     Outranked,
 }
 
@@ -420,7 +423,7 @@ impl std::fmt::Display for CueError {
                 "the cue has {curves} curves but {events} events; FUN_00839db0's filter scan would read past the event table"
             ),
             CueError::Child { cue, error } => write!(f, "child cue 0x{cue:08X}: {error}"),
-            CueError::Outranked => write!(f, "the voice pool refused the voice"),
+            CueError::Outranked => write!(f, "no cue instance or voice is free"),
         }
     }
 }
@@ -489,6 +492,25 @@ impl CueControl {
             self.level * own
         } else {
             own
+        }
+    }
+}
+
+/// How starting a kind-7 child cue ended ([`AudioEngine::start_child`]).
+enum ChildStart {
+    Started(CueHandle),
+    /// The cue start failed (`FUN_00834ad0` returns 0): the parent's completion callback has run.
+    Failed,
+    /// No cue instance was free: `0x0082E960` answers −1 without calling the callback, so the parent finishes the
+    /// child at its next update.
+    NoInstance,
+}
+
+impl ChildStart {
+    fn handle(&self) -> Option<CueHandle> {
+        match self {
+            ChildStart::Started(handle) => Some(*handle),
+            ChildStart::Failed | ChildStart::NoInstance => None,
         }
     }
 }
@@ -596,6 +618,13 @@ impl Default for AudioEngine {
 }
 
 impl AudioEngine {
+    /// The number of cue instances: `0x60`, the word `FUN_006067B0` writes at `+0x04` of the engine-init descriptor
+    /// (`0x00606892`). `FUN_00833950` stores it at the instance allocator's `+0xFE`, `FUN_00833E80` builds that many
+    /// cue instances onto its `+0x1C` ring (`0x00833F18`..`0x00833FAB`), and the cue start `0x0082E960` pops one.
+    /// With the ring empty it answers −1 (`0x0082EA30`) and nothing starts. A cue holds its instance from its start
+    /// until the cue walk finds it done (`0x0082EEC1`..`0x0082EF43`).
+    pub const CUE_CAPACITY: usize = 0x60;
+
     /// A fresh engine with the given mixer config and a default voice pool, running headless.
     pub fn new(cfg: MixerConfig) -> AudioEngine {
         AudioEngine {
@@ -850,7 +879,8 @@ impl AudioEngine {
             exponent: group.head.distance_exponent,
             doppler_scale: group.head.doppler_scale,
         };
-        Ok(ResolvedChoice { weight, soundbank, group_index, selection, waves, instance, loop_byte, positional, wave3d })
+        let priority = group.head.unknown_10;
+        Ok(ResolvedChoice { weight, soundbank, group_index, selection, waves, instance, loop_byte, positional, wave3d, priority })
     }
 
     /// The resident clip at `(wavebank, index)`.
@@ -1039,7 +1069,10 @@ impl AudioEngine {
     ) -> Result<CueHandle, CueError> {
         let params: HashMap<u32, f32> = params.iter().copied().collect();
         match self.playable_cue(cue_id, &params) {
-            Ok((cue, resolved)) => Ok(self.start_playback(&cue, resolved, position, params, None, None)),
+            Ok((cue, resolved)) => match self.start_playback(&cue, resolved, position, params, None, None) {
+                Some(handle) => Ok(handle),
+                None => Err(self.refused(cue_id, CueError::Outranked)),
+            },
             Err(e) => Err(self.refused(cue_id, e)),
         }
     }
@@ -1134,7 +1167,10 @@ impl AudioEngine {
             Err(e) => return Err(self.refused(cue_id, e)),
         };
         let position = self.holders[&emitter].position;
-        let handle = self.start_playback(&cue, resolved, Some(position), params, None, Some(emitter));
+        // With no cue instance free `0x00593BA0` links nothing to the record (`0x00593C2C`).
+        let Some(handle) = self.start_playback(&cue, resolved, Some(position), params, None, Some(emitter)) else {
+            return Err(self.refused(cue_id, CueError::Outranked));
+        };
         self.objects[record].cues.push(ObjectCue { cue: cue_id, handle, held: false });
         Ok(handle)
     }
@@ -1368,7 +1404,9 @@ impl AudioEngine {
     /// Allocate and play a resolved, playable cue (`FUN_00834ad0` then `FUN_008354e0`). A multi-track
     /// cue draws once and, if its `+0x18` value is below the draw, is done at once. `emitter` is the
     /// emitter it plays through — its parent's for a child, its object's for a cue on an object —
-    /// and `None` gives a positional cue its own at `position`.
+    /// and `None` gives a positional cue its own at `position`. `None` with every cue instance in use
+    /// ([`CUE_CAPACITY`](Self::CUE_CAPACITY)): the cue start `0x0082E960` has counted its handle and then finds
+    /// its ring empty (`0x0082E977`, `0x0082E987`).
     fn start_playback(
         &mut self,
         cue: &CueEntry,
@@ -1377,9 +1415,12 @@ impl AudioEngine {
         params: HashMap<u32, f32>,
         parent: Option<(CueHandle, Option<usize>)>,
         emitter: Option<u32>,
-    ) -> CueHandle {
+    ) -> Option<CueHandle> {
         let req = self.voice_template(cue, position);
         let handle = self.new_handle();
+        if self.playbacks.len() >= Self::CUE_CAPACITY {
+            return None;
+        }
         let emitter = match emitter {
             Some(e) => e,
             None => {
@@ -1420,12 +1461,12 @@ impl AudioEngine {
             }
         }
         self.playbacks.push(pb);
-        handle
+        Some(handle)
     }
 
-    /// Start a kind-7 child cue (`FUN_0082e930`): `None` when the engine's start fails — the cue is
-    /// not in the sound database or its soundbank is not loaded (`FUN_00834ad0` returns 0) — which
-    /// the parent treats as a finished child. The child plays at its parent's position, through its
+    /// Start a kind-7 child cue (`FUN_0082e930`). The engine's start fails when the cue is not in the
+    /// sound database or its soundbank is not loaded (`FUN_00834ad0` returns 0), which the parent treats
+    /// as a finished child; with no cue instance free the parent waits one update ([`ChildStart`]). The child plays at its parent's position, through its
     /// parent's emitter (`emitter`, the parent's [`Playback::emitter`]).
     ///
     /// `FUN_0082e930` calls the Pal cue start `FUN_0082e960` (Ghidra's `thunk_FUN_024b9220`: its first
@@ -1439,23 +1480,30 @@ impl AudioEngine {
         position: Option<Vec3>,
         parent: (CueHandle, Option<usize>),
         emitter: u32,
-    ) -> Option<CueHandle> {
+    ) -> ChildStart {
         let Some(cue) = self.sounddb.find_cue(guid).copied() else {
             self.unplayed.note(guid, format!("child cue: {}", CueError::Unknown(guid)));
-            return None;
+            return ChildStart::Failed;
         };
         let resolved = match self.resolve_cue(&cue) {
             Ok(r) => r,
             Err(e @ ResolveError::SoundbankNotResident(_)) => {
                 self.unplayed.note(guid, format!("child cue: {e}"));
-                return None;
+                return ChildStart::Failed;
             }
             Err(e) => panic!("child cue 0x{guid:08X} was checked playable when its parent started: {e}"),
         };
-        Some(self.start_playback(&cue, resolved, position, HashMap::new(), Some(parent), Some(emitter)))
+        match self.start_playback(&cue, resolved, position, HashMap::new(), Some(parent), Some(emitter)) {
+            Some(handle) => ChildStart::Started(handle),
+            None => {
+                self.unplayed.note(guid, format!("child cue: {}", CueError::Outranked));
+                ChildStart::NoInstance
+            }
+        }
     }
 
-    /// Play an explicit sample source for a cue (tests, synthesized audio): one voice, no automation.
+    /// Play an explicit sample source for a cue (tests, synthesized audio): one voice, no automation. It is no cue
+    /// start of the exe: only the voice pool bounds it, not [`CUE_CAPACITY`](Self::CUE_CAPACITY).
     pub fn cue_sound_with_source(
         &mut self,
         cue_id: u32,
@@ -1692,9 +1740,9 @@ impl AudioEngine {
             match tr.child {
                 None => {
                     if let Some(guid) = tr.automation.child_cue() {
-                        let child = self.start_child(guid, position, (pb.handle, Some(t)), pb.emitter);
-                        pb.tracks[t].child = child;
-                        if self.finished_at_start(child) {
+                        let start = self.start_child(guid, position, (pb.handle, Some(t)), pb.emitter);
+                        pb.tracks[t].child = start.handle();
+                        if self.finished_at_start(&start) {
                             // The engine's completion callback (LAB_0083c550) ran inside the start.
                             pb.tracks[t].state = RunState::Done;
                         }
@@ -1710,8 +1758,9 @@ impl AudioEngine {
         match pb.child {
             None => {
                 if let Some(guid) = pb.cue_automation.child_cue() {
-                    pb.child = self.start_child(guid, position, (pb.handle, None), pb.emitter);
-                    if self.finished_at_start(pb.child) {
+                    let start = self.start_child(guid, position, (pb.handle, None), pb.emitter);
+                    pb.child = start.handle();
+                    if self.finished_at_start(&start) {
                         // LAB_008359a0 ran inside the start: the cue finishes (its own state is set
                         // to 3 below regardless, as FUN_00835720 does).
                         self.finish(pb);
@@ -2259,7 +2308,8 @@ impl AudioEngine {
     /// its own cadence via [`render_tick`](Self::render_tick).
     pub fn tick(&mut self, dt: f32) {
         self.categories.tick(dt);
-        self.streams.worker().lock().expect("the worker's lock is never held across a panic").run();
+        // FUN_0082EE60's order: poll the stream reads, walk the cues (which opens new waves), step the waves.
+        self.streams.worker().lock().expect("the worker's lock is never held across a panic").poll();
         for (name, kind) in self.banks.tick(dt) {
             println!(
                 "[audio] bank {name} ({kind:?}): no mounted WAD holds it; released after {} s with its callback, as FUN_00601FB0 does",
@@ -2268,32 +2318,46 @@ impl AudioEngine {
         }
         if !self.paused {
             self.advance_playbacks(dt);
+            // The voices `VoicePool::tick` gives waves or refuses them: those waiting, and any resumed without one.
+            let due: Vec<VoiceId> = self
+                .pool
+                .iter_active()
+                .filter(|v| match v.state {
+                    InstanceState::CreatingWave => true,
+                    InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => !self.pool.holds_wave(v.id),
+                    _ => false,
+                })
+                .map(|v| v.id)
+                .collect();
             self.pool.tick(dt);
+            self.sync_waves(&due);
         }
+        self.streams.worker().lock().expect("the worker's lock is never held across a panic").step_waves();
     }
 
     // ---- cue playback (FUN_00835060 / FUN_0083c070 / FUN_0083fee0 / FUN_008369e0) ----------------
 
     /// The cue list walk of `FUN_0082ee60`: every started cue in start order, including cues started
-    /// during the walk (a child is appended and advances in the same frame); done cues are dropped.
+    /// during the walk (a child is appended and advances in the same frame). A cue the walk finds done gives its
+    /// cue instance back at once (`0x0082EEC1`..`0x0082EF43`), so a later cue of the walk can take it; one that
+    /// a later cue finishes is given back at the next walk.
     fn advance_playbacks(&mut self, dt: f32) {
         let mut i = 0;
         while i < self.playbacks.len() {
             let mut pb = self.take_playback(i);
             self.advance(&mut pb, dt);
-            self.playbacks[i] = pb;
-            i += 1;
-        }
-        // A cue that started at a position owns its emitter (its key is its handle; a child's and an
-        // object cue's are not): the emitter goes with it.
-        let holders = &mut self.holders;
-        self.playbacks.retain(|pb| {
-            let keep = pb.state != RunState::Done;
-            if !keep && pb.emitter == pb.handle.0 {
-                holders.remove(&pb.emitter);
+            if pb.state != RunState::Done {
+                self.playbacks[i] = pb;
+                i += 1;
+                continue;
             }
-            keep
-        });
+            // A cue that started at a position owns its emitter (its key is its handle; a child's and an
+            // object cue's are not): the emitter goes with it.
+            if pb.emitter == pb.handle.0 {
+                self.holders.remove(&pb.emitter);
+            }
+            self.playbacks.remove(i);
+        }
     }
 
     /// Take playback `i` out for mutation, leaving an inert placeholder (handle 0 is never issued).
@@ -2323,9 +2387,13 @@ impl AudioEngine {
 
     /// Whether a child start ended with the child already finished: the start failed, or the child's
     /// play-probability draw dropped it — either way the engine ran the parent's completion callback
-    /// inside the start.
-    fn finished_at_start(&self, child: Option<CueHandle>) -> bool {
-        child.is_none_or(|h| !self.cue_is_playing(h))
+    /// inside the start. With no cue instance free no callback runs.
+    fn finished_at_start(&self, start: &ChildStart) -> bool {
+        match start {
+            ChildStart::Started(h) => !self.cue_is_playing(*h),
+            ChildStart::Failed => true,
+            ChildStart::NoInstance => false,
+        }
     }
 
     /// `FUN_00835850`: a cue finishes — its parent's completion callback runs.
@@ -2354,9 +2422,9 @@ impl AudioEngine {
         }
     }
 
-    /// Whether an instance's voice has ended (its wave finished, or it was stolen).
+    /// Whether a voice has yet to end. One waiting for a wave has no source and is live.
     fn voice_live(&self, id: VoiceId) -> bool {
-        self.pool.get(id).is_some_and(|v| !v.state.is_terminal()) && self.mixer.is_attached(id)
+        self.pool.get(id).is_some_and(|v| v.state != InstanceState::Free && !v.state.is_terminal())
     }
 
     /// `FUN_00835060`: one frame of a started cue.
@@ -2421,12 +2489,12 @@ impl AudioEngine {
             return;
         }
         if let Some(guid) = pb.cue_automation.child_cue() {
-            let child = self.start_child(guid, pb.position, (pb.handle, None), pb.emitter);
-            if self.finished_at_start(child) {
+            let start = self.start_child(guid, pb.position, (pb.handle, None), pb.emitter);
+            if self.finished_at_start(&start) {
                 // LAB_008359a0 ran inside the start; FUN_00835060 then sets state 3 regardless.
                 self.finish(pb);
             }
-            pb.child = child;
+            pb.child = start.handle();
             pb.state = RunState::WaitingChild;
             return;
         }
@@ -2444,7 +2512,7 @@ impl AudioEngine {
         }
         match pb.single {
             Some(mut inst) if !inst.finished => {
-                self.update_instance(&mut inst, block, &pb.req.clone(), None, dt);
+                self.update_instance(&mut inst, block, None, dt);
                 pb.single = Some(inst);
             }
             _ => {
@@ -2512,10 +2580,10 @@ impl AudioEngine {
             if tr.state == RunState::Playing {
                 match tr.automation.child_cue() {
                     Some(guid) => {
-                        let child = self.start_child(guid, pb.position, (pb.handle, Some(t)), pb.emitter);
-                        let fired = self.finished_at_start(child);
+                        let start = self.start_child(guid, pb.position, (pb.handle, Some(t)), pb.emitter);
+                        let fired = self.finished_at_start(&start);
                         let tr = &mut pb.tracks[t];
-                        tr.child = child;
+                        tr.child = start.handle();
                         // A start that finished at once already ran LAB_0083c550 (state 2).
                         tr.state = if fired { RunState::Done } else { RunState::WaitingChild };
                     }
@@ -2572,7 +2640,6 @@ impl AudioEngine {
                 }
             }
         }
-        let req = pb.req.clone();
         let filter = Some(pb.cue_automation.filter_params());
         let mut kept = Vec::with_capacity(pb.tracks[t].sounds.instances.len());
         for mut inst in std::mem::take(&mut pb.tracks[t].sounds.instances) {
@@ -2584,7 +2651,7 @@ impl AudioEngine {
                 inst.pitch = p;
                 inst.channels = [1.0; 6];
             }
-            self.update_instance(&mut inst, block, &req, filter, dt);
+            self.update_instance(&mut inst, block, filter, dt);
             kept.push(inst);
         }
         let list = &mut pb.tracks[t].sounds;
@@ -2609,6 +2676,12 @@ impl AudioEngine {
             delay_s: 0.0,
             elapsed_s: 0.0,
             loop_count: 0,
+            priority: 0.0,
+            // The first instance of the cue's first track takes the cue's start seconds (`0x0083C500`).
+            start_s: if s == 0 { pb.control.start_s } else { 0.0 },
+            waved: false,
+            rate: 0,
+            filter: None,
             positional: false,
             wave3d: None,
             emitter: pb.emitter,
@@ -2654,6 +2727,8 @@ impl AudioEngine {
             inst.wave3d = Some(choice.wave3d);
         }
         inst.loop_count = choice.loop_byte;
+        inst.priority = choice.priority;
+        inst.rate = clip_rate;
         // FUN_00839db0 (wave vtable +0x7C, at CreateWave): a filter when one of the cue's first C event
         // records (C = its curve count) is kind 9.
         inst.filtered = pb
@@ -2661,33 +2736,18 @@ impl AudioEngine {
             .multitrack
             .as_ref()
             .is_some_and(|m| m.events.iter().take(m.curves.len()).any(|e| matches!(e, Automation::Kind9 { .. })));
-        let req = VoiceRequest { start_delay: delay_s, positional: inst.positional, ..pb.req.clone() };
-        inst.voice = self.pool.acquire(&req);
-        match inst.voice {
-            Some(id) => match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
-                Ok(Some(mut src)) => {
-                    if s == 0 {
-                        src.seek(pb.control.start_s);
-                    }
-                    self.mixer.attach_pcm(id, src);
-                    self.wire_voice(id, &inst);
-                }
-                Ok(None) => {
-                    self.pool.mark_finished(id);
-                    inst.voice = None;
-                    self.unplayed.note(req.cue_guid, STREAM_TABLE_FULL);
-                }
-                Err(e) => {
-                    self.pool.mark_finished(id);
-                    inst.voice = None;
-                    self.unplayed.note(req.cue_guid, e);
-                }
-            },
-            None => {
-                self.unplayed.note(req.cue_guid, CueError::Outranked);
-            }
-        }
-        inst.wave = Some(InstanceWave { wavebank: wave.wavebank, index: wave.index, clip_rate });
+        let looping = inst.loop_count == 0xFF;
+        let req = VoiceRequest { start_delay: delay_s, positional: inst.positional, looping, ..pb.req.clone() };
+        let Some(id) = self.pool.acquire(&req) else {
+            // No instance is free (0x00834660 returns 0): nothing starts and nothing tries again.
+            self.unplayed.note(req.cue_guid, CueError::Outranked);
+            return inst;
+        };
+        let volume = self.wave_volume(&inst);
+        self.pool.set_wave_priority(id, inst.priority, volume);
+        let picked = InstanceWave { wavebank: wave.wavebank, index: wave.index, clip_rate };
+        inst.voice = self.attach_wave(id, &inst, picked, req.cue_guid).then_some(id);
+        inst.wave = Some(picked);
         inst.volume = start.volume;
         inst.pitch = start.pitch;
         inst.delay_s = delay_s;
@@ -2701,75 +2761,127 @@ impl AudioEngine {
 
     /// `FUN_00836c70`: multiply the instance's channel multipliers by the block's, give its voice
     /// `base volume × block volume`, `base pitch + block pitch` and its six channel multipliers, and
-    /// mark it finished once its voice has ended — or, with no voice, once its start delay has passed.
-    fn update_instance(
-        &mut self,
-        inst: &mut Instance,
-        block: Block,
-        req: &VoiceRequest,
-        filter: Option<(f32, f32)>,
-        dt: f32,
-    ) {
+    /// mark it finished once its voice has ended — or, with no voice (no wave picked, or its stream did not open:
+    /// the exe ends it, state 2 at `0x0083786A` / `0x00837B36`), once its start delay has passed. A positional wave
+    /// out of range is given back (the MaxDistCheck pass, `0x00837C50`).
+    fn update_instance(&mut self, inst: &mut Instance, block: Block, filter: Option<(f32, f32)>, dt: f32) {
         for (c, b) in inst.channels.iter_mut().zip(block.channels) {
             *c *= b;
         }
         inst.elapsed_s += dt;
-        if inst.voice.is_none() && inst.wave.is_some() && inst.elapsed_s >= inst.delay_s {
-            if inst.loop_count == 0xFF {
-                // FUN_00836c70: an instance with no wave whose group loop count is 0xFF stays in state 0
-                // and tries to create its wave again on the next update; any other count finishes it.
-                self.retry_voice(inst, req);
-            } else {
-                inst.finished = true;
-                return;
-            }
-        }
         let (Some(id), Some(wave)) = (inst.voice, inst.wave) else {
-            if inst.wave.is_none() && inst.elapsed_s >= inst.delay_s {
+            if inst.elapsed_s >= inst.delay_s {
                 inst.finished = true;
             }
             return;
         };
+        // The exe drops the cached distance volume after every update (0x0082F0A4), so it is this frame's.
+        let volume = self.wave_volume(inst);
+        self.pool.set_wave_priority(id, inst.priority, volume);
+        let playing = |s: InstanceState| matches!(s, InstanceState::Playing | InstanceState::Looping);
+        if volume <= 0.0 && self.pool.get(id).is_some_and(|v| playing(v.state)) {
+            self.pool.steal_wave(id);
+        }
+        if let Some(v) = self.pool.get_mut(id) {
+            v.gain = inst.volume * block.volume;
+        }
+        inst.rate = pitched_rate(wave.clip_rate, inst.pitch + block.pitch);
+        inst.filter = filter;
         if self.mixer.is_attached(id) {
-            if let Some(v) = self.pool.get_mut(id) {
-                v.gain = inst.volume * block.volume;
-            }
-            let rate = pitched_rate(wave.clip_rate, inst.pitch + block.pitch);
-            self.mixer
-                .set_source_rate(id, rate)
-                .expect("playback voices carry PCM sources built at the mixer rate");
-            // Wave vtable +0x10C for the six outputs.
-            self.mixer.set_output_channels(id, inst.channels);
-            // FUN_0083e5c0: the filter takes the cue's kind-9 outputs.
-            if let (true, Some((a, b))) = (inst.filtered, filter) {
-                self.mixer.set_filter_params(id, a, b);
-            }
+            self.submit_values(id, inst);
         }
         if !self.voice_live(id) {
             inst.finished = true;
+            inst.voice = None;
         }
     }
 
-    /// Try again to give a waveless instance its voice (the `CreateWave` retry of `FUN_00836c70`).
-    fn retry_voice(&mut self, inst: &mut Instance, req: &VoiceRequest) {
-        let Some(wave) = inst.wave else { return };
-        let req = VoiceRequest { start_delay: 0.0, positional: inst.positional, ..req.clone() };
-        let Some(id) = self.pool.acquire(&req) else { return };
-        let src = match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
-            Ok(Some(src)) => src,
+    /// Give a voice's source what its instance's latest update computed for its wave.
+    fn submit_values(&mut self, id: VoiceId, inst: &Instance) {
+        self.mixer
+            .set_source_rate(id, inst.rate)
+            .expect("playback voices carry PCM sources built at the mixer rate");
+        // Wave vtable +0x10C for the six outputs.
+        self.mixer.set_output_channels(id, inst.channels);
+        // FUN_0083e5c0: the filter takes the cue's kind-9 outputs.
+        if let (true, Some((a, b))) = (inst.filtered, inst.filter) {
+            self.mixer.set_filter_params(id, a, b);
+        }
+    }
+
+    /// `FUN_00837F00`: a positional instance's distance volume to listener 0; 1.0 for any other.
+    fn wave_volume(&self, inst: &Instance) -> f32 {
+        let (true, Some(w)) = (inst.positional, inst.wave3d) else { return 1.0 };
+        let Some(holder) = self.holders.get(&inst.emitter) else { return 1.0 };
+        let distance = crate::spatial::listener_distance(holder.position, self.listeners.mix_listener());
+        crate::spatial::distance_volume(distance, w.min_distance, w.max_distance, w.exponent)
+    }
+
+    /// Give voice `id` a new source for `wave`, from the instance's start. `false` when none can be made (the
+    /// stream table is full, or the bank is gone): the voice is over, and nothing tries again.
+    fn attach_wave(&mut self, id: VoiceId, inst: &Instance, wave: InstanceWave, cue: u32) -> bool {
+        match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
+            Ok(Some(mut src)) => {
+                if inst.start_s != 0.0 {
+                    src.seek(inst.start_s);
+                }
+                self.mixer.attach_pcm(id, src);
+                self.wire_voice(id, inst);
+                return true;
+            }
             Ok(None) => {
-                self.pool.mark_finished(id);
-                return;
+                self.unplayed.note(cue, STREAM_TABLE_FULL);
             }
             Err(e) => {
-                self.pool.mark_finished(id);
-                self.unplayed.note(req.cue_guid, e);
-                return;
+                self.unplayed.note(cue, e);
             }
-        };
-        self.mixer.attach_pcm(id, src);
-        self.wire_voice(id, inst);
-        inst.voice = Some(id);
+        }
+        self.pool.mark_finished(id);
+        false
+    }
+
+    /// Keep the mixer's sources with the voice pool's waves after its tick. `due` holds the voices that were due a
+    /// wave in that tick. A voice whose wave was given up, or was refused one, loses its source (the exe destroys the
+    /// wave, and a waiting instance has none); one that holds a wave and has no source gets a new one, which starts
+    /// the clip again (`0x00837830`). A reaped voice's source goes, and its instance forgets it.
+    fn sync_waves(&mut self, due: &[VoiceId]) {
+        for i in 0..self.pool.capacity() as u32 {
+            let id = VoiceId(i);
+            if self.pool.get(id).is_some_and(|v| v.state == InstanceState::Free) {
+                self.mixer.detach(id);
+            }
+        }
+        let mut playbacks = std::mem::take(&mut self.playbacks);
+        for pb in &mut playbacks {
+            let free = |pool: &VoicePool, id| pool.get(id).is_none_or(|v| v.state == InstanceState::Free);
+            if pb.direct.is_some_and(|id| free(&self.pool, id)) {
+                pb.direct = None;
+                pb.state = RunState::Done;
+            }
+            let tracks = pb.tracks.iter_mut().flat_map(|t| t.sounds.instances.iter_mut());
+            for inst in pb.single.iter_mut().chain(tracks) {
+                let Some(id) = inst.voice else { continue };
+                if free(&self.pool, id) {
+                    inst.voice = None;
+                } else if !self.pool.holds_wave(id) {
+                    if inst.waved || due.contains(&id) {
+                        self.mixer.detach(id);
+                        inst.waved = false;
+                    }
+                } else {
+                    inst.waved = true;
+                    let Some(wave) = inst.wave else { continue };
+                    if !self.mixer.is_attached(id) && self.voice_live(id) {
+                        if self.attach_wave(id, inst, wave, pb.req.cue_guid) {
+                            self.submit_values(id, inst);
+                        } else {
+                            inst.voice = None;
+                        }
+                    }
+                }
+            }
+        }
+        self.playbacks = playbacks;
     }
 
     /// Route a new wave through its source (its emitter's when positional, else the shared 2D one) and
@@ -2845,11 +2957,12 @@ impl MusicCues for AudioEngine {
         }
     }
     fn set_paused(&mut self, handle: CueHandle, paused: bool) {
-        use crate::voice::InstanceState::{Paused, Playing};
+        use crate::voice::InstanceState::{CreatingWave, Paused, Playing};
         for id in self.cue_voices(handle) {
             if let Some(v) = self.pool.get_mut(id) {
                 match (paused, v.state) {
-                    (true, s) if s.is_audible() => v.state = Paused,
+                    // A looping voice waiting for a wave takes none while its cue is paused.
+                    (true, s) if s.is_audible() || (s == CreatingWave && v.looping) => v.state = Paused,
                     (false, Paused) => v.state = Playing,
                     _ => {}
                 }
@@ -3489,14 +3602,14 @@ mod playback_tests {
             let mut eng = engine_with(vec![("mod_3d", 1.0, body())], LONG, 6, h);
             let cue = eng.cue_sound(m2("mod_3d"), pos).unwrap();
             run(&mut eng, 2, 0.02);
-            let v = eng.cue_instances(cue)[0].voice.expect("a voice");
-            eng.mixer.distance_volume(v).unwrap()
+            let voice = eng.cue_instances(cue).first().and_then(|i| i.voice).filter(|&v| eng.pool.holds_wave(v));
+            voice.and_then(|v| eng.mixer.distance_volume(v))
         };
-        assert_eq!(volume_at(Some(Vec3::new(5.0, 0.0, 0.0))), 1.0, "inside the minimum");
+        assert_eq!(volume_at(Some(Vec3::new(5.0, 0.0, 0.0))), Some(1.0), "inside the minimum");
         let t = (40.0f32 - 10.0) / (100.0 - 10.0);
-        assert_eq!(volume_at(Some(Vec3::new(0.0, 0.0, 40.0))), 1.0 - f64::from(t).powf(2.0) as f32);
-        assert_eq!(volume_at(Some(Vec3::new(150.0, 0.0, 0.0))), 0.0, "past the maximum");
-        assert_eq!(volume_at(None), 1.0, "2D without a position");
+        assert_eq!(volume_at(Some(Vec3::new(0.0, 0.0, 40.0))), Some(1.0 - f64::from(t).powf(2.0) as f32));
+        assert_eq!(volume_at(Some(Vec3::new(150.0, 0.0, 0.0))), None, "past the maximum: no wave is created");
+        assert_eq!(volume_at(None), Some(1.0), "2D without a position");
     }
 
     fn positional_engine() -> AudioEngine {
@@ -3802,7 +3915,8 @@ mod playback_tests {
             MusicCues::stop(&mut eng, h);
             run(&mut eng, 30, 0.05);
             assert!(eng.cue_is_playing(h), "cue 0x{cue:08X} advanced while paused");
-            assert_eq!(voice_states(&eng, h), [crate::voice::InstanceState::Free], "cue 0x{cue:08X} keeps a voice slot");
+            assert!(eng.cue_voices(h).is_empty(), "cue 0x{cue:08X} keeps a voice");
+            assert_eq!(eng.pool.active_count(), 0, "cue 0x{cue:08X} keeps a voice slot");
         }
     }
 
