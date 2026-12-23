@@ -1,0 +1,69 @@
+# FUN_006358D0 (pc-v10, 0x6358D0..0x635CEB): the save's file name and description; stack: the manager, the 0x40-byte name
+# out, the description out; `ret 0xC`. The port's item (the name half) is `mercs2_player::profile::PlayerProfile::save_file_name`.
+# The manager is the singleton's own address 0x01578A88: its entry names (+0x3822 + 0x90*i) are the global `names`, the
+# picked entry (+0xA87C) the global `pick`, +0xA868 the global `icon` (0).
+# An empty name gets the profile name (0x634810: a stub that returns a global's address) and `_time64` (IAT 0x00B0535C: a
+# stub). The description half is switched off: +0xA868 = 0 and the string lookup 0x464230 returns 0, so the exe returns
+# after clearing name+0x3E and description+0xFC.
+# Branches: entry with and without a name; every replaced character; long profile names.
+function: 0x006358d0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+stubs:
+  - {name: profile_name, convention: cdecl, args: [], returns: 0x01582000, at: 0x00634810}
+  - {name: lookup, convention: cdecl, args: [{name: key}], returns: 0, at: 0x00464230}
+  - {name: time64, convention: cdecl, args: [{name: t}], returns: [0x48F2C77C]}
+poke: [{address: 0x00B0535C, bytes: "2000200d"}]
+args:
+  - {name: mgr, kind: int, default: 0x01578A88, min: 0x01578A88, max: 0x01578A88, edges: none}
+  - {name: name, kind: inout, size: 0x44}
+  - {name: desc, kind: inout, size: 0x100}
+  - name: names
+    kind: global
+    address: 0x0157C2AA
+    size: 0x120
+    fields:
+      - {name: c0, offset: 0x00, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+      - {name: c1, offset: 0x02, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+      - {name: c2, offset: 0x04, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+      - {name: c3, offset: 0x06, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+      - {name: c4, offset: 0x08, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+      - {name: c5, offset: 0x0A, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+      - {name: d0, offset: 0x90, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+      - {name: d1, offset: 0x92, kind: u16, min: 0, max: 0x90, default: 0, edges: none}
+  - name: pick
+    kind: global
+    address: 0x01583304
+    size: 4
+    fields: [{name: i, offset: 0, kind: int, min: 0, max: 1, edges: none}]
+  - name: icon
+    kind: global
+    address: 0x015832F0
+    size: 1
+    fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, edges: none}]
+  - name: pname
+    kind: global
+    address: 0x01582000
+    size: 0x42
+    fields:
+      - {name: p0, offset: 0, kind: u16, min: 0, max: 0x90, edges: none}
+      - {name: p1, offset: 2, kind: u16, min: 0, max: 0x90, edges: none}
+      - {name: p2, offset: 4, kind: u16, min: 0, max: 0x90, edges: none}
+      - {name: p14, offset: 28, kind: u16, min: 0, max: 0x90, edges: none}
+      - {name: p21, offset: 42, kind: u16, min: 0, max: 0x90, edges: none}
+      - {name: p22, offset: 44, kind: u16, min: 0, max: 0x90, edges: none}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: ["out:name"]
+cases:
+  # An unnamed entry with a long profile name (cut to 22), one with a short name.
+  - {pick: {i: 0}, pname: {p0: 65, p1: 66, p2: 67, p14: 68, p21: 69, p22: 70}}
+  - {pick: {i: 0}, pname: {p0: 77, p1: 58, p2: 0}}
+  # A named entry with each replaced character.
+  - {pick: {i: 0}, names: {c0: 0x2A, c1: 0x7C, c2: 0x2F, c3: 0x3A, c4: 0x3C, c5: 0x3E}}
+  - {pick: {i: 1}, names: {d0: 0x22, d1: 0x3F}}
+  - {pick: {i: 0}, names: {c0: 31, c1: 32, c2: 126, c3: 127, c4: 0x90, c5: 65}}
+generate: {seed: 13, count: 12, edges: false}
