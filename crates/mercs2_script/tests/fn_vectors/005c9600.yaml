@@ -1,0 +1,55 @@
+# FUN_005C9600 (pc-v10, 0x5C9600..0x5C97CC): `Net.SendEvent_TextFanfare(s1, s2, a, b, c)`. With [0xDFBD74] zero it
+# pushes true and reads nothing. Else it reads two strings (0x59FA40) and three floats (0x59F780), any failure pushing
+# nil; makes each string a handle with 0x464400 (edx), posts {9, h1, h2, a, b, c} (0x3C bytes) with 0x6B9F90 and pushes
+# true. 0x59E0B0 frees two empty locals. All three are stubbed.
+function: 0x005c9600
+name: fn_005c9600
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: handle
+    convention: cdecl
+    args:
+      - {name: text, reg: edx, bytes: 16}
+    returns: [0x11111111, 0x22222222]
+    at: 0x00464400
+  - {name: post_message, convention: stdcall, args: [{name: record, bytes: 60}], returns: 0, at: 0x006b9f90}
+  - {name: free_local, convention: cdecl, args: [], returns: 0, at: 0x0059e0b0}
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: ptr, to: s}
+      - {name: t1, offset: 4, kind: int, default: 4, edges: none}
+      - {name: v2, offset: 8, kind: ptr, to: u}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: v3, offset: 16, kind: f32, default: 1.25}
+      - {name: t3, offset: 20, kind: int, default: 3, edges: none}
+      - {name: v4, offset: 24, kind: f32, default: -2.5}
+      - {name: t4, offset: 28, kind: int, default: 3, edges: none}
+      - {name: v5, offset: 32, kind: f32, default: 300.0}
+      - {name: t5, offset: 36, kind: int, default: 3, edges: none}
+  - {name: s, kind: heap, size: 0x40, fill: 0x41, fields: [{name: e, offset: 0x13, kind: u8, default: 0, edges: none}]}
+  - {name: u, kind: heap, size: 0x40, fill: 0x42, fields: [{name: e, offset: 0x15, kind: u8, default: 0, edges: none}]}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {}
+  - {gate: {b74: 255, b78: 0}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 0}}
+  - {stk: {t3: 1}}
+  - {stk: {t4: 1}}
+  - {stk: {t5: 1}}
