@@ -1,0 +1,40 @@
+# 0x4F27B0 CooldownRows::take_row (post.rs), the slot [0x245844C] = 0x58D5A0 (poked with the dump's value, with the
+# constant [0x24601A8] = -1 it adds to the count). eax = the table. Returns the row taken, sign-extended, or -1. The
+# counter at 0x24F486D is SecuROM's own. Branches: none free, one free, several, the list of rows in use full.
+name: fn_004f27b0
+function: 0x004f27b0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245844C, bytes: "a0d55800"}
+  - {address: 0x024601A8, bytes: "ffffffff"}
+args:
+  - {name: table, kind: int, reg: eax, default: 0x014C8660, edges: none, min: 0x014C8660, max: 0x014C8660}
+  - name: t
+    kind: global
+    address: 0x014C8660
+    size: 0x1824
+    fields:
+      - {name: a0, offset: 0x804, kind: u16, min: 0, max: 0, default: 0xAA, edges: none}
+      - {name: a1, offset: 0x806, kind: u16, min: 0, max: 0, default: 0xBB, edges: none}
+      - {name: alast, offset: 0xA02, kind: u16, min: 0, max: 0, default: 0, edges: none}
+      - {name: acount, offset: 0xA08, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: acap, offset: 0xA0C, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: f0, offset: 0xA10, kind: u16, min: 0, max: 0xFFFF, default: 7, edges: none}
+      - {name: f1, offset: 0xA12, kind: u16, min: 0, max: 0xFFFF, default: 6, edges: none}
+      - {name: f2, offset: 0xA14, kind: u16, min: 0, max: 0xFFFF, default: 5, edges: none}
+      - {name: fnull, offset: 0xC10, kind: u16, min: 0, max: 0, default: 0, edges: none}
+      - {name: fcount, offset: 0xC14, kind: int, min: 0, max: 3, default: 3, edges: none}
+      - {name: fcap, offset: 0xC18, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+capture: [eax, "mem:0x014C8660:0x1824"]
+cases:
+  - {}
+  - {t: {fcount: 0}}
+  - {t: {fcount: 1}}
+  - {t: {fcount: 2}}
+  - {t: {f2: 0x8000}}
+  - {t: {f2: 0xFFFF}}
+  - {t: {acount: 0x100}}
+  - {t: {acount: 0xFF}}
+  - {t: {acount: 0}}
+generate: {seed: 62, count: 20, edges: false}
