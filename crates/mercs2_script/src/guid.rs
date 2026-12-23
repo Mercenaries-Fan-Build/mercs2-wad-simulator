@@ -66,8 +66,8 @@
 use std::ffi::c_void;
 
 use mercs2_luac::rt::{
-    Error as LuaError, FromLua, FromLuaMulti, IntoLua, IntoLuaMulti, LightUserData, Lua, MultiValue,
-    Result as LuaResult, Value,
+    handle_of, Error as LuaError, FromLua, FromLuaMulti, IntoLua, IntoLuaMulti, LightUserData, Lua,
+    MultiValue, Result as LuaResult, Value,
 };
 
 /// An engine object handle as seen by Lua.
@@ -115,13 +115,13 @@ impl Guid {
     #[inline]
     pub fn from_value(value: &Value) -> Guid {
         match value {
-            Value::LightUserData(ud) => Guid(ud.0 as usize as u64),
+            Value::LightUserData(ud) => Guid(carried(*ud)),
             // Everything else, INCLUDING a number. This VM's only numeric type is f32, whose
             // 24-bit mantissa cannot hold a handle — at RUNTIME_KEY_BASE (2^30) the representable
             // values are 128 apart, so reading one back would name a *different* live object. See
-            // the module docs. A full userdata is tag 7, which `FUN_0059FF50` also accepts, but we
-            // mint none of our own, so it is an unrecognised handle rather than something to read
-            // through.
+            // the module docs. A full userdata is tag 7, which `FUN_0059FF50` also accepts: a
+            // handle userdata (an ObjectFilter) reaches here as the `LightUserData` above, and any
+            // other userdata is an unrecognised handle.
             _ => Guid::NONE,
         }
     }
@@ -206,7 +206,13 @@ impl IntoLuaMulti for Guid {
 /// used to arrive as `Value::Integer` now arrives as `Value::LightUserData`. Without this the log
 /// would silently lose every GUID it prints. See [`crate::bindings::stringify_arg`].
 pub fn stringify_light_userdata(ud: LightUserData) -> String {
-    (ud.0 as usize as u64).to_string()
+    carried(ud).to_string()
+}
+
+/// The handle a light userdata carries: its bits, or the host handle of a handle userdata
+/// ([`mercs2_luac::rt::HANDLE_TAG`]).
+fn carried(ud: LightUserData) -> u64 {
+    handle_of(ud).map_or(ud.0 as usize as u64, u64::from)
 }
 
 #[cfg(test)]
