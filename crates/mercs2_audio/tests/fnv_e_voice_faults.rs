@@ -182,6 +182,71 @@ fn a_refused_streamed_sound_does_not_delay_the_streams_behind_it() {
     }
 }
 
+// ---- a looping sound whose wave cannot be made -----------------------------------------------------
+
+/// An engine whose six-entry stream table is full, so the streamed wave of the bank cannot be opened.
+fn full_table(test: &str) -> AudioEngine {
+    let mut eng = engine();
+    eng.set_game_dir(game_dir(test));
+    for k in 0..6 {
+        let name = format!("s{k}");
+        eng.open_stream_file(&name, &name).expect("the table takes six files");
+    }
+    stream_the_wave(&mut eng);
+    eng
+}
+
+/// The failed open leaves through `0x00837B36`, and `FUN_00836c70`, finding no wave (`0x0083706C`), writes state 0 for
+/// loop byte `0xFF` (`0x00837759`): the next update makes the wave again.
+#[test]
+fn a_loop_whose_stream_does_not_open_is_tried_again() {
+    let mut eng = full_table("retry");
+    let h = cue(&mut eng, "quiet_loop", None);
+    frames(&mut eng, 10);
+    assert!(eng.cue_is_playing(h), "the loop ended");
+    assert!(voice(&eng, h).is_some() && !heard(&eng, h), "it keeps its instance and holds no wave");
+    assert!(eng.unplayed().iter().any(|u| u.cue == m2("quiet_loop") && u.reason.contains("stream table is full")));
+    assert!(eng.close_stream_file("s0"), "a table entry is free again");
+    frames(&mut eng, 10);
+    assert!(heard(&eng, h));
+    assert!(voice(&eng, h).and_then(|v| eng.mixer.position(v)).is_some_and(|p| p > 0.0), "the wave plays");
+}
+
+/// A stop writes state 2 on an instance without a wave (`0x00837DF9`), which is released before it updates again
+/// (`0x0083BF11`), so a loop waiting to be tried again can be stopped.
+#[test]
+fn a_loop_being_tried_again_can_be_stopped() {
+    let mut eng = full_table("stop");
+    let h = cue(&mut eng, "quiet_loop", None);
+    frames(&mut eng, 10);
+    assert!(eng.cue_is_playing(h), "the loop ended");
+    eng.stop_sound(h);
+    frames(&mut eng, 10);
+    assert_nothing_left(&eng, &[h]);
+}
+
+/// A wave whose bank is not resident leaves through `0x00837C30` with no wave, which a loop survives the same way: the
+/// bank gone before the loop's sound fires, and gone under a loop that waits for a wave.
+#[test]
+fn a_loop_whose_bank_is_gone_waits_for_it() {
+    let mut eng = engine();
+    let bank = eng.find_wavebank(m2(BANK)).expect("resident").clone();
+    let h = cue(&mut eng, "late_loop", None);
+    frames(&mut eng, 1);
+    assert!(eng.unload_wavebank(m2(BANK)));
+    frames(&mut eng, 20);
+    assert!(eng.cue_is_playing(h), "the loop ended");
+    assert!(!heard(&eng, h));
+    eng.register_wavebank(bank);
+    frames(&mut eng, 3);
+    assert!(heard(&eng, h));
+    let v = voice(&eng, h).expect("a voice");
+    assert!(eng.mixer.position(v).is_some_and(|p| p > 0.0 && p < 0.2), "the clip from its start");
+    eng.stop_sound(h);
+    frames(&mut eng, 30);
+    assert_nothing_left(&eng, &[h]);
+}
+
 // ---- a stop and then a pause -----------------------------------------------------------------------
 
 /// `0x00835680` writes the pause bit and pauses the wave; it leaves the instance state the stop wrote (`+0x88`). So a
