@@ -128,6 +128,67 @@ pub trait WakeupEffects {
     }
 }
 
+/// What `0x4DF5D0` reads of an owner's model and health rows; each method is one callee of the exe function.
+pub trait HardpointNodes {
+    /// `0x649F00` (`eax` = the owner): the owner's scene-object row `p` (`RuntimeSceneObject` pool `0xDF9CC4`); `Some(head)`
+    /// is `[p]`, `None` when there is no row or `[p]` is 0.
+    fn scene_head(&mut self, owner: u32) -> Option<u32>;
+    /// `[[head + 4] + 0x10]`: the number of posed nodes.
+    fn posed_nodes(&mut self, head: u32) -> i32;
+    /// `0x423DC0` (`esi` = the ModelName container `0xDF6C08`, `eax` = the owner) then `0x4352B0` (`eax` = its first word):
+    /// the owner's model resource's `+0x14` word; `None` when the resource lookup answers 0.
+    fn model_kind(&mut self, owner: u32) -> Option<u16>;
+    /// `0x470520` (`ecx` = the model, `[esp]` = the hash): the index of the model's node named `hash`, -1 for none.
+    fn find_node(&mut self, owner: u32, hash: u32) -> i32;
+    /// The model's node `idx` (`[model + 0x60] + 0xB0 * idx`): the word at `+4` as an i16, its parent.
+    fn node_parent(&mut self, owner: u32, idx: i32) -> i16;
+    /// The word at `+0` of the model's node `idx`: its name hash.
+    fn node_hash(&mut self, owner: u32, idx: i32) -> u32;
+    /// `0x6657D0` (`eax` = the owner): the owner's `RuntimeNodeHealth` row's first word, `None` for 0 or no row.
+    fn node_health(&mut self, owner: u32) -> Option<u32>;
+    /// `0x435140` (`ecx` = the node hash, `eax` = `edi` = the row's word): the word its answer points to, `None` for 0.
+    fn node_key(&mut self, row: u32, hash: u32) -> Option<u32>;
+}
+
+/// `FUN_004DF5D0` (cdecl `owner`, `hash`): the node-health key for the hardpoint node named `hash` of the owner's model
+/// (hardpoint family, `docs/reverse_engineer/population_spawner/hardpoint_family.md` section C). 0 when the owner has no
+/// scene-object row or model, or the model's `+0x14` word is not 2 or 4; -1 when the model has no such node, the owner
+/// has no node-health row, or no ancestor holds a key. The node's parents are followed up while the parent index is at
+/// least the posed-node count; then each ancestor's name hash is asked of the node-health row and the first answer's
+/// word is returned. The hardpoint node itself is never asked. The exe also sets bit 0 of the static-init byte
+/// `[0x198E17C]` on entry, which nothing reads back. A parent index below 0 reached from a negative posed-node count is
+/// an error: the exe reads the node record before the array.
+pub fn hardpoint_node_key(world: &mut impl HardpointNodes, owner: u32, hash: u32) -> Result<u32, String> {
+    let Some(head) = world.scene_head(owner) else { return Ok(0) };
+    let Some(kind) = world.model_kind(owner) else { return Ok(0) };
+    if kind != 2 && kind != 4 {
+        return Ok(0);
+    }
+    let idx = world.find_node(owner, hash);
+    if idx < 0 {
+        return Ok(u32::MAX);
+    }
+    let posed = world.posed_nodes(head);
+    let mut idx = idx;
+    let mut parent = i32::from(world.node_parent(owner, idx));
+    while parent >= posed {
+        idx = parent;
+        if idx < 0 {
+            return Err(format!("0x4DF686: posed-node count {posed} is negative; the exe reads node {idx}'s record before the node array"));
+        }
+        parent = i32::from(world.node_parent(owner, idx));
+    }
+    let Some(row) = world.node_health(owner) else { return Ok(u32::MAX) };
+    while parent >= 0 {
+        let name = world.node_hash(owner, parent);
+        if let Some(key) = world.node_key(row, name) {
+            return Ok(key);
+        }
+        parent = i32::from(world.node_parent(owner, parent));
+    }
+    Ok(u32::MAX)
+}
+
 /// The respawn array `[0xDCC6F0 + 4 * i]` with its count `[0xDCCAF4]` and cap `[0xDCCAF8]`: the spawners
 /// `0x4E0EB0` queued, each by its identity (the retail word is the spawner's address).
 #[derive(Clone, Debug, PartialEq, Eq)]
