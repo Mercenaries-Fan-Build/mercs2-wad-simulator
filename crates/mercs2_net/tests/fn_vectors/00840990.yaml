@@ -1,0 +1,42 @@
+# 0x00840990: NodeQueue::store_word. eax = the stream; plain ret. Nothing when +0x18 is clear; a first node from 0x00843020
+# when +0xC is 0; 0x00842D20 writes [+0x14]; on failure the node's cap = its pos and a new node takes the word.
+# World as in 00840a80.yaml.
+# Branches: +0x18 clear; no current node (pool with and without one); the word fits; does not fit (with and without a new node);
+# a new node too small for it.
+function: 0x00840990
+name: fn_00840990
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: st, kind: heap, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}, {name: tail, offset: 4, kind: int, min: 0, max: 0, edges: none, default: 0}, {name: count, offset: 8, kind: int, min: 1, max: 1, edges: none, default: 1},
+      {name: cur, offset: 0xC, kind: ptr, to: nodes}, {name: pos, offset: 0x10, kind: int, default: 32},
+      {name: word, offset: 0x14, kind: int, default: -1513908495}, {name: flag, offset: 0x18, kind: u8, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: thisp, kind: ptr, reg: eax, to: st}
+  - {name: nodes, kind: heap, size: 0x6C, fields: [
+      {name: n0next, offset: 0x00, kind: int, min: -1, max: -1, edges: none, default: -1}, {name: n0prev, offset: 0x04, kind: int, min: -1, max: -1, edges: none, default: -1},
+      {name: n0pos, offset: 0x08, kind: u16, min: 0, max: 8, edges: bounded, default: 0}, {name: n0cap, offset: 0x0A, kind: u16, min: 0, max: 8, edges: bounded, default: 8},
+      {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: n1prev, offset: 0x28, kind: int, min: -1, max: -1, edges: none, default: -1},
+      {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, min: -1, max: -1, edges: none, default: -1}, {name: n2prev, offset: 0x4C, kind: int, min: 1, max: 1, edges: none, default: 1},
+      {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16}]}
+  - {name: blk, kind: heap, size: 24, fill: 0xEE, fields: []}
+  - {name: free, kind: heap, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: tail, offset: 4, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: count, offset: 8, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: flag, offset: 0x18, kind: u8, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, min: 3, max: 3, edges: none, default: 3}]}
+  - {name: size, kind: global, address: 0x01176420, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 8, edges: bounded, default: 8}]}
+  - {name: lcount, kind: global, address: 0x01176424, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}]}
+capture: ["out:st", "out:nodes", "out:blk", "out:free"]
+# No current node: 00840a80_nocur.yaml reaches that branch through this function.
+cases:
+  - {}
+  - {st: {flag: 0}}
+  - {nodes: {n0pos: 8}}
+  - {nodes: {n0pos: 6}}
+  - {nodes: {n0pos: 8}, free: {count: 0, head: -1, tail: -1}}
+  - {nodes: {n0pos: 8}, size: {n: 3}}
+generate: {seed: 7, count: 40}
