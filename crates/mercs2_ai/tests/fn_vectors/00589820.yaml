@@ -1,0 +1,44 @@
+# 0x589820 Scorer::Behind (stimulus.rs): vtable 0xBB3E70 +4. thiscall ecx = the scorer (not read), stack: suspect transform (position
+#   +0..+8), the hit's source (the guid whose velocity is read), the hit (position +0..+8), the way back (12 bytes); ret 0x10; st0.
+# Calls: 0x401740 (sqrt); 0x432740 (edi = the source; the object, 0 for none) - poked below to store edi at G+4 and answer [G]; the
+#   object's vtable +0x4C (thiscall, one out pointer, returns a pointer to the velocity) - the slot holds 0x665AF0, poked to answer the
+#   velocity buffer's fixed address 0x017C9100 with ret 4. The object's +0x50 is the body count.
+# Cases: at or beyond 20 m (close <= 0); not behind (facing <= 0.7); behind with no object, with no body, with a source faster along
+#   the way than 1, slower than 0.01, between, NaN.
+name: fn_00589820
+function: 0x00589820
+convention: thiscall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00432740, bytes: "A100907C01893D04907C01C3"}
+  - {address: 0x00665AF0, bytes: "B800917C01C20400"}
+args:
+  - {name: this, kind: this, size: 8}
+  - {name: s, kind: in, size: 32, fields: [{name: x, offset: 0, kind: f32, min: -14, max: 14, default: 5.0}, {name: y, offset: 4, kind: f32, min: -3, max: 3, default: 0.0}, {name: z, offset: 8, kind: f32, min: -14, max: 14, default: 0.0}]}
+  - {name: source, kind: int, default: 0x1234, edges: all}
+  - {name: h, kind: in, size: 48, fields: [{name: x, offset: 0, kind: f32, min: -3, max: 3, default: 0.0}, {name: y, offset: 4, kind: f32, min: -3, max: 3, default: 0.0}, {name: z, offset: 8, kind: f32, min: -3, max: 3, default: 0.0}]}
+  - {name: back, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1, default: -1.0}, {name: y, offset: 4, kind: f32, min: -0.5, max: 0.5, default: 0.0}, {name: z, offset: 8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: g, kind: global, address: 0x017C9000, size: 8, fields: [{name: obj, offset: 0, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 96, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: bodies, offset: 80, kind: int, min: -1, max: 2, default: 1, edges: bounded}]}
+  - {name: vt, kind: heap, size: 80, fields: [{name: slot, offset: 76, kind: int, min: 0x00665AF0, max: 0x00665AF0, default: 0x00665AF0, edges: none}]}
+  - {name: vel, kind: global, address: 0x017C9100, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -8, max: 8, default: 3.0}, {name: y, offset: 4, kind: f32, min: -8, max: 8, default: 0.0}, {name: z, offset: 8, kind: f32, min: -8, max: 8, default: 0.0}]}
+capture: [st0, "mem:0x017C9004:4"]
+cases:
+  - {}
+  - {s: {x: 20.0}}
+  - {s: {x: 19.9999}}
+  - {s: {x: 25.0}}
+  - {s: {x: -5.0}}
+  - {s: {x: 0.0, y: 0.0, z: 0.0}}
+  - {obj: null}
+  - {obj: {bodies: 0}}
+  - {obj: {bodies: -1}}
+  - {vel: {x: -3.0}}
+  - {vel: {x: 0.04}}
+  - {vel: {x: 0.05}}
+  - {vel: {x: 0.06}}
+  - {vel: {x: 30.0}}
+  - {vel: {x: 0.0, y: -10.0}}
+  - {vel: {x: nan}}
+  - {vel: {x: inf}}
+generate: {seed: 7, count: 250, edges: true}
