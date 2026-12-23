@@ -1,0 +1,266 @@
+name: "Face component pose, 0x686CE0 (port FaceComponent::write_pose)"
+function: 0x00686ce0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# thiscall(ecx = component, a, hkaPose* pose), ret 8; `a` is not read. The component: +0x18 the instance (its vtable 0xBD2460:
+# slot +0x10 = 0x7276F0 writes the registers to the nodes, slot +0x14 = 0x727840 reads them back, both run as they are), +0x20 the
+# actor, +0x24 active, +0x64 player state, +0x68/+0x70 the entry list (count 0 here), +0x74/+0x7C the registers, +0x80 the bone map,
+# +0x88 the model. Returns at once for model 0, or state 4 with active 0.
+# The actor: +0x10/+0x18 the master bones (0x58 bytes: +8 position, +0x14 rotation w x y z, +0x24 scale, +0x30 the reference
+# rotation conjugated, +0x4C/+0x54 contributions of 0x34 bytes: +0 weight index, +0x0C position offset, +0x18 rotation, +0x28
+# scale offset), +0x1C/+0x24 the weights, +0x28 the node container (+0x2C data, +0x34 count, +0x38 group table, +0x40 groups).
+# The bone-pose class getter 0x72C3A0 and the base getter 0x7296E0 are given their class pointers (pokes, different values);
+# the group lookup 0x72D510 is a stub answering group 0, the three pose nodes. The nodes are the exe's FxBonePoseNode as the
+# solve sees it: vtable slot +0x18 is 0x729B80 itself; no links, value unset, +0x14 min 0, +0x18 max 1.
+# The pose: +0 skeleton (+4 parent indices, +0x10 bone count), +4 local records, +0x10 model records, +0x1C flags, +0x28 byte.
+# Cases: model 0; stopped and inactive (both early returns); stopped and active; playing; a map of -1; a mapped parent with a
+# mapped child (bones 1 and 3); the root mapped; flags bits 0 and 1 on the bones below; weights 0 (skipped contribution), a
+# track past the node's max, registers overriding each op; contributions with dot above and below 0.55 (seeded rotations).
+imports: auto
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x011761DC, bytes: "00100000"}
+  - {address: 0x011761D0, bytes: "00200000"}
+stubs:
+  - {name: find_group, at: 0x0072D510, convention: stdcall, args: [{name: container}, {name: cls}], returns: 0}
+args:
+  - name: self
+    kind: this
+    size: 0x8C
+    fields:
+      - {name: ivt, offset: 0x18, kind: int, min: 12395616, max: 12395616, default: 12395616, edges: none}
+      - {name: actor, offset: 0x20, kind: ptr, to: actor}
+      - {name: active, offset: 0x24, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: state, offset: 0x64, kind: int, min: 2, max: 4, default: 2, edges: none}
+      - {name: regs, offset: 0x74, kind: ptr, to: regs}
+      - {name: nregs, offset: 0x7C, kind: int, min: 0, max: 3, default: 0, edges: none}
+      - {name: map, offset: 0x80, kind: ptr, to: map}
+      - {name: model, offset: 0x88, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: unused, kind: int, default: 0, edges: none, min: 0, max: 0}
+  - name: pose
+    kind: inout
+    size: 0x2C
+    fields:
+      - {name: skel, offset: 0x00, kind: ptr, to: skel}
+      - {name: local, offset: 0x04, kind: ptr, to: local}
+      - {name: model, offset: 0x10, kind: ptr, to: modelrecs}
+      - {name: flags, offset: 0x1C, kind: ptr, to: flags}
+      - {name: modelsync, offset: 0x28, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: localsync, offset: 0x29, kind: u8, min: 0, max: 1, default: 1, edges: none}
+  - name: skel
+    kind: heap
+    size: 0x14
+    fields:
+      - {name: parents, offset: 0x04, kind: ptr, to: parents}
+      - {name: nbones, offset: 0x10, kind: int, min: 5, max: 5, default: 5, edges: none}
+  - name: parents
+    kind: heap
+    size: 12
+    fields:
+      - {name: p0, offset: 0, kind: u16, min: 65535, max: 65535, default: 65535, edges: none}
+      - {name: p1, offset: 2, kind: u16, min: 0, max: 0, default: 0, edges: none}
+      - {name: p2, offset: 4, kind: u16, min: 0, max: 1, default: 0, edges: none}
+      - {name: p3, offset: 6, kind: u16, min: 0, max: 2, default: 1, edges: none}
+      - {name: p4, offset: 8, kind: u16, min: 0, max: 3, default: 3, edges: none}
+  - {name: local, kind: inout, size: 240, fields: [
+      {name: a0, offset: 0, kind: f32, min: -2, max: 2, edges: none}, {name: a1, offset: 16, kind: f32, min: -1, max: 1, edges: none}, {name: a2, offset: 28, kind: f32, min: -1, max: 1, edges: none}, {name: a3, offset: 32, kind: f32, min: 1, max: 1, default: 1, edges: none},
+      {name: b0, offset: 48, kind: f32, min: -2, max: 2, edges: none}, {name: b1, offset: 68, kind: f32, min: -1, max: 1, edges: none}, {name: b2, offset: 76, kind: f32, min: -1, max: 1, edges: none}, {name: b3, offset: 84, kind: f32, min: -2, max: 2, edges: none},
+      {name: c0, offset: 96, kind: f32, min: -2, max: 2, edges: none}, {name: c1, offset: 112, kind: f32, min: -1, max: 1, edges: none}, {name: c2, offset: 124, kind: f32, min: -1, max: 1, edges: none},
+      {name: d0, offset: 144, kind: f32, min: -2, max: 2, edges: none}, {name: d1, offset: 160, kind: f32, min: -1, max: 1, edges: none}, {name: d2, offset: 172, kind: f32, min: -1, max: 1, edges: none},
+      {name: e0, offset: 196, kind: f32, min: -2, max: 2, edges: none}, {name: e1, offset: 208, kind: f32, min: -1, max: 1, edges: none}, {name: e2, offset: 220, kind: f32, min: -1, max: 1, edges: none} ]}
+  - {name: modelrecs, kind: inout, size: 240, fields: [
+      {name: a0, offset: 0, kind: f32, min: -2, max: 2, edges: none}, {name: a1, offset: 16, kind: f32, min: -1, max: 1, edges: none}, {name: a2, offset: 28, kind: f32, min: -1, max: 1, edges: none}, {name: a3, offset: 32, kind: f32, min: 1, max: 1, default: 1, edges: none},
+      {name: b0, offset: 52, kind: f32, min: -2, max: 2, edges: none}, {name: b1, offset: 64, kind: f32, min: -1, max: 1, edges: none}, {name: b2, offset: 76, kind: f32, min: -1, max: 1, edges: none}, {name: b3, offset: 80, kind: f32, min: 0.5, max: 2, edges: none},
+      {name: c0, offset: 100, kind: f32, min: -2, max: 2, edges: none}, {name: c1, offset: 112, kind: f32, min: -1, max: 1, edges: none}, {name: c2, offset: 124, kind: f32, min: -1, max: 1, edges: none},
+      {name: d0, offset: 148, kind: f32, min: -2, max: 2, edges: none}, {name: d1, offset: 164, kind: f32, min: -1, max: 1, edges: none}, {name: d2, offset: 172, kind: f32, min: -1, max: 1, edges: none},
+      {name: e0, offset: 192, kind: f32, min: -2, max: 2, edges: none}, {name: e1, offset: 212, kind: f32, min: -1, max: 1, edges: none}, {name: e2, offset: 220, kind: f32, min: -1, max: 1, edges: none} ]}
+  - name: flags
+    kind: inout
+    size: 20
+    fields:
+      - {name: f0, offset: 0, kind: int, min: 0, max: 3, default: 0, edges: none}
+      - {name: f1, offset: 4, kind: int, min: 0, max: 3, default: 1, edges: none}
+      - {name: f2, offset: 8, kind: int, min: 0, max: 3, default: 2, edges: none}
+      - {name: f3, offset: 12, kind: int, min: 0, max: 3, default: 1, edges: none}
+      - {name: f4, offset: 16, kind: int, min: 0, max: 3, default: 3, edges: none}
+  - name: map
+    kind: heap
+    size: 12
+    fields:
+      - {name: m0, offset: 0, kind: int, min: -1, max: 4, default: 1, edges: none}
+      - {name: m1, offset: 4, kind: int, min: -1, max: 4, default: 3, edges: none}
+      - {name: m2, offset: 8, kind: int, min: -1, max: 4, default: -1, edges: none}
+  - name: actor
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: bones, offset: 0x10, kind: ptr, to: bones}
+      - {name: nbones, offset: 0x18, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: weights, offset: 0x1C, kind: ptr, to: weights}
+      - {name: nweights, offset: 0x24, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: nodearr, offset: 0x2C, kind: ptr, to: nodearr}
+      - {name: nnodes, offset: 0x34, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: groups, offset: 0x38, kind: ptr, to: groups}
+      - {name: ngroups, offset: 0x40, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: groups
+    kind: heap
+    size: 16
+    fields:
+      - {name: data, offset: 4, kind: ptr, to: nodearr}
+      - {name: count, offset: 12, kind: int, min: 3, max: 3, default: 3, edges: none}
+  - name: nodearr
+    kind: heap
+    size: 12
+    fields:
+      - {name: n0, offset: 0, kind: ptr, to: n0}
+      - {name: n1, offset: 4, kind: ptr, to: n1}
+      - {name: n2, offset: 8, kind: ptr, to: n2}
+  - name: weights
+    kind: inout
+    size: 12
+  - name: n0
+    kind: heap
+    size: 0x54
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: value, offset: 0x0C, kind: f32, default: -2147483648, edges: none}
+      - {name: track, offset: 0x10, kind: f32, min: -0.5, max: 1.5, edges: none}
+      - {name: min, offset: 0x14, kind: f32, default: 0, edges: none}
+      - {name: max, offset: 0x18, kind: f32, default: 1, edges: none}
+      - {name: user, offset: 0x1C, kind: f32, default: -2147483648, edges: none}
+      - {name: word50, offset: 0x50, kind: f32, min: -1, max: 1, edges: none}
+  - name: n1
+    kind: heap
+    size: 0x54
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: value, offset: 0x0C, kind: f32, default: -2147483648, edges: none}
+      - {name: track, offset: 0x10, kind: f32, min: -0.5, max: 1.5, edges: none}
+      - {name: min, offset: 0x14, kind: f32, default: 0, edges: none}
+      - {name: max, offset: 0x18, kind: f32, default: 1, edges: none}
+      - {name: user, offset: 0x1C, kind: f32, default: -2147483648, edges: none}
+      - {name: word50, offset: 0x50, kind: f32, min: -1, max: 1, edges: none}
+  - name: n2
+    kind: heap
+    size: 0x54
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: value, offset: 0x0C, kind: f32, default: -2147483648, edges: none}
+      - {name: track, offset: 0x10, kind: f32, min: -0.5, max: 1.5, edges: none}
+      - {name: min, offset: 0x14, kind: f32, default: 0, edges: none}
+      - {name: max, offset: 0x18, kind: f32, default: 1, edges: none}
+      - {name: user, offset: 0x1C, kind: f32, default: -2147483648, edges: none}
+      - {name: word50, offset: 0x50, kind: f32, min: -1, max: 1, edges: none}
+  - name: vt
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: getvalue, offset: 0x18, kind: int, min: 7510912, max: 7510912, default: 7510912, edges: none}
+  - name: regs
+    kind: inout
+    size: 120
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n0}
+      - {name: out0, offset: 20, kind: f32, min: -0.5, max: 1.5, edges: none}
+      - {name: op0, offset: 36, kind: int, min: 0, max: 2, edges: none}
+      - {name: p1, offset: 40, kind: ptr, to: n1}
+      - {name: out1, offset: 60, kind: f32, min: -0.5, max: 1.5, edges: none}
+      - {name: op1, offset: 76, kind: int, min: 0, max: 2, edges: none}
+      - {name: p2, offset: 80, kind: ptr, to: n2}
+      - {name: out2, offset: 100, kind: f32, min: -0.5, max: 1.5, edges: none}
+      - {name: op2, offset: 116, kind: int, min: 0, max: 2, edges: none}
+  - name: bones
+    kind: heap
+    size: 264
+    fields:
+      - {name: ax, offset: 8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: ay, offset: 12, kind: f32, min: -1, max: 1, edges: none}
+      - {name: az, offset: 16, kind: f32, min: -1, max: 1, edges: none}
+      - {name: aqw, offset: 20, kind: f32, min: -1, max: 1, edges: none}
+      - {name: aqx, offset: 24, kind: f32, min: -1, max: 1, edges: none}
+      - {name: aqy, offset: 28, kind: f32, min: -1, max: 1, edges: none}
+      - {name: aqz, offset: 32, kind: f32, min: -1, max: 1, edges: none}
+      - {name: asx, offset: 36, kind: f32, default: 1, edges: none}
+      - {name: asy, offset: 40, kind: f32, min: 0.5, max: 2, edges: none}
+      - {name: asz, offset: 44, kind: f32, default: 1, edges: none}
+      - {name: acw, offset: 48, kind: f32, min: -1, max: 1, edges: none}
+      - {name: acx, offset: 52, kind: f32, min: -1, max: 1, edges: none}
+      - {name: acy, offset: 56, kind: f32, min: -1, max: 1, edges: none}
+      - {name: acz, offset: 60, kind: f32, min: -1, max: 1, edges: none}
+      - {name: alist, offset: 76, kind: ptr, to: cons0}
+      - {name: acount, offset: 84, kind: int, min: 0, max: 3, default: 2, edges: none}
+      - {name: bx, offset: 96, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bqw, offset: 108, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bqx, offset: 112, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bqy, offset: 116, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bqz, offset: 120, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bsx, offset: 124, kind: f32, default: 1, edges: none}
+      - {name: bcw, offset: 136, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bcx, offset: 140, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bcy, offset: 144, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bcz, offset: 148, kind: f32, min: -1, max: 1, edges: none}
+      - {name: blist, offset: 164, kind: ptr, to: cons1}
+      - {name: bcount, offset: 172, kind: int, min: 0, max: 3, default: 1, edges: none}
+      - {name: cx, offset: 184, kind: f32, min: -1, max: 1, edges: none}
+      - {name: cqw, offset: 196, kind: f32, default: 1, edges: none}
+      - {name: ccw, offset: 224, kind: f32, default: 1, edges: none}
+      - {name: clist, offset: 252, kind: ptr, to: cons0}
+      - {name: ccount, offset: 260, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - name: cons0
+    kind: heap
+    size: 156
+    fields:
+      - {name: i0, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: px0, offset: 12, kind: f32, min: -1, max: 1, edges: none}
+      - {name: py0, offset: 16, kind: f32, min: -1, max: 1, edges: none}
+      - {name: pz0, offset: 20, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw0, offset: 24, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qx0, offset: 28, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy0, offset: 32, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz0, offset: 36, kind: f32, min: -1, max: 1, edges: none}
+      - {name: sx0, offset: 40, kind: f32, min: -1, max: 1, edges: none}
+      - {name: sy0, offset: 44, kind: f32, min: -1, max: 1, edges: none}
+      - {name: sz0, offset: 48, kind: f32, min: -1, max: 1, edges: none}
+      - {name: i1, offset: 52, kind: int, min: 0, max: 2, default: 1, edges: none}
+      - {name: px1, offset: 64, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw1, offset: 76, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qx1, offset: 80, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy1, offset: 84, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz1, offset: 88, kind: f32, min: -1, max: 1, edges: none}
+      - {name: sy1, offset: 96, kind: f32, min: -1, max: 1, edges: none}
+      - {name: i2, offset: 104, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: pz2, offset: 124, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw2, offset: 128, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qx2, offset: 132, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy2, offset: 136, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz2, offset: 140, kind: f32, min: -1, max: 1, edges: none}
+  - name: cons1
+    kind: heap
+    size: 156
+    fields:
+      - {name: i0, offset: 0, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: px0, offset: 12, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw0, offset: 24, kind: f32, min: 0.9, max: 1, edges: none}
+      - {name: qx0, offset: 28, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: qy0, offset: 32, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: qz0, offset: 36, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: i1, offset: 52, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: qw1, offset: 76, kind: f32, min: -1, max: -0.9, edges: none}
+      - {name: qx1, offset: 80, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: i2, offset: 104, kind: int, min: 0, max: 2, default: 1, edges: none}
+      - {name: qz2, offset: 140, kind: f32, min: -1, max: 1, edges: none}
+capture: ["out:pose", "out:local", "out:modelrecs", "out:flags", "out:weights", "out:regs", "out:n0", "out:n1", "out:n2", "out:self"]
+cases:
+  - {self: {model: 0, active: 1}}
+  - {self: {model: 1, state: 4, active: 0}}
+  - {self: {model: 1, state: 4, active: 1}, n0: {track: 0.5}, n1: {track: 0.25}}
+  - {self: {model: 1}, n0: {track: 0}, n1: {track: 0}, n2: {track: 0}}
+  - {self: {model: 1}, n0: {track: 1}, n1: {track: 1.5}, n2: {track: -0.5}}
+  - {self: {model: 1}, n0: {track: 1.1920929e-07}, n1: {track: 0.5}, n2: {track: 0.75}}
+  - {self: {model: 1, nregs: 3}, regs: {out0: 0.5, op0: 0, out1: 0.5, op1: 1, out2: 0.5, op2: 2}, n0: {track: 0.25}, n1: {track: 0.5}, n2: {track: 0.75}}
+  - {self: {model: 1}, map: {m0: -1, m1: -1, m2: -1}}
+  - {self: {model: 1}, map: {m0: 0, m1: 1, m2: 4}, flags: {f1: 1, f2: 3, f3: 1, f4: 1}, parents: {p2: 1, p3: 1, p4: 3}}
+  - {self: {model: 1}, map: {m0: 1, m1: 3, m2: -1}, flags: {f1: 0, f2: 1, f3: 2, f4: 1}, pose: {modelsync: 1}}
+  - {self: {model: 1}, map: {m0: 4, m1: 2, m2: 0}, bones: {acount: 3, bcount: 3, ccount: 1}, n0: {track: 0.3}, n1: {track: 0.6}, n2: {track: 0.9}}
+generate: {seed: 686940, count: 145, edges: false}
