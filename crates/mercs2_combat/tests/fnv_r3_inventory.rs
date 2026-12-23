@@ -103,6 +103,25 @@ mod support {
 
 use support::{carry, class, load, set_inventory, word, Buffers, CHARACTER};
 
+/// `FUN_006F8FA0(eax = key)`, spec `tests/fn_vectors/006f8fa0.yaml`; the port's item is `inventory::is_reconcile_key`.
+#[test]
+fn fn_006f8fa0_is_reconcile_key_answers_for_five_keys() {
+    let v = load(include_str!("fn_vectors/006f8fa0.vec"), "0x006f8fa0");
+    let mut yes = std::collections::BTreeSet::new();
+    let mut no = 0;
+    for c in &v.cases {
+        let key = c.input_u32(0);
+        let port = mercs2_combat::inventory::is_reconcile_key(key);
+        assert_eq!(u32::from(port), c.output_u32(0), "case {}: key {key:#x}", c.index);
+        if port {
+            yes.insert(key);
+        } else {
+            no += 1;
+        }
+    }
+    assert!(yes.len() == 5 && no > 0, "{yes:x?} {no}");
+}
+
 /// `FUN_00526F30(eax = character; class, equipped, excluded)` (the thunk to `0x024693E0`), spec
 /// `tests/fn_vectors/00526f30.yaml`; the port's item is `switch::pick`.
 #[test]
