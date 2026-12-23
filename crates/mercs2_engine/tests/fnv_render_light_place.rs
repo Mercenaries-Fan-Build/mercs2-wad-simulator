@@ -187,7 +187,7 @@ fn fn_00473fd0_light_node_placement() {
 }
 
 /// `0x00466A00`'s turn for one light node, the part before the registration: the whole node the exe left, and the
-/// `0x0050F730` call with its `hidden` argument. 183 rows.
+/// `0x0050F730` call with its `drawn` argument. 183 rows.
 #[test]
 fn fn_00466a00_light_node_walk_before_registration() {
     let v = load(include_str!("fn_vectors/00466a00.vec"), "0x00466a00", 183);
@@ -209,8 +209,8 @@ fn fn_00466a00_light_node_walk_before_registration() {
         let calls: Vec<(u32, u32)> =
             (0..word(calls, 0) as usize).map(|i| (word(calls, 4 + 16 * i), word(calls, 4 + 16 * i + 12))).collect();
         // The argument is a byte: `setz cl; push ecx` (`0x466AB7..0x466ABC`) leaves the rest of the word as it was.
-        let hibernate: Vec<u32> = calls.iter().filter(|k| k.0 == 0).map(|k| k.1 & 0xFF).collect();
-        assert_eq!(hibernate, told.map(u32::from).into_iter().collect::<Vec<_>>(), "case {}", c.index);
+        let drawn: Vec<u32> = calls.iter().filter(|k| k.0 == 0).map(|k| k.1 & 0xFF).collect();
+        assert_eq!(drawn, told.map(u32::from).into_iter().collect::<Vec<_>>(), "case {}", c.index);
         assert_eq!(calls.iter().filter(|k| k.0 == 1).count(), 1, "case {}: one registration", c.index);
         match told {
             Some(false) => shown += 1,
