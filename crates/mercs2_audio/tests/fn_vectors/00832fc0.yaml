@@ -144,4 +144,6 @@ cases:
   - {self: {s0: 0x51, s1: 0x52, s2: 0x53, s3: 0x54}, script: {n0: 4, a0: 1, n2: 4, a2: 1, n4: 4, a4: 1, n6: 4, a6: 1}}
   # slot 0 taken, slot 1 without an effect GUID, slot 2 holds the key
   - {self: {s0: 0x51, l0: 7, s2: 0x53}, script: {n0: 4, a0: 1, n1: 16, a1: 0x44332211, b1: 0x08776655, c1: 0x0CBBAA99, d1: 0x00FFEEDD}}
+  # a key that differs from null in its last dword only is not the null key (0x82A9C0 compares 16 bytes)
+  - {key: {a: 0, b: 0, c: 0}, self: {s0: 0x51}}
 generate: {seed: 83299, count: 0, edges: false}
