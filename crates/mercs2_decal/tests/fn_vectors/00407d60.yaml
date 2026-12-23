@@ -1,0 +1,112 @@
+name: "0x407D60 (the decal-fit probe: 8 spoke casts and a centre cast), every cast striking"
+function: 0x00407d60
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+# Entry: EAX = the object the casts are made against (moved to EDI, 0x407D7B), ESI = the 0x194-byte probe, stack:
+# &point, &spoke, radius, &axis, depth (ret 0x14). Constants from the image: 2pi 0xD2FA5C, 0.125 0xBA904C, 8192 0xBEA9A8,
+# 0.5 0xBBB99C, 1.0 0xB9B664, -0.0 0xBEAA2C, 0.1 0xB92B58; sine table 0xCF2900 (image data).
+# 0x401860 constructs the eight spoke records with 0x407D50 (jumps a slot), D3DX runs from the dump.
+# The cast 0x432C70 (a jump through slot 0x2459378 to 0x4B9ED0, ret 0x10) is replaced here by a recording stub: it answers
+# AL = 1 every call and writes nothing, so the records the function reads are the ones the case preloads into the probe
+# (the real cast 0x41C960 writes them on a hit, and only +0x20 = 0 on a miss; the miss patterns are in the sibling specs).
+# Branches: record words 0 (0x4080BA.. skip) and non-zero; plane test dropped / kept, at the band's two neighbours and
+# on a NaN (cases 2-4); the all-hit mean (0x408000 jle not taken).
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+stubs:
+  - name: cast
+    at: 0x00432c70
+    convention: stdcall
+    args: [{name: object, reg: edi}, {name: from, bytes: 12}, {name: to, bytes: 12}, {name: record}, {name: flag}]
+    returns: [1, 1, 1, 1, 1, 1, 1, 1, 1]
+args:
+  - {name: object, kind: int, reg: eax, default: 0x1234}
+  - {name: probe, kind: inout, size: 0x194, fill: 0xCD, reg: esi, fields: [
+      {name: s0_nx, offset: 0x0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s0_ny, offset: 0x4, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s0_nz, offset: 0x8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s0_px, offset: 0xC, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s0_py, offset: 0x10, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s0_pz, offset: 0x14, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s0_w, offset: 0x20, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s1_nx, offset: 0x2C, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s1_ny, offset: 0x30, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s1_nz, offset: 0x34, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s1_px, offset: 0x38, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s1_py, offset: 0x3C, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s1_pz, offset: 0x40, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s1_w, offset: 0x4C, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s2_nx, offset: 0x58, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s2_ny, offset: 0x5C, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s2_nz, offset: 0x60, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s2_px, offset: 0x64, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s2_py, offset: 0x68, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s2_pz, offset: 0x6C, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s2_w, offset: 0x78, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s3_nx, offset: 0x84, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s3_ny, offset: 0x88, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s3_nz, offset: 0x8C, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s3_px, offset: 0x90, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s3_py, offset: 0x94, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s3_pz, offset: 0x98, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s3_w, offset: 0xA4, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s4_nx, offset: 0xB0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s4_ny, offset: 0xB4, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s4_nz, offset: 0xB8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s4_px, offset: 0xBC, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s4_py, offset: 0xC0, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s4_pz, offset: 0xC4, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s4_w, offset: 0xD0, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s5_nx, offset: 0xDC, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s5_ny, offset: 0xE0, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s5_nz, offset: 0xE4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s5_px, offset: 0xE8, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s5_py, offset: 0xEC, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s5_pz, offset: 0xF0, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s5_w, offset: 0xFC, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s6_nx, offset: 0x108, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s6_ny, offset: 0x10C, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s6_nz, offset: 0x110, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s6_px, offset: 0x114, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s6_py, offset: 0x118, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s6_pz, offset: 0x11C, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s6_w, offset: 0x128, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s7_nx, offset: 0x134, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s7_ny, offset: 0x138, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: s7_nz, offset: 0x13C, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: s7_px, offset: 0x140, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s7_py, offset: 0x144, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s7_pz, offset: 0x148, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: s7_w, offset: 0x154, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: c_nx, offset: 0x160, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: c_ny, offset: 0x164, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: c_nz, offset: 0x168, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: c_px, offset: 0x16C, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c_py, offset: 0x170, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c_pz, offset: 0x174, kind: f32, min: -0.15, max: 0.15, default: 0.0}]}
+  - {name: point, kind: in, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: y, offset: 4, kind: f32, min: -100, max: 100, default: 2.0},
+      {name: z, offset: 8, kind: f32, min: -100, max: 100, default: 3.0}]}
+  - {name: spoke, kind: in, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: y, offset: 4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: z, offset: 8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: radius, kind: f32, min: 0, max: 2, default: 0.3}
+  - {name: axis, kind: in, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: y, offset: 4, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: z, offset: 8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: depth, kind: f32, min: 0, max: 2, default: 0.5}
+capture: ["out:probe", calls]
+cases:
+  - {}
+  - {axis: {x: 0.6, y: 0.64, z: 0.48}, spoke: {x: 0.8, y: -0.6, z: 0.0}, radius: 0.75, depth: 1.25}
+  - {probe: {s0_py: "0x3DCCCCCD", s1_py: "0x3DCCCCCE", s2_py: "0xBDCCCCCD", s3_py: "0xBDCCCCCE"}}
+  - {probe: {s0_py: "nan", s1_px: "inf", s2_w: 0, s2_py: 5.0, c_px: 0.5}}
+  - {probe: {c_nx: "nan"}}
+  - {point: {x: "-0", y: "nan", z: "inf"}, depth: "nan"}
+  - {axis: {x: 0.0, y: 0.0, z: 0.0}, radius: "inf"}
+generate: {seed: 407, count: 180, edges: false}
