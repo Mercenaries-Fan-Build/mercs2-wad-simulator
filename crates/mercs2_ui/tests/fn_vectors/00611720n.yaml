@@ -1,0 +1,25 @@
+# 0x611720 when 0x6CDB70 finds no record: the mark is added whatever the state block holds, and a full list still
+# refuses. Layout and stubs as in 00611720.yaml.
+function: 0x00611720
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00B052EC, bytes: "1000200D"}]
+stubs:
+  - {name: owner, at: 0x006cdb70, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0}
+  - {name: strncpy, convention: cdecl, args: [{name: dst}, {name: src, bytes: 14}, {name: n}], returns: 0}
+args:
+  - {name: self, kind: int, reg: eax}
+  - {name: pos, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: y, offset: 4, kind: f32, min: -100, max: 100}, {name: z, offset: 8, kind: f32, min: -100, max: 100}]}
+  - {name: guid, kind: int}
+  - {name: texture, kind: int}
+  - {name: str, kind: in, size: 16}
+  - {name: flag, kind: int}
+  - {name: buffer, kind: global, address: 0x01900004, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8}, {name: c1, offset: 4, kind: int, min: 0, max: 8}]}
+  - {name: owner, kind: global, address: 0x0194005C, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 3}]}
+  - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0}]}
+capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
+cases:
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 0, buffer: {b: 0}, counts: {c0: 8, c1: 0}, owner: {state: 0}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 0, buffer: {b: 0}, counts: {c0: 2, c1: 0}, owner: {state: 1}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 0, buffer: {b: 1}, counts: {c0: 2, c1: 5}, owner: {state: 2}}
