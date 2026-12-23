@@ -84,6 +84,14 @@ pub trait SpawnerUnits {
     /// `0x648D80` on the rider table (`esi` = `0xDF8458`, `eax` = -1, `[esp]` = the handle), then the two table reads
     /// `[[0xDF844C] + [[0xDF846C] + idx * 4] * 4]`: the unit's seat key; 0 when `0x648D80` answers below 0.
     fn rider_seat(&mut self, handle: u32) -> i32;
+    /// `0x535A30` (cdecl seat key): the seat's exit entrance, 0 for none.
+    fn exit_entrance(&mut self, seat: i32) -> u32;
+    /// `0x4239F0` (`esi` = the record): post the link event. The record's position is the vector `[0x11766F0..F8]` (zero;
+    /// nothing writes it); its seat words and its two bytes are 0.
+    fn post_link_event(&mut self, kind: u32, object: u32, target: u32);
+    /// The virtual `+0x64` (`0x63F7A0`) of the `RtExhaustionCounter` container `0xDF9710`: remove every bag keyed by the
+    /// owner.
+    fn erase_exhaustion_bags(&mut self, owner: u32);
     /// A callee the port has no code for, with the words it was given (registers and stack, in the order the doc of the
     /// calling function lists them). The default logs it and does nothing else.
     fn unported(&mut self, va: u32, _args: &[u32]) {
@@ -523,27 +531,75 @@ impl RuntimeSpawner {
         self.unit == 0
     }
 
+    /// `FUN_004E2C10` (`edi` = the spawner): when the released unit `+0x50` still rides a seat with an exit entrance,
+    /// posts the kind-4 link event `{unit, entrance}` and clears `+0x50`. Otherwise nothing is written.
+    pub fn post_released(&mut self, units: &mut impl SpawnerUnits) {
+        if self.released_unit == 0 {
+            return;
+        }
+        let seat = units.rider_seat(self.released_unit);
+        if seat == 0 {
+            return;
+        }
+        let entrance = units.exit_entrance(seat);
+        if entrance == 0 {
+            return;
+        }
+        units.post_link_event(4, self.released_unit, entrance);
+        self.released_unit = 0;
+    }
+
+    /// `FUN_004E2650` (`esi` = the spawner): the full release. Removes the owner's exhaustion bags, sets the state to
+    /// [`state::OFF`]; drops the unit of a spawner that is no [`flags::WINDOW`] one, despawning it (`0x5087E0`) unless
+    /// [`flags::TRAFFIC`]; and takes `path_units`, the 8-slot unit array of `+0x44` (a [`flags::PATH`] spawner's), off
+    /// the spawner, after despawning and zeroing its slots unless [`flags::TRAFFIC`]. The array is returned as the exe
+    /// puts it on the free list `0xDCC5E0` (which drops it when full). `0x5087E0` is unported and reported.
+    pub fn release_full(&mut self, path_units: &mut Option<[u32; 8]>, units: &mut impl SpawnerUnits) -> Option<[u32; 8]> {
+        units.erase_exhaustion_bags(self.owner);
+        self.state = state::OFF;
+        let despawn = self.flags & flags::TRAFFIC == 0;
+        if self.unit != 0 && self.flags & flags::WINDOW == 0 {
+            if despawn {
+                units.unported(0x5087E0, &[self.unit]);
+            }
+            self.unit = 0;
+        }
+        let mut freed = path_units.take();
+        if despawn {
+            for slot in freed.iter_mut().flatten().filter(|s| **s != 0) {
+                units.unported(0x5087E0, &[*slot]);
+                *slot = 0;
+            }
+        }
+        freed
+    }
+
     /// `FUN_004E0EB0` (`eax` = the spawner, `id` its identity): lets the spawner's unit go and queues the spawner in the
     /// respawn array. A spawner with a unit releases it when `20.0` is above [`Self::unit_timer`] or the seat key is
-    /// not -1: `+0x50` takes the handle, `0x4E2C10` runs (`edi` = the spawner), `0x5087E0(unit)` runs unless
-    /// [`flags::TRAFFIC`], and `+0x40` is cleared. Then `0x4E2650` runs (`esi` = the spawner) and the spawner is
-    /// appended to `respawn` while its count is below the cap. The three callees are unported: each is reported
-    /// through [`SpawnerUnits::unported`] and what they write is left out (`0x4E2650` also clears `+0x40` and `+0x89`).
-    /// The exe's null spawner returns before any of this; here the spawner is always there.
-    pub fn release_unit(&mut self, id: u32, units: &mut impl SpawnerUnits, respawn: &mut RespawnArray) {
+    /// not -1: `+0x50` takes the handle, [`Self::post_released`] runs, `0x5087E0(unit)` (unported, reported) runs unless
+    /// [`flags::TRAFFIC`], and `+0x40` is cleared. Then [`Self::release_full`] runs and the spawner is appended to
+    /// `respawn` while its count is below the cap. The exe's null spawner returns before any of this; here the spawner is
+    /// always there. Returns the unit array [`Self::release_full`] took off the spawner.
+    pub fn release_unit(
+        &mut self,
+        id: u32,
+        path_units: &mut Option<[u32; 8]>,
+        units: &mut impl SpawnerUnits,
+        respawn: &mut RespawnArray,
+    ) -> Option<[u32; 8]> {
         if self.unit != 0 && (RELEASE_BELOW > self.unit_timer || self.seat != -1) {
             self.released_unit = self.unit;
-            units.unported(0x4E2C10, &[id]);
+            self.post_released(units);
             if self.flags & flags::TRAFFIC == 0 {
                 units.unported(0x5087E0, &[self.unit]);
             }
             self.unit = 0;
         }
-        units.unported(0x4E2650, &[id]);
-        if respawn.items.len() as i32 >= respawn.cap {
-            return;
+        let freed = self.release_full(path_units, units);
+        if (respawn.items.len() as i32) < respawn.cap {
+            respawn.items.push(id);
         }
-        respawn.items.push(id);
+        freed
     }
 
     /// `FUN_004E3CD0` (cdecl `out`, the spawner): where the spawner spawns. `serial` is `out`'s `+0x0C` word on entry. A
