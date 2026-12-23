@@ -1,0 +1,46 @@
+name: "0x8455E0 (ecx: lobby, stack: listener, status): the completion of a join"
+function: 0x008455e0
+convention: thiscall
+fpu_cw: 0x027F
+# Status 0: the game G = core slot 0x40 -> A slot 0x40 -> Y slot 0x34; G slot 0x14; G slot 0x38 -> H, H slot 0x28 -> the block
+# at 0x017D6200. [lobby+0x120] is lobby+0x124. -602 / -601 call A slot 0x0C.
+stubs:
+  - {name: x96bf70, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0, at: 0x0096BF70}
+  - {name: x96c700, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0096C700}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s40_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: s0C_0D00, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: s34_0E00, convention: thiscall, args: [{name: this}], returns: 0x017D1400}
+  - {name: s14_1400, convention: thiscall, args: [{name: this}], returns: 0x5151}
+  - {name: s38_1400, convention: thiscall, args: [{name: this}], returns: 0x017D1500}
+  - {name: s28_1500, convention: thiscall, args: [{name: this}], returns: 0x017D6200}
+  - {name: s38_0124, convention: thiscall, args: [{name: this}, {name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}], returns: 0}
+  - {name: sA4_1100, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: self, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: listener, kind: int, min: 0x017D1100, max: 0x017D1100, edges: bounded, default: 0x017D1100}
+  - {name: status, kind: int}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: b0, offset: 0xB0, kind: u8, edges: none}, {name: w, offset: 0x11C, kind: int}, {name: p, offset: 0x120, kind: int, min: 0x017D0124, max: 0x017D0124, edges: bounded, default: 0x017D0124}, {name: vt, offset: 0x124, kind: int, min: 0x017D2400, max: 0x017D2400, edges: bounded, default: 0x017D2400}]}
+  - {name: info, kind: global, address: 0x017D6200, size: 12}
+  - {name: vt_s, kind: global, address: 0x017D2400, size: 0x40, fields: [{name: f, offset: 0x38, kind: stub, to: s38_0124}]}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0D00}, {name: g, offset: 0x0C, kind: stub, to: s0C_0D00}]}
+  - {name: obj_y, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_y, kind: global, address: 0x017D2200, size: 0x40, fields: [{name: f, offset: 0x34, kind: stub, to: s34_0E00}]}
+  - {name: obj_g, kind: global, address: 0x017D1400, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2B00, max: 0x017D2B00, edges: bounded, default: 0x017D2B00}]}
+  - {name: vt_g, kind: global, address: 0x017D2B00, size: 0x40, fields: [{name: f, offset: 0x14, kind: stub, to: s14_1400}, {name: g, offset: 0x38, kind: stub, to: s38_1400}]}
+  - {name: obj_h, kind: global, address: 0x017D1500, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2C00, max: 0x017D2C00, edges: bounded, default: 0x017D2C00}]}
+  - {name: vt_h, kind: global, address: 0x017D2C00, size: 0x40, fields: [{name: f, offset: 0x28, kind: stub, to: s28_1500}]}
+  - {name: obj_l, kind: global, address: 0x017D1100, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2600, max: 0x017D2600, edges: bounded, default: 0x017D2600}]}
+  - {name: vt_l, kind: global, address: 0x017D2600, size: 0x100, fields: [{name: f, offset: 0xA4, kind: stub, to: sA4_1100}]}
+capture: [calls, "mem:0x017D0000:0x200"]
+cases:
+  - {status: 0, info: "000000007856341221430000"}
+  - {status: -602}
+  - {status: -601}
+  - {status: -603}
+  - {status: -600}
+  - {status: 5}
