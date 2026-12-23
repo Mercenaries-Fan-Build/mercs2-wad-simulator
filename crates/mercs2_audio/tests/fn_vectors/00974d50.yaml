@@ -1,0 +1,8 @@
+name: get the word at +0x18, 0x974D50 (wave slot +0x128; a body other classes share)
+function: 0x00974d50
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x120}
+capture: [eax, "out:obj"]
+generate: {seed: 974, count: 30, edges: true}
