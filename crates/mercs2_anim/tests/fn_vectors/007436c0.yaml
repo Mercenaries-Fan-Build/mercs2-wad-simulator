@@ -1,0 +1,26 @@
+# 0x7436C0 (slot 11 of 0xBD32E0, stack = x; ret 4): the guards of 0x743690, then the sampler's vt[+0x2C](x), the real
+# 0x745790: rate * x + time >= duration.
+function: 0x007436c0
+name: fn_007436c0_emote_finishes_within
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: this, size: 0x38, fields: [
+      {name: loop, offset: 0x30, kind: u8, default: 0, min: 0, max: 255},
+      {name: child, offset: 0x34, kind: int, default: 27197440, min: 27197440, max: 27197440, edges: none}]}
+  - {name: x, kind: f32, min: -5, max: 5}
+  - {name: child, kind: global, address: 0x019F0000, size: 0x44, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: asset, offset: 0x28, kind: ptr, to: asset},
+      {name: time, offset: 0x30, kind: f32, default: 0.5, min: -5, max: 5},
+      {name: rate, offset: 0x34, kind: f32, default: 1, min: -5, max: 5}]}
+  - {name: asset, kind: heap, size: 0x20, fields: [{name: anim, offset: 0x1C, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x10, fields: [{name: d, offset: 0x0C, kind: f32, default: 2, min: -5, max: 10}]}
+  - {name: vt, kind: heap, size: 0x30, fields: [{name: w, offset: 0x2C, kind: int, default: 0x00745790, min: 0x00745790, max: 0x00745790, edges: none}]}
+capture: [eax]
+cases:
+  - {x: 1.5}
+  - {x: 1.4999999}
+  - {x: 1.5, node: {loop: 1}}
+  - {x: 1.5, node: {child: 0}}
+generate: {seed: 74360, count: 60}
