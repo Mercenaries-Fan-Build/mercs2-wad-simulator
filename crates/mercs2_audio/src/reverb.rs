@@ -316,19 +316,26 @@ pub trait EaxPlatform {
     /// `IKsPropertySet::Get` (vtable `+0xC`) with no instance data: the card writes up to `out.len()` bytes into `out`. Returns
     /// the `HRESULT` and the byte count the card reports.
     fn property_get(&mut self, this: u32, guid: &Guid, prop: u32, out: &mut [u8]) -> (i32, u32);
-    /// `0x831F60`: whether `hr` is a success, for an object (its property set is consulted on a failure).
+    /// `0x831F60`: whether `hr` is a success (`hr >= 0`). On a failure the exe, when the object has a property set, gets
+    /// 4 bytes of property 6 of [`GUID_B6A750`] and, when that fails too, of [`GUID_B6A7F0`], uses neither answer and returns
+    /// false. It writes nothing in the object.
     fn hresult_ok(&mut self, obj: &EaxObject, hr: i32) -> bool;
-    /// `0x831FE0`: whether the property set supports `prop` of `guid` for both get and set (support bits `3`); false when the
-    /// object has no property set.
+    /// `0x831FE0`: whether the property set supports `prop` of `guid` for both get and set (`IKsPropertySet::QuerySupport`
+    /// succeeds and the support word's low two bits are `3`); false when the object has no property set. It writes nothing in
+    /// the object.
     fn query_support(&mut self, obj: &EaxObject, guid: &Guid, prop: u32) -> bool;
-    /// `0x832FC0`: the effect GUID the object's property set holds for `key`.
-    fn effect_guid(&mut self, obj: &EaxObject, key: &Guid) -> Guid;
-    /// `0x832E10`: releases the property set and the buffers (clears the object's `+0x37C`..`+0x388`).
+    /// `0x832E10`, all of which an implementer does. With a property set: at version 3 or later, when `+0x38C` is not the null
+    /// GUID, property 2 of it is set to a zero dword; at version 2, property `0xB` of it is set to a zero dword; then for each
+    /// effect slot `n` in 0..4 whose `+0x3CC + 0x20 * n` is not null, property 1 of the GUID at `+0x3BC + 0x20 * n` is set to a
+    /// zero dword; the property set is released and `+0x388` cleared. Then each of `+0x384`, `+0x380` and `+0x37C` that is not
+    /// zero is released and cleared. It writes no other field.
     fn teardown(&mut self, obj: &mut EaxObject);
-    /// `IDirectSound::CreateSoundBuffer` (vtable `+0xC`): the `HRESULT` and the new buffer.
-    fn create_sound_buffer(&mut self, direct_sound: u32, desc: &BufferDesc) -> (i32, u32);
-    /// `IUnknown::QueryInterface` (vtable `+0`): the `HRESULT` and the interface found.
-    fn query_interface(&mut self, this: u32, iid: &Guid) -> (i32, u32);
+    /// `IDirectSound::CreateSoundBuffer` (vtable `+0xC`): returns the `HRESULT`. `out` is the object's `+0x37C` itself: what
+    /// the callee stores there stays, whatever the `HRESULT`.
+    fn create_sound_buffer(&mut self, direct_sound: u32, desc: &BufferDesc, out: &mut u32) -> i32;
+    /// `IUnknown::QueryInterface` (vtable `+0`): returns the `HRESULT`. `out` is the object's field itself, as in
+    /// [`create_sound_buffer`](Self::create_sound_buffer).
+    fn query_interface(&mut self, this: u32, iid: &Guid, out: &mut u32) -> i32;
 }
 
 fn words_to_bytes(w: &[u32]) -> Vec<u8> {
@@ -360,10 +367,10 @@ impl EaxObject {
         }
     }
 
-    /// The row of `table` listener 0's preset names, or none (a line is logged) when the preset is outside the table: the exe
-    /// reads the bytes after the table then.
-    fn active_row<'a>(&self, table: &'a PresetTable, at: u32) -> Option<&'a PresetRow> {
-        let row = usize::try_from(self.listeners[0].preset).ok().and_then(|i| table.rows.get(i));
+    /// The row of `table` that `preset` names, or none (a line is logged) when it is outside the table: the exe reads the
+    /// bytes after the table then.
+    fn preset_row(table: &PresetTable, preset: i32, at: u32) -> Option<&PresetRow> {
+        let row = usize::try_from(preset).ok().and_then(|i| table.rows.get(i));
         if row.is_none() {
             println!("[unported] 0x{at:08X} preset row outside the table");
         }
@@ -403,28 +410,81 @@ impl EaxObject {
     }
 
     /// The step after the loop in `0x8325A0`, `0x832710` and `0x832A80`: the three blocks take listener 0's row, the level and
-    /// flags reset, and the card is told the block (property 1 of `+0x38C`). Returns whether that call succeeded.
-    fn apply_active_v3(&mut self, table: &PresetTable, at: u32, p: &mut dyn EaxPlatform) -> bool {
-        if let Some(row) = self.active_row(table, at) {
+    /// flags reset, and the card is told the block (property 1 of `+0x38C`). Returns whether that call succeeded. With
+    /// listener 0's preset outside the table only the level and flags reset: the blocks are left as they are, nothing is sent
+    /// and the answer is `None`.
+    fn apply_active_v3(&mut self, table: &PresetTable, at: u32, p: &mut dyn EaxPlatform) -> Option<bool> {
+        let row = Self::preset_row(table, self.listeners[0].preset, at);
+        if let Some(row) = row {
             self.current = row.v3;
+            self.from = row.v3;
+            self.to = row.v3;
         }
-        self.from = self.current;
-        self.to = self.current;
         self.reset_listener_zero();
+        row?;
         let hr = p.property_set_set(self.property_set, &self.guid_38c, 1, &words_to_bytes(&self.current));
-        p.hresult_ok(self, hr)
+        Some(p.hresult_ok(self, hr))
+    }
+
+    /// `0x832FC0`: the effect GUID of a free effect slot that holds, or takes, the effect `key`. A null `key` gives the null
+    /// GUID. The four slots are tried in order; slot `n` is the effect GUID at `+0x3BC + 0x20 * n` and the key it was taken for
+    /// at `+0x3CC + 0x20 * n`. A slot with a null effect GUID, or already taken, is passed over. Property `0x10004` of the
+    /// slot's effect GUID (4 bytes, `0xFFFFFFFF` before the call) and property `0x10002` (16 bytes, null before the call) are
+    /// read; a failed read passes the slot over. A state of 1 takes the slot only when the GUID read is `key`; a state of 0
+    /// sets property `0x10002` to `key` and takes it when that succeeds; any other state takes it as it is. A taken slot
+    /// records `key` and its effect GUID is returned; with none taken the answer is the null GUID.
+    pub fn effect_guid(&mut self, key: &Guid, p: &mut dyn EaxPlatform) -> Guid {
+        // `0x82A9C0`.
+        if !guid_set(key) {
+            return GUID_NULL;
+        }
+        for slot in 0..4 {
+            let effect = self.effect_guids[2 * slot];
+            // `0x830470` (the slot GUID is null) and `0x830510` (the slot is taken).
+            if !guid_set(&effect) || guid_set(&self.effect_guids[2 * slot + 1]) {
+                continue;
+            }
+            let mut state = 0xFFFF_FFFFu32.to_le_bytes();
+            let (hr, _len) = p.property_get(self.property_set, &effect, 0x1_0004, &mut state);
+            if !p.hresult_ok(self, hr) {
+                continue;
+            }
+            let mut loaded = GUID_NULL;
+            let (hr, _len) = p.property_get(self.property_set, &effect, 0x1_0002, &mut loaded);
+            if !p.hresult_ok(self, hr) {
+                continue;
+            }
+            match u32::from_le_bytes(state) {
+                1 => {
+                    if loaded != *key {
+                        continue;
+                    }
+                }
+                0 => {
+                    let hr = p.property_set_set(self.property_set, &effect, 0x1_0002, key);
+                    if !p.hresult_ok(self, hr) {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            self.effect_guids[2 * slot + 1] = *key;
+            return effect;
+        }
+        GUID_NULL
     }
 
     /// `0x832470`: fills the table with the EAX 2 values. The object's GUID becomes `0xB6A840`. For each row the card is told the
     /// row's id (property `0xB`) and asked for the row's `0x38` bytes (property 1), which replace the row's values whatever the
     /// card answers. The first 14 dwords of the three blocks take listener 0's row, the level becomes 1.0, and the blocks go to
-    /// the card (property 1). Returns whether that last call succeeded.
+    /// the card (property 1). Returns whether that last call succeeded. With listener 0's preset outside the table the blocks
+    /// are left as they are, that last call is not made and the answer is `None`.
     ///
     /// One buffer takes every row's answer and is not cleared between rows (the buffer is at `ESP+0x18`; only the byte count is
     /// zeroed, at `0x8324E9`), so a byte a row's Get leaves alone keeps what an earlier Get wrote. A byte no Get of this call has
     /// written yet, as when the first Get fails without writing, is uninitialised stack in the exe and zero here: a row copied
     /// while such a byte remains is the one case that differs.
-    pub fn fill_presets_v2(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> bool {
+    pub fn fill_presets_v2(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> Option<bool> {
         self.guid_38c = GUID_B6A840;
         let guid = self.guid_38c;
         let mut out = [0u8; 0x38];
@@ -436,23 +496,23 @@ impl EaxObject {
             p.hresult_ok(self, hr);
             row.v2 = bytes_to_words(&out);
         }
-        if let Some(row) = self.active_row(table, 0x0083_2470) {
+        let row = Self::preset_row(table, self.listeners[0].preset, 0x0083_2470);
+        if let Some(row) = row {
             self.current[..V2_WORDS].copy_from_slice(&row.v2);
+            self.from[..V2_WORDS].copy_from_slice(&row.v2);
+            self.to[..V2_WORDS].copy_from_slice(&row.v2);
         }
-        let mut head = [0u32; V2_WORDS];
-        head.copy_from_slice(&self.current[..V2_WORDS]);
-        self.from[..V2_WORDS].copy_from_slice(&head);
-        self.to[..V2_WORDS].copy_from_slice(&head);
         self.reset_listener_zero();
+        row?;
         let hr = p.property_set_set(self.property_set, &self.guid_38c, 1, &words_to_bytes(&self.current[..V2_WORDS]));
-        p.hresult_ok(self, hr)
+        Some(p.hresult_ok(self, hr))
     }
 
     /// `0x8325A0`: fills the table with the EAX 3 values. The object's GUID becomes `0xB6A820`; every row takes its
     /// defaults and what the card answers for its id (the loop `0x832710` and `0x832A80` share), and listener 0's row goes
     /// into the three blocks and to the card. Returns whether that last
-    /// call succeeded.
-    pub fn fill_presets_v3(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> bool {
+    /// call succeeded; `None` when listener 0's preset is outside the table and the blocks were neither copied nor sent.
+    pub fn fill_presets_v3(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> Option<bool> {
         self.guid_38c = GUID_B6A820;
         self.read_back_v3(table, p);
         self.apply_active_v3(table, 0x0083_25A0, p)
@@ -461,49 +521,53 @@ impl EaxObject {
     /// `0x832710`: fills the table with the EAX 4 values. The effect slot GUIDs are set (`+0x3BC`..`+0x43C`), the object's GUID
     /// becomes `0xB6A7E0` and the card is told it as the active effect (property 2 of `0xB6A7F0`). The rows are filled as
     /// in `0x8325A0`; when the final block call fails the function returns false. Otherwise the effect GUID for key `0xB6A770` is
-    /// looked up into `+0x39C` and, when it is not null, the card is told its property `0x10005` (zero) and property 1 (the
-    /// five-dword block [`V4_EFFECT_BLOCK`]). Returns true.
-    pub fn fill_presets_v4(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> bool {
+    /// looked up ([`effect_guid`](Self::effect_guid)) into `+0x39C` and, when it is not null, the card is told its property
+    /// `0x10005` (zero) and property 1 (the five-dword block [`V4_EFFECT_BLOCK`]). Returns true. With listener 0's preset
+    /// outside the table the final block call is not made, so nothing that depends on its result is done: `None`.
+    pub fn fill_presets_v4(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> Option<bool> {
         self.effect_guids = [GUID_NULL, GUID_B6A790, GUID_NULL, GUID_B6A780, GUID_B6A7C0, GUID_NULL, GUID_B6A7B0, GUID_NULL];
         self.guid_38c = GUID_B6A7E0;
         let hr = p.property_set_set(self.property_set, &GUID_B6A7F0, 2, &self.guid_38c);
         p.hresult_ok(self, hr);
         self.read_back_v3(table, p);
-        if !self.apply_active_v3(table, 0x0083_2710, p) {
-            return false;
+        if !self.apply_active_v3(table, 0x0083_2710, p)? {
+            return Some(false);
         }
-        self.guid_39c = p.effect_guid(self, &GUID_B6A770);
+        self.guid_39c = self.effect_guid(&GUID_B6A770, p);
         if guid_set(&self.guid_39c) {
             let hr = p.property_set_set(self.property_set, &self.guid_39c, 0x10005, &0u32.to_le_bytes());
             p.hresult_ok(self, hr);
             let hr = p.property_set_set(self.property_set, &self.guid_39c, 1, &words_to_bytes(&V4_EFFECT_BLOCK));
             p.hresult_ok(self, hr);
         }
-        true
+        Some(true)
     }
 
     /// `0x832A80`: fills the table with the EAX 5 values. The effect slot GUIDs are set, the effect GUID for key `0xB6A790` is
     /// looked up into `+0x38C` and, when it is not null, the card is told it as the active effect (property 2 of `0xB6A750`), the
     /// rows are filled as in `0x8325A0` and listener 0's row goes into the three blocks and to the card; the results are not
     /// checked. The effect GUID for key `0xB6A760` is looked up into `+0x3AC` and, when it is not null, the card is told its
-    /// property `0x10005` (zero) and property 1 (the ten-dword block [`V5_EFFECT_BLOCK`]). Returns true.
-    pub fn fill_presets_v5(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> bool {
+    /// property `0x10005` (zero) and property 1 (the ten-dword block [`V5_EFFECT_BLOCK`]). Returns true. With listener 0's
+    /// preset outside the table when the table is filled, the blocks are neither copied nor sent, the rest is done and the
+    /// answer is `None`.
+    pub fn fill_presets_v5(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> Option<bool> {
         self.effect_guids = [GUID_B6A740, GUID_NULL, GUID_B6A730, GUID_NULL, GUID_B6A720, GUID_NULL, GUID_B6A710, GUID_NULL];
-        self.guid_38c = p.effect_guid(self, &GUID_B6A790);
+        self.guid_38c = self.effect_guid(&GUID_B6A790, p);
+        let mut block_sent = true;
         if guid_set(&self.guid_38c) {
             let hr = p.property_set_set(self.property_set, &GUID_B6A750, 2, &self.guid_38c);
             p.hresult_ok(self, hr);
             self.read_back_v3(table, p);
-            self.apply_active_v3(table, 0x0083_2A80, p);
+            block_sent = self.apply_active_v3(table, 0x0083_2A80, p).is_some();
         }
-        self.guid_3ac = p.effect_guid(self, &GUID_B6A760);
+        self.guid_3ac = self.effect_guid(&GUID_B6A760, p);
         if guid_set(&self.guid_3ac) {
             let hr = p.property_set_set(self.property_set, &self.guid_3ac, 0x10005, &0u32.to_le_bytes());
             p.hresult_ok(self, hr);
             let hr = p.property_set_set(self.property_set, &self.guid_3ac, 1, &words_to_bytes(&V5_EFFECT_BLOCK));
             p.hresult_ok(self, hr);
         }
-        true
+        block_sent.then_some(true)
     }
 
     /// `0x830840`: selects environment `env` for listener `listener` (the `0x60`-byte block at `+0x70`). Returns false for an `env`
@@ -511,13 +575,17 @@ impl EaxObject {
     /// `flag == 0`, `+0x70` to 0.0 and `+0x79` to `flag`. With a property set, version 3 or later copies the active block
     /// (`+0x220`, 28 dwords) to `+0x290` and the row's values to `+0x300`; version 2 does the same for 14 dwords of the EAX 2
     /// values. Returns true.
-    pub fn select_environment(&mut self, table: &PresetTable, preset_count: i32, env: i32, flag: u8, listener: usize) -> bool {
+    ///
+    /// `None` means a step the exe makes was left out. For a listener of 4 or more the exe writes its block past the object's
+    /// four, which the object here does not hold: nothing is done. For an `env` below `preset_count` but outside the table the
+    /// listener and `+0x290` are written and `+0x300` is left as it is.
+    pub fn select_environment(&mut self, table: &PresetTable, preset_count: i32, env: i32, flag: u8, listener: usize) -> Option<bool> {
         if env < 0 || preset_count <= env {
-            return false;
+            return Some(false);
         }
         let Some(l) = self.listeners.get_mut(listener) else {
             println!("[unported] 0x00830840 listener block outside the object's four");
-            return false;
+            return None;
         };
         if l.preset != env {
             l.preset = env;
@@ -527,25 +595,17 @@ impl EaxObject {
         }
         let preset = l.preset;
         if self.property_set != 0 {
-            let row = usize::try_from(preset).ok().and_then(|i| table.rows.get(i));
-            if row.is_none() {
-                println!("[unported] 0x00830840 preset row outside the table");
-            }
             if self.version >= 3 {
                 self.from = self.current;
-                if let Some(row) = row {
-                    self.to = row.v3;
-                }
+                self.to = Self::preset_row(table, preset, 0x0083_0840)?.v3;
             } else if self.version == 2 {
                 let mut head = [0u32; V2_WORDS];
                 head.copy_from_slice(&self.current[..V2_WORDS]);
                 self.from[..V2_WORDS].copy_from_slice(&head);
-                if let Some(row) = row {
-                    self.to[..V2_WORDS].copy_from_slice(&row.v2);
-                }
+                self.to[..V2_WORDS].copy_from_slice(&Self::preset_row(table, preset, 0x0083_0840)?.v2);
             }
         }
-        true
+        Some(true)
     }
 
     /// `0x832030`: makes the sound buffer and finds the card's EAX version. Returns false without `+0x370` (the `IDirectSound`) or
@@ -554,11 +614,11 @@ impl EaxObject {
     /// false. The support queries then give the version (`+0x204`): 5 when the EAX 5 queries pass and the card takes property 8
     /// of `0xB6A750`, else 4, 3, 2, or -1. `+0x209`, `+0x202`, `+0x208` and `+0x20A` are set from it. With `+0x215` set and a
     /// version of 2 or later the fill function of that version runs and its result is returned; otherwise `0x832E10` runs and
-    /// `+0x202` is returned.
-    pub fn setup(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> bool {
+    /// `+0x202` is returned. `None` when the fill function answers `None`.
+    pub fn setup(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> Option<bool> {
         let ds = self.direct_sound;
         if ds == 0 || self.b201 == 0 {
-            return false;
+            return Some(false);
         }
         let rate = self.output_sample_rate();
         let format = WaveFormat {
@@ -571,26 +631,18 @@ impl EaxObject {
             extra_bytes: 0,
         };
         let desc = BufferDesc { size: 0x24, flags: 0x8016, buffer_bytes: 0x40, reserved: 0, format, algorithm_3d: GUID_NULL };
-        let (hr, h) = p.create_sound_buffer(ds, &desc);
-        if hr < 0 {
-            return false;
+        if p.create_sound_buffer(ds, &desc, &mut self.primary_buffer) < 0 {
+            return Some(false);
         }
-        self.primary_buffer = h;
-        let (hr, h) = p.query_interface(self.primary_buffer, &IID_B70308);
-        if hr < 0 {
-            return false;
+        if p.query_interface(self.primary_buffer, &IID_B70308, &mut self.buffer_380) < 0 {
+            return Some(false);
         }
-        self.buffer_380 = h;
-        let (hr, h) = p.query_interface(self.buffer_380, &IID_B702F8);
-        if hr < 0 {
-            return false;
+        if p.query_interface(self.buffer_380, &IID_B702F8, &mut self.buffer_384) < 0 {
+            return Some(false);
         }
-        self.buffer_384 = h;
-        let (hr, h) = p.query_interface(self.buffer_384, &IID_B702E8);
-        if hr < 0 {
-            return false;
+        if p.query_interface(self.buffer_384, &IID_B702E8, &mut self.property_set) < 0 {
+            return Some(false);
         }
-        self.property_set = h;
 
         let v2 = p.query_support(self, &GUID_B6A840, 1) && p.query_support(self, &GUID_B6A830, 1);
         let v3 = p.query_support(self, &GUID_B6A820, 1) && p.query_support(self, &GUID_B6A810, 1);
@@ -631,7 +683,7 @@ impl EaxObject {
         self.b20a = u8::from(self.version >= 4);
         if self.b215 == 0 || at_least_2 == 0 {
             p.teardown(self);
-            return self.b202 != 0;
+            return Some(self.b202 != 0);
         }
         match self.version {
             5.. => self.fill_presets_v5(table, p),
