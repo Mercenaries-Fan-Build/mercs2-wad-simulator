@@ -1140,6 +1140,19 @@ mod movie_failures {
         assert_eq!(scene.stage.movie_errors(), [("broken.swf".to_string(), BUDGET.to_string())]);
     }
 
+    /// `0x0061C5B0` sends each stick with its own `Invoke` and tests neither.
+    #[test]
+    fn a_failing_stick_leaves_the_other_stick() {
+        let mut scene = Scene::new();
+        let both = [function("leftAnalog", &RUNAWAY), function("rightAnalog", &fscommand("Sound.Play", "right"))].concat();
+        let movie = scene.open("sticks", [both, vec![], vec![]]);
+        scene.ask(movie, FlashRequest::Analog { right: false, x: 0.5, y: 0.0 });
+        scene.ask(movie, FlashRequest::Analog { right: true, x: 0.5, y: 0.0 });
+        scene.advance().expect("a script's failure is not the frame's");
+        assert_eq!(scene.commands(), [sound(movie, "right")]);
+        assert_eq!(scene.stage.movie_errors(), [("sticks.swf".to_string(), BUDGET.to_string())]);
+    }
+
     #[test]
     fn a_movie_that_fails_as_it_opens_leaves_the_others_open() {
         let mut scene = Scene::new();
