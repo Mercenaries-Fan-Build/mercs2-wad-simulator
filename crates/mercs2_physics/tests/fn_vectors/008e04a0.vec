@@ -1,0 +1,19 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008e04a0
+# name: getRuntimeInfo of hkpPrismaticConstraintData, 0x8E04A0 (JointData::runtime_bytes, Prismatic arm)
+# spec_sha256: 28073bd0ad382adeb0a6ef0f17d1d60061c5616cecf5db11aac14987cd7a2811
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,out:out8
+# captures: out:out
+# cases: 5
+0	returned	-	00000000,	4800000008000000
+1	returned	-	01000000,	4800000008000000
+2	returned	-	ffffffff,	4800000008000000
+3	returned	-	00000080,	4800000008000000
+4	returned	-	ffffff7f,	4800000008000000
