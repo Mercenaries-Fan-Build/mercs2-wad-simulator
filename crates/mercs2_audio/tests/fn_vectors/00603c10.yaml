@@ -1,0 +1,37 @@
+name: start a cue on an object's record and list its report, 0x603C10
+function: 0x00603C10
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+# [esp+4..0x18] = the object record, the cue, the category, the flag byte, the param word, the value; `ret 0x18`.
+# 0x603EF0 makes the cue instance (a recording stub: it answers 0 or the instance at 0x01196000), 0x82F1A0 sets the
+# parameter and 0x82EB80 starts it (stubs). With the flag set the report {key, cue, status, handle, category} goes to the
+# sound player's list ([0x01175FAC] +0x154, count +0x158): status 0 and handle -1 without an instance (0x603C56), status 2
+# and the instance's +8 with one (0x603CD9). The instance is linked into the record's list (record +8, +0x10 its count).
+stubs:
+  - {name: make, convention: stdcall,args: [{name: record}, {name: category}], returns: 0x01196000, at: 0x00603EF0}
+  - {name: setparam, convention: stdcall, args: [{name: value}], returns: 0, at: 0x0082F1A0}
+  - {name: start, convention: stdcall, args: [{name: handle}], returns: 0, at: 0x0082EB80}
+args:
+  - {name: recordp, kind: int, min: 0x01197000, max: 0x01197000, default: 0x01197000, edges: none}
+  - {name: cue, kind: int, default: 9}
+  - {name: category, kind: int, default: 2}
+  - {name: flag, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+  - {name: param, kind: int}
+  - {name: value, kind: f32}
+  - {name: record, kind: global, address: 0x01197000, size: 0x14, fields: [
+      {name: key, offset: 0, kind: int, default: 77},
+      {name: tail, offset: 8, kind: int, min: 0x01197100, max: 0x01197100, default: 0x01197100, edges: none}]}
+  - {name: node, kind: global, address: 0x01197100, size: 8}
+  - {name: inst, kind: global, address: 0x01196000, size: 0x20, fields: [{name: handle, offset: 8, kind: int, default: 5}]}
+  - {name: playerp, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+  - {name: list, kind: global, address: 0x01193154, size: 8, fields: [
+      {name: base, offset: 0, kind: int, min: 0x01194000, max: 0x01194000, default: 0x01194000, edges: none},
+      {name: count, offset: 4, kind: int, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: reports, kind: global, address: 0x01194000, size: 40}
+capture: ["mem:0x01193158:4", "mem:0x01194000:40"]
+cases:
+  - {flag: 1}
+  - {flag: 0}
+  - {flag: 1, list: {count: 1}, inst: {handle: 0x1234}, category: 4, cue: 0xBA71C11C, record: {key: 3}}
+generate: {seed: 6306832, count: 40, edges: true}
