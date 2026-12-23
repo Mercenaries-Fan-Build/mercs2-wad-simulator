@@ -136,6 +136,8 @@ struct Host {
     writes: Vec<Writes>,
     calls: Vec<(u32, Vec<Rec>)>,
     stores: Vec<(u32, u32)>,
+    /// What `0x844060` leaves at `[inner+0x140]`.
+    field_140: Option<u32>,
 }
 
 impl NetHost for Host {
@@ -158,6 +160,9 @@ impl NetHostFill for Host {
     }
     fn call_writing(&mut self, target: u32, args: &[NetArg], connection: &mut Option<Connection>, transport: &mut TransportFields) {
         self.call(target, args);
+        if target == 0x844060 {
+            transport.field_140 = self.field_140.unwrap_or(transport.field_140);
+        }
         for w in self.writes.iter().filter(|w| w.target == target) {
             let c = connection.as_mut().expect("the callee of these cases leaves the transport pointer");
             c.up = w.up.unwrap_or(c.up);
@@ -205,6 +210,130 @@ fn fn_006c9e70_writes_quick_match() {
         if exe.is_empty() { left += 1 } else { matched += 1 }
     }
     assert!(matched > 0 && left > 0, "both sides of the second test: {matched} {left}");
+}
+
+/// `0x6C9F50`: the question boxes, the two records built for `0x844060` byte for byte against the exe's stack, the dword
+/// `0x844060` leaves at `[inner+0x140]` handed on to the virtual `+0x54`.
+#[test]
+fn fn_006c9f50_optimatch_search() {
+    let v = load(include_str!("fn_vectors/006c9f50.vec"), "0x006c9f50");
+    let (mut asked, mut both, mut one, mut none, mut left) = (0, 0, 0, 0, 0);
+    for c in all_returned(&v, 21) {
+        let trn = input(&v, c, "trn");
+        let stt = input(&v, c, "stt");
+        let params = input(&v, c, "params");
+        let pointer = value(&v, c, "g_tr");
+        let mut s = Session::new();
+        s.net_mode = value(&v, c, "g_mode");
+        s.enabled = input(&v, c, "g_m")[0] != 0;
+        if pointer != 0 {
+            s.connection = Some(Connection { up: trn[9] != 0, state: word(stt, 0x24) });
+            s.transport.phase = word(trn, 0x1C);
+            s.transport.inner_ready = stt[8];
+            s.transport.field_e8 = stt[0xE8];
+        }
+        // what the exe left: the count (or all ones when 0x844060 was not reached), the records' address, `esi`, the stack
+        let kept = &c.outputs[3];
+        let (count, records, esi) = (word(kept, 0), word(kept, 4), word(kept, 8));
+        let frame = &c.outputs[4];
+        let params_at = word(frame, 8).wrapping_sub(0x40);
+        // the table and the strings it points to, as the image holds them
+        let mut loads: Vec<(u32, u32)> = (0..0x31).map(|k| (0xD0_2188 + 8 * k, word(&c.outputs[6], 8 * k as usize))).collect();
+        loads.extend(c.outputs[7].iter().enumerate().map(|(i, b)| (0xBC_FA78 + i as u32, u32::from(*b))));
+        loads.push((0xDFBD74, value(&v, c, "g_net")));
+        let vtb = word(input(&v, c, "vtb"), 0x3C);
+        let vtb2 = word(input(&v, c, "vtb2"), 0x54);
+        let (table1, table2) = (word(input(&v, c, "obj"), 0), word(input(&v, c, "obj2"), 0));
+        loads.extend([(0x17C_1000, table1), (table1 + 0x3C, vtb), (0x17C_1040, table2), (table2 + 0x54, vtb2)]);
+        let w140 = value(&v, c, "g_w140");
+        let mut host = Host {
+            loads,
+            answers: vec![(0x615680, 1), (0x96DAC0, 0x17C_1000), (vtb, 0x17C_1040)],
+            writes: vec![Writes { target: 0x844060, up: None, inner_ready: None, state: None }],
+            ..Host::default()
+        };
+        if count != u32::MAX {
+            assert_eq!(word(&c.outputs[2], 0x140), w140, "case {}: the exe's [inner+0x140]", c.index);
+            host.field_140 = Some(w140);
+        }
+        s.optimatch_search(&mut host, params_at, params);
+
+        let exe = calls(&v, &c.outputs[5]);
+        let mine: Vec<&(u32, Vec<Rec>)> = host.calls.iter().filter(|k| k.0 != 0x844060).collect();
+        assert_eq!(mine.iter().map(|k| k.0).collect::<Vec<_>>(), exe.iter().map(|k| k.0).collect::<Vec<_>>(), "case {}: the calls", c.index);
+        for ((target, e), (_, args)) in exe.iter().zip(mine.iter().copied()) {
+            match *target {
+                // the manager's address, 0x14 below `this`
+                0x6C9640 => assert_eq!((e.words[0], args.as_slice()), (value(&v, c, "self") - 0x14, &[Rec::Manager][..]), "case {}", c.index),
+                _ => assert_eq!(args, &e.words.iter().map(|w| Rec::Word(*w)).collect::<Vec<_>>(), "case {}: {target:#x}", c.index),
+            }
+        }
+        let sent = host.calls.iter().position(|k| k.0 == 0x844060);
+        assert_eq!(sent.is_some(), count != u32::MAX, "case {}: 0x844060", c.index);
+        if let Some(at) = sent {
+            assert_eq!(host.calls[at - 1].0, 0x6C9640, "case {}: 0x844060 follows 0x6C9640", c.index);
+            let args = &host.calls[at].1;
+            assert_eq!(args[..2], [Rec::Inner(0xEC), Rec::Word(count)], "case {}: 0x844060's first arguments", c.index);
+            assert_eq!(esi, word(trn, 0x3C) + 0xEC, "case {}: the exe's esi", c.index);
+            assert!(count <= 2, "case {}: {count} records", c.index);
+            let mut rest = &args[2..];
+            for i in 0..count as usize {
+                let record = &frame[0x10 + 0x14 * i..0x10 + 0x14 * (i + 1)];
+                let Rec::Record(fields) = &rest[0] else { panic!("case {}: record {i} is not a record", c.index) };
+                for (off, _, val) in fields {
+                    assert_eq!(word(record, *off as usize), *val, "case {}: record {i} +{off:#x}", c.index);
+                }
+                if word(record, 0) == 1 {
+                    // the values are the frame's table copy; the selected word is the frame's `[esp+0x1C]`
+                    assert_eq!((word(record, 0xC), word(record, 0x10)), (records + 0x3C, records - 8), "case {}: pointers", c.index);
+                    assert_eq!(rest[1], Rec::Bytes(frame[0x4C..0x4C + 0x31 * 4].to_vec()), "case {}: the values", c.index);
+                    assert_eq!(rest[2], Rec::Word(word(frame, 8)), "case {}: the selected word", c.index);
+                    rest = &rest[3..];
+                } else {
+                    assert_eq!(fields.len(), 4, "case {}: record {i}", c.index);
+                    assert_eq!(word(record, 0x10), records - 0x10, "case {}: the selected pointer", c.index);
+                    assert_eq!(rest[1], Rec::Word(word(frame, 0)), "case {}: the selected word", c.index);
+                    rest = &rest[2..];
+                }
+            }
+            assert!(rest.is_empty(), "case {}: more arguments", c.index);
+            match count {
+                2 => both += 1,
+                1 => one += 1,
+                _ => none += 1,
+            }
+        }
+        if pointer != 0 {
+            assert_eq!(s.transport.phase, word(&c.outputs[1], 0x1C), "case {}: transport +0x1C", c.index);
+            assert_eq!(s.transport.field_e8, c.outputs[2][0xE8], "case {}: [inner+0xE8]", c.index);
+        }
+        let mut result = input(&v, c, "g_res").to_vec();
+        for (addr, val) in &host.stores {
+            assert_eq!(*addr, 0x117_5FE4, "case {}: a store", c.index);
+            result = val.to_le_bytes().to_vec();
+        }
+        assert_eq!(result, c.outputs[0], "case {}: [0x1175FE4]", c.index);
+        if exe.iter().any(|k| k.0 == 0x615680) { asked += 1 } else if sent.is_none() { left += 1 }
+    }
+    assert!(asked > 0 && both > 0 && one > 0 && none > 0 && left > 0, "branches {asked} {both} {one} {none} {left}");
+}
+
+/// `0x6C9F50` with the question box answering 0: nothing is stored.
+#[test]
+fn fn_006c9f50_no_optimatch_search() {
+    let v = load(include_str!("fn_vectors/006c9f50_no.vec"), "0x006c9f50");
+    for c in all_returned(&v, 2) {
+        let mut s = Session::new();
+        s.net_mode = value(&v, c, "g_mode");
+        let mut host = Host { loads: vec![(0xDFBD74, value(&v, c, "g_net"))], ..Host::default() };
+        s.optimatch_search(&mut host, 0, input(&v, c, "params"));
+        let exe = calls(&v, &c.outputs[1]);
+        assert_eq!(host.calls.len(), 1, "case {}", c.index);
+        assert_eq!(host.calls[0].0, exe[0].0, "case {}", c.index);
+        assert_eq!(host.calls[0].1, exe[0].1.words.iter().map(|w| Rec::Word(*w)).collect::<Vec<_>>(), "case {}: the question", c.index);
+        assert!(host.stores.is_empty(), "case {}: a store", c.index);
+        assert_eq!(c.outputs[0], input(&v, c, "g_res"), "case {}: [0x1175FE4]", c.index);
+    }
 }
 
 /// `0x6C9B00` with the exe's own `0x6C8EE0`: the byte `+9` it leaves is what the method tests next.
