@@ -239,17 +239,18 @@ fn match_list(case: u32, mine: &mut [(u32, Vec<Rec>)], captured: &[u8], address:
 /// The transport of a case (`trn` with its up flag at `+9` and the object at `+0x3C`, `stt`, with its state at `+0x24`):
 /// absent when the pointer is null. Returns the addresses the exe had.
 fn connect(v: &Vectors, c: &Case, s: &mut Session, pointer: u32) -> Bases {
+    s.net_mode = value(v, c, "g_mode");
     if pointer == 0 {
         return Bases::default();
     }
     let trn = input(v, c, "trn");
-    s.connection = Some(Connection { mode: value(v, c, "g_mode"), up: trn[9] != 0, state: word(input(v, c, "stt"), 0x24) });
+    s.connection = Some(Connection { up:trn[9] != 0, state: word(input(v, c, "stt"), 0x24) });
     Bases { transport: pointer, inner: word(trn, 0x3C) }
 }
 
 /// The globals `ready` and the mode tests read.
 fn globals(v: &Vectors, c: &Case) -> Vec<(u32, u32)> {
-    vec![(0xDFBD74, value(v, c, "g_net")), (0x17C0BC8, value(v, c, "g_mode"))]
+    vec![(0xDFBD74, value(v, c, "g_net"))]
 }
 
 /// `[0x1175FE4]` as the port's stores leave it.
@@ -310,6 +311,7 @@ fn fn_006cca30_set_unlock_done() {
         let mut s = Session::new();
         let before = input(&v, c, "g_byte")[0];
         s.lobby.field_1bd = before;
+        s.net_mode = value(&v, c, "g_mode");
         let mut host = Host { loads: globals(&v, c), ..Host::default() };
         s.set_unlock_done(&mut host, value(&v, c, "a0"), value(&v, c, "a1"));
         assert_eq!(c.outputs[0], [s.lobby.field_1bd], "case {}: +0x1BD", c.index);
@@ -443,8 +445,9 @@ fn fn_006cac70_sign_in_result() {
             let trn = input(&v, c, "trn");
             let mut s = Session::new();
             let mut b = Bases::default();
+            s.net_mode = value(&v, c, "g_mode");
             if pointer != 0 {
-                s.connection = Some(Connection { mode: 1, up: true, state: 0 });
+                s.connection = Some(Connection { up: true, state: 0 });
                 s.transport.phase = word(trn, 0x1C);
                 s.transport.inner_ready = input(&v, c, "stt")[8];
                 b.transport = pointer;
@@ -453,7 +456,6 @@ fn fn_006cac70_sign_in_result() {
             s.lobby.flag_15c = input(&v, c, "g_15c")[0];
             s.lobby.field_f139 = input(&v, c, "g_f139")[0];
             let loads = vec![
-                (0x17C0BC8, value(&v, c, "g_mode")),
                 (0xDF_BD8A, value(&v, c, "g_8a")),
                 (0x117_5FB0, value(&v, c, "g_world")),
                 (0x14D_81E8, value(&v, c, "g_obj")),
@@ -609,7 +611,7 @@ fn fn_006cb5e0_join_finished() {
             let mut s = Session::new();
             let mut b = Bases::default();
             if pointer != 0 {
-                s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+                s.connection = Some(Connection { up: true, state: 2 });
                 b.transport = pointer;
             }
             s.player2_name = "guest".into();
@@ -883,12 +885,13 @@ fn fn_006cac70_nil_no_movie() {
     for c in all_returned(&v, 1) {
         let trn = input(&v, c, "trn");
         let mut s = Session::new();
-        s.connection = Some(Connection { mode: 1, up: true, state: 0 });
+        s.net_mode = value(&v, c, "g_mode");
+        s.connection = Some(Connection { up: true, state: 0 });
         s.transport.phase = word(trn, 0x1C);
         s.transport.inner_ready = input(&v, c, "stt")[8];
         s.enabled = input(&v, c, "g_en")[0] != 0;
         s.lobby.field_f139 = input(&v, c, "g_f139")[0];
-        let loads = vec![(0x17C0BC8, value(&v, c, "g_mode")), (0xDF_BD8A, value(&v, c, "g_8a")), (0x117_5FB0, value(&v, c, "g_world"))];
+        let loads = vec![(0xDF_BD8A, value(&v, c, "g_8a")), (0x117_5FB0, value(&v, c, "g_world"))];
         let mut host = Host { loads, answers: vec![(0x464230, 0x00AB_C123)], ..Host::default() };
         s.sign_in_result(&mut host, input(&v, c, "a0")[0]);
         assert_eq!(c.outputs[0], [u8::from(s.enabled)], "case {}: +0x158", c.index);
@@ -920,7 +923,7 @@ fn fn_006cb5e0_null_no_node() {
     for c in all_returned(&v, 3) {
         let pointer = value(&v, c, "g_tr");
         let mut s = Session::new();
-        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.connection = Some(Connection { up: true, state: 2 });
         let (ui, holder) = (value(&v, c, "g_ui"), value(&v, c, "g_holder"));
         let mut loads = ui_loads(&v, c, 0x117_5BFF);
         loads.extend([(0x117_6184, holder), (holder + 0x24, word(input(&v, c, "holder"), 0x24))]);
@@ -1034,7 +1037,7 @@ fn fn_006cc170_end_pending() {
         let pointer = word(mgr, 0x144);
         let mut s = Session::new();
         if pointer != 0 {
-            s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+            s.connection = Some(Connection { up: true, state: 2 });
         }
         s.lobby.flag_15c = mgr[0x15C];
         let mut host = Host::default();
