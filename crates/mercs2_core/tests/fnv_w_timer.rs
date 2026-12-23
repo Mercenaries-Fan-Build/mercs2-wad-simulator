@@ -124,6 +124,7 @@ fn fn_008405c0_weighted_sum() {
         let n = c.input_u32(0) as i32;
         let (a, b) = (&c.inputs[1], &c.inputs[2]);
         let n = usize::try_from(n).unwrap_or(0);
+        assert!(n <= RING_SLOTS, "case {} n {n}: the buffers hold {RING_SLOTS} pairs", c.index);
         let a: Vec<f32> = (0..n).map(|i| f(a, 4 * i)).collect();
         let b: Vec<f32> = (0..n).map(|i| f(b, 4 * i)).collect();
         let got = weighted_sum(&a, &b);
@@ -136,7 +137,9 @@ fn fn_008405c0_weighted_sum() {
 #[test]
 fn fn_004f5dd0_ring_segments() {
     let v = support::load(include_str!("fn_vectors/004f5dd0.vec"), "0x004f5dd0");
-    for c in support::returned_after_the_first(&v, 326) {
+    // Every head, tail and full byte a ring can hold: 16 x 16 x 2.
+    let mut states = std::collections::HashSet::new();
+    for c in support::returned_after_the_first(&v, 817) {
         let mut ring_bytes = vec![0u8; 0x98];
         let rg = &c.inputs[0];
         ring_bytes[8..0x18].copy_from_slice(&rg[8..0x18]);
@@ -155,7 +158,11 @@ fn fn_004f5dd0_ring_segments() {
             assert_eq!(&out[4..], &[0xE1 + i as u8; 12], "case {} the rest of output buffer {i} is as filled", c.index);
         }
         assert_eq!(&c.outputs[4][..0x88], &rg[..0x88], "case {} the ring words are untouched", c.index);
+        if (0..16).contains(&ring.head) && (0..16).contains(&ring.tail) {
+            states.insert((ring.head, ring.tail, ring.full));
+        }
     }
+    assert_eq!(states.len(), 16 * 16 * 2, "every state of head, tail and the full byte");
 }
 
 /// `0x4F5D40`, `FrameRing::average`: the stack argument is the ring; the sum comes back in `xmm0` and the ring's `+0` and `+4`
@@ -164,7 +171,7 @@ fn fn_004f5dd0_ring_segments() {
 fn fn_004f5d40_ring_average() {
     let v = support::load(include_str!("fn_vectors/004f5d40.vec"), "0x004f5d40");
     let (mut dirty, mut clean) = (0, 0);
-    for c in support::returned_after_the_first(&v, 312) {
+    for c in support::returned_after_the_first(&v, 313) {
         let before = &c.inputs[0];
         let mut ring = ring_of(before);
         if ring.dirty {
@@ -256,10 +263,12 @@ fn bytes_of(c: &FrameController, before: &[u8]) -> Vec<u8> {
 fn fn_004f4bc0_controller_update() {
     let v = support::load(include_str!("fn_vectors/004f4bc0.vec"), "0x004f4bc0");
     let (mut moved, mut waited, mut skipped) = (0, 0, 0);
-    for c in support::returned_after_the_first(&v, 206) {
+    for c in support::returned_after_the_first(&v, 207) {
         let before = &c.inputs[0];
         let mut ctrl = controller_of(before);
         let (dt, steps) = (c.input_f32(1), c.input_u32(2) as i32);
+        // The update loops `steps` times: the spec gives -2..10.
+        assert!(steps <= 10, "case {} steps {steps}", c.index);
         ctrl.update(dt, steps);
         let want = bytes_of(&ctrl, before);
         let got = &c.outputs[0];
