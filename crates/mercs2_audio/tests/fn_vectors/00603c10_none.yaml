@@ -1,0 +1,28 @@
+name: 0x603C10 when no cue instance is made
+function: 0x00603C10
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+# As 00603c10.yaml, with 0x603EF0 answering 0: with the flag set the report {key, cue, status 0, handle -1, category} is
+# listed (0x603C56), with it clear nothing is written.
+stubs:
+  - {name: make, convention: stdcall,args: [{name: record}, {name: category}], returns: 0, at: 0x00603EF0}
+args:
+  - {name: recordp, kind: int, min: 0x01197000, max: 0x01197000, default: 0x01197000, edges: none}
+  - {name: cue, kind: int, default: 9}
+  - {name: category, kind: int, default: 2}
+  - {name: flag, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+  - {name: param, kind: int}
+  - {name: value, kind: f32}
+  - {name: record, kind: global, address: 0x01197000, size: 0x14, fields: [{name: key, offset: 0, kind: int, default: 77}]}
+  - {name: playerp, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+  - {name: list, kind: global, address: 0x01193154, size: 8, fields: [
+      {name: base, offset: 0, kind: int, min: 0x01194000, max: 0x01194000, default: 0x01194000, edges: none},
+      {name: count, offset: 4, kind: int, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: reports, kind: global, address: 0x01194000, size: 40}
+capture: ["mem:0x01193158:4", "mem:0x01194000:40"]
+cases:
+  - {flag: 1}
+  - {flag: 0}
+  - {flag: 1, list: {count: 1}, category: 4, cue: 0xBA71C11C, record: {key: 3}}
+generate: {seed: 6306833, count: 30, edges: true}
