@@ -21,12 +21,9 @@ pub const BOX_CAP: usize = 0xC0;
 const OTHER_PLAYER_LIFT: f32 = 2.0;
 /// Squared XZ distance beyond which `0x611510` writes the metres (`[0xBEAB3C]`, 2500.0).
 const OTHER_PLAYER_TEXT_SQ: f32 = 2500.0;
-/// Squared distance inside which a view counts as near an entity for its faction icon (`[0xEDAFDC]`, set
-/// to 10000.0 at `0x60F2C0`).
-pub const FACTION_ICON_NEAR_SQ: f32 = 10000.0;
-
 /// The squared distances of the sprite fade of `0x611860`: below `[0xEDAFB4]` (25.0) the alpha is
-/// [`FADE_MIN_ALPHA`], it rises to full up to `[0xEDAFB0]` (900.0); beyond that it is full.
+/// [`FADE_MIN_ALPHA`], it rises to full up to `[0xEDAFB0]` (900.0); beyond that it is full. Only the
+/// init `0x60F2B0` writes the two words and the size byte below.
 const FADE_NEAR_SQ: f32 = 25.0;
 const FADE_FAR_SQ: f32 = 900.0;
 /// `[0xBBC7EC]`.
@@ -349,8 +346,8 @@ pub struct WaypointPlayer {
     pub owner_state: Option<u32>,
 }
 
-/// `0x611D50`: for each player with a marked waypoint, the distance to it in whole metres, written at the
-/// waypoint. `viewer` is the local player's position (`[0x11766F0]`, zero, when it has no transform);
+/// `0x611D50`: for each player whose `+0x454` names an objective-marker record, the distance to that
+/// record's point in whole metres, written there. `viewer` is the local player's position (`[0x11766F0]`, zero, when it has no transform);
 /// `count` is the number of players (`0x6CDAC0`): below 1 nothing is done.
 pub fn waypoint_marks(list: &mut TextMarks, count: i32, viewer: Option<[f32; 3]>, slots: &[Option<WaypointPlayer>]) {
     if count < 1 {
@@ -459,6 +456,109 @@ pub enum MarkDraw {
     Sprite { texture: u32, centre: [f32; 2], half: [f32; 2], colour: [f32; 4], z: f32 },
     /// `0x617EA0`: a line of text in pixels from the top left.
     Text { position: [f32; 2], text: String, colour: [f32; 4] },
+    /// `0x6179A0`: a rectangle between two corners in pixels, one bar of a box's corner.
+    Bar { from: [f32; 2], to: [f32; 2], colour: [f32; 4] },
+}
+
+/// The bar thickness of a box's corners: a tenth of the box's shorter side on screen (`[0xB92B58]`), held
+/// in `[0xB92874]`..`[0xB9B980]` (2..20).
+const BAR_SHARE: f32 = 0.1;
+const BAR_RANGE: [f32; 2] = [2.0, 20.0];
+/// The screen height `0x612EB9` adds the bar to for the lower left corner (`[0xBEB2C0]`), whatever the
+/// view's own height.
+const LOWER_LEFT_LIMIT: f32 = 720.0;
+
+/// What `0x6128C0` is given for one box.
+#[derive(Clone, Copy, Debug)]
+pub struct BoxView {
+    /// The box record's point.
+    pub position: [f32; 3],
+    /// Its orientation.
+    pub rotation: [f32; 4],
+    /// Its six floats: the low corner then the high corner, in the object's frame.
+    pub bounds: [f32; 6],
+    /// The view's width and height (`+0x28`, `+0x2C` of its record).
+    pub size: [i32; 2],
+    /// Its world-to-clip matrix (`+0xB70`).
+    pub to_clip: [f32; 16],
+    /// Half the arm lengths of a corner, across and down.
+    pub arm: [f32; 2],
+    pub colour: [f32; 4],
+}
+
+/// `0x6128C0`: the four corner brackets of one objective box. The eight corners of the bounds are turned
+/// by the record's orientation and placed at its point, lowered by the bounds' height, and projected; the
+/// rectangle around them on screen gets two bars at each corner that is in the view. Nothing is drawn
+/// when the rectangle lies wholly outside the view or a corner is behind the eye.
+pub fn objective_box_draws(b: &BoxView) -> Vec<MarkDraw> {
+    let mut out = Vec::new();
+    let q = d3dx::quaternion_normalize(b.rotation);
+    let r = d3dx::matrix_rotation_quaternion(q);
+    let m = [
+        r[0][0], r[0][1], r[0][2], 0.0, r[1][0], r[1][1], r[1][2], 0.0, r[2][0], r[2][1], r[2][2], 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    // 0x612944: (bounds.max.y - bounds.min.y) * [0xDFDB5C] (-1.0) + y.
+    let base = [b.position[0], (b.bounds[4] - b.bounds[1]) * NDC_MIN + b.position[1], b.position[2]];
+    // Starting extremes: `[0xB92874]` (2.0) and `[0xBEAA5C]` (-2.0).
+    let (mut min_x, mut max_x, mut min_y, mut max_y, mut min_z) = (2.0f32, -2.0f32, 2.0f32, -2.0f32, 2.0f32);
+    for i in 0..8 {
+        // 0x57C3B0: corner i takes x, y, z from the high corner by bits 2, 1, 0.
+        let corner = [
+            b.bounds[if i & 4 != 0 { 3 } else { 0 }],
+            b.bounds[if i & 2 != 0 { 4 } else { 1 }],
+            b.bounds[if i & 1 != 0 { 5 } else { 2 }],
+        ];
+        let v = d3dx::vec3_transform_normal(corner, &m);
+        let clip = d3dx::vec4_transform([v[0] + base[0], v[1] + base[1], v[2] + base[2], 1.0], &b.to_clip);
+        let inv = 1.0 / clip[3];
+        let x = clip[0] * inv;
+        let y = (clip[1] * inv) * NDC_MIN;
+        let z = clip[2] * inv;
+        // Each `comiss; ja` keeps the extreme only when it is strictly beyond the new value.
+        min_x = if x > min_x { min_x } else { x };
+        max_x = if max_x > x { max_x } else { x };
+        min_y = if y > min_y { min_y } else { y };
+        max_y = if max_y > y { max_y } else { y };
+        min_z = if z > min_z { min_z } else { z };
+    }
+    if 0.0 > min_z || min_z > 1.0 || min_x > 1.0 || NDC_MIN > max_x || min_y > 1.0 || NDC_MIN > max_y {
+        return out;
+    }
+    let (width, height) = (b.size[0] as f32, b.size[1] as f32);
+    let x1 = (max_x + 1.0) * width * 0.5;
+    let x0 = (min_x + 1.0) * width * 0.5;
+    let y0 = (min_y + 1.0) * height * 0.5;
+    let y1 = (max_y + 1.0) * height * 0.5;
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    // Two `comiss` holds (`0x612D11`, `0x612D1E`); a NaN stays, as `clamp` leaves it.
+    let s = ((if dy > dx { dx } else { dy }) * BAR_SHARE).clamp(BAR_RANGE[0], BAR_RANGE[1]);
+    let [ax, ay] = b.arm;
+    let (tx, ty) = (s * ax, s * ay);
+    let (long_x, long_y) = (ax * 2.0, ay * 2.0);
+    let mut bar = |from: [f32; 2], to: [f32; 2]| out.push(MarkDraw::Bar { from, to, colour: b.colour });
+    let upper = |limit: f32| y0 > mirrored(ty) && limit + ty >= y0;
+    let lower = |limit: f32| y1 > mirrored(ty) && limit + ty >= y1;
+    if x0 > mirrored(tx) && width + tx >= x0 {
+        if upper(height) {
+            bar([x0, y0], [x0 + tx, long_y + y0]);
+            bar([x0, y0], [long_x + x0, ty + y0]);
+        }
+        if y1 > mirrored(ty) && ty + LOWER_LEFT_LIMIT >= y1 {
+            bar([x0, y1 - long_y], [x0 + tx, y1]);
+            bar([x0, y1 - ty], [long_x + x0, y1]);
+        }
+    }
+    if x1 > mirrored(tx) && width + tx >= x1 {
+        if upper(height) {
+            bar([x1 - tx, y0], [x1, long_y + y0]);
+            bar([x1 - long_x, y0], [x1, ty + y0]);
+        }
+        if lower(height) {
+            bar([x1 - tx, y1 - long_y], [x1, y1]);
+            bar([x1 - long_x, y1 - ty], [x1, y1]);
+        }
+    }
+    out
 }
 
 /// The view `0x611860` draws into.
@@ -564,13 +664,15 @@ pub struct IconMark {
     pub texture: u32,
 }
 
-/// `0x610840`: the faction icon of one object, if a view is within 100 m of its anchor. `texture` is the
-/// first word of the object's row in pool `0x17BD588`.
+/// `0x610840`: the faction icon of one object, if a view is inside the squared distance of its anchor.
+/// `texture` is the first word of the object's row in pool `0x17BD588`; `near_sq` is `[0xEDAFDC]`, 10000.0
+/// from `0x60F2C0` until `Gui.SetFactionMarkerVisibleDistance` (`0x5B46D0`) sets it.
 pub fn faction_icon(
     texture: Option<u32>,
     anchor: Option<IconAnchor>,
     transform: Option<MarkTransform>,
     views: &[[f32; 3]],
+    near_sq: f32,
 ) -> Option<IconMark> {
     let texture = texture.filter(|&t| t != 0)?;
     let anchor = anchor?;
@@ -588,7 +690,7 @@ pub fn faction_icon(
         let dx = p[0] - c[0];
         let dy = p[1] - c[1];
         let dz = p[2] - c[2];
-        FACTION_ICON_NEAR_SQ > (dz * dz + dy * dy) + dx * dx
+        near_sq > (dz * dz + dy * dy) + dx * dx
     });
     near.then_some(IconMark { position: p, texture })
 }
