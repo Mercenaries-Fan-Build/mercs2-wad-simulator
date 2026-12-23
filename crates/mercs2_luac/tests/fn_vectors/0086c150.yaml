@@ -1,0 +1,62 @@
+# FUN_0086C150 (pc-v10, 0x86C150..0x86C24B): `skip_sep` (llex.c:210). Convention: ESI = ls, no stack argument, `ret` pops 0 (0x86C23F, 0x86C24B).
+# Reads ls: current (+0) (kept in EBP as `s`), z (+0x24), buff (+0x28). zio: n (+0), p (+4), reader (+8), data (+0xC), L (+0x10); Mbuffer: buffer (+0),
+# n (+4), buffsize (+8). Flow: save(ls, s) (call 0x86BA80, real: stores the byte when n+1 <= buffsize, the grow path is a jump to 0x4A89E5 and is not
+# reached: buffsize 64); next(ls) is inline zgetc: `z->n--` (old n tested for zero, unsigned `jbe`), a byte `*z->p++` or, when the old n was 0, the
+# reader call `[z+8](z->L, z->data, &size)` (stubbed, answers NULL: end of stream, current = -1); then while current == '=' (0x3D): save, next, count++;
+# return count when current == s, else -1 - count.
+# Writes: ls.current, z.n, z.p, Mbuffer.n and buffer bytes. Captured: eax, out:ls, out:zio, out:mb, out:buf, calls.
+# Cases (by number; s then the text after it): 0 '[' "[x" -> 0; 1 '[' "=[x" -> 1; 2 "==[x" -> 2; 3 "===[x" -> 3; 4 "x" -> -1; 5 "=x" -> -2; 6 "==x" -> -3;
+# 7 "" (end of stream at once, the reader call) -> -1; 8 "=" then end of stream -> -2; 9 ']' "=]" -> 1; 10 ']' "]" -> 0; 11 ']' "==x" -> -3; 12 '[' "]" -> -1
+# (current is ']' not '['); 13 '[' "=]" -> -2; 14 ']' "x" -> -1; 15 ']' "===]" -> 3; 16 '[' "====" then end of stream -> -5.
+function: 0x0086c150
+name: fn_0086c150
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: reader, convention: cdecl, args: [{name: L}, {name: data}, {name: size}], returns: 0}
+args:
+  - name: ls
+    kind: inout
+    size: 0x40
+    reg: esi
+    fields:
+      - {name: cur, offset: 0, kind: int, default: 0x5b, edges: none}
+      - {name: z, offset: 0x24, kind: ptr, to: zio}
+      - {name: buff, offset: 0x28, kind: ptr, to: mb}
+  - name: zio
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: n, offset: 0, kind: int, default: 0, edges: none}
+      - {name: p, offset: 4, kind: ptr, to: txt}
+      - {name: reader, offset: 8, kind: stub, to: reader}
+      - {name: data, offset: 0xc, kind: int, default: 0x5555, edges: none}
+      - {name: L, offset: 0x10, kind: int, default: 0x1234, edges: none}
+  - name: mb
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: buffer, offset: 0, kind: ptr, to: buf}
+      - {name: n, offset: 4, kind: int, default: 0, edges: none}
+      - {name: size, offset: 8, kind: int, default: 64, edges: none}
+  - {name: buf, kind: heap, size: 64, fill: 0xCD}
+  - {name: txt, kind: heap, size: 16}
+capture: [eax, "out:ls", "out:zio", "out:mb", "out:buf", calls]
+cases:
+  - {ls: {cur: 0x5b}, zio: {n: 2}, txt: "5b780000000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 3}, txt: "3d5b7800000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 4}, txt: "3d3d5b78000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 5}, txt: "3d3d3d5b780000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 1}, txt: "78000000000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 2}, txt: "3d780000000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 3}, txt: "3d3d7800000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 0}, txt: "00000000000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 1}, txt: "3d000000000000000000000000000000"}
+  - {ls: {cur: 0x5d}, zio: {n: 2}, txt: "3d5d0000000000000000000000000000"}
+  - {ls: {cur: 0x5d}, zio: {n: 1}, txt: "5d000000000000000000000000000000"}
+  - {ls: {cur: 0x5d}, zio: {n: 3}, txt: "3d3d7800000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 1}, txt: "5d000000000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 2}, txt: "3d5d0000000000000000000000000000"}
+  - {ls: {cur: 0x5d}, zio: {n: 1}, txt: "78000000000000000000000000000000"}
+  - {ls: {cur: 0x5d}, zio: {n: 4}, txt: "3d3d3d5d000000000000000000000000"}
+  - {ls: {cur: 0x5b}, zio: {n: 4}, txt: "3d3d3d3d000000000000000000000000"}
