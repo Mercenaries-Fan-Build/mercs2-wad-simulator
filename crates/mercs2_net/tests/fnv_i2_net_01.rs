@@ -43,6 +43,7 @@ mod support {
     /// Decode a `calls` output. `layout[stub]` lists each argument's byte count (0 = a word only).
     pub fn calls(out: &[u8], layout: &[&[usize]]) -> Vec<Call> {
         let n = word(out, 0) as usize;
+        assert!(n <= (out.len() - 4) / 8, "{n} calls do not fit a calls output of {} bytes", out.len());
         let mut at = 4;
         let mut v = Vec::with_capacity(n);
         for _ in 0..n {
@@ -169,6 +170,7 @@ fn fn_006c95e0_find_record() {
         let count = word(&c.inputs[2], 0) as i32;
         let mut s = Session::new();
         if count > 0 {
+            assert!(count as usize <= c.inputs[3].len() / RECORD_SIZE, "case {}: {count} records are not in the input", c.index);
             for r in 0..count as usize {
                 let mut rec = [0u8; RECORD_SIZE];
                 rec.copy_from_slice(&c.inputs[3][r * RECORD_SIZE..(r + 1) * RECORD_SIZE]);
