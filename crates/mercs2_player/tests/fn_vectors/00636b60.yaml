@@ -1,0 +1,55 @@
+# FUN_00636B60 (pc-v10): a save's date as text. cdecl (the 64-bit time, the out buffer); `0x00636B76 JMP [0x024500B0]`,
+# the slot's body is plain code at 0x00636B7C (dump-disasm of the mid-mission dump: 0x57A6F6 loads edi = strftime and
+# jumps there). The port's item is `mercs2_player::profile::save_date_text`, which takes the local time.
+# `_localtime64` (IAT 0x00B05358) is pointed at the stub and answers the `tm` global at 0x01582000; strftime and the
+# `_snprintf` at IAT 0x00B05304 are the dump's msvcr80. [0x01176018] points at the language number.
+# Branches: the switch table 0x00636D08 (languages 1..8, and 0, 9 and -1 past it), each with a leading zero on the day and
+# the month and without.
+function: 0x00636b60
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+slots: auto
+thread: {fls: {6: block}}
+stubs:
+  - {name: localtime64, convention: cdecl, args: [{name: t, bytes: 8}], returns: 0x01582000}
+poke: [{address: 0x00B05358, bytes: "0000200d"}]
+args:
+  - {name: lo, kind: int}
+  - {name: hi, kind: int}
+  - {name: out, kind: inout, size: 0x80, fields: [{name: fill, offset: 0x70, kind: u8}]}
+  - name: tm
+    kind: global
+    address: 0x01582000
+    size: 0x24
+    fields:
+      - {name: sec, offset: 0x00, kind: int, default: 0, min: 0, max: 59, edges: bounded}
+      - {name: min, offset: 0x04, kind: int, default: 0, min: 0, max: 59, edges: bounded}
+      - {name: hour, offset: 0x08, kind: int, default: 0, min: 0, max: 23, edges: bounded}
+      - {name: mday, offset: 0x0C, kind: int, default: 1, min: 1, max: 31, edges: bounded}
+      - {name: mon, offset: 0x10, kind: int, default: 0, min: 0, max: 11, edges: bounded}
+      - {name: year, offset: 0x14, kind: int, default: 108, min: 70, max: 199, edges: bounded}
+  - name: lang_ptr
+    kind: global
+    address: 0x01176018
+    size: 4
+    fields: [{name: p, offset: 0, kind: ptr, to: lang}]
+  - {name: lang, kind: heap, size: 4, fields: [{name: n, offset: 0, kind: int, min: -1, max: 9, edges: bounded}]}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: ["out:out"]
+cases:
+  - {lo: 0x48F2C77C, hi: 0, lang: {n: 1}, tm: {sec: 5, min: 6, hour: 7, mday: 8, mon: 8, year: 108}}
+  - {lang: {n: 1}, tm: {sec: 59, min: 58, hour: 23, mday: 31, mon: 11, year: 99}}
+  - {lang: {n: 2}, tm: {mday: 3, mon: 2, year: 108}}
+  - {lang: {n: 3}, tm: {mday: 3, mon: 2, year: 109}}
+  - {lang: {n: 4}, tm: {mday: 3, mon: 2, year: 110}}
+  - {lang: {n: 4}, tm: {mday: 20, mon: 10, year: 111}}
+  - {lang: {n: 5}, tm: {mday: 3, mon: 2, year: 100}}
+  - {lang: {n: 6}, tm: {mday: 13, mon: 9, year: 101}}
+  - {lang: {n: 7}, tm: {mday: 4, mon: 0, year: 70}}
+  - {lang: {n: 8}, tm: {mday: 4, mon: 0, year: 199}}
+  - {lang: {n: 0}, tm: {mday: 9, mon: 1, year: 108}}
+  - {lang: {n: 9}, tm: {mday: 9, mon: 1, year: 108}}
+  - {lang: {n: -1}, tm: {mday: 9, mon: 1, year: 108}}
+generate: {seed: 5, count: 20, edges: false}
