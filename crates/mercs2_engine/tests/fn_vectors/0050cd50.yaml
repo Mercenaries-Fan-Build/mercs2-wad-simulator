@@ -1,0 +1,18 @@
+# 0x50CD50(ecx = manager): subscribes through 0x50D4E0 (mask byte [0x1236A84]) and fills +0x2C from [0xCFE887].
+# mask = 0xFF reaches the full-mask arm (handle 0); ini = 0 and ini != 0 reach both lane gates.
+function: 0x0050CD50
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x30}
+  - {name: mask, kind: global, address: 0x01236A84, size: 4, fields: [{name: m, offset: 0, kind: u8}]}
+  - {name: ini, kind: global, address: 0x00CFE887, size: 1, fields: [{name: b, offset: 0, kind: u8}]}
+capture: [this, "mem:0x01236A84:4"]
+cases:
+  - {mask: {m: 0}, ini: {b: 0}}
+  - {mask: {m: 0}, ini: {b: 1}}
+  - {mask: {m: 1}, ini: {b: 0x80}}
+  - {mask: {m: 0x7F}, ini: {b: 0xFF}}
+  - {mask: {m: 0xFF}, ini: {b: 1}}
+  - {mask: {m: 0xFF}, ini: {b: 0}}
+generate: {seed: 2, count: 30, edges: true}
