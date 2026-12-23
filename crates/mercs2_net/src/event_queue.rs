@@ -126,6 +126,9 @@ pub struct Post0 {
     pub a38: u8,
     pub a3c: u32,
     pub a40: u8,
+    /// Not an argument: what the stack word below the record (`[esp+0xc]`) holds on entry. It is the local `0x6D3A10` is
+    /// handed, which the exe never writes first, so its bit 31 goes into the word of a plain `a24`.
+    pub residue: u32,
 }
 
 /// The stack arguments of `0x6C85C0` (`ret 0x34`), named by their offset from `ebp` after the prologue; the queue pointer at
@@ -144,6 +147,9 @@ pub struct Post1 {
     pub a30: u32,
     pub a34: u32,
     pub a38: u32,
+    /// Not an argument: what the stack word below the record (`[esp+0xc]`) holds on entry. It is the local `0x6D3A10` is
+    /// handed, which the exe never writes first, so its bit 31 goes into the word of a plain `a0c`.
+    pub residue: u32,
 }
 
 /// The event queue, the static `0x14FF4A0` (`0x11020` bytes).
@@ -248,16 +254,12 @@ impl EventQueue {
     /// copies the record in. `local + 0x38` loses its low two bits (the `and` at `0x6C83D9`) and `local + 0x3C` takes bit 0 of
     /// `has` whatever `has` is; with `has` non-zero the fields of `a` are stored, `0x6D3A10(a.a24)`'s word at `+0x30` and the flag byte at `+0x24` made
     /// from `a38`, the bits above bit 1 of its old value, and `a34`. Returns the entry's index.
-    ///
-    /// The local `0x6D3A10` is handed is the stack word below the record (`[esp+0xc]`), which the exe never writes first:
-    /// `residue` is what it holds, and its bit 31 goes into the word of a plain `a.a24`.
     pub fn post_kind0(
         &mut self,
         key: u32,
         has: u8,
         a: &Post0,
         local: &mut [u8; PAYLOAD_BYTES],
-        residue: u32,
         cursor: &mut u16,
         host: &mut dyn QueueHost,
     ) -> u16 {
@@ -265,7 +267,7 @@ impl EventQueue {
         local[0x3C] = (local[0x3C] & !1) | (has & 1);
         local[0..4].copy_from_slice(&key.to_le_bytes());
         if has != 0 {
-            let mut word = residue;
+            let mut word = a.residue;
             let object = host.object_word(a.a24, &mut word);
             local[0x04..0x08].copy_from_slice(&a.a0c.to_le_bytes());
             local[0x08..0x0C].copy_from_slice(&a.a10.to_le_bytes());
@@ -286,15 +288,13 @@ impl EventQueue {
 
     /// `0x6C85C0` (`ecx` = `key`, `al` = `has`, `ebx` = the queue, the arguments of [`Post1`]): as [`EventQueue::post_kind0`] for
     /// kind 1. `local + 0x38` becomes `(old & !2) | 1`; with `has` non-zero the fields of `a` are stored, the word of
-    /// `0x6D3A10(a.a0c)` at `+0x30`, and bit 0 of `local + 0x18` is `a2c`'s. `residue` is the stack word `[esp+0xc]` that
-    /// `0x6D3A10` is handed, as in [`EventQueue::post_kind0`].
+    /// `0x6D3A10(a.a0c)` at `+0x30`, and bit 0 of `local + 0x18` is `a2c`'s.
     pub fn post_kind1(
         &mut self,
         key: u32,
         has: u8,
         a: &Post1,
         local: &mut [u8; PAYLOAD_BYTES],
-        residue: u32,
         cursor: &mut u16,
         host: &mut dyn QueueHost,
     ) -> u16 {
@@ -303,7 +303,7 @@ impl EventQueue {
         local[0x38..0x3C].copy_from_slice(&kind.to_le_bytes());
         local[0..4].copy_from_slice(&key.to_le_bytes());
         if has != 0 {
-            let mut word = residue;
+            let mut word = a.residue;
             let object = host.object_word(a.a0c, &mut word);
             local[0x30..0x34].copy_from_slice(&object.to_le_bytes());
             local[0x08] = a.a10;
