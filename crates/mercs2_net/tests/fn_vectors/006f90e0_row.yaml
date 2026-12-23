@@ -1,0 +1,21 @@
+name: the five reconcile words, 0x6F90E0 (reconcile_words)
+function: 0x006f90e0
+convention: cdecl
+fpu_cw: 0x027F
+# ecx = the update (+8..+0x18), edx = the row, esi = the five output words. With a row, 0x538E40 (stubbed: eax =
+# 0xDF9110, edi = the update's +0x18, the row pushed, callee pops) gives the fifth word.
+stubs:
+  - {name: row_word, convention: stdcall, args: [{name: row}, {name: table, reg: eax}, {name: word, reg: edi}], returns: 0x00C0FFEE, at: 0x00538E40}
+args:
+  - {name: update, kind: ptr, to: body, reg: ecx}
+  - {name: row, kind: int, reg: edx, default: 0, edges: none}
+  - {name: out, kind: out, size: 20, fill: 0xCD, reg: esi}
+  - {name: body, kind: heap, size: 28, fields: [{name: a, offset: 8, kind: int, default: 0xA1}, {name: b, offset: 12, kind: int, default: 0xB1}, {name: c, offset: 16, kind: int, default: 0xC1}, {name: d, offset: 20, kind: int, default: 0xD1}, {name: e, offset: 24, kind: int, default: 0xE1}]}
+capture: ["out:out", calls]
+cases:
+  - {}
+  - {row: 1}
+  - {row: -1, body: {a: 0x40000000, b: -1, c: 0x3FFFFFFF, d: 0x80000000, e: -5}}
+  - {row: 0x80000000, body: {a: -1, b: 0x400000B1, c: 0x400000C1, d: 0x400000D1}}
+  - {body: {a: 0x80000005, b: 0, c: 0x40000000, d: 0x7FFFFFFF}}
+generate: {seed: 9, count: 30, edges: true}
