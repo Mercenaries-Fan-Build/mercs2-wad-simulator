@@ -75,7 +75,7 @@ mod support {
 use mercs2_net::net_state::{
     ChannelHost, ChannelSlot, NetStateTable, CHANNELS,
     sort_by_priority, IndexPool, PoolRecord, TransformCache, TransformHost, INDEX_SLOTS, POOL_RECORDS,
-    send_priority, send_update, DrainHost, PriorityHost, UpdateHost, PlayerWords, SlotMessage,
+    send_priority, send_update, DrainHost, PriorityHost, ReceiveHost, UpdateHost, PlayerWords, SlotMessage,
 };
 use mercs2_net::event_queue::{
     EventEntry, EventQueue, Post0, Post1, QueueHost, ENTRIES, ENTRIES_AT, ENTRY_BYTES, PAYLOAD_BYTES,
@@ -1471,9 +1471,9 @@ fn exe_events(out: &[u8], names: &[&'static str], source: &mut Vec<bool>) -> Vec
         .collect()
 }
 
-/// The cache and its two records for `0x6C6760`: records at `0x14A3000`, links and values as handles.
+/// The records of a spec's small pool at `base` (`b` holds whole records): keys, and the free links as handles.
 fn two_records(b: &[u8], base: u32) -> Vec<PoolRecord> {
-    (0..2)
+    (0..b.len() / 0x28)
         .map(|i| {
             let r = &b[i * 0x28..(i + 1) * 0x28];
             PoolRecord { key: word(r, 0), body: [link_of(word(r, 4), base), 0, 0, 0, 0], ..PoolRecord::default() }
@@ -1617,6 +1617,94 @@ fn fn_006c67f0_drain_pending() {
 fn fn_006c67f0_drain_pending_one_player() {
     let (sent, freed, queued) = drain_case(include_str!("fn_vectors/006c67f0_one.vec"), 1);
     assert!(sent > 0 && freed > 0 && queued == 0, "sent {sent}, freed {freed}, queued {queued}");
+}
+
+/// What `0x6C6910`'s callees answer in one case, and the calls made to them.
+struct ReceiveRec {
+    row: u32,
+    expected: [u32; 5],
+    events: Vec<(u32, Vec<u32>)>,
+}
+
+impl TransformHost for ReceiveRec {
+    fn slot_6c6fb0(&mut self) {}
+    fn index_insert(&mut self, _container: u32, _record: u32) {}
+    fn object_key(&mut self, id: u32) -> Option<u32> {
+        self.events.push((0, vec![id]));
+        Some(0x77)
+    }
+    fn entry_expired(&mut self, entry: &[u32; 7]) -> bool {
+        self.events.push((1, entry.to_vec()));
+        false
+    }
+}
+
+impl ReceiveHost for ReceiveRec {
+    fn row_word(&mut self, _guid: u32) -> u32 {
+        self.row
+    }
+    fn expected_words(&mut self, payload: &[u32; 5]) -> [u32; 5] {
+        self.events.push((2, payload.to_vec()));
+        self.expected
+    }
+    fn update_words(&mut self, _update: &[u32; 7], row: u32) -> [u32; 5] {
+        self.events.push((3, vec![row]));
+        [0; 5]
+    }
+}
+
+/// `0x6C6910`: a tagged update replaces the id's entry, an untagged one marks the id's record when its words differ.
+#[test]
+fn fn_006c6910_receive_update() {
+    let v = load(include_str!("fn_vectors/006c6910.vec"), "0x006c6910");
+    let (mut appended, mut marked, mut left, mut with_row) = (0, 0, 0, 0);
+    for c in returned(&v) {
+        let words = |b: &[u8], at: usize| -> [u32; 7] { std::array::from_fn(|k| word(b, at + 4 * k)) };
+        let update = words(&c.inputs[1], 0);
+        let (cache_in, entries_in, rec_in, idx_in) = (&c.inputs[2], &c.inputs[3], &c.inputs[4], &c.inputs[5]);
+        let count = word(cache_in, 0x30) as usize;
+        assert!(count <= 3, "case {} count {count}: the entry array holds three", c.index);
+        let mut cache = TransformCache {
+            entries: (0..count).map(|i| words(entries_in, i * 28)).collect(),
+            entries_cap: word(cache_in, 0x34) as i32,
+            pool: vec![PoolRecord {
+                key: word(rec_in, 0),
+                body: std::array::from_fn(|k| word(rec_in, 4 + 4 * k)),
+                flag_24: rec_in[0x24],
+                ..PoolRecord::default()
+            }],
+            ..TransformCache::default()
+        };
+        // the spec's row table: one row, under 0x1234 in bucket 0
+        let has_row = word(&c.inputs[9], 0x0C) != 0 && word(&c.inputs[11], 0) != u32::MAX && update[0] == 0x1234;
+        let row = if has_row { word(&c.inputs[12], 8) } else { 0 };
+        let expected = std::array::from_fn(|k| word(&c.inputs[7], 4 * k));
+        let mut host = ReceiveRec { row, expected, events: Vec::new() };
+        cache.receive_update(&update, None, &index_handles(idx_in, 0x014A_3000), &mut host);
+        let exe: Vec<(u32, Vec<u32>)> = calls(&c.outputs[3], &[&[0], &[28], &[20], &[0, 0]])
+            .iter()
+            .map(|s| match s.stub {
+                0 => (0, vec![s.words[0]]),
+                1 => (1, words(&s.bytes[0], 0).to_vec()),
+                2 => (2, (0..5).map(|k| word(&s.bytes[0], 4 * k)).collect()),
+                _ => (3, vec![s.words[1]]),
+            })
+            .collect();
+        assert_eq!(cache.entries.len() as u32, word(&c.outputs[2], 0x30), "case {} +0x30", c.index);
+        for (i, e) in cache.entries.iter().enumerate() {
+            assert_eq!(*e, words(&c.outputs[1], i * 28), "case {} entry {i}", c.index);
+        }
+        assert_eq!(cache.pool[0].flag_24, c.outputs[0][0x24], "case {} record +0x24", c.index);
+        let mut want = rec_in.clone();
+        want[0x24] = cache.pool[0].flag_24;
+        assert_eq!(want, c.outputs[0], "case {} the record", c.index);
+        assert_eq!(host.events, exe, "case {} calls", c.index);
+        appended += usize::from(update[1] & 0xFF00 != 0 && cache.entries.last() == Some(&update));
+        marked += usize::from(cache.pool[0].flag_24 == 1);
+        left += usize::from(update[1] & 0xFF00 == 0 && cache.pool[0].flag_24 == 0);
+        with_row += usize::from(host.events.iter().any(|e| e.0 == 3 && e.1[0] != 0));
+    }
+    assert!(appended > 0 && marked > 0 && left > 0 && with_row > 0, "{appended} {marked} {left} {with_row}");
 }
 
 /// The queue's input slot and `0x6D3A10` argument of each post, and the port's item behind the vectors' words.
