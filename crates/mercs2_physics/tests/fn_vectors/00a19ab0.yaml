@@ -24,4 +24,7 @@ cases:
   - {tfa: {f30: "0x7FC00002"}, tfb: {f10: "0x7FC00001", f14: 1.0, f30: "0xFFC00003"}, atom: {axis: 1, f4: "0x7FC00006", f8: "0xFFC00007"}, q: {f1c: 2.0, f20: 1.0}}
   - {tfa: {f34: "0x7F800000"}, tfb: {f20: 1.0, f24: 1.0, f34: "0x7F800000"}, atom: {axis: 2, f4: "0x7FA00000"}, q: {f1c: "0x7FC00008", f20: 1.0}}
   - {tfa: {f30: "0x7FA00000"}, tfb: {f0: "0xFFC00001", f34: "0x7FC00004"}, atom: {axis: 0, f4: "0x7FC00009"}, q: {f1c: "0xFFC00005", f20: 1.0}}
+  # Case 4: case 2 with the atom's `+4` as an x87 holds it after the wrapper's `fld` (quiet), so that the exe's own row
+  # shows which NaN `FMUL` keeps of the two quiet ones.
+  - {tfa: {f34: "0x7F800000"}, tfb: {f20: 1.0, f24: 1.0, f34: "0x7F800000"}, atom: {axis: 2, f4: "0x7FE00000"}, q: {f1c: "0x7FC00008", f20: 1.0}}
 generate: {seed: 14, count: 400, edges: false}
