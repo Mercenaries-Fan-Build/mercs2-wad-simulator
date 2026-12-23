@@ -1,0 +1,127 @@
+# 0x5773B0 mind::react, the second half of the cases: a hit (0x20), a death (0x28), the kinds that only run the end, and
+#   entries that are not events. The function, its callees and what stands in for them are described in 005773b0.yaml; the two
+#   specs differ only in their cases (one vectors file for all of them would pass 1 MB).
+name: fn_005773b0_react_b
+function: 0x005773b0
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+max_steps: 20000
+poke:
+  # the image holds bytes of its own where the callees keep what they got
+  - {address: 0x017CB010, bytes: "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {address: 0x02455658, bytes: "45344F00"}
+  - {address: 0x005548B0, bytes: "8b07a310b07c018b4704a314b07c018b4708a318b07c018b442404a31cb07c018b442408a320b07c01ff0524b07c01a100b07c01c20800"}
+  - {address: 0x0056AF60, bytes: "890d30b07c01a334b07c01f30f110538b07c018b442404a33cb07c018b442408a340b07c018b44240ca344b07c018b442410a348b07c018b442414a34cb07c018b442418a350b07c01ff0554b07c01c3"}
+  - {address: 0x0056EDE0, bytes: "8b1560b07c01890c9564b07c01ff0560b07c013b0d04b27c017506a100b27c01c33b0d0cb27c017506a108b27c01c333c0c3"}
+  - {address: 0x005679F0, bytes: "8b4424048b4040a380b07c01ff0584b07c01f30f100504b07c01c20400"}
+  - {address: 0x00573940, bytes: "8b4424048b10891590b07c018b5004891594b07c018b5008891598b07c01ff059cb07c01c20400"}
+  - {address: 0x005770A0, bytes: "8b442408a3a0b07c018b44240ca3a4b07c018b442410a3a8b07c018b442414a3acb07c01ff05b0b07c01c21400"}
+  - {address: 0x006CDB70, bytes: "3b0508b07c01750333c0c3c1e00cc3"}
+  - {address: 0x00537340, bytes: "8b4424048b0d10b27c0189088b0d14b27c018948048b442408a3b4b07c01a118b27c01c3"}
+stubs:
+  - {name: shooter, convention: cdecl, args: [{name: man, reg: eax}], returns: 0, at: 0x006AC740}
+  - {name: rider, convention: cdecl, args: [{name: man, reg: esi}], returns: 0, at: 0x006ABCA0}
+args:
+  - name: agent
+    kind: this
+    size: 0x1800
+    fields:
+      - {name: own, offset: 0x008, kind: int, default: 0x900}
+      - {name: c6c, offset: 0xC6C, kind: int, default: 0}
+      - {name: a1010, offset: 0x1010, kind: int, default: 0}
+      - {name: b17dc, offset: 0x17DC, kind: int, default: 0x41}
+      - {name: bands, offset: 0x17F0, kind: ptr, to: table}
+  - name: k
+    kind: inout
+    size: 0xF0
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0x2B}
+      - {name: wx, offset: 0x28, kind: f32, default: 3}
+      - {name: wy, offset: 0x2C, kind: f32, default: -4}
+      - {name: wz, offset: 0x30, kind: f32, default: 12}
+      - {name: amount, offset: 0x34, kind: f32, default: 40}
+      - {name: blamed, offset: 0x38, kind: int, default: 0x202}
+      - {name: id, offset: 0x40, kind: int, default: 0xFFFFF001}
+      - {name: owner, offset: 0x44, kind: int, default: 0x201}
+      - {name: source, offset: 0x48, kind: int, default: 0x301}
+      - {name: distance, offset: 0x5C, kind: f32, default: 20}
+      - {name: unseen, offset: 0x8C, kind: f32, default: 0.1}
+      - {name: left, offset: 0x90, kind: f32, default: -5}
+      - {name: at_98, offset: 0x98, kind: f32, default: 0}
+      - {name: threat, offset: 0xC4, kind: f32, default: 0.5}
+      - {name: e8, offset: 0xE8, kind: int, default: 0x2F}
+  - name: table
+    kind: heap
+    size: 0x3B0
+    fields:
+      - {name: l0, offset: 0x320, kind: f32, default: -100}
+      - {name: l1, offset: 0x324, kind: f32, default: -33}
+      - {name: l2, offset: 0x328, kind: f32, default: 0}
+      - {name: l3, offset: 0x32C, kind: f32, default: 33}
+      - {name: l4, offset: 0x330, kind: f32, default: 100.1}
+      - {name: f0, offset: 0x360, kind: int, default: 7}
+      - {name: f1, offset: 0x364, kind: int, default: 4}
+      - {name: f2, offset: 0x368, kind: int, default: 0x28}
+      - {name: f3, offset: 0x36C, kind: int, default: 0x38}
+      - {name: n, offset: 0x3A0, kind: int, default: 5}
+  - name: g
+    kind: global
+    address: 0x017CB000
+    size: 0xC
+    fields:
+      - {name: known_dir, offset: 0, kind: int, default: -1}
+      - {name: feels, offset: 4, kind: f32, default: -50}
+      - {name: noman, offset: 8, kind: int, default: 0}
+  - name: who
+    kind: global
+    address: 0x017CB200
+    size: 0x1C
+    fields:
+      - {name: p_owner, offset: 0x00, kind: ptr, to: e_owner}
+      - {name: owner, offset: 0x04, kind: int, default: 0x201}
+      - {name: p_blamed, offset: 0x08, kind: ptr, to: e_blamed}
+      - {name: blamed, offset: 0x0C, kind: int, default: 0x202}
+      - {name: rider1, offset: 0x10, kind: int, default: 0x401}
+      - {name: rider2, offset: 0x14, kind: int, default: 0x402}
+      - {name: riders, offset: 0x18, kind: int, default: 0}
+  - {name: e_owner, kind: heap, size: 0x44, fields: [{name: x, offset: 8, kind: f32, default: 1}, {name: y, offset: 12, kind: f32, default: 2}, {name: z, offset: 16, kind: f32, default: 3}, {name: id, offset: 0x40, kind: int, default: 0x201}]}
+  - {name: e_blamed, kind: heap, size: 0x44, fields: [{name: x, offset: 8, kind: f32, default: 4}, {name: y, offset: 12, kind: f32, default: 5}, {name: z, offset: 16, kind: f32, default: 6}, {name: id, offset: 0x40, kind: int, default: 0x202}]}
+capture: [calls, "mem:0x017CB000:0xB8", this, "out:k"]
+cases:
+  # a hit
+  - {k: {flags: 0x23}}
+  - {k: {flags: 0x23}, g: {known_dir: 0}}
+  - {k: {flags: 0x23, owner: 0x900}}
+  - {k: {flags: 0x23, owner: 0x900, distance: 1e30}}
+  - {k: {flags: 0x23, distance: 1e30}}
+  - {k: {flags: 0x23}, g: {feels: -10}}
+  - {k: {flags: 0x23}, g: {feels: -10.000001}}
+  - {k: {flags: 0x23}, g: {feels: -9}}
+  - {k: {flags: 0x23}, g: {feels: 40}}
+  - {k: {flags: 0x23}, g: {feels: "nan"}}
+  - {k: {flags: 0x23, amount: 100}}
+  - {k: {flags: 0x23, amount: 99.99}}
+  - {k: {flags: 0x23, amount: 250}}
+  - {k: {flags: 0x23, amount: "nan"}}
+  - {k: {flags: 0x23, amount: -20}}
+  - {k: {flags: 0x23}, agent: {c6c: 3}}
+  - {k: {flags: 0x23}, agent: {c6c: 0x103}}
+  - {k: {flags: 0x23}, agent: {c6c: 3}, g: {known_dir: 0}}
+  # a death
+  - {}
+  - {agent: {a1010: 1}}
+  - {k: {blamed: 0}}
+  - {who: {blamed: 0x999}}
+  - {who: {owner: 0x999}}
+  - {k: {distance: 7.7, unseen: 3.3}}
+  # 0x30, 0x38, beyond, and other low bits
+  - {k: {flags: 0x33}}
+  - {k: {flags: 0x3B}}
+  - {k: {flags: 0x0800003B}}
+  - {k: {flags: 0x43}}
+  - {k: {flags: 0x03}}
+  - {k: {flags: 0x1FB}}
+  - {k: {flags: 0x2A}}
+  - {k: {flags: 0x2F}}
+  - {k: {flags: 0}}
