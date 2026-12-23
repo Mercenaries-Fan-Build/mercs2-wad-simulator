@@ -526,6 +526,247 @@ fn fn_006cc920_unlock_result() {
     assert!(seen.len() >= 6, "the branches: {seen:?}");
 }
 
+/// The regions (address, bytes before) with the port's stores written into them; every store has to land in one.
+fn written(case: u32, host: &Host, mut regions: Vec<(u32, Vec<u8>)>) -> Vec<Vec<u8>> {
+    let stores = host.stores.iter().map(|(a, v)| (*a, v.to_le_bytes().to_vec()));
+    for (addr, bytes) in stores.chain(host.byte_stores.iter().map(|(a, b)| (*a, vec![*b]))) {
+        let (base, region) = regions
+            .iter_mut()
+            .find(|(base, region)| addr >= *base && ((addr - *base) as usize) < region.len())
+            .unwrap_or_else(|| panic!("case {case}: a store to {addr:#x}"));
+        region[(addr - *base) as usize..][..bytes.len()].copy_from_slice(&bytes);
+    }
+    regions.into_iter().map(|r| r.1).collect()
+}
+
+/// The globals the shell-event and player-flag code loads from a case's buffers.
+fn ui_loads(v: &Vectors, c: &Case, from: u32) -> Vec<(u32, u32)> {
+    let (ui, players, boxed) = (value(v, c, "g_ui"), value(v, c, "g_players"), value(v, c, "g_box"));
+    let name = if from == 0x117_5BFF { "g_bff" } else { "g_bfe" };
+    let count = input(v, c, "players");
+    vec![
+        (0x117_5FB0, ui),
+        (0xDF_C2F8, players),
+        (players + 0x2B90, u32::from(u16::from_le_bytes([count[0x2B90], count[0x2B91]]))),
+        (0x117_634C, boxed),
+        (from, value(v, c, name)),
+    ]
+}
+
+/// `0x6CA1A0`: the transport's fields, the lobby calls, the event, the UI object, the player flags.
+#[test]
+fn fn_006ca1a0_start_optimatch() {
+    let v = load(include_str!("fn_vectors/006ca1a0.vec"), "0x006ca1a0");
+    let (mut full, mut short, mut quiet) = (0, 0, 0);
+    for c in all_returned(&v, 11) {
+        let mut s = Session::new();
+        let b = connect(&v, c, &mut s, value(&v, c, "g_tr"));
+        s.enabled = value(&v, c, "g_en") != 0;
+        if s.connection.is_some() {
+            s.transport.phase = word(input(&v, c, "trn"), 0x1C);
+            s.transport.inner_ready = input(&v, c, "stt")[8];
+            s.transport.field_e8 = input(&v, c, "stt")[0xE8];
+        }
+        let (vt, vt2) = (value(&v, c, "g_obj"), value(&v, c, "g_obj2"));
+        let mut loads = globals(&v, c);
+        loads.extend(ui_loads(&v, c, 0x117_5BFF));
+        loads.extend([(0x14D_8000, vt), (vt + 0x3C, 0x0D20_0010), (0x14D_8100, vt2), (vt2 + 0x58, 0x0D20_0020)]);
+        let answers = vec![(0x96DAC0, 0x14D_8000), (0x0D20_0010, 0x14D_8100)];
+        let mut host = Host { loads, answers, ..Host::default() };
+        s.start_optimatch(&mut host);
+        if s.connection.is_some() {
+            let mut trn = input(&v, c, "trn").to_vec();
+            trn[0x1C..0x20].copy_from_slice(&s.transport.phase.to_le_bytes());
+            let mut stt = input(&v, c, "stt").to_vec();
+            stt[0xE8] = s.transport.field_e8;
+            assert_eq!(c.outputs[0], trn, "case {}: the transport", c.index);
+            assert_eq!(c.outputs[1], stt, "case {}: the inner object", c.index);
+        }
+        let after = written(c.index, &host, vec![
+            (value(&v, c, "g_ui"), input(&v, c, "ui").to_vec()),
+            (value(&v, c, "g_players"), input(&v, c, "players").to_vec()),
+            (value(&v, c, "g_box"), input(&v, c, "box").to_vec()),
+        ]);
+        assert_eq!(c.outputs[2..5], after[..], "case {}: the UI object, the players, the box", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[5]), &host.calls, &b);
+        match host.calls.len() {
+            0 => quiet += 1,
+            1 => short += 1,
+            _ => full += 1,
+        }
+    }
+    assert!(full > 0 && short > 0 && quiet > 0, "the branches: {full} {short} {quiet}");
+}
+
+/// `0x6CB5E0`: the two shell events and what follows each.
+#[test]
+fn fn_006cb5e0_join_finished() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (text, rows, down, box_answer) in [(include_str!("fn_vectors/006cb5e0.vec"), 15, 0, 1), (include_str!("fn_vectors/006cb5e0_ok.vec"), 2, 1, 0)] {
+        let v = load(text, "0x006cb5e0");
+        for c in all_returned(&v, rows) {
+            let pointer = value(&v, c, "g_tr");
+            let mut s = Session::new();
+            let mut b = Bases::default();
+            if pointer != 0 {
+                s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+                b.transport = pointer;
+            }
+            s.player2_name = "guest".into();
+            let (ui, list, holder) = (value(&v, c, "g_ui"), word(input(&v, c, "ui"), 0x5C), value(&v, c, "g_holder"));
+            let flags = input(&v, c, "ui");
+            let mut loads = ui_loads(&v, c, 0x117_5BFF);
+            loads.extend([
+                (ui + 4, u32::from(flags[4])),
+                (ui + 0xC, u32::from(flags[0xC])),
+                (ui + 0x5C, list),
+                (ui + 0x64, word(flags, 0x64)),
+                (list + 8, word(input(&v, c, "list"), 8)),
+                (0x117_6184, holder),
+                (holder + 0x24, word(input(&v, c, "holder"), 0x24)),
+            ]);
+            let answers = vec![(0x84AC20, 0x14D_8000), (0x60EB20, down), (0x6CCB00, down), (0x615680, box_answer)];
+            let mut host = Host { loads, answers, ..Host::default() };
+            let a0 = input(&v, c, "a0");
+            s.join_finished(&mut host, a0[0], word(a0, 4));
+            let after = written(c.index, &host, vec![
+                (ui, input(&v, c, "ui").to_vec()),
+                (value(&v, c, "g_players"), input(&v, c, "players").to_vec()),
+                (value(&v, c, "g_box"), input(&v, c, "box").to_vec()),
+                (0x117_5FE4, input(&v, c, "g_res").to_vec()),
+                (0x14D_8000, vec![0xAA; 12]),
+            ]);
+            assert_eq!(c.outputs[0..5], after[..], "case {}: the UI object, players, box, result word, node", c.index);
+            // the exe's memset of player 2's name is the port's own clear
+            let mut exe = calls(&v, &c.outputs[5]);
+            let cleared = exe.iter().position(|c| c.0 == 0x9E_E8D8);
+            assert_eq!(cleared.is_some(), a0[0] == 0, "case {}: the memset", c.index);
+            if let Some(at) = cleared {
+                assert_eq!(exe.remove(at).1.words, [0x14DE30D, 0, 0x40], "case {}: memset(+0xF0E5, 0, 0x40)", c.index);
+            }
+            assert_eq!(s.player2_name.is_empty(), a0[0] == 0, "case {}: player 2's name", c.index);
+            same_calls(c.index, &exe, &host.calls, &b);
+            seen.insert(host.calls.iter().map(|c| c.0).collect::<Vec<_>>());
+        }
+    }
+    assert!(seen.len() >= 6, "the branches: {}", seen.len());
+}
+
+/// `0x6CB800`: nothing, the question box, or the shell event and the flags.
+#[test]
+fn fn_006cb800_optimatch_result() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (text, rows, node) in [(include_str!("fn_vectors/006cb800.vec"), 8, 0x14D_8000), (include_str!("fn_vectors/006cb800_null.vec"), 1, 0)] {
+        let v = load(text, "0x006cb800");
+        for c in all_returned(&v, rows) {
+            let ui = value(&v, c, "g_ui");
+            let flags = input(&v, c, "ui");
+            let mut loads = ui_loads(&v, c, 0x117_5BFE);
+            let list = word(flags, 0x5C);
+            loads.extend([(ui + 4, u32::from(flags[4])), (ui + 0xC, u32::from(flags[0xC])), (ui + 0x5C, list)]);
+            if node != 0 {
+                loads.push((list + 8, word(input(&v, c, "list"), 8)));
+            }
+            let mut host = Host { loads, answers: vec![(0x84AC20, node), (0x615680, 1)], ..Host::default() };
+            let a0 = input(&v, c, "a0");
+            Session::optimatch_result(&mut host, a0[0], a0[1]);
+            let allocated = node != 0 && !host.stores.is_empty() && a0[0] != 0 && a0[1] == 0;
+            let after = written(c.index, &host, vec![
+                (ui, input(&v, c, "ui").to_vec()),
+                (value(&v, c, "g_players"), input(&v, c, "players").to_vec()),
+                (value(&v, c, "g_box"), input(&v, c, "box").to_vec()),
+                (0x117_5FE4, input(&v, c, "g_res").to_vec()),
+                (0x14D_8000, if allocated { vec![0xAA; 12] } else { c.outputs[4].clone() }),
+            ]);
+            assert_eq!(c.outputs[0..5], after[..], "case {}: the UI object, players, box, result word, node", c.index);
+            same_calls(c.index, &calls(&v, &c.outputs[5]), &host.calls, &Bases::default());
+            seen.insert(host.calls.iter().map(|c| c.0).collect::<Vec<_>>());
+        }
+    }
+    assert!(seen.len() >= 4, "the branches: {}", seen.len());
+}
+
+/// `0x6CB930`: the question box, or the eight-value `AddOptimatchResult` list.
+#[test]
+fn fn_006cb930_add_optimatch_row() {
+    let v = load(include_str!("fn_vectors/006cb930.vec"), "0x006cb930");
+    let (mut boxed, mut listed, mut quiet) = (0, 0, 0);
+    for c in all_returned(&v, 54) {
+        let loads = vec![(0x117_5FB0, value(&v, c, "g_world")), (0x14D_81E8, value(&v, c, "g_obj"))];
+        let mut host = Host { loads, answers: vec![(0x615680, 1), (0x609940, 0x14D_8000)], ..Host::default() };
+        let (exe, array) = without_array_helper(c.index, calls(&v, &c.outputs[2]), 8);
+        // the row's address is the emulator's: the exe stores it as the first string of the list
+        let row_at = word(&c.outputs[1], 8);
+        Session::add_optimatch_row(&mut host, row_at, input(&v, c, "a0"));
+        assert_eq!(c.outputs[0], result_word(input(&v, c, "g_res"), &host), "case {}: [0x1175FE4]", c.index);
+        let mut mine = host.calls.clone();
+        if match_list(c.index, &mut mine, &c.outputs[1], 0x0F0E_FF78) {
+            assert_eq!(array, Some(0x0F0E_FF78), "case {}: the list's array", c.index);
+            listed += 1;
+        } else if mine.first().is_some_and(|c| c.0 == 0x615680) {
+            boxed += 1;
+        } else {
+            quiet += 1;
+        }
+        same_calls(c.index, &exe, &mine, &Bases::default());
+    }
+    assert!(boxed > 0 && listed > 0 && quiet > 0, "the branches: {boxed} {listed} {quiet}");
+}
+
+/// `0x6CA6F0`: the previous leaderboard page: the step, the list invoke, the fields and the calls.
+#[test]
+fn fn_006ca6f0_request_leaderboard_previous() {
+    let v = load(include_str!("fn_vectors/006ca6f0.vec"), "0x006ca6f0");
+    let (mut listed, mut plain, mut quiet) = (0, 0, 0);
+    for c in all_returned(&v, 67) {
+        let mgr = input(&v, c, "mgr");
+        let mut s = Session::new();
+        let b = connect(&v, c, &mut s, word(mgr, 0x144));
+        s.enabled = mgr[0x158] != 0;
+        s.lobby.field_170 = word(mgr, 0x170);
+        s.lobby.field_174 = word(mgr, 0x174);
+        s.lobby.field_1b8 = word(mgr, 0x1B8);
+        s.lobby.field_1bc = mgr[0x1BC];
+        let mut loads = globals(&v, c);
+        loads.extend([(0x117_5FB0, value(&v, c, "g_world")), (0x14D_81E8, value(&v, c, "g_obj"))]);
+        let mut host = Host { loads, answers: vec![(0x609940, 0x14D_8000)], ..Host::default() };
+        s.request_leaderboard_previous(&mut host, value(&v, c, "arg0"));
+        let mut after = mgr.to_vec();
+        after[0x174..0x178].copy_from_slice(&s.lobby.field_174.to_le_bytes());
+        after[0x1B8..0x1BC].copy_from_slice(&s.lobby.field_1b8.to_le_bytes());
+        after[0x1BC] = s.lobby.field_1bc;
+        assert_eq!(c.outputs[0], after, "case {}: the manager", c.index);
+        let (exe, array) = without_array_helper(c.index, calls(&v, &c.outputs[2]), 2);
+        let mut mine = host.calls.clone();
+        if match_list(c.index, &mut mine, &c.outputs[1], 0x0F0E_FFD8) {
+            assert_eq!(array, Some(0x0F0E_FFD8), "case {}: the list's array", c.index);
+            listed += 1;
+        } else if mine.len() > 1 {
+            plain += 1;
+        } else {
+            quiet += 1;
+        }
+        same_calls(c.index, &exe, &mine, &b);
+    }
+    assert!(listed > 0 && plain > 0 && quiet > 0, "the branches: {listed} {plain} {quiet}");
+}
+
+/// `0x6CC450`: the builder's arguments and the post of the pointer it returns.
+#[test]
+fn fn_006cc450_post_built_event_through() {
+    let v = load(include_str!("fn_vectors/006cc450.vec"), "0x006cc450");
+    for c in all_returned(&v, 86) {
+        let args: [u32; 12] = std::array::from_fn(|i| value(&v, c, &format!("arg{i}")));
+        let mut host = Host { answers: vec![(0x6B37C0, 0x1234_5678)], ..Host::default() };
+        Session::post_built_event_through(&mut host, &args);
+        let mut exe = calls(&v, &c.outputs[0]);
+        // the builder's buffer pointer is an address on the exe's stack
+        exe[0].1.words.remove(1);
+        exe[0].1.bytes.remove(1);
+        same_calls(c.index, &exe, &host.calls, &Bases::default());
+    }
+}
+
 /// `0x6CC520`: the two events' posts, and the byte at `+0xF18A` set to 1.
 #[test]
 fn fn_006cc520_connect_events_store() {
