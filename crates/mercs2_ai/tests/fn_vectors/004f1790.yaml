@@ -1,0 +1,29 @@
+# 0x4F1790 weight_4f1790 (post.rs). eax = a, edi = b; no stack arguments. a = 0: -1.0 ([0xDFDB5C]). b == a: 1.0
+# ([0xB9B664]). Else esi = a when a is negative, else 0x6654B0(a) (cdecl), and v = 0x672F60(eax = b): 2.0 ([0xB92874])
+# when v is not 0 and equals esi, else -1.0. Both callees are recording stubs answering fixed words (0x55 and 0x55, and in
+# the second set of cases the arguments are chosen around them).
+name: fn_004f1790
+function: 0x004f1790
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DFDB5C, bytes: "000080BF"}
+  - {address: 0x006654B0, bytes: "A100907C01C3"}
+  - {address: 0x00672F60, bytes: "A304907C01A108907C01C3"}
+args:
+  - {name: a, kind: int, reg: eax, min: -4, max: 4, default: 2, edges: none}
+  - {name: b, kind: int, reg: edi, min: -4, max: 4, default: 3, edges: none}
+  - {name: side, kind: global, address: 0x017C9000, size: 4, fields: [{name: v, offset: 0, kind: int, min: -4, max: 4, default: 4, edges: none}]}
+  - {name: asked, kind: global, address: 0x017C9004, size: 4, fill: 0xEE}
+  - {name: vehicle, kind: global, address: 0x017C9008, size: 4, fields: [{name: v, offset: 0, kind: int, min: -4, max: 4, default: 4, edges: none}]}
+capture: [xmm0_lo32, "mem:0x017C9004:4"]
+cases:
+  - {a: 0}
+  - {a: 3, b: 3}
+  - {}
+  - {vehicle: {v: 0}}
+  - {vehicle: {v: 1}}
+  - {a: -2, vehicle: {v: -2}}
+  - {a: -2, vehicle: {v: 4}}
+  - {side: {v: 0}, vehicle: {v: 0}}
+generate: {seed: 151, count: 120, edges: false}
