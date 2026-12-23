@@ -1,0 +1,13 @@
+name: layer record reset, 0x6F9D50 (LayerRecord::reset)
+function: 0x006f9d50
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the record. Writes +4..+0x14 and the word [0x1176194].
+args:
+  - {name: rec, kind: this, size: 0x18}
+  - {name: cursor, kind: global, address: 0x01176194, size: 4, fill: 0x9C}
+capture: [this, "mem:0x01176194:4"]
+cases:
+  - {rec: "AAAAAAAA0102030405060708090A0B0C0D0E0F1011121314"}
+  - {rec: "000000000000000000000000000000000000000000000000"}
+generate: {seed: 3, count: 6, edges: true}
