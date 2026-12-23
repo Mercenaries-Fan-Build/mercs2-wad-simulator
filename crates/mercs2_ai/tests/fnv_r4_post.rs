@@ -437,7 +437,7 @@ impl ScoreWorld for Score<'_> {
 
 /// `0x4EFAC0` (the list's `0x4EFAC6`): xmm0, the table and guid looked up and the word tested.
 #[test]
-fn fn_004efac0_score_of_a_row() {
+fn fn_004efac6_score_of_a_row() {
     let v = load(include_str!("fn_vectors/004efac6.vec"), "0x004efac0");
     assert!(v.cases.len() > 30, "{}", v.cases.len());
     let mut values = std::collections::BTreeSet::new();
