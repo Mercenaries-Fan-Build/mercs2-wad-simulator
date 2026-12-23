@@ -617,6 +617,16 @@ pub fn ready_in_hand<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, h
     Ok(true)
 }
 
+/// The five keys `FUN_006F8FA0` answers for.
+pub const RECONCILE_KEYS: [u32; 5] = [0x8000_52F2, 0x8000_63E7, 0x8000_52F3, 0x8000_7CCE, 0x8000_7CCC];
+
+/// `FUN_006F8FA0(eax = key)`: whether `key` is one of [`RECONCILE_KEYS`]. The client's loadout reconcile `0x006F9260`
+/// asks it of the primary it holds and of the one the host names, and treats those five apart.
+#[must_use]
+pub fn is_reconcile_key(key: u32) -> bool {
+    RECONCILE_KEYS.contains(&key)
+}
+
 /// `FUN_00527C30(esi = character)`: the secondary weapon the character holds. A `RuntimeInventory` record (`0x5857E0` on
 /// `0x017BF3D8`, `0x00527C33`) with `+0x04` set answers that weapon (`0x00527C43`–`0x00527C4D`). Otherwise
 /// [`crate::switch::pick`] of class 1 ([`EquipmentType::Secondary`]), equipped, excluding the record's `+0x10` (nothing without
