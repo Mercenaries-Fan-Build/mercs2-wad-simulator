@@ -1089,6 +1089,14 @@ fn fn_006f9df0_apply_layer_record() {
     }
 }
 
+// OPEN 0x006FA5E0: two of its callees write the record, and `ReplicaHost::remove` / `build` take it by shared reference,
+// so no host can make those writes. `0x6FAF60` clears bit 0 of the outgoing half's `+0x36` (`0x6FAFE3`, `0x6FAFF9`);
+// `0x6FA8A0` sets bit 0 of the incoming half's `+0x36` (`0x6FAF48`) and, for form 1, writes its `+4`, before the copy
+// over the outgoing half. Rows of `fn_vectors/006fa5e0_writes.vec` (both callees replaced by those writes), record
+// offsets: case 0 (`+4` = 1, `+0x74` = 7, `+0x7C` = 2, `+0x80` = 1) the exe leaves `+0x3A` = 1, the port 0; case 1
+// (`+0x74` = 7, `+0x7C` = 1, `+0x80` = 1, form 1) the exe also leaves `+8` = 0x11223344 (the replaced spawn's word), the
+// port 0; case 2 (`+4` = 1, `+0x38` = 0x10000, `+0x80` = 1) the exe leaves `+0x3A` = 0, the port 1.
+
 #[test]
 fn fn_006fa5e0_apply_replica() {
     let yes = Answers { list: true, transform: true, known: true, ready: true, ..Answers::default() };
