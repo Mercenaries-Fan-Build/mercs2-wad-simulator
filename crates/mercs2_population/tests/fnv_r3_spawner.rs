@@ -49,7 +49,10 @@ mod support {
     }
 }
 
-use mercs2_population::runtime_spawner::{EffectTransform, RespawnArray,RuntimeSpawner, SpawnOwner, SpawnTransform, SpawnerUnits, StampedTransform};
+use mercs2_formats::spawner_record::SpawnerRecord;
+use mercs2_population::adjust::{bucket_records, SpawnerBuckets, BUCKET_CAP};
+use mercs2_population::lists::KeySet;
+use mercs2_population::runtime_spawner::{EffectTransform,RespawnArray,RuntimeSpawner, SpawnOwner, SpawnTransform, SpawnerUnits, StampedTransform};
 use support::{float, load, rows, same_f32, signalling, word};
 
 /// The RuntimeSpawner block the exe's functions take (0x94 bytes), mapped to the port's fields.
@@ -250,6 +253,102 @@ impl SpawnerUnits for Release {
         assert_eq!(va, 0x5087E0, "the one unported callee of the release path");
         self.calls.push((self.ids[4], args.to_vec(), Vec::new()));
     }
+}
+
+/// The record at `b` as `0x4E3130` reads it: SpawnerName `+0x20`, PathCount `+0x63`, IgnoreModel `+0x64`,
+/// WindowSpawner `+0x68`. The other fields are not read and stay 0.
+fn record_of(b: &[u8]) -> SpawnerRecord {
+    SpawnerRecord {
+        position: [0.0; 3],
+        rotation: [0.0; 4],
+        spawner_name: word(b, 0x20),
+        hard_point: 0,
+        door: 0,
+        unit_list: 0,
+        squad_name: 0,
+        seconds_per_cycle: 0.0,
+        escape_radius: 0.0,
+        active_radius: 0.0,
+        path_spacing: 0.0,
+        wakeup_effect: 0,
+        unit_list_weighting: 0,
+        radius_type: 0,
+        default_state: 0,
+        spawner_type: 0,
+        group: 0,
+        skip_percent_chance: 0,
+        max_skips: 0,
+        max_no_skips: 0,
+        chance_not_active: 0,
+        chance_to_deactivate: 0,
+        wakeup_fixed_countdown: 0,
+        wakeup_random_countdown: 0,
+        path_count: b[0x63],
+        ignore_model: word(b, 0x64),
+        window_spawner: word(b, 0x68),
+        traffic_spawner: 0,
+    }
+}
+
+/// `FUN_004E3130` with the record cursor walking the case's records: `adjust::bucket_records` on every row of
+/// `004e3130.vec`: the name table and, per family, the count and the records appended.
+#[test]
+fn fn_004e3130_bucket_records() {
+    let v = load(include_str!("fn_vectors/004e3130.vec"), "0x004e3130");
+    let (mut unnamed, mut held, mut full) = (0, 0, 0);
+    let mut appended = [0usize; 4];
+    for c in rows(&v) {
+        let h = &c.inputs[0];
+        let n = word(&c.inputs[10], 4) as usize;
+        assert!(n <= 6, "case {}: the spec's six records", c.index);
+        let records: Vec<SpawnerRecord> = (0..6).map(|i| record_of(&c.inputs[15][0x70 * i..0x70 * (i + 1)])).collect();
+        let base = word(&c.outputs[9], 0);
+        let mut names = KeySet {
+            keys: (0..128).map(|i| word(h, 0x208 + 4 * i)).collect(),
+            values: (0..128).map(|i| word(h, 8 + 4 * i) as usize).collect(),
+            count: word(h, 0) as i32,
+        };
+        // each list starts with as many records as its count word says
+        let filler = records[0];
+        let held_before: [usize; 4] = std::array::from_fn(|k| {
+            let held = word(&c.inputs[1 + 2 * k], 0) as usize;
+            assert!(held <= BUCKET_CAP, "case {}: a list count of the spec", c.index);
+            held
+        });
+        let mut out = SpawnerBuckets {
+            no_model: vec![&filler; held_before[0]],
+            window: vec![&filler; held_before[1]],
+            hardpoint: vec![&filler; held_before[2]],
+            path: vec![&filler; held_before[3]],
+        };
+        let before = names.clone();
+        bucket_records(&records[..n], &mut names, &mut out).expect("the table has room");
+
+        assert_eq!(names.count as u32, word(&c.outputs[0], 0), "case {}: the name count", c.index);
+        assert_eq!(word(&c.outputs[0], 4), word(h, 4), "case {}: the zero word", c.index);
+        for i in 0..128 {
+            assert_eq!(names.values[i] as u32, word(&c.outputs[0], 8 + 4 * i), "case {}: flag {i}", c.index);
+            assert_eq!(names.keys[i], word(&c.outputs[0], 0x208 + 4 * i), "case {}: key {i}", c.index);
+        }
+        for (k, list) in [&out.no_model, &out.window, &out.hardpoint, &out.path].into_iter().enumerate() {
+            assert_eq!(list.len() as u32, word(&c.outputs[1 + 2 * k], 0), "case {}: list {k} count", c.index);
+            for i in 0..BUCKET_CAP {
+                let exe = word(&c.outputs[2 + 2 * k], 4 * i);
+                let port = if i >= held_before[k] && i < list.len() {
+                    let at = records.iter().position(|r| std::ptr::eq(r, list[i])).expect("an appended record is one given");
+                    base + 0x70 * at as u32
+                } else {
+                    word(&c.inputs[2 + 2 * k], 4 * i)
+                };
+                assert_eq!(port, exe, "case {}: list {k} word {i}", c.index);
+            }
+            appended[k] += list.len() - held_before[k];
+        }
+        unnamed += records[..n].iter().filter(|r| r.spawner_name == 0).count();
+        held += records[..n].iter().filter(|r| r.spawner_name != 0 && before.get(r.spawner_name).is_some_and(|x| x != 0)).count();
+        full += held_before.iter().filter(|&&h| h == BUCKET_CAP).count();
+    }
+    assert!(unnamed > 0 && held > 0 && full > 0 && appended.iter().all(|&a| a > 0), "{unnamed} {held} {full} {appended:?}");
 }
 
 /// `FUN_004E2C10` with `0x648D80`, `0x535A30` and `0x4239F0` stubbed, in the three specs (a seat with an entrance, no
