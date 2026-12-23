@@ -13,28 +13,60 @@ pub const ENTRY_BYTES: usize = 0x88;
 /// The entries' first byte in the object.
 pub const ENTRIES_AT: usize = 0x18;
 
-/// The bytes of an entry's record: `+4..+0x44` of the entry, what the posts copy in.
+/// The bytes of one half of an entry's record: the outgoing half `+4..+0x44`, what the posts copy in, and the incoming
+/// half `+0x44..+0x84` (`0x6FA550` clears `0x40` bytes at each).
 pub const PAYLOAD_BYTES: usize = 0x40;
 
-/// One entry of the queue (`0x88` bytes; vtable `0xBB0A74` at `+0`, not modelled).
+/// The bytes of the incoming half below its live bit: `+0x44..+0x80` of an entry.
+pub const INCOMING_HEAD: usize = 0x3C;
+
+/// One entry of the queue (`0x88` bytes; vtable `0xBB0A74` at `+0`, not modelled): a record of [`PAYLOAD_BYTES`] with
+/// both halves and the pending bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventEntry {
-    /// `+4..+0x44`: the record. Its first word (`+4`) is the key `0x6C8330` compares with, its word at `+0x3C` the kind (low two
-    /// bits: 0, 1 or 2; 3 never matches), its byte at `+0x40` (bit 0) the in-use flag.
+    /// `+4..+0x44`: the outgoing half. Its first word (`+4`) is the key `0x6C8330` compares with, its word at `+0x3C` the
+    /// kind (low two bits: 0, 1 or 2; 3 never matches), its byte at `+0x40` (bit 0) the in-use flag.
     pub payload: [u8; PAYLOAD_BYTES],
-    /// `+0x80`: bit 0 = the entry is to be sent to a client.
+    /// `+0x44..+0x80`: the incoming half, laid out as `payload`.
+    pub incoming_head: [u8; INCOMING_HEAD],
+    /// `+0x80`, the incoming half's byte at its `+0x3C`: bit 0 says the incoming half is live (`0x6FA807`).
     pub flags_80: u8,
-    /// `+0x84`: bit 0 cleared by the element constructor `0x6C8200`; bit 1 set by `0x6C82D0`, `0x6C83D0` and `0x6C85C0`.
+    /// `+0x81..+0x84`: the rest of the incoming half.
+    pub incoming_tail: [u8; 3],
+    /// `+0x84`, the pending bits: bit 0 cleared by the element constructor `0x6C8200`; bit 1, a send is pending, set by
+    /// `0x6C82D0`, `0x6C83D0` and `0x6C85C0`; bit 2, an incoming half is pending, cleared by `0x6FA5E0`.
     pub flags_84: u8,
 }
 
 impl Default for EventEntry {
     fn default() -> EventEntry {
-        EventEntry { payload: [0; PAYLOAD_BYTES], flags_80: 0, flags_84: 0 }
+        EventEntry {
+            payload: [0; PAYLOAD_BYTES],
+            incoming_head: [0; INCOMING_HEAD],
+            flags_80: 0,
+            incoming_tail: [0; 3],
+            flags_84: 0,
+        }
     }
 }
 
 impl EventEntry {
+    /// The incoming half, `+0x44..+0x84`.
+    pub fn incoming(&self) -> [u8; PAYLOAD_BYTES] {
+        let mut half = [0; PAYLOAD_BYTES];
+        half[..INCOMING_HEAD].copy_from_slice(&self.incoming_head);
+        half[INCOMING_HEAD] = self.flags_80;
+        half[INCOMING_HEAD + 1..].copy_from_slice(&self.incoming_tail);
+        half
+    }
+
+    /// Stores the incoming half, `+0x44..+0x84`.
+    pub fn set_incoming(&mut self, half: &[u8; PAYLOAD_BYTES]) {
+        self.incoming_head.copy_from_slice(&half[..INCOMING_HEAD]);
+        self.flags_80 = half[INCOMING_HEAD];
+        self.incoming_tail.copy_from_slice(&half[INCOMING_HEAD + 1..]);
+    }
+
     /// `+4`.
     pub fn key(&self) -> u32 {
         u32::from_le_bytes([self.payload[0], self.payload[1], self.payload[2], self.payload[3]])
