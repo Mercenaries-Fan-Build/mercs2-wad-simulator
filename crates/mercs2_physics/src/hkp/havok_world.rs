@@ -1989,7 +1989,10 @@ impl HavokWorld {
                 let motion = self.entities.bodies[e].motion.clone();
                 self.narrowphase.update_aabb(e, &motion);
             }
-            let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
+            let Some(record) = self.narrowphase.body(e).entity_aabb else {
+                eprintln!("[havok] 0x008F3A50: 0x8EF520 wrote no record for entity {e}; it is left out of the broadphase's update");
+                continue;
+            };
             objects.push((BroadphaseHandle::Entity(e), record.unexpanded()));
         }
         let (mut new, mut del) = self.broadphase.update(&objects);
