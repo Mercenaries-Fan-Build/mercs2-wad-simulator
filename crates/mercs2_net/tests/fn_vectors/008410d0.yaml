@@ -1,0 +1,34 @@
+# 0x8410D0: start. One stack word, the object; ret 4. Nothing when the byte +9 is set. Else two blocks of 0x745C bytes
+# (0x84AC20) each constructed by 0x842230 (edi = the block; stack: the object, role, count) when not 0: (0, 1) stored at
+# +0x28, then (1, 2) at +0x24. When [+0x3C]+0x24 == 2 both endpoints' +0x7428 get [+0x3C]+0x38. A ring at +0x7444 is
+# released (0x843300, eax = it) and freed (0x84ACD0, esi = it); then 0x34 bytes and 0x843270 (ecx = them, eax =
+# [0x0117641C], stack: [0x01176420]) when not 0, stored at +0x7444; +9 = 1.
+# The endpoints are the fixed 0x017E0000 and 0x017F0000 (only their +0x7428 is mapped). Branches: started; state 2 and
+# not; a ring already there. The allocation answers are fixed: ep, ep, ring (failures: 008410d0_fail.yaml).
+function: 0x008410D0
+name: fn_008410d0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: alloc, convention: cdecl, at: 0x0084AC20, args: [{name: size}, {name: one}], returns: [0x017E0000, 0x017F0000, 0x017D3000]}
+  - {name: ep, convention: stdcall, at: 0x00842230, args: [{name: self, reg: edi}, {name: context}, {name: role}, {name: count}], returns: [0x017E0000, 0x017F0000]}
+  - {name: release, convention: cdecl, at: 0x00843300, args: [{name: ring, reg: eax}], returns: 0}
+  - {name: free, convention: cdecl, at: 0x0084ACD0, args: [{name: at, reg: esi}], returns: 0}
+  - {name: ring, convention: stdcall, at: 0x00843270, args: [{name: self, reg: ecx}, {name: nodes, reg: eax}, {name: size}], returns: 0x017D3000}
+args:
+  - {name: self, kind: int, edges: bounded, min: 0x017C8000, max: 0x017C8000, default: 0x017C8000}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: started, offset: 9, kind: u8, default: 0}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: ringp, kind: global, address: 0x017CF444, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: l24, kind: global, address: 0x017F7428, size: 4}
+  - {name: l28, kind: global, address: 0x017E7428, size: 4}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: size, kind: global, address: 0x01176420, size: 4, fields: [{name: n, offset: 0, kind: int, default: 8}]}
+  - {name: heap, kind: global, address: 0x0117640C, size: 4}
+capture: ["out:obj", "out:ringp", "out:l24", "out:l28", calls]
+cases:
+  - {}
+  - {obj: {started: 1}}
+  - {inner: {state: 1}}
+  - {ringp: {p: 0x017D3000}}
