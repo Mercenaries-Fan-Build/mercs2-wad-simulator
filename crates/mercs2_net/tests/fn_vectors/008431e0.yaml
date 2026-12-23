@@ -1,0 +1,31 @@
+# 0x008431E0: Endpoint::destroy_slot. ecx = the slot; plain ret. Calls 0x00843200, then 0x00840690 on +0x40 and +0x24 (empty by
+# then). Layout and pool as in 00843200.yaml.
+# Stale stack words, from this function: 0x00843200's at 0x0F0EFFE4 (global `word`), the released nodes' at 0x0F0EFFC4 (`nword`).
+function: 0x008431E0
+name: fn_008431e0
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245ACD0, bytes: "20BB08A0"}]
+args:
+  - {name: slot, kind: this, size: 0x74, fill: 0x5A, fields: [
+      {name: phead, offset: 0x24, kind: int, default: 0}, {name: ptail, offset: 0x28, kind: int, default: 1}, {name: pcount, offset: 0x2C, kind: int, min: 0, max: 4, edges: none, default: 2},
+      {name: hhead, offset: 0x40, kind: int, default: 2}, {name: htail, offset: 0x44, kind: int, default: 3}, {name: hcount, offset: 0x48, kind: int, min: 0, max: 4, edges: none, default: 2}]}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x5A, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: 1}, {name: n0prev, offset: 0x04, kind: int, default: -1}, {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: 0}, {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, default: 3}, {name: n2prev, offset: 0x4C, kind: int, default: -1}, {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: 2}, {name: n3data, offset: 0x88, kind: ptr, to: blk, at: 24}]}
+  - {name: blk, kind: heap, size: 32}
+  - {name: free, kind: heap, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: nword, kind: global, address: 0x0F0EFFC4, size: 4, fields: [{name: w, offset: 0, kind: int, default: 0}]}
+  - {name: word, kind: global, address: 0x0F0EFFE4, size: 4, fields: [{name: w, offset: 0, kind: int, default: 0}]}
+capture: ["out:slot", "out:nodes", "out:free"]
+cases:
+  - {word: {w: -1}, nword: {w: 0x00020000}}
+  - {word: {w: 0x1234FFFF}, nword: {w: -1}, slot: {pcount: 0}}
+  - {word: {w: 0x00020000}, nword: {w: 0x7FFF0000}, slot: {hcount: 0}}
+  - {slot: {pcount: 0, hcount: 0}}
