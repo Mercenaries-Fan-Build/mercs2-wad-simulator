@@ -543,7 +543,9 @@ pub fn fixed_unit(model: &UnitModel, record: &ClassRecord, matrix: Matrix, enabl
     }
     let mut out = Vec::new();
     for b in built {
-        out.extend(b.into_world_body()?);
+        if b.shape.is_some() {
+            out.push(b.into_world_body()?);
+        }
     }
     for b in out.iter().filter(|b| !b.body.is_fixed()) {
         if let Some(why) = interim_unsupported_prop(b).first() {
@@ -678,7 +680,9 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
     }
     built_crash_properties(&model.physics, &mut built, crashable)?;
     for b in built {
-        bodies.extend(b.into_world_body()?);
+        if b.shape.is_some() {
+            bodies.push(b.into_world_body()?);
+        }
     }
     for b in &bodies {
         if let Some(why) = interim_unsupported_prop(b).first() {
@@ -690,7 +694,7 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
         .iter()
         .map(|b| {
             let mut a = BuoyancyAction::new();
-            a.init(guid, Some(&b.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &b.body.motion.get_inertia_local(), b.body.motion.mass(), component, Some(record.kind));
+            a.init(guid, b.shape.as_ref().map(|s| s.get_aabb(&IDENTITY_TRANSFORM, 0.0)).as_ref(),&b.body.motion.get_inertia_local(), b.body.motion.mass(), component, Some(record.kind));
             a
         })
         .collect();
@@ -716,11 +720,12 @@ fn fake_continuous_radii(guid: u32, fake: Option<u32>, bodies: &mut [WorldBody])
                 if !gravity_scaler::attaches_to(b.body.motion.motion_type) {
                     return None;
                 }
-                let aabb = b.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
+                let shape = b.shape.as_mut()?;
+                let aabb = shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
                 let radius = FakeContinuousAction::radius_of([aabb.min[0], aabb.min[1], aabb.min[2]], [aabb.max[0], aabb.max[1], aabb.max[2]]);
                 const LAYER_BITS: u32 = 31;
                 b.collision_filter_info = (b.collision_filter_info & !LAYER_BITS) | DISABLED_LAYER;
-                if let RootShape::List(l) = &mut b.shape {
+                if let RootShape::List(l) = shape {
                     for k in l.children.iter_mut() {
                         k.collision_filter_info = (k.collision_filter_info & !LAYER_BITS) | DISABLED_LAYER;
                     }
@@ -831,18 +836,19 @@ pub fn interim_unsupported_prop(c: &WorldBody) -> Vec<String> {
     unported_pairs(c, &against)
 }
 
-/// The body `c` as a [`Side`].
-fn side_of(c: &WorldBody) -> Side {
-    let children = match &c.shape {
+/// The body `c` as a [`Side`]; `None` for a body without a shape, which is in no pair.
+fn side_of(c: &WorldBody) -> Option<Side> {
+    let shape = c.shape.as_ref()?;
+    let children = match shape {
         RootShape::List(l) => l.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info)).collect(),
         RootShape::Convex(_) => Vec::new(),
     };
-    Side { ty: c.shape.shape_type(), info: c.collision_filter_info, children }
+    Some(Side { ty: shape.shape_type(), info: c.collision_filter_info, children })
 }
 
 /// Every pair of the body `c` with a side of `against`, in either order, that [`walk_top`] refuses.
 fn unported_pairs(c: &WorldBody, against: &[Side]) -> Vec<String> {
-    unported_side_pairs(&side_of(c), against)
+    side_of(c).map_or_else(Vec::new, |side| unported_side_pairs(&side, against))
 }
 
 /// [`unported_pairs`] of the side `body`.
@@ -6253,7 +6259,9 @@ impl HavokGame {
         let u = self.units.get_mut(&unit).expect("insert_unit put the unit in");
         u.terrain = true;
         for &e in &u.bodies {
-            self.cells.store(&cell_box(world, e), Some(e));
+            if let Some(b) = cell_box(world, e) {
+                self.cells.store(&b, Some(e));
+            }
         }
         Ok(())
     }
@@ -6282,7 +6290,8 @@ impl HavokGame {
                 return Err(format!("FUN_004423A0: the cell table holds entity {e}, which is no terrain owner's body"));
             }
             let t = world.motion(e).translation;
-            Ok((&world.narrowphase.body(e).shape, [t[0], t[1], t[2]]))
+            let shape = world.narrowphase.body(e).shape.as_ref().ok_or_else(|| format!("FUN_004423A0: the cell table holds entity {e}, which has no shape"))?;
+            Ok((shape, [t[0], t[1], t[2]]))
         };
         ground_query(&self.cells, &cell, x, z, trace)
     }
@@ -6371,7 +6380,9 @@ impl HavokGame {
         // (`push 0; ...; push 0x442030; ret` at `0x602E48`), before the owner's teardown `0x42F340`.
         if u.terrain {
             for &e in &u.bodies {
-                self.cells.store(&cell_box(world, e), None);
+                if let Some(b) = cell_box(world, e) {
+                    self.cells.store(&b, None);
+                }
             }
         }
         for e in u.bodies {
@@ -6530,7 +6541,8 @@ impl HavokGame {
         let mut buoyancy = buoyancy.into_iter();
         let mut handles = Vec::with_capacity(bodies.len());
         for (k, b) in bodies.into_iter().enumerate() {
-            let WorldBody { mut body, shape, collision_filter_info, quality_type } = b.into_world_body().map_err(|e| format!("car 0x{guid:08X} link {k}: {e}"))?.ok_or_else(|| format!("car 0x{guid:08X} link {k}: its body has no shape, so no collidable to put in the world"))?;
+            let WorldBody { mut body, shape, collision_filter_info, quality_type } = b.into_world_body().map_err(|e| format!("car 0x{guid:08X} link {k}: {e}"))?;
+            let shape = shape.ok_or_else(|| format!("car 0x{guid:08X} link {k}: its body has no shape, so no collidable to put in the world"))?;
             if let (0, Some(c)) = (k, &contacts) {
                 body.contact_listeners.push(Box::new(c.clone()));
             }
@@ -6786,8 +6798,8 @@ impl HavokGame {
             return 0;
         }
         match &world.narrowphase.body(body).shape {
-            mercs2_physics::hkp::shape::RootShape::List(list) => list.material(surface),
-            mercs2_physics::hkp::shape::RootShape::Convex(_) => 0,
+            Some(mercs2_physics::hkp::shape::RootShape::List(list)) => list.material(surface),
+            Some(mercs2_physics::hkp::shape::RootShape::Convex(_)) | None => 0,
         }
     }
 
@@ -7178,7 +7190,7 @@ impl HavokGame {
             mercs2_physics::hkp::RigidBody::new(b.motion.clone(), b.material, b.uid, b.process_contact_callback_delay)
         };
         let shape = world.narrowphase.body(b0).shape.clone();
-        let main_link = Some(CarMainLink { shape: &shape, transform: body_transform(&body) });
+        let main_link = shape.as_ref().map(|shape| CarMainLink { shape, transform: body_transform(&body) });
         let flag_40 = links.owner_flag_40(guid).ok_or_else(|| format!("car 0x{guid:08X} has no owner record in the links"))?;
         actor.wheel_casts(&body, flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world: &mut *world, links: &mut *links } }, dt, first).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
         let struck = CarActor::after_casts(&body, flag_40, main_link, &mut WorldForwardCast { world, links }, dt).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
@@ -7294,7 +7306,7 @@ impl HavokGame {
             let b0 = car.bodies[0];
             let shape = world.narrowphase.body(b0).shape.clone();
             let transform = body_transform(&world.entities.bodies[b0]);
-            let main_link = Some(CarMainLink { shape: &shape, transform });
+            let main_link = shape.as_ref().map(|shape| CarMainLink { shape, transform });
             car_owner_update(car.actor.as_mut(), &mut car.ai_record, &car.template, driver, players, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } });
         }
         Ok(())
@@ -7324,9 +7336,10 @@ impl HavokGame {
 
 /// `FUN_0041E6A0(cell, key 0xEEEEFFFF, 1)`: the box of entity `e`'s root shape, its getAabb under the
 /// body's transform (`FUN_0041DC50` reads the motion state `+0xE0`..`+0x11C`, `0x893010` copies it with w
-/// lanes 0) with tolerance 0 (`fldz` at `0x41E7D0`).
-fn cell_box(world: &HavokWorld, e: usize) -> Aabb {
-    world.narrowphase.body(e).shape.get_aabb(&motion_transform(world.motion(e)), 0.0)
+/// lanes 0) with tolerance 0 (`fldz` at `0x41E7D0`). `None` for a body without a shape, for which the cell
+/// table's store does nothing (`0x44205F`).
+fn cell_box(world: &HavokWorld, e: usize) -> Option<Aabb> {
+    world.narrowphase.body(e).shape.as_ref().map(|s| s.get_aabb(&motion_transform(world.motion(e)), 0.0))
 }
 
 /// `f32 [0xB929D8]`: a frame shorter than this takes no physics substep (`comiss` at `0x403701`).
@@ -7637,13 +7650,13 @@ mod rig {
         m.set_angular_velocity([spin.x, spin.y, spin.z, 0.0]);
         let mut body = RigidBody::new(m, MATERIAL, 0xFFFF_FFFF, 0xFFFF);
         body.set_deactivator(Deactivator::Spatial, None);
-        WorldBody { body, shape: hull(-half, half), collision_filter_info: 0, quality_type: 3 }
+        WorldBody { body, shape: Some(hull(-half, half)), collision_filter_info: 0, quality_type: 3 }
     }
 
     /// A fixed hull box `lo`..`hi`, on layer 0.
     pub fn fixed_block(lo: Vec3, hi: Vec3) -> WorldBody {
         let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), MATERIAL, 0xFFFF_FFFF, 0xFFFF);
-        WorldBody { body, shape: hull(lo, hi), collision_filter_info: 0, quality_type: 1 }
+        WorldBody { body, shape: Some(hull(lo, hi)), collision_filter_info: 0, quality_type: 1 }
     }
 
     #[derive(Default)]
@@ -7963,7 +7976,7 @@ mod tests {
         let mut r = Rig::default();
         let material = mercs2_physics::hkp::Material { response_type: mercs2_physics::hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
         let body = mercs2_physics::hkp::RigidBody::new(mercs2_physics::hkp::Motion::new_fixed([0.0, -0.5, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 0xFFFF_FFFF, 0xFFFF);
-        let slab = WorldBody { body, shape: RootShape::Convex(Convex::Box(BoxShape { radius: 0.0, half_extents: [5.0, 0.5, 5.0, 0.5] })), collision_filter_info: 1, quality_type: 1 };
+        let slab = WorldBody { body, shape: Some(RootShape::Convex(Convex::Box(BoxShape { radius: 0.0, half_extents: [5.0, 0.5, 5.0, 0.5] }))), collision_filter_info: 1, quality_type: 1 };
         r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![slab], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
         r.game.flush(&mut r.world);
         let rays = WorldRays { world: &r.world, game: &r.game };
@@ -7991,7 +8004,7 @@ mod tests {
 
         let mut r = Rig::default();
         let translated = Convex::Translate(Box::new(ConvexTranslateShape::new(slab_box.clone(), [0.0, 0.0, 0.0, 0.0])));
-        let slab = WorldBody { body: fixed(), shape: RootShape::Convex(translated), collision_filter_info: 1, quality_type: 1 };
+        let slab = WorldBody { body: fixed(), shape: Some(RootShape::Convex(translated)), collision_filter_info: 1, quality_type: 1 };
         r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![slab], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
         r.game.flush(&mut r.world);
         let old23 = r.world.narrowphase.filter.layer_table[23];
@@ -8003,7 +8016,7 @@ mod tests {
         assert_eq!(r.world.narrowphase.filter.layer_table[23], (old23 & 1) | 0x6228_651C, "the last query's rewrite stays in the world's filter");
 
         let mut r = Rig::default();
-        let slab = WorldBody { body: fixed(), shape: RootShape::Convex(slab_box), collision_filter_info: 1, quality_type: 1 };
+        let slab = WorldBody { body: fixed(), shape: Some(RootShape::Convex(slab_box)), collision_filter_info: 1, quality_type: 1 };
         r.game.insert_terrain_unit(&mut r.world, 0x0007_46D6, rig_owner(0x0007_46D6, TERRAIN_OWNER), vec![slab], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
         r.game.flush(&mut r.world);
         let refused = WorldBoxes { world: &mut r.world, game: &r.game }.box_penetrations(&query).unwrap_err();
@@ -8855,7 +8868,7 @@ mod tests {
         let plain = r.unit(1, vec![cube(Vec3::new(0.0, 50.0, 0.0), falling)], ORIGIN)[0];
         let body = cube(Vec3::new(5.0, 50.0, 0.0), falling);
         let mut action = BuoyancyAction::new();
-        action.init(7, Some(&body.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &body.body.motion.get_inertia_local(), body.body.motion.mass(), None, Some(DYNAMIC_PROP_TYPE));
+        action.init(7, body.shape.as_ref().map(|s| s.get_aabb(&IDENTITY_TRANSFORM, 0.0)).as_ref(),&body.body.motion.get_inertia_local(), body.body.motion.mass(), None, Some(DYNAMIC_PROP_TYPE));
         let owner = LinkOwner { guid: 7, type_id: DYNAMIC_PROP_TYPE, flag_15: false, uncrushable: Some(false) };
         let build = UnitBuild { bodies: vec![body], groups: [0; GROUP_SLOTS], buoyancy: vec![action], gravity: vec![Some(GravityScalerAction::new(1.5))], fake: vec![None], owner, wake_on_add: false };
         r.game.insert_owner(&mut r.world, 2, build, ORIGIN).unwrap_or_else(|e| panic!("{e}"));
@@ -9612,7 +9625,7 @@ mod retail {
         assert_eq!(r.world.entities.bodies[body].process_contact_callback_delay, 0);
         let boat = r.world.narrowphase.body(body);
         assert_eq!((boat.collision_filter_info, boat.quality_type), (0x00B7_0000, 3));
-        let mercs2_physics::hkp::shape::RootShape::List(list) = &boat.shape else { panic!("the Speed Boat's root is a list") };
+        let Some(mercs2_physics::hkp::shape::RootShape::List(list)) = &boat.shape else { panic!("the Speed Boat's root is a list") };
         assert_eq!(list.children.len(), 13);
         let live = (Vec3::new(-1.378_57, -0.577_66, -6.218_77), Vec3::new(1.378_57, 2.230_99, 6.165_76));
         assert!((b.box_min - live.0).abs().max_element() < 1e-5 && (b.box_max - live.1).abs().max_element() < 1e-5, "{:?} .. {:?}", b.box_min, b.box_max);
@@ -9652,7 +9665,7 @@ mod retail {
                 boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut slots, &[]).map(|(_, body)| {
                     // Every kind a boat's body holds is one the dynamic props' interim check tests
                     // against ([`world_moving_sides`]).
-                    let (moving, side) = (world_moving_sides(), side_of(&body));
+                    let (moving, side) = (world_moving_sides(), side_of(&body).expect("a boat's body has a shape"));
                     assert!(moving.iter().any(|s| (s.ty, s.info & 31) == (side.ty, side.info & 31)), "boat model 0x{model:08X}: root type {} layer {}", side.ty, side.info & 31);
                     for c in &side.children {
                         assert!(moving.iter().any(|s| s.children.iter().any(|k| (k.0, k.1 & 31) == (c.0, c.1 & 31))), "boat model 0x{model:08X}: child type {} layer {}", c.0, c.1 & 31);
@@ -11403,8 +11416,9 @@ mod retail {
             let mut counter = 0;
             let (bodies, _) = tile_bodies(&model, tile, &mut counter);
             let [body] = <[WorldBody; 1]>::try_from(bodies).unwrap_or_else(|b| panic!("root {}: the tile builds {} bodies", r["root"], b.len()));
-            assert_eq!(body.shape.shape_type().to_string(), r["shape_type"], "root {}: the shape's type", r["root"]);
-            roots.insert(hex(&r["root"]), (hex(&r["owner_guid"]), hex(&r["link_index"]), body.shape));
+            let shape = body.shape.expect("a tile's body has a shape");
+            assert_eq!(shape.shape_type().to_string(), r["shape_type"], "root {}: the shape's type", r["root"]);
+            roots.insert(hex(&r["root"]), (hex(&r["owner_guid"]), hex(&r["link_index"]), shape));
         }
         assert_eq!(roots.len(), 2, "the roots the casts hit");
         let links = CastLinks { roots };
@@ -11491,10 +11505,10 @@ mod retail {
     impl CastPartBody {
         fn of(b: &WorldBody) -> CastPartBody {
             let e = &b.body;
-            CastPartBody { motion: e.motion.clone(), material: e.material, uid: e.uid, delay: e.process_contact_callback_delay, shape: b.shape.clone(), filter: b.collision_filter_info, quality: b.quality_type }
+            CastPartBody { motion: e.motion.clone(), material: e.material, uid: e.uid, delay: e.process_contact_callback_delay, shape: b.shape.clone().expect("a cast part has a shape"), filter: b.collision_filter_info, quality: b.quality_type }
         }
         fn world_body(&self) -> WorldBody {
-            WorldBody { body: mercs2_physics::hkp::RigidBody::new(self.motion.clone(), self.material, self.uid, self.delay), shape: self.shape.clone(), collision_filter_info: self.filter, quality_type: self.quality }
+            WorldBody { body: mercs2_physics::hkp::RigidBody::new(self.motion.clone(), self.material, self.uid, self.delay), shape: Some(self.shape.clone()), collision_filter_info: self.filter, quality_type: self.quality }
         }
     }
 
@@ -11775,7 +11789,7 @@ mod retail {
                 set_body_word(&mut body, off, word);
             }
             let shape = first.shape.as_ref().expect("the car's body shape").to_root_shape().unwrap_or_else(|e| panic!("{e}"));
-            let wb = WorldBody { body, shape, collision_filter_info: first.collision_filter_info, quality_type: first.quality_type };
+            let wb = WorldBody { body, shape: Some(shape), collision_filter_info: first.collision_filter_info, quality_type: first.quality_type };
             let at = wb.body.motion.transform();
             units.push(CastPartUnit { guid: c.guid, owner_vtable: CAR_OWNER, at, bodies: vec![CastPartBody::of(&wb)] });
             built.insert(c.guid, b);
@@ -13565,8 +13579,9 @@ mod retail {
             let mut counter = 0;
             let Ok((_, h)) = build_boat(*physics, &m, IDENTITY_MATRIX, m.enable_bits(&m.intact), groups(None, &mut counter), &mut None, &[]) else { continue };
             let c = &h;
-            by.entry(("root", c.shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(model);
-            if let RootShape::List(l) = &c.shape {
+            let shape = c.shape.as_ref().expect("a boat's body has a shape");
+            by.entry(("root", shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(model);
+            if let RootShape::List(l) = shape {
                 for k in &l.children {
                     by.entry(("child", k.shape.shape_type(), k.collision_filter_info & 31)).or_default().insert(model);
                 }
@@ -13626,7 +13641,7 @@ mod retail {
         assert_eq!((g[0], g[1], bodies.len()), (5, 6, 1));
         let b = &bodies[0];
         assert_eq!((b.collision_filter_info, b.quality_type, b.body.material.friction), (0x0005_0001, 1, 1.0));
-        let RootShape::List(list) = &b.shape else { panic!("the cell's root is a list") };
+        let Some(RootShape::List(list)) = &b.shape else { panic!("the cell's root is a list") };
         assert_eq!(list.children.iter().map(|c| c.collision_filter_info).collect::<Vec<_>>(), [0x0005_0001]);
     }
 
@@ -13639,7 +13654,7 @@ mod retail {
         for (key, want) in [(0x0007_46B9, [0xBFFD_E8F8, ROAD, 0x8BAD_EBCF, 0xB727_8F60]), (0x0007_46BA, [ROAD, 0x8BAD_EBCF, 0xBFFD_E8F8, 0xB727_8F60])] {
             let tile = tiles().into_iter().find(|t| t.key == key).expect("the cell is placed");
             let (bodies, _) = tile_bodies(&tile_model(&mut w, tile.terrainmesh_hash), &tile, &mut 4);
-            let RootShape::List(list) = &bodies[0].shape else { panic!("the cell's root is a list") };
+            let Some(RootShape::List(list)) = &bodies[0].shape else { panic!("the cell's root is a list") };
             assert_eq!(list.materials, [want]);
             assert_eq!((list.material([0, 1]), list.material([0, 9]), list.material([1, 0])), (want[1], want[0], 0));
         }
@@ -14280,7 +14295,7 @@ mod retail {
         // The prop's foot and height from a build at the origin.
         let probe = build_prop(&prop, [0.0; 3], &mut counter);
         let moving = probe.bodies.iter().find(|b| !b.body.is_fixed()).expect("the container has a body that moves");
-        let a = moving.shape.get_aabb(&mercs2_physics::hkp::shape::motion_transform(&moving.body.motion), 0.0);
+        let a = moving.shape.as_ref().expect("a body that moves has a shape").get_aabb(&mercs2_physics::hkp::shape::motion_transform(&moving.body.motion), 0.0);
         let (foot, height) = (a.min[1], a.max[1] - a.min[1]);
         let centre = start + heading * 40.0;
         let top = surface - 0.12 * height;
@@ -14377,7 +14392,7 @@ mod retail {
         let prop = placed_prop(&mut w, PROP_UNDER_WATER.0, PROP_UNDER_WATER.1);
         let probe = build_prop(&prop, [0.0; 3], &mut counter);
         let moving = probe.bodies.iter().find(|b| !b.body.is_fixed()).expect("the prop has a body that moves");
-        let foot = moving.shape.get_aabb(&mercs2_physics::hkp::shape::motion_transform(&moving.body.motion), 0.0).min[1];
+        let foot = moving.shape.as_ref().expect("a body that moves has a shape").get_aabb(&mercs2_physics::hkp::shape::motion_transform(&moving.body.motion), 0.0).min[1];
         let still = water.waterline().static_height(start.x, start.z).expect("the sea at the captured place");
         let at = Vec3::new(start.x, still - 0.5 - foot, start.z);
         let build = build_prop(&prop, at.to_array(), &mut counter);
@@ -14552,7 +14567,7 @@ mod retail {
         let (p, q) = captured_at();
         let mut counter = 182;
         let built = boat(templates.boats[&TEMPLATE], &m, entity_matrix(p.to_array(), q.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None, &[]).unwrap_or_else(|e| panic!("{e}"));
-        assert!(matches!(built.1.shape, RootShape::Convex(_)), "a bare hull");
+        assert!(matches!(built.1.shape, Some(RootShape::Convex(_))), "a bare hull");
         let surface = water.water_surface_height(p.x, p.z).expect("water at the captured place");
         let (e, body, _) = r.boat(built, (Vec3::new(p.x, surface, p.z), q));
         // The fastest the surface itself rises or falls: the sum of amplitude × phase speed over the
@@ -14601,7 +14616,8 @@ mod retail {
             let FixedUnit::Bodies { bodies, .. } = fixed_unit(m, owner, placed_entity_matrix(*pos, *quat), m.enable_bits(&m.intact), groups(None, &mut counter), &[]).unwrap_or_else(|e| panic!("{e}")) else { continue };
             if owner.owner_vtable != TERRAIN_OWNER {
                 for (j, b) in bodies.iter().enumerate() {
-                    let a = b.shape.get_aabb(&motion_transform(&b.body.motion), 0.0);
+                    let Some(shape) = &b.shape else { continue };
+                    let a = shape.get_aabb(&motion_transform(&b.body.motion), 0.0);
                     let c = Vec3::new((a.min[0] + a.max[0]) * 0.5, 0.0, (a.min[2] + a.max[2]) * 0.5);
                     let Some(s) = water.water_surface_height(c.x, c.z) else { continue };
                     let d = Vec2::new(c.x - start.x, c.z - start.z).length();
@@ -14620,12 +14636,12 @@ mod retail {
         let (distance, unit, index, hash, kind) = best.expect("a fixed body across the water near the opening boat");
         let id = r.game.unit_bodies(unit).expect("the target's unit is in the world")[index];
         let target = r.world.narrowphase.body(id);
-        let (target_type, target_info) = (target.shape.shape_type(), target.collision_filter_info);
-        let ta = target.shape.get_aabb(&motion_transform(r.world.motion(id)), 0.0);
+        let (target_type, target_info) = (target.pair_shape().shape_type(), target.collision_filter_info);
+        let ta = target.pair_shape().get_aabb(&motion_transform(r.world.motion(id)), 0.0);
         let centre = Vec3::new((ta.min[0] + ta.max[0]) * 0.5, start.y, (ta.min[2] + ta.max[2]) * 0.5);
         let heading = (centre - start).with_y(0.0).normalize();
         let far = [ta.min[0], ta.max[0]].iter().flat_map(|&x| [ta.min[2], ta.max[2]].map(|z| Vec3::new(x, 0.0, z))).map(|c| (c - start.with_y(0.0)).dot(heading)).fold(f32::MIN, f32::max);
-        let children: Vec<(u8, u32)> = match &target.shape {
+        let children: Vec<(u8, u32)> = match target.pair_shape() {
             RootShape::List(l) => l.children.iter().map(|c| (c.shape.shape_type(), c.collision_filter_info)).collect(),
             RootShape::Convex(_) => Vec::new(),
         };
@@ -14824,8 +14840,9 @@ mod retail {
                             links_moved.insert((*model, "dynamic prop"));
                         }
                         for body in &b.bodies {
-                            moving_kinds.entry(("root", body.shape.shape_type(), body.collision_filter_info & 31)).or_default().insert(*model);
-                            if let RootShape::List(l) = &body.shape {
+                            let Some(shape) = &body.shape else { continue };
+                            moving_kinds.entry(("root", shape.shape_type(), body.collision_filter_info & 31)).or_default().insert(*model);
+                            if let RootShape::List(l) = shape {
                                 for c in &l.children {
                                     moving_kinds.entry(("child", c.shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(*model);
                                 }
@@ -14932,8 +14949,9 @@ mod retail {
                                 links_moved.insert((*hash, *kind));
                             }
                             for b in &bodies {
-                                kinds.entry(("root", b.shape.shape_type(), b.collision_filter_info & 31)).or_default().insert(*hash);
-                                if let RootShape::List(l) = &b.shape {
+                                let Some(shape) = &b.shape else { continue };
+                                kinds.entry(("root", shape.shape_type(), b.collision_filter_info & 31)).or_default().insert(*hash);
+                                if let RootShape::List(l) = shape {
                                     for c in &l.children {
                                         kinds.entry(("child", c.shape.shape_type(), c.collision_filter_info & 31)).or_default().insert(*hash);
                                     }
@@ -15102,7 +15120,7 @@ mod retail {
             let built = boat(templates.boats[&template], &m, entity_matrix(start.0.to_array(), start.1.to_array()), m.enable_bits(&m.intact), groups(None, &mut counter), &mut None, &[]).unwrap_or_else(|e| panic!("template 0x{template:08X}: {e}"));
             let (e, body, _) = r.boat(built, start);
             let c = r.world.narrowphase.body(body);
-            let RootShape::List(list) = &c.shape else { panic!("template 0x{template:08X}: the root is not a list") };
+            let Some(RootShape::List(list)) = &c.shape else { panic!("template 0x{template:08X}: the root is not a list") };
             assert_eq!(c.collision_filter_info & 31, 8, "template 0x{template:08X}: the root's layer");
             assert_eq!(list.children.iter().map(|k| (k.shape.shape_type(), k.collision_filter_info & 31)).collect::<Vec<_>>(), [(SHAPE_CONVEX_VERTICES, 8); 3], "template 0x{template:08X}");
             let boat_radius = r.world.motion(body).object_radius;
@@ -15390,7 +15408,7 @@ mod retail {
         let surface = r.game.car_surface(&r.world, GUID);
         let cell = r.game.links.owner_links(r.game.car(GUID).expect("the car").actor.as_ref().expect("the actor").wheels[0].hit_guid).first().copied();
         let Some(BroadphaseHandle::Entity(cell)) = cell else { panic!("the wheels stand on the cell: {cell:?}") };
-        let RootShape::List(list) = &r.world.narrowphase.body(cell).shape else { panic!("the cell's root is a list") };
+        let Some(RootShape::List(list)) = &r.world.narrowphase.body(cell).shape else { panic!("the cell's root is a list") };
         assert!(surface != 0 && list.materials.iter().flatten().any(|&m| m == surface), "0x{surface:08X} of {:08X?}", list.materials);
         // A round's ray at the same ground (the mask the rounds cast with, `0x223F6FDA`): its hit's surface names a collider subpart,
         // and `terrain_surface` reads the cell's own material for it, the matrix row a bullet's terrain hit reads.
@@ -15720,7 +15738,7 @@ mod retail {
         let first = rows.iter().position(|r| r.0 >= 10.0).expect("the player's drive reaches 10 m/s across the up axis within 20 s");
         let fast = drive(&mut rt, &mut ecs, &mut player, 60, "player>10");
         assert!(fast.iter().all(|r| r.0 >= 10.0 && r.1 && r.2 > 0.5), "a second above 10 m/s on its wheels after frame {}: {fast:?}", first + 1);
-        let shape = rt.havok.narrowphase.body(body).shape.clone();
+        let shape = rt.havok.narrowphase.body(body).pair_shape().clone();
         let exit = CarActor::forward_cast(&rt.havok.entities.bodies[body], &shape, STEP, &mut WorldForwardCast { world: &rt.havok, links: &rt.havok_game.links }).unwrap_or_else(|e| panic!("{e}"));
         println!("[car-runtime] above 10 m/s from frame {}; the forward cast now: {exit:?}", first + 1);
         assert_eq!(exit, CarForwardExit::Miss, "open ground: the sphere strikes nothing the mask passes");
@@ -15753,7 +15771,7 @@ mod retail {
         let (lo, hi) = (c - Vec3::new(0.5, 1.5, 0.5), c + Vec3::new(0.5, 1.5, 0.5));
         let corners: Vec<[f32; 4]> = (0..8).map(|i| [if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }, 0.0]).collect();
         let mut block = fixed_block(lo, hi);
-        block.shape = RootShape::Convex(mercs2_physics::hkp::shape::Convex::Vertices(mercs2_physics::hkp::geometry::convex_vertices_shape(&corners, 0.0).unwrap_or_else(|e| panic!("{e}"))));
+        block.shape = Some(RootShape::Convex(mercs2_physics::hkp::shape::Convex::Vertices(mercs2_physics::hkp::geometry::convex_vertices_shape(&corners, 0.0).unwrap_or_else(|e| panic!("{e}")))));
         rt.havok_game.insert_unit(&mut rt.havok, u64::from(BLOCK), rig_owner(u64::from(BLOCK), STATIC_OWNER), vec![block], (Vec3::ZERO, Quat::IDENTITY)).unwrap_or_else(|e| panic!("{e}"));
         let b = rt.havok_game.unit_bodies(u64::from(BLOCK)).expect("the block")[0];
         rt.havok.entities.bodies[b].add_property(PROPERTY_CRASH_ENERGY, u64::from(1000.0f32.to_bits()));
@@ -16343,11 +16361,11 @@ mod retail {
         for (k, v) in m.rotation.iter().flatten().enumerate() {
             put(&format!("rotation[{k}]"), v.to_bits().into());
         }
-        let b = cell_box(&rig.world, e);
+        let b = cell_box(&rig.world, e).expect("a terrain cell has a shape");
         for (k, v) in [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]].into_iter().enumerate() {
             put(&format!("box[{k}]"), v.to_bits().into());
         }
-        let RootShape::List(list) = &rig.world.narrowphase.body(e).shape else { panic!("entity {e}: a terrain cell's root is a list") };
+        let Some(RootShape::List(list)) = &rig.world.narrowphase.body(e).shape else { panic!("entity {e}: a terrain cell's root is a list") };
         put("children", list.children.len() as u64);
         for (k, v) in list.enabled_children.iter().enumerate() {
             put(&format!("enabled[{k}]"), (*v).into());
@@ -16516,7 +16534,7 @@ mod retail {
             let r = capture_terrain(&mut w, &order, counter);
             let body_of: std::collections::BTreeMap<usize, usize> = r.game.cells.entries().collect();
             for &e in body_of.values() {
-                let RootShape::List(l) = &r.world.narrowphase.body(e).shape else { panic!("a terrain cell's root is a list") };
+                let Some(RootShape::List(l)) = &r.world.narrowphase.body(e).shape else { panic!("a terrain cell's root is a list") };
                 let ChildShape::Mopp(m) = &l.children[0].shape else { panic!("a terrain cell's child 0 is a MOPP") };
                 ops_present.extend(code_opcodes(&m.code));
             }
@@ -16535,7 +16553,7 @@ mod retail {
                 let shape_keys = if idx2 { [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x5555_5555, 0x6666_6666, 0x7777_7777, 0x8888_8888] } else { [NO_KEY, 0, 0, 0, 0, 0, 0, 0] };
                 let mut out = RayOutput { normal: [0x7FA0_0010u32, 0x7FA0_0011, 0x7FA0_0012, 0x7FA0_0013].map(f32::from_bits), hit_fraction: hf, extra_info: NO_KEY, shape_keys, shape_key_index: if idx2 { 2 } else { 0 } };
                 let input = RayInput { from: from.map(f32::from_bits), to: to.map(f32::from_bits), filter_info: 0, filter: None };
-                let root = &r.world.narrowphase.body(body_of[&slot]).shape;
+                let root = r.world.narrowphase.body(body_of[&slot]).pair_shape();
                 let mut trace = RayTrace::default();
                 let hit = match (kind, root) {
                     (0, _) => root.cast_ray_traced(&input, &mut out, Some(&mut trace)),
@@ -16631,7 +16649,7 @@ mod retail {
             tiles_built += 1;
             for b in &bodies {
                 bodies_seen += 1;
-                match &b.shape {
+                match b.shape.as_ref().expect("a terrain body has a shape") {
                     RootShape::List(l) if l.children.iter().all(|c| matches!(c.shape, ChildShape::Mopp(_))) => {}
                     s => other.push(format!("terrainmesh 0x{:08X} at {:?}: root type {}", t.terrainmesh_hash, t.pos, s.shape_type())),
                 }
