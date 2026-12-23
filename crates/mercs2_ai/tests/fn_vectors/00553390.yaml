@@ -1,0 +1,53 @@
+# 0x553390: the road driver files its membership. esi = record; no arguments on the stack.
+# The entry is `jmp [0x2455484]`; the body (0x50CCC5, 0x553398) is run from the dump. Reads +0x1B8 bit 3, +0x00,
+# +0x04, +0x154..+0x170, +0x33C, +0x340.
+# Calls 0x5857E0 (ecx = pool 0x17BFAB8, eax = +0; replaced by bytes that log the two and answer [0x17CB000]) and
+# 0x504680 (recorded: eax = vehicle, edi = direction, then road, lane, lane at, t, side, kind, 0); then writes four
+# words to the row. Branches: bit 3 clear (case 1) and set.
+function: 0x00553390
+name: file_membership
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x005857E0, bytes: "A304B07C01890D08B07C01FF050CB07C01A100B07C01C3"}
+stubs:
+  - name: join
+    at: 0x00504680
+    convention: cdecl
+    args: [{name: vehicle, reg: eax}, {name: direction, reg: edi}, {name: road}, {name: lane}, {name: to_lane}, {name: t}, {name: side}, {name: kind}, {name: zero}]
+    returns: 0
+args:
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x348
+    fields:
+      - {name: owner, offset: 0x00, kind: int, default: 0x11}
+      - {name: vehicle, offset: 0x04, kind: int, default: 0x22}
+      - {name: t, offset: 0x154, kind: f32, min: 0, max: 1, default: 0.25}
+      - {name: lane, offset: 0x158, kind: int, default: 2}
+      - {name: road, offset: 0x15C, kind: int, default: 0x33}
+      - {name: next_road, offset: 0x160, kind: int, default: 0x44}
+      - {name: next_word, offset: 0x164, kind: int, default: 0x55}
+      - {name: next_lane, offset: 0x168, kind: int, default: 1}
+      - {name: direction, offset: 0x16C, kind: int, default: -1}
+      - {name: next_direction, offset: 0x170, kind: int, default: 1}
+      - {name: flags, offset: 0x1B8, kind: u8, default: 8}
+      - {name: to_lane, offset: 0x33C, kind: int, default: 3}
+      - {name: side, offset: 0x340, kind: f32, min: -10, max: 10, default: -1.5}
+  - name: log
+    kind: global
+    address: 0x017CB000
+    size: 0x10
+    fields: [{name: row, offset: 0, kind: ptr, to: row}]
+  - name: row
+    kind: heap
+    size: 0x10
+    fill: 0xCD
+capture: [calls, "out:rec", "out:row", "out:log"]
+cases:
+  - {rec: {flags: 0}}
+  - {}
+  - {rec: {flags: 0xF7}}
+generate: {seed: 7, count: 60, edges: true}
