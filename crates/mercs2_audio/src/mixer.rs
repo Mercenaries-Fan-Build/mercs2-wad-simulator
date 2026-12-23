@@ -1199,6 +1199,13 @@ impl Mixer {
         self.emitters.iter().any(|e| e.key == key)
     }
 
+    /// Drop the emitters `held` answers `false` for, except those a voice's source still mixes through. The rest
+    /// keep their places in the mix order.
+    pub fn retain_emitters(&mut self, held: impl Fn(u32) -> bool) {
+        let voices = &self.voices;
+        self.emitters.retain(|e| held(e.key) || voices.values().any(|v| v.key == SourceKey::Emitter(e.key)));
+    }
+
     /// Set the listener the mix reads (slot 0).
     pub fn set_listener(&mut self, listener: Listener) {
         self.listener = listener;
