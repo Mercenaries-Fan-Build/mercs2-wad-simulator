@@ -292,18 +292,14 @@ pub const AGENT2_CONTINUOUS_TABLE: [[u8; 32]; 32] = [
     CONT_ROW_00,
 ];
 
-/// The agent2 type the bridge `0x8D20E0` creates for a shape pair: `[dispatcher + 0x5A0 + 32·typeA + typeB]` when the
-/// collision input's `+0x10` is set, `[dispatcher + 0x1A0 + ...]` ([`AGENT2_TABLE`]) otherwise
-/// (`0x8D20EA`..`0x8D211E`).
-pub fn bridge_agent2_type(continuous: bool, type_a: u8, type_b: u8) -> u8 {
-    let table = if continuous { &AGENT2_CONTINUOUS_TABLE } else { &AGENT2_TABLE };
-    table[usize::from(type_a)][usize::from(type_b)]
-}
-
 /// Agent2 type 0, the null agent: its create `0x8D2240` answers the static object `0xE74B10`.
 pub const AGENT2_NULL: u8 = 0;
 /// Agent2 type 31, `hkpSphereSphereAgent` (create `0x8B2000`).
 pub const AGENT2_SPHERE_SPHERE: u8 = 31;
+/// Agent2 type 33, `hkpSphereCapsuleAgent` (create `0x8B2820`).
+pub const AGENT2_SPHERE_CAPSULE: u8 = 33;
+/// Agent2 type 37, `hkpSphereBoxAgent` (create `0x8B5180`).
+pub const AGENT2_SPHERE_BOX: u8 = 37;
 
 /// The record of agent2 type `t`.
 pub fn agent2_record(t: u8) -> &'static Agent2Record {
