@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use mercs2_combat::components::{HomingSeek, RuntimeHomingProjectile, RuntimeHomingWeapon, WeaponFrame};
 use mercs2_combat::homing::{
     best_target_record, clear_ray_word, collect_seekers, collect_targets, fill_target, keep_hold, lock_ray,
-    lock_weapons, player_of, wire_aim, AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockEventName, LockHost, LockWeapon, MissileRow, PlacedBox,
+    launch_row, lock_pass, lock_weapons, player_of, seek_targets, wire_aim, LockPools, UnwrittenRowWords, AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockEventName, LockHost, LockWeapon, MissileRow, PlacedBox,
     SeekView, TargetRecord, TargetRow, WeaponHold,
 };
 use mercs2_combat::projectile::{NoPhysicsActorRows, RayJobs, RayRequest, RaySlotExtra};
@@ -125,6 +125,7 @@ struct Fake {
     machine: Vec<(Vec<LockWeapon>, f32, Vec<TargetRecord>)>,
     /// The aim's position carries the weapon's key in `x`, as the stand-in of `0x0052ED00` writes it.
     keyed_aim: bool,
+    signatures_asked: u32,
 }
 
 impl Fake {
@@ -195,6 +196,7 @@ impl LockHost for Fake {
         Ok(self.compound)
     }
     fn signature(&mut self, guid: u32) -> Result<Option<HomingTarget>, String> {
+        self.signatures_asked += 1;
         Ok(self.signatures.get(&guid).copied())
     }
     fn round_scene_frame(&mut self, round: u32) -> Result<WeaponFrame, String> {
@@ -751,6 +753,215 @@ fn fn_0052d7f0_lock_weapons() {
         shared += usize::from(listed.len() > 1 && listed.iter().all(|w| w.pos == listed[0].pos));
     }
     assert!(most == 3 && wired > 0 && held > 0 && shared > 0, "{most} {wired} {held} {shared}");
+}
+
+#[test]
+fn fn_0052e1f0_seek_targets() {
+    let v = load(include_str!("fn_vectors/0052e1f0.vec"), "0x0052e1f0");
+    let (mut taken, mut candidates, mut cast) = (0, 0, 0);
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let mut host = Fake::default();
+        let sig = input(&v, c, "sig");
+        let mut missiles = Vec::new();
+        for (key, row, scene, w) in [(0x4001u32, "row0", "scene0", "w0"), (0x4002, "row1", "scene1", "w1")] {
+            let r = input(&v, c, row);
+            let seek = HomingSeek {
+                record_key: u32_at(r, 0x14),
+                candidate: u32_at(r, 0x44),
+                timer: f32_at(r, 0x48),
+                ray: u32_at(r, 0x50),
+            };
+            let flight = RuntimeHomingProjectile {
+                round: u32_at(r, 0x04),
+                lose_angle: f32_at(r, 0x28),
+                target: u32_at(r, 0x30),
+                ..blank_missile_row()
+            };
+            host.round_frames.insert(flight.round, frame_of(input(&v, c, scene), 0));
+            let w = input(&v, c, w);
+            if !w.is_empty() {
+                let record = HomingWeaponRecord {
+                    kind: u32_at(w, 0),
+                    minimum: f32_at(w, 4),
+                    range: f32_at(w, 0x0C),
+                    lock_time: f32_at(w, 0x10),
+                    part: 0,
+                };
+                host.weapons.insert(seek.record_key, record);
+            }
+            if u32_at(input(&v, c, "sigg"), 0) != 0 {
+                let target = HomingTarget {
+                    heat: f32_at(sig, 0),
+                    radar: f32_at(sig, 4),
+                    grapple: 0.0,
+                    needs_driver: false,
+                };
+                host.signatures.insert(flight.target, target);
+            }
+            missiles.push(missile(flight, seek, key));
+        }
+        let (records, rows) = (input(&v, c, "targets"), input(&v, c, "trows"));
+        let targets: Vec<TargetRecord> = (0..2).map(|i| target_record(records, i * 0x4C, rows, i * 0x30)).collect();
+        let slot = input(&v, c, "slot");
+        let extra = RaySlotExtra { word: u32_at(slot, 0x78), second_ignore: 0 };
+        let mut rays = flushed(1, vec![(request(), extra, Some(hit(f32_at(slot, 0x60), 1, [0.0; 3])))]);
+        let dt = f32_at(input(&v, c, "dt"), 0);
+        let before = missiles.clone();
+        seek_targets(dt, &mut missiles, &[0, 1], &targets, &mut rays, &mut host).expect("the port runs");
+        for (i, (_, row, seek)) in missiles.iter().enumerate() {
+            let exe = &c.outputs[1 + i];
+            let what = format!("{what}: missile {i}");
+            assert_eq!(row.target, u32_at(exe, 0x30), "{what}: the target");
+            assert_eq!(seek.candidate, u32_at(exe, 0x44), "{what}: the candidate");
+            assert_words(&exe[0x48..0x4C], &seek.timer.to_le_bytes(), &format!("{what}: the timer"));
+            // The exe's handle is the stand-in's word; only whether there is a ray is compared.
+            assert_eq!(seek.ray != 0, u32_at(exe, 0x50) != 0, "{what}: the ray");
+            taken += u32::from(row.target != before[i].1.target);
+            candidates += u32::from(seek.candidate != before[i].2.candidate);
+        }
+        let calls = calls(&v, c, 0);
+        let submits: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "submit").collect();
+        assert_submissions(&rays, &submits, &what);
+        cast += submits.len();
+    }
+    assert!(taken > 0 && candidates > 1 && cast > 40, "{taken} taken, {candidates} candidates, {cast} rays");
+}
+
+/// The pass's order and its conditions, on pools of none or one: the exe's vectors replace its five callees by stand-ins
+/// that set the three counts, and the port's world is built to give the same counts.
+#[test]
+fn fn_0052e730_lock_pass() {
+    let v = load(include_str!("fn_vectors/0052e730.vec"), "0x0052e730");
+    let (mut compared, mut machines, mut seeks) = (0, 0, 0);
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let word = |name: &str| u32_at(input(&v, c, name), 0);
+        let [pw, pm, pt, nw, nm, nt] = ["pw", "pm", "pt", "nw", "nm", "nt"].map(word);
+        // A count above its pool's size is no state the callees can be in.
+        if nw > pw || nm > pm || nt > pt {
+            continue;
+        }
+        let dt = f32_at(input(&v, c, "dt"), 0);
+        let mut host = Fake { foot_locks: true, ..Fake::default() };
+        let row = RuntimeHomingWeapon { record_key: 0x11, weapon_key: 0x11, ..RuntimeHomingWeapon::default() };
+        let mut weapons = vec![(0x11u32, row); usize::from(pw != 0)];
+        host.weapons.insert(0x11, HomingWeaponRecord { kind: 1, ..HomingWeaponRecord::default() });
+        if nw != 0 {
+            host.holds.insert(0x11, WeaponHold { owner: 0x501, word_30: 1, ..WeaponHold::default() });
+            host.health.insert(0x501, 100.0);
+        }
+        let flight = RuntimeHomingProjectile { target: 1, round: 0x4001, ..blank_missile_row() };
+        // A ray of another generation, so that a seeker looks even on a tick of no time.
+        let seek = HomingSeek { record_key: 0x21, ray: 0x0009_0001, ..HomingSeek::default() };
+        let mut missiles = vec![missile(flight, seek, 0x4001); usize::from(pm != 0)];
+        if nm != 0 {
+            host.weapons.insert(0x21, HomingWeaponRecord { kind: 1, ..HomingWeaponRecord::default() });
+        }
+        host.signatures.insert(1, HomingTarget { heat: 0.5, radar: 0.5, grapple: 0.0, needs_driver: false });
+        host.round_frames.insert(0x4001, WeaponFrame { quat: [0.0, 0.0, 0.0, 1.0], ..WeaponFrame::default() });
+        let targets = vec![(1u32, TargetRow { heat: 1000.0, radar: 1000.0, ..ROW }); usize::from(pt != 0)];
+        if nt != 0 {
+            host.frames.push(0x6001);
+            let frame = WeaponFrame { quat: [0.0, 0.0, 0.0, 1.0], ..WeaponFrame::default() };
+            host.placed.insert(0x6002, PlacedBox { frame, bounds: Some([[-1.0; 3], [1.0; 3]]) });
+        }
+        let pools = LockPools { weapons: &mut weapons, missiles: &mut missiles, targets: &targets };
+        lock_pass(dt, pools, &mut RayJobs::default(), &mut host).expect("the port runs");
+        let calls = calls(&v, c, 0);
+        let machine: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "machine").collect();
+        assert_eq!(host.machine.len(), machine.len(), "{what}: the state machine");
+        for (k, (w, port_dt, t)) in machine.iter().zip(&host.machine) {
+            assert_eq!(port_dt.to_bits(), k.args[0].word, "{what}: dt");
+            assert_eq!((w.len() as u32, t.len() as u32), (k.args[1].word, k.args[3].word), "{what}: counts");
+            machines += 1;
+        }
+        let seekers: u32 = calls.iter().filter(|k| k.stub == "seek").map(|k| k.args[3].word).sum();
+        assert_eq!(host.signatures_asked, seekers, "{what}: seekers that looked");
+        seeks += seekers;
+        compared += 1;
+    }
+    assert!(compared > 20 && machines > 3 && seeks > 0, "{compared} {machines} {seeks}");
+}
+
+#[test]
+fn fn_0052d120_launch_row() {
+    let v = load(include_str!("fn_vectors/0052d120.vec"), "0x0052d120");
+    let (mut guided, mut wired, mut none, mut told) = (0, 0, 0, 0);
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let [owner, weapon, round] = ["owner", "weapon", "round"].map(|n| u32_at(input(&v, c, n), 0));
+        let bytes = input(&v, c, "lock");
+        let mut lock = RuntimeHomingWeapon {
+            record_key: u32_at(bytes, 0x04),
+            timer: f32_at(bytes, 0x20),
+            target: u32_at(bytes, 0x24),
+            aim: v3(bytes, 0x28),
+            missiles: u32_at(bytes, 0x34),
+            turn_rate: f32_at(bytes, 0x3C),
+            radius: f32_at(bytes, 0x40),
+            lose_angle: f32_at(bytes, 0x44),
+            ..RuntimeHomingWeapon::default()
+        };
+        let mut host = Fake::default();
+        let rec = input(&v, c, "rec");
+        let record =
+            HomingWeaponRecord { kind: u32_at(rec, 0), part: u32_at(rec, 0x14), ..HomingWeaponRecord::default() };
+        host.weapons.insert(lock.record_key, record);
+        let (slots, values) = (input(&v, c, "slots"), input(&v, c, "values"));
+        let other = u32_at(input(&v, c, "otherg"), 0);
+        for key in [lock.target, other] {
+            host.player_links.insert(key, pool_value(slots, values, key));
+        }
+        host.others.insert(lock.target, other);
+        host.rides.insert(owner, pool_value(slots, values, owner));
+        // No lock row (`found` 0): the exe adds nothing and the caller of the port has no row to give.
+        if u32_at(input(&v, c, "found"), 0) == 0 {
+            assert_eq!(calls(&v, c, 0).len(), 1, "{what}: only the lookup");
+            continue;
+        }
+        // The harness's stack is cleared: the words the exe leaves unwritten are 0 here.
+        let made = launch_row(owner, weapon, round, &mut lock, UnwrittenRowWords::default(), &mut host)
+            .expect("the port runs");
+        let calls = calls(&v, c, 0);
+        let inserts: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "insert").collect();
+        assert_eq!(inserts.len(), usize::from(made.is_some()), "{what}: a row");
+        if let (Some((row, seek)), Some(insert)) = (made, inserts.first()) {
+            assert_eq!(insert.args[0].word, round, "{what}: the key");
+            let exe = &insert.args[1].bytes;
+            let mut port = exe.clone();
+            port[0x04..0x08].copy_from_slice(&row.round.to_le_bytes());
+            port[0x14..0x18].copy_from_slice(&seek.record_key.to_le_bytes());
+            put(&mut port, 0x20, &[row.turn_rate, row.radius, row.lose_angle]);
+            port[0x2C..0x30].copy_from_slice(&row.weapon.to_le_bytes());
+            port[0x30..0x34].copy_from_slice(&row.target.to_le_bytes());
+            port[0x34..0x38].copy_from_slice(&row.part.to_le_bytes());
+            put(&mut port, 0x38, &row.aim);
+            port[0x44..0x48].copy_from_slice(&seek.candidate.to_le_bytes());
+            put(&mut port, 0x48, &[seek.timer, row.age]);
+            port[0x50..0x54].copy_from_slice(&seek.ray.to_le_bytes());
+            port[0x54] = row.flags;
+            assert_words(exe, &port, &format!("{what}: the row"));
+            if row.flags & 0x2 != 0 {
+                wired += 1;
+            } else {
+                guided += 1;
+            }
+        } else {
+            none += 1;
+        }
+        let out = &c.outputs[1];
+        assert_words(&out[0x20..0x24], &lock.timer.to_le_bytes(), &format!("{what}: the lock timer"));
+        assert_eq!(lock.target, u32_at(out, 0x24), "{what}: the lock target");
+        assert_eq!(lock.missiles, u32_at(out, 0x34), "{what}: the missile count");
+        let events: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "event").collect();
+        assert_eq!(events.len(), host.events.len(), "{what}: events");
+        for (k, e) in events.iter().zip(&host.events) {
+            assert_event(k, e, &what);
+            told += 1;
+        }
+    }
+    assert!(guided > 3 && wired > 3 && none > 3 && told > 3, "{guided} {wired} {none} {told}");
 }
 
 #[test]
