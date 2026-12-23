@@ -1,0 +1,67 @@
+# extractSurfaceConstraintInfo 0x94E1B0 (ecx = the proxy; [esp+4] point, +8 the constraint out, +0xC time; ret 0xC):
+# CharacterController::surface. The point's collidable is an entity (+0x18 = 1) at offset 0 from its body, so the body is
+# the block itself. Motion type +0xD8: 7 fixed and 6 keyframed take the point velocity (0x412710), any other the last
+# step (+0x120 centre before, +0x130 after with 1/dt in w, +0x170 the turn). Magnitudes are those of play: steps under
+# 0.6 m, turns under 0.05 rad, 1/dt 20..120.
+function: 0x0094e1b0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - {name: proxy, kind: this, size: 0xC0, fields: [
+      {name: dynf, offset: 0x34, kind: f32, min: 0, max: 1, default: 1.0},
+      {name: statf, offset: 0x38, kind: f32, min: 0, max: 1, default: 0.0},
+      {name: eup, offset: 0x50, kind: f32, min: 0, max: 1, default: 0.0},
+      {name: edown, offset: 0x54, kind: f32, min: 0, max: 1, default: 0.0},
+      {name: keep, offset: 0x58, kind: f32, min: 0, max: 0.1, default: 0.05},
+      {name: recovery, offset: 0xA8, kind: f32, min: 0, max: 2, default: 1.0}]}
+  - {name: point, kind: in, size: 0x30, fields: [
+      {name: px, offset: 0x00, kind: f32, min: -3, max: 3, default: 0.0},
+      {name: py, offset: 0x04, kind: f32, min: -3, max: 3, default: 0.0},
+      {name: pz, offset: 0x08, kind: f32, min: -3, max: 3, default: 0.0},
+      {name: nx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: ny, offset: 0x14, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: nz, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: nw, offset: 0x1C, kind: f32, min: -0.1, max: 0.2, default: 0.05},
+      {name: col, offset: 0x28, kind: ptr, to: body}]}
+  - {name: out, kind: inout, size: 0x34, fill: 0xCD}
+  - {name: time, kind: f32, min: 0, max: 0.0334, default: 0.0, edges: none}
+  - {name: body, kind: heap, size: 0x1C0, fields: [
+      {name: type, offset: 0x18, kind: u8, min: 1, max: 1, default: 1, edges: none},
+      {name: motion, offset: 0xD8, kind: u8, min: 3, max: 7, default: 3, edges: none},
+      {name: c0x, offset: 0x120, kind: f32, min: -0.3, max: 0.3, default: 0.0},
+      {name: c0y, offset: 0x124, kind: f32, min: -0.3, max: 0.3, default: 0.0},
+      {name: c0z, offset: 0x128, kind: f32, min: -0.3, max: 0.3, default: 0.0},
+      {name: c0w, offset: 0x12C, kind: f32, min: 0, max: 100, default: 0.0},
+      {name: c1x, offset: 0x130, kind: f32, min: -0.3, max: 0.3, default: 0.0},
+      {name: c1y, offset: 0x134, kind: f32, min: -0.3, max: 0.3, default: 0.0},
+      {name: c1z, offset: 0x138, kind: f32, min: -0.3, max: 0.3, default: 0.0},
+      {name: invdt, offset: 0x13C, kind: f32, min: 20, max: 120, default: 30.0},
+      {name: ax, offset: 0x170, kind: f32, min: -0.05, max: 0.05, default: 0.0},
+      {name: ay, offset: 0x174, kind: f32, min: -0.05, max: 0.05, default: 0.0},
+      {name: az, offset: 0x178, kind: f32, min: -0.05, max: 0.05, default: 0.0},
+      {name: vx, offset: 0x1A0, kind: f32, min: -15, max: 15, default: 0.0},
+      {name: vy, offset: 0x1A4, kind: f32, min: -15, max: 15, default: 0.0},
+      {name: vz, offset: 0x1A8, kind: f32, min: -15, max: 15, default: 0.0},
+      {name: vw, offset: 0x1AC, kind: f32, min: 0, max: 0, default: 0.0, edges: none},
+      {name: wx, offset: 0x1B0, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: wy, offset: 0x1B4, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: wz, offset: 0x1B8, kind: f32, min: -2, max: 2, default: 0.0}]}
+capture: ["out:out"]
+cases:
+  - {}
+  - {body: {motion: 7}}
+  - {body: {motion: 6, vx: 5.0}}
+  - {body: {c1x: 0.2}}
+  - {body: {c1y: 0.1, c1x: 0.25, ay: 0.03}, time: 0.016}
+  - {point: {nw: -0.05}, body: {c1y: 0.1}}
+  - {point: {nw: -0.05}, body: {motion: 7}}
+  - {point: {nw: -0.05, nx: 0.6, ny: 0.8}, body: {motion: 6, vx: 3.0, vy: 0.7}}
+  # fixed bodies at rest, as the game's are
+  - {body: {motion: 7}, time: 0.0334}
+  - {body: {motion: 7}, point: {nx: 0.6, ny: 0.8, nw: 0.0}, time: 0.0167}
+  - {body: {motion: 7}, point: {nx: 0.33333334, ny: 0.6666667, nz: -0.6666667, nw: -0.013}}
+  - {body: {motion: 7}, point: {nx: -0.7071068, ny: 0.7071068, nw: -0.0871}, proxy: {recovery: 0.3}}
+  - {body: {motion: 7}, point: {nz: 1.0, ny: 0.0, nw: 0.05}, proxy: {keep: 0.1}}
+  - {body: {motion: 7}, point: {nw: 0.2}, proxy: {statf: 0.7, eup: 0.2, edown: 0.9, dynf: 0.4}}
+generate: {seed: 94, count: 400, edges: false}
