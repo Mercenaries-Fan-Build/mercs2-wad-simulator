@@ -1,0 +1,60 @@
+# 0x594170: `behaviours::point_ahead`. cdecl (out, from, record, reach f32); the record (0x348 bytes: 64 points, 64 flags,
+# count +0x340, cursor +0x344) is copied to the stack. Runs 0x401740, 0x401630 and 0x5940E0 as they are.
+# The default path is a square: (0,0,0), (10,0,0), (10,0,10), (0,0,10), (0,0,0); count 5, cursor 1, so he is on the
+# segment from point 0 to point 1.
+# Exits, by case: 1 on the segment (rest <= left); 2 one segment on, in the loop; 3 past the last point (count 3);
+# 4 and 5 the foot is at least `reach` off in the ground plane (the second exactly `reach`); 6 reach NaN, the point he walks
+# to; 7 cursor 0 (the mirrored point before point 0); 8 a segment of no length (points 0 and 1 equal);
+# 9 he is past the segment's end (left below 0), reach small; 10 the loop with cursor on the last point.
+# NaNs and infinities come from the generated edges.
+function: 0x00594170
+name: fn_00594170
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: out, kind: out, size: 12}
+  - name: from
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -12, max: 12, default: 2}
+      - {name: y, offset: 4, kind: f32, min: -2, max: 2, default: 0}
+      - {name: z, offset: 8, kind: f32, min: -12, max: 12, default: 0}
+  - name: rec
+    kind: in
+    size: 0x348
+    fields:
+      - {name: ax, offset: 0x00, kind: f32, min: -12, max: 12, default: 0}
+      - {name: ay, offset: 0x04, kind: f32, min: -2, max: 2, default: 0}
+      - {name: az, offset: 0x08, kind: f32, min: -12, max: 12, default: 0}
+      - {name: bx, offset: 0x0C, kind: f32, min: -12, max: 12, default: 10}
+      - {name: by, offset: 0x10, kind: f32, min: -2, max: 2, default: 0}
+      - {name: bz, offset: 0x14, kind: f32, min: -12, max: 12, default: 0}
+      - {name: cx, offset: 0x18, kind: f32, min: -12, max: 12, default: 10}
+      - {name: cy, offset: 0x1C, kind: f32, min: -2, max: 2, default: 0}
+      - {name: cz, offset: 0x20, kind: f32, min: -12, max: 12, default: 10}
+      - {name: dx, offset: 0x24, kind: f32, min: -12, max: 12, default: 0}
+      - {name: dy, offset: 0x28, kind: f32, min: -2, max: 2, default: 0}
+      - {name: dz, offset: 0x2C, kind: f32, min: -12, max: 12, default: 10}
+      - {name: ex, offset: 0x30, kind: f32, min: -12, max: 12, default: 0}
+      - {name: ey, offset: 0x34, kind: f32, min: -2, max: 2, default: 0}
+      - {name: ez, offset: 0x38, kind: f32, min: -12, max: 12, default: 0}
+      - {name: count, offset: 0x340, kind: int, edges: none, min: 1, max: 5, default: 5}
+      - {name: cursor, offset: 0x344, kind: int, edges: none, min: 0, max: 4, default: 1}
+  - {name: reach, kind: f32, min: 0, max: 30, default: 2}
+capture: ["out:out"]
+cases:
+  - {reach: 2}
+  - {reach: 12}
+  - {reach: 30, rec: {count: 3}}
+  - {from: {x: 5, z: 5}, reach: 2}
+  - {from: {x: 5, z: 2}, reach: 2}
+  - {reach: "nan"}
+  - {rec: {cursor: 0}, reach: 2}
+  - {rec: {bx: 0}, reach: 2}
+  - {from: {x: 12}, reach: 1}
+  - {from: {x: 2, z: 10}, rec: {cursor: 4, count: 5}, reach: 30}
+  - {rec: {cursor: 4}, from: {x: 0, z: 1}, reach: 8}
+  - {from: {x: 10, z: 0}, reach: 0}
+generate: {seed: 83, count: 300, edges: true}
