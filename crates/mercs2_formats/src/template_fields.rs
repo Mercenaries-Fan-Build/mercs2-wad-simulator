@@ -181,6 +181,31 @@ const fn boolean(name: &'static str, default: &'static str) -> Field {
     Field { name, kind: Kind::Enum { table: "BoolEnum", default: Some(default) } }
 }
 
+const fn vec3(name: &'static str, default: [f32; 3]) -> Field {
+    Field { name, kind: Kind::Vec3(default) }
+}
+
+/// An `eScreenEffect<N>Type` field: table `ScreenEffectType`, default the entry named at `0xBCB9D0`.
+const fn screen_effect(name: &'static str) -> Field {
+    Field { name, kind: Kind::Enum { table: "ScreenEffectType", default: Some("SCREEN_EFFECT_ADDITIVE") } }
+}
+
+/// An `AmbientEffect<N>Type` field: table `AmbientEffectType`, default the entry named at `0xBC7610`.
+const fn ambient_effect(name: &'static str) -> Field {
+    Field { name, kind: Kind::Enum { table: "AmbientEffectType", default: Some("AMBIENT_EFFECT_TOP") } }
+}
+
+/// The record that holds field `i` at word `i`.
+const fn in_order<const N: usize>() -> [Word; N] {
+    let mut words = [Word::Field(0); N];
+    let mut i = 0;
+    while i < N {
+        words[i] = Word::Field(i);
+        i += 1;
+    }
+    words
+}
+
 /// `0x0065ECB0`, class `ControllerPlayer`: `TimeForAimState` (default the float at `0xB92874`, 2.0), `DamageJitterModifier`
 /// (1.0), `BrawnModifier` (int 1) -> a 12-byte record, container `0x17BCF10`.
 pub const CONTROLLER_PLAYER: Loader = Loader {
@@ -824,8 +849,293 @@ pub const RIBBON: Loader = Loader {
     store: Store::Entity { container: 0x017B_E8B0 },
 };
 
+/// `0x00664FF0`, class `EffectVelocityControl`: `EffectName`, `HardPointName`, `Name` (ints), `MinVelocity` (float 1.0),
+/// `MaxVelocity` (10.0, `0xB9C174`), `ShowOnlyInWater` (bit, default 1) -> a 24-byte record, container `0xDF8F90`, keyed
+/// by `Name`: the bit goes into bit 0 of word 5, whose other bits are never written.
+pub const EFFECT_VELOCITY_CONTROL: Loader = Loader {
+    va: 0x0066_4FF0,
+    class: "EffectVelocityControl",
+    fields: &[
+        int("EffectName", 0),
+        int("HardPointName", 0),
+        int("Name", 0),
+        float("MinVelocity", 1.0),
+        float("MaxVelocity", 10.0),
+        Field { name: "ShowOnlyInWater", kind: Kind::Bit(1) },
+    ],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2), Word::Field(3), Word::Field(4), Word::Bit0Of(5)],
+    store: Store::Keyed { container: 0x00DF_8F90, key_field: 2 },
+};
+
+/// `0x00661FE0`, class `BlobShadow`: `Texture` (int), `Translation` (vector, null default: zeros), `Scale` (vector, default
+/// three times the float at `0xB9B664`, 1.0), `ScaleRelativeToBBox` (int 1), `Darkness` (float 1.0) -> a 36-byte record,
+/// container `0x17BE220`.
+pub const BLOB_SHADOW: Loader = Loader {
+    va: 0x0066_1FE0,
+    class: "BlobShadow",
+    fields: &[
+        int("Texture", 0),
+        vec3("Translation", [0.0; 3]),
+        vec3("Scale", [1.0; 3]),
+        int("ScaleRelativeToBBox", 1),
+        float("Darkness", 1.0),
+    ],
+    record: &[
+        Word::Field(0),
+        Word::Axis(1, 0),
+        Word::Axis(1, 1),
+        Word::Axis(1, 2),
+        Word::Axis(2, 0),
+        Word::Axis(2, 1),
+        Word::Axis(2, 2),
+        Word::Field(3),
+        Word::Field(4),
+    ],
+    store: Store::Entity { container: 0x017B_E220 },
+};
+
+/// `0x00663050`, class `FlareObject`: `Color Mod`, `Brightness Pow`, `Min Size`, `Max Size` (vectors, null default: zeros),
+/// `Min Dist`, `Max Dist`, `Rotation` (floats 0.0), `Texture` (int) -> a 64-byte record, container `0x17BE4F0`.
+pub const FLARE_OBJECT: Loader = Loader {
+    va: 0x0066_3050,
+    class: "FlareObject",
+    fields: &[
+        vec3("Color Mod", [0.0; 3]),
+        vec3("Brightness Pow", [0.0; 3]),
+        vec3("Min Size", [0.0; 3]),
+        vec3("Max Size", [0.0; 3]),
+        float("Min Dist", 0.0),
+        float("Max Dist", 0.0),
+        float("Rotation", 0.0),
+        int("Texture", 0),
+    ],
+    record: &[
+        Word::Axis(0, 0),
+        Word::Axis(0, 1),
+        Word::Axis(0, 2),
+        Word::Axis(1, 0),
+        Word::Axis(1, 1),
+        Word::Axis(1, 2),
+        Word::Axis(2, 0),
+        Word::Axis(2, 1),
+        Word::Axis(2, 2),
+        Word::Axis(3, 0),
+        Word::Axis(3, 1),
+        Word::Axis(3, 2),
+        Word::Field(4),
+        Word::Field(5),
+        Word::Field(6),
+        Word::Field(7),
+    ],
+    store: Store::Entity { container: 0x017B_E4F0 },
+};
+
+/// The fields `0x00663890` reads, in its order; field `i` is word `i` of the record. A default given as a float constant
+/// of the exe is cited at its line.
+pub const ATMOSPHERE_BASE_FIELDS: [Field; 185] = [
+    int("Name", 0),
+    float("InterpolateTime", 0.0),
+    float("LightMultiplier_X", 0.0),
+    float("LightMultiplier_Y", 0.0),
+    float("LightMultiplier_Z", 0.0),
+    float("LightMultiplier_W", 0.0),
+    float("LightIntensity", 0.0),
+    float("LightTime", 0.0),
+    float("LightTimeSpeed", 0.0),
+    float("SunEmissiveColor_X", 0.0),
+    float("SunEmissiveColor_Y", 0.0),
+    float("SunEmissiveColor_Z", 0.0),
+    float("SunEmissiveColor_W", 0.0),
+    int("AmbientColor", 0),
+    float("AmbientColorMultiplier", 0.0),
+    int("AmbientCube0", 0),
+    float("AmbientCube0Multiplier", 0.0),
+    int("AmbientCube1", 0),
+    float("AmbientCube1Multiplier", 0.0),
+    int("AmbientCube2", 0),
+    float("AmbientCube2Multiplier", 0.0),
+    int("AmbientCube3", 0),
+    float("AmbientCube3Multiplier", 0.0),
+    int("AmbientCube4", 0),
+    float("AmbientCube4Multiplier", 0.0),
+    int("AmbientCube5", 0),
+    float("AmbientCube5Multiplier", 0.0),
+    int("RimColor", 0),
+    float("RimColorMultiplier", 0.0),
+    float("ScatterHGg", 0.0),
+    float("ScatterTurbinity", 0.0),
+    float("ScatterInscatteringMultiplier", 0.0),
+    float("ScatterExtinctionMultiplier", 0.0),
+    float("ScatterBetaRayMultiplier", 0.0),
+    float("ScatterBetaMieMultiplier", 0.0),
+    float("AtmosphereLimit", 0.0),
+    float("AtmosphereForce", 0.0),
+    float("HazeLimit", 0.0),
+    float("HazeForce", 0.0),
+    int("Water0_Index1", 0),
+    int("Water0_Index2", 85),
+    int("Water0_Color1", 4_144_921),
+    int("Water0_Color2", 1_431_844_633),
+    int("Water1_Index1", 85),
+    int("Water1_Index2", 170),
+    int("Water1_Color1", 1_431_844_633),
+    int("Water1_Color2", 2_857_578_265_u32 as i32),
+    int("Water2_Index1", 170),
+    int("Water2_Index2", 255),
+    int("Water2_Color1", 2_857_578_265_u32 as i32),
+    int("Water2_Color2", 4_283_180_569_u32 as i32),
+    int("Gradient0_Index1", 0),
+    int("Gradient0_Index2", 0),
+    int("Gradient0_Color1", 0),
+    int("Gradient0_Color2", 0),
+    int("Gradient1_Index1", 0),
+    int("Gradient1_Index2", 0),
+    int("Gradient1_Color1", 0),
+    int("Gradient1_Color2", 0),
+    int("Gradient2_Index1", 0),
+    int("Gradient2_Index2", 0),
+    int("Gradient2_Color1", 0),
+    int("Gradient2_Color2", 0),
+    int("Gradient3_Index1", 0),
+    int("Gradient3_Index2", 0),
+    int("Gradient3_Color1", 0),
+    int("Gradient3_Color2", 0),
+    int("Gradient4_Index1", 0),
+    int("Gradient4_Index2", 0),
+    int("Gradient4_Color1", 0),
+    int("Gradient4_Color2", 0),
+    float("BloomBlurRadius", 0.0),
+    float("BloomThreshold", 0.0),
+    float("BloomMultiplier", 0.0),
+    float("BloomAmount", 0.0),
+    float("BloomTargetLuminance", 0.0),
+    float("BloomAdaptiveLuminancePercent", 0.0),
+    float("BloomAdaptiveLuminanceScale", 0.0),
+    float("BloomAdaptiveLuminanceMin", 0.01),        // 0xB97EEC
+    float("BloomAdaptiveLuminanceMax", 1.4),         // 0xBEAB38
+    float("BloomAdaptiveLuminanceMinKeyScale", 2.5), // 0xBBB7B4
+    float("BloomAdaptiveLuminanceMaxKeyScale", 0.85), // 0xBB3B5C
+    float("BloomContastLimit", 0.0),
+    float("BloomContastMultiplier", 0.0),
+    float("BloomGrainyOpacity", 0.0),
+    float("AshParticlesPerSecond", 0.0),
+    int("AmbientSound", 0),
+    float("WindDirection_X", 1.0),
+    float("WindDirection_Y", 0.0),
+    float("WindForce", 0.02), // 0xBBB9D0
+    float("ScreenEffect0Speed", 0.0),
+    float("ScreenEffect0Density", 0.0),
+    float("ScreenEffect0DirX", 0.0),
+    float("ScreenEffect0DirY", 0.0),
+    int("ScreenEffect0Texture", 0),
+    int("ScreenEffect0Color", 0),
+    screen_effect("eScreenEffect0Type"),
+    float("ScreenEffect1Speed", 0.0),
+    float("ScreenEffect1Density", 0.0),
+    float("ScreenEffect1DirX", 0.0),
+    float("ScreenEffect1DirY", 0.0),
+    int("ScreenEffect1Texture", 0),
+    int("ScreenEffect1Color", 0),
+    screen_effect("eScreenEffect1Type"),
+    float("ScreenEffect2Speed", 0.0),
+    float("ScreenEffect2Density", 0.0),
+    float("ScreenEffect2DirX", 0.0),
+    float("ScreenEffect2DirY", 0.0),
+    int("ScreenEffect2Texture", 0),
+    int("ScreenEffect2Color", 0),
+    screen_effect("eScreenEffect2Type"),
+    float("ScreenEffect3Speed", 0.0),
+    float("ScreenEffect3Density", 0.0),
+    float("ScreenEffect3DirX", 0.0),
+    float("ScreenEffect3DirY", 0.0),
+    int("ScreenEffect3Texture", 0),
+    int("ScreenEffect3Color", 0),
+    screen_effect("eScreenEffect3Type"),
+    float("ScreenEffect4Speed", 0.0),
+    float("ScreenEffect4Density", 0.0),
+    float("ScreenEffect4DirX", 0.0),
+    float("ScreenEffect4DirY", 0.0),
+    int("ScreenEffect4Texture", 0),
+    int("ScreenEffect4Color", 0),
+    screen_effect("eScreenEffect4Type"),
+    float("ScreenEffect5Speed", 0.0),
+    float("ScreenEffect5Density", 0.0),
+    float("ScreenEffect5DirX", 0.0),
+    float("ScreenEffect5DirY", 0.0),
+    int("ScreenEffect5Texture", 0),
+    int("ScreenEffect5Color", 0),
+    screen_effect("eScreenEffect5Type"),
+    float("ScreenEffect6Speed", 0.0),
+    float("ScreenEffect6Density", 0.0),
+    float("ScreenEffect6DirX", 0.0),
+    float("ScreenEffect6DirY", 0.0),
+    int("ScreenEffect6Texture", 0),
+    int("ScreenEffect6Color", 0),
+    screen_effect("eScreenEffect6Type"),
+    float("Coverage", 0.0),
+    float("Thickness", 0.0),
+    float("Shape", 0.0),
+    float("PhaseK", 0.0),
+    float("PhaseScale", 0.0),
+    float("DarknessK", 0.0),
+    float("ShadowK", 0.0),
+    float("Tone_R", 0.0),
+    float("Tone_G", 0.0),
+    float("Tone_B", 0.0),
+    float("LightBlend", 0.0),
+    float("OpacitySrcMin", 0.0),
+    float("OpacitySrcMax", 0.0),
+    float("OpacityDstMin", 0.0),
+    float("OpacityDstMax", 0.0),
+    float("Scroll_U", 0.0),
+    float("Scroll_V", 0.0),
+    float("Layer1_Scale", 0.0),
+    float("Layer2_Scale", 0.0),
+    float("Layer3_Scale", 0.0),
+    float("Layer4_Scale", 0.0),
+    ambient_effect("AmbientEffect0Type"),
+    int("AmbientEffect0Name", 0),
+    float("AmbientEffect0Radius", 0.0),
+    float("AmbientEffect0Height", 0.0),
+    float("AmbientEffect0Variance", 0.0),
+    ambient_effect("AmbientEffect1Type"),
+    int("AmbientEffect1Name", 0),
+    float("AmbientEffect1Radius", 0.0),
+    float("AmbientEffect1Height", 0.0),
+    float("AmbientEffect1Variance", 0.0),
+    ambient_effect("AmbientEffect2Type"),
+    int("AmbientEffect2Name", 0),
+    float("AmbientEffect2Radius", 0.0),
+    float("AmbientEffect2Height", 0.0),
+    float("AmbientEffect2Variance", 0.0),
+    ambient_effect("AmbientEffect3Type"),
+    int("AmbientEffect3Name", 0),
+    float("AmbientEffect3Radius", 0.0),
+    float("AmbientEffect3Height", 0.0),
+    float("AmbientEffect3Variance", 0.0),
+    ambient_effect("AmbientEffect4Type"),
+    int("AmbientEffect4Name", 0),
+    float("AmbientEffect4Radius", 0.0),
+    float("AmbientEffect4Height", 0.0),
+    float("AmbientEffect4Variance", 0.0),
+];
+
+/// `0x00663890`, class `AtmosphereBase`: the 185 fields of [`ATMOSPHERE_BASE_FIELDS`] -> a 740-byte record, one word per
+/// field in read order, container `0xDF8E10`, keyed by `Name`.
+pub const ATMOSPHERE_BASE: Loader = Loader {
+    va: 0x0066_3890,
+    class: "AtmosphereBase",
+    fields: &ATMOSPHERE_BASE_FIELDS,
+    record: &in_order::<185>(),
+    store: Store::Keyed { container: 0x00DF_8E10, key_field: 0 },
+};
+
 /// Every loader this module holds.
 pub const LOADERS: &[&Loader] = &[
+    &EFFECT_VELOCITY_CONTROL,
+    &BLOB_SHADOW,
+    &FLARE_OBJECT,
+    &ATMOSPHERE_BASE,
     &TREE_FOLIAGE,
     &SCRUB_OBJECT,
     &LOW_RES_TERRAIN_OBJECT,
