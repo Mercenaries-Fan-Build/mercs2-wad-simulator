@@ -1,0 +1,33 @@
+name: "0x410360: a gate row lets go of its motor, data and instance"
+# ESI = the row. Nothing when +4 (the instance) is 0. Else one reference off the motor (+0x14), the data (+8) and the
+# instance (+4), each an object with a u16 size at +4 (0: a static one, left alone) and a u16 count at +6; at 0 its
+# slot 0 runs with 1. Then the three words are zeroed. Sizes are never 0 here: the port has no static object.
+# The instance's count stays at 1 or 2: a test can give a port joint no more (its own reference and the world's).
+function: 0x00410360
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: destroy, convention: thiscall, args: [{name: object, bytes: 8}, {name: flag}], returns: 0}
+args:
+  - name: row
+    kind: this
+    size: 0x30
+    fill: 0
+    reg: esi
+    fields:
+      - {name: entity, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}
+      - {name: instance, offset: 4, kind: ptr, to: inst}
+      - {name: data, offset: 8, kind: ptr, to: data}
+      - {name: motor, offset: 0x14, kind: ptr, to: motor}
+      - {name: kind, offset: 0x18, kind: int, min: 4, max: 4, edges: none, default: 4}
+  - {name: vt, kind: heap, size: 4, fields: [{name: slot0, offset: 0, kind: stub, to: destroy}]}
+  - {name: inst, kind: heap, size: 8, fields: [{name: vtable, offset: 0, kind: ptr, to: vt}, {name: size, offset: 4, kind: u16, min: 0x2C, max: 0x2C, edges: none, default: 0x2C}, {name: refs, offset: 6, kind: u16, min: 1, max: 2, edges: bounded}]}
+  - {name: data, kind: heap, size: 8, fields: [{name: vtable, offset: 0, kind: ptr, to: vt}, {name: size, offset: 4, kind: u16, min: 0xE0, max: 0xE0, edges: none, default: 0xE0}, {name: refs, offset: 6, kind: u16, min: 1, max: 3, edges: bounded}]}
+  - {name: motor, kind: heap, size: 8, fields: [{name: vtable, offset: 0, kind: ptr, to: vt}, {name: size, offset: 4, kind: u16, min: 0x24, max: 0x24, edges: none, default: 0x24}, {name: refs, offset: 6, kind: u16, min: 1, max: 3, edges: bounded}]}
+capture: [this, calls]
+cases:
+  - {inst: {refs: 1}, motor: {refs: 1}, data: {refs: 1}}
+  - {inst: {refs: 2}, motor: {refs: 1}, data: {refs: 2}}
+  - {inst: {refs: 1}, motor: {refs: 2}, data: {refs: 1}}
+  - {inst: {refs: 2}, motor: {refs: 3}, data: {refs: 1}}
+generate: {seed: 410360, count: 24, edges: false}
