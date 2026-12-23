@@ -1,0 +1,42 @@
+name: the sound system's teardown, its unsubscribes from the command and cue report queues, 0x5FA320 (part)
+function: 0x005FA320
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# ecx = the sound system object, with [0x00DF67F4] set. The source block's report reader ([this+0x48] + 0xD3D4) unsubscribes
+# (0x4F2490), then the performer's message handle (0x58C750, stubbed) and command handle (0x58C910) at [this+0x64] +0 / +4.
+# The reader at [this+0x60]+0xC holds 0 here (the port does not have it). 0x6083E0, 0x5FE0F0 and 0x872FC0 are stubs. Each
+# queue holds up to four records; the writes to +0x10, [this+0x6C] and 0x01175FA0 are not captured.
+stubs:
+  - {name: banks, convention: cdecl, args: [], returns: 0, at: 0x006083E0}
+  - {name: messages, convention: cdecl, args: [], returns: 0, at: 0x0058C750}
+  - {name: other, convention: cdecl, args: [], returns: 0, at: 0x005FE0F0}
+  - {name: third, convention: stdcall, args: [{name: a}], returns: 0, at: 0x00872FC0}
+args:
+  - {name: self, kind: this, reg: ecx, size: 0x78, fields: [
+      {name: music, offset: 0x48, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none},
+      {name: vo, offset: 0x60, kind: ptr, to: vo}, {name: perf, offset: 0x64, kind: ptr, to: perf},
+      {name: a, offset: 0x68, kind: ptr, to: vo}, {name: b, offset: 0x6C, kind: ptr, to: big}]}
+  - {name: vo, kind: heap, size: 0x10, fields: [{name: h, offset: 0xC, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: perf, kind: heap, size: 0x10, fields: [
+      {name: msg, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none},
+      {name: cmd, offset: 4, kind: int, min: -8, max: 0, default: -1, edges: bounded}]}
+  - {name: big, kind: heap, size: 0x1238}
+  - {name: reader, kind: global, address: 0x0118D3D4, size: 4, fields: [{name: h, offset: 0, kind: int, min: -8, max: 0, default: -1, edges: bounded}]}
+  - {name: cqueue, kind: global, address: 0x0122CEF8, size: 40, fields: [
+      {name: count, offset: 0, kind: int, min: 0, max: 4, edges: bounded}, {name: mask, offset: 4, kind: u8},
+      {name: p0, offset: 8, kind: int, min: 0, max: 4, edges: bounded}, {name: p1, offset: 12, kind: int, min: 0, max: 4, edges: bounded}]}
+  - {name: cflags, kind: global, address: 0x0122DD20, size: 4}
+  - {name: cslots, kind: global, address: 0x0122CF20, size: 112}
+  - {name: rqueue, kind: global, address: 0x0122DDC0, size: 40, fields: [
+      {name: count, offset: 0, kind: int, min: 0, max: 4, edges: bounded}, {name: mask, offset: 4, kind: u8},
+      {name: p0, offset: 8, kind: int, min: 0, max: 4, edges: bounded}, {name: p1, offset: 12, kind: int, min: 0, max: 4, edges: bounded}]}
+  - {name: rflags, kind: global, address: 0x0122E7E8, size: 4}
+  - {name: rslots, kind: global, address: 0x0122DDE8, size: 80}
+capture: ["mem:0x0118D3D4:4", "out:perf", "mem:0x0122CEF8:40", "mem:0x0122DD20:4", "mem:0x0122CF20:112", "mem:0x0122DDC0:40", "mem:0x0122E7E8:4", "mem:0x0122DDE8:80"]
+cases:
+  - {cqueue: {count: 3, mask: 3, p0: 2}, cflags: "01030100", rqueue: {count: 3, mask: 3, p0: 2}, rflags: "01030100"}
+  - {reader: {h: 0}, perf: {cmd: 0}, cqueue: {count: 2, mask: 1, p0: 1}, rqueue: {count: 2, mask: 1, p0: 1}}
+  - {reader: {h: -2}, perf: {cmd: -2}, cqueue: {count: 2, mask: 3, p1: 0}, rqueue: {count: 2, mask: 3, p1: 1}, rflags: "02020000"}
+generate: {seed: 6267680, count: 40, edges: true}
