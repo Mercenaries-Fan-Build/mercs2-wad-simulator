@@ -1,0 +1,40 @@
+name: "0x6AF720 (the single add's broadphase part): nothing at all for an entity without a shape"
+function: 0x006af720
+convention: cdecl
+fpu_cw: 0x027F
+# Stack: world, entity. `cmp [entity+0x10], 0; je` to the epilogue (0x6AF73A). With a shape: 0x8EF520 (stubbed) on
+# (collision input [world+0x6C], &entity, 1), the broadphase's add (world +0x54, vtable +0x14) of the handle entity+0x24
+# with the record's box entity+0x30..+0x4C, and addPairs only when the pair count the add leaves is above 0.
+# Cases: shape present and null.
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+poke:
+  - {address: 0x00DFE750, bytes: "01000000"}
+thread: {tls_slots: {1: tmem}}
+stubs:
+  - {name: update_aabb, at: 0x008EF520, convention: cdecl, args: [{name: input}, {name: entities}, {name: count}], returns: 0}
+  - {name: add_pairs, at: 0x008CD7A0, convention: thiscall, args: [{name: dispatcher}, {name: pairs}, {name: count}, {name: filter}], returns: 0}
+  - {name: bp_add, convention: thiscall, args: [{name: broadphase}, {name: handle}, {name: box, bytes: 32}, {name: pairs}], returns: 0}
+args:
+  - {name: world, kind: in, size: 0x300, fields: [
+      {name: broadphase, offset: 0x54, kind: ptr, to: broadphase},
+      {name: collision_input, offset: 0x6C, kind: int, default: 0x5555}]}
+  - {name: entity, kind: in, size: 0x60, fields: [
+      {name: shape, offset: 0x10, kind: ptr, to: shape},
+      {name: min_x, offset: 0x30, kind: int, default: 100},
+      {name: min_y, offset: 0x34, kind: int, default: 200},
+      {name: min_z, offset: 0x38, kind: int, default: 300},
+      {name: max_x, offset: 0x40, kind: int, default: 400},
+      {name: max_y, offset: 0x44, kind: int, default: 500},
+      {name: max_z, offset: 0x48, kind: int, default: 600}]}
+  - {name: shape, kind: heap, size: 0x20}
+  - {name: broadphase, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: broadphase_vt}]}
+  - {name: broadphase_vt, kind: heap, size: 0x40, fields: [{name: add, offset: 0x14, kind: stub, to: bp_add}]}
+  - {name: tmem, kind: heap, size: 0x40, fields: [
+      {name: next, offset: 0x20, kind: ptr, to: arena},
+      {name: end, offset: 0x2C, kind: int, default: -1}]}
+  - {name: arena, kind: heap, size: 0x400}
+capture: [calls]
+cases:
+  - {}
+  - {shape: null}
