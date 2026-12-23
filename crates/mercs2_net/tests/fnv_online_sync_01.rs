@@ -44,6 +44,7 @@ mod support {
     /// Decode a `calls` output. `layout[stub]` lists each argument's byte count (0 = a word only).
     pub fn calls(out: &[u8], layout: &[&[usize]]) -> Vec<Call> {
         let n = word(out, 0) as usize;
+        assert!(n <= (out.len() - 4) / 8, "{n} calls do not fit a calls output of {} bytes", out.len());
         let mut at = 4;
         let mut v = Vec::with_capacity(n);
         for _ in 0..n {
