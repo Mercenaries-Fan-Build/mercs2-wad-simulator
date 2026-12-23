@@ -1,0 +1,37 @@
+name: network manager optimatch result, 0x6CB800 (Session::optimatch_result)
+function: 0x006cb800
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# a0 = the result: bytes done, failed. done 0: nothing. failed: the question box (answering 1: [0x1175FE4] = 0x1F). Else the
+# shell event CloseShell (as 006cb5e0.yaml), 0x4BDD10(event 0x72558BE0), [[0x1175FB0]+0xD] = 1, +0x10 = 5, players' bytes 0,
+# [[0x117634C]+4] = [0x1175BFE].
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: eax, reg: eax}, {name: ecx, reg: ecx}, {name: size}, {name: tag}], returns: 0x014D8000, at: 0x0084AC20}
+  - {name: fill, convention: stdcall, args: [{name: node}, {name: key}, {name: value}], returns: 0, at: 0x0060D420}
+  - {name: queue, convention: stdcall, args: [{name: node}, {name: list, reg: esi}], returns: 0, at: 0x0060D570}
+  - {name: empty, convention: stdcall, args: [{name: node}], returns: 0, at: 0x0060D530}
+  - {name: free, convention: cdecl, args: [{name: node, reg: esi}], returns: 0, at: 0x0084ACD0}
+  - {name: hashed, convention: cdecl, args: [{name: ev, reg: esi, bytes: 16}], returns: 0, at: 0x004BDD10}
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
+args:
+  - {name: a0, kind: in, size: 0x10, fields: [{name: done, offset: 0, kind: u8, default: 1}, {name: failed, offset: 1, kind: u8, default: 0}]}
+  - {name: list, kind: heap, size: 0x10, fields: [{name: count, offset: 8, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x40}]}
+  - {name: ui, kind: heap, size: 0x80, fields: [{name: on, offset: 4, kind: u8, default: 1}, {name: busy, offset: 0xC, kind: u8, default: 0}, {name: list, offset: 0x5C, kind: ptr, to: list}]}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ui}]}
+  - {name: players, kind: heap, size: 0x3000, fields: [{name: n, offset: 0x2B90, kind: u16, min: 0, max: 3, edges: bounded, default: 3}]}
+  - {name: g_players, kind: global, address: 0x00DFC2F8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: players}]}
+  - {name: box, kind: heap, size: 8, fill: 0xAA}
+  - {name: g_box, kind: global, address: 0x0117634C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: box}]}
+  - {name: g_bfe, kind: global, address: 0x01175BFE, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0x5C}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["out:ui", "out:players", "out:box", "mem:0x01175FE4:4", "mem:0x014D8000:12", calls]
+cases:
+  - {}
+  - {a0: {done: 0}}
+  - {a0: {failed: 1}}
+  - {ui: {on: 0}}
+  - {ui: {busy: 1}}
+  - {list: {count: 0x41}}
+  - {players: {n: 1}}
+  - {players: {n: 0}}
