@@ -190,6 +190,16 @@ pub struct JointRecord {
     /// `+0x60`, `+0x64` the hinge's range (degrees), `+0x68` its axis (kind 4; the builder negates it).
     pub hinge: [f32; 2],
     pub hinge_axis: [f32; 3],
+    /// `+0x98`, `+0x9C` the slider's two limits (kind 7): the builder `0x419DA0` gives the data the range
+    /// `-rec[0x9C]` to `-rec[0x98]`, and `0x4100F0` a gate the same two values as its open and closed targets.
+    pub slider_limits: [f32; 2],
+    /// `+0xA0` the slider's axis (kind 7), read by `0x419DA0` and the position reader `0x401080`.
+    pub slider_axis: [f32; 3],
+    /// `+0xB8` and `+0xC4`, two more vectors `0x419DA0` reads (kind 7).
+    pub slider_vectors: [[f32; 3]; 2],
+    /// `+0x10C` the next joint record of the same node: a node holds a chain of them (the joint loop `0x68F940`,
+    /// `0x68FA8E`).
+    pub next: Option<usize>,
 }
 
 /// The records of one `PHY2` body.
@@ -347,6 +357,10 @@ pub fn parse_phy2_records(body: &[u8]) -> Result<Phy2Records, String> {
             limited: w(0x5C)? != 0,
             hinge: [f(0x60)?, f(0x64)?],
             hinge_axis: f3(0x68)?,
+            slider_limits: [f(0x98)?, f(0x9C)?],
+            slider_axis: f3(0xA0)?,
+            slider_vectors: [f3(0xB8)?, f3(0xC4)?],
+            next: index_of(w(0x10C)?, joint_start, JOINT_LEN, header.joint_count, &format!("joint {i} next"))?,
         });
     }
     Ok(Phy2Records { header, nodes, masses, shapes, joints, records_start, trailer_len: body.len() - records_end })
