@@ -136,15 +136,21 @@
 //! emulator is expected to do: it computes `fpatan`, `fyl2x`, `fyl2xp1`, `fprem`, `fprem1` (and `f2xm1`, `fptan`,
 //! `fsin`, `fcos`, `fsincos`) in the host's `double` arithmetic, so hosts differ.
 //!
-//! Not marked: those host computations of numbers that are not two NaNs (a `double` result, from the host's maths
-//! library, where a processor works in 80 bits). Not watched: the SSE3 `addsubps`/`haddps`/`hsubps` family.
+//! * `x87-host-maths:<instruction>`: `fpatan`, `fyl2x`, `fyl2xp1`, `fprem`, `fprem1`, `f2xm1`, `fptan`, `fsin`,
+//!   `fcos` or `fsincos` ran, whatever its operands: the emulator takes `st0` (and `st1`) to `double`, calls the
+//!   host's maths and widens the answer, so no result of these is a processor's. This includes `fyl2x`/`fyl2xp1` of a
+//!   zero, negative or NaN `st0`, where the emulator also leaves the stack unpopped, and `fprem`/`fprem1`, which are
+//!   not exact in it either (the quotient is rounded to `double` before it is truncated).
+//!
+//! Not watched: the SSE3 `addsubps`/`haddps`/`hsubps` family. Not marked: `rcpss`/`rcpps`/`rsqrtss`/`rsqrtps`, which
+//! the emulator computes as an exact quotient where a processor returns an approximation from its own tables.
 //!
 //! A marked row is not evidence. [`mercs2_formats::fn_vectors::Vectors::marks`] returns the marks of a case.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
-pub use mercs2_formats::fn_vectors::{Mark, MarkKind};
+pub use mercs2_formats::fn_vectors::{HostMaths, Mark, MarkKind};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use unicorn_engine::{RegisterX86, Unicorn};
@@ -1100,8 +1106,9 @@ pub enum Watch {
     /// `keeps_first`: of two NaNs the processor returns the first operand (`min`/`max` return the second).
     Sse { insn: Instruction, lanes: u8, width: u8, keeps_first: bool },
     X87Arith { insn: Instruction },
-    /// An x87 instruction of `st0` and `st1` outside the basic arithmetic.
-    X87Pair,
+    /// An x87 instruction outside the basic arithmetic: `pair` when it takes `st0` and `st1` (its two-NaN marks),
+    /// `host` when the emulator computes it in the host's floating point.
+    X87Other { pair: bool, host: Option<HostMaths> },
 }
 
 /// A mark that depends on what the emulator returns: decided before the next instruction runs, from the register the
@@ -1125,6 +1132,24 @@ impl Pending {
     }
 }
 
+/// The x87 instructions the emulator computes in the host's `double`, by its `target/i386/fpu_helper.c`: every other
+/// x87 helper there is integer soft-float or moves bits. `opcode-census` counts the same set in the exe.
+pub fn host_maths(m: Mnemonic) -> Option<HostMaths> {
+    Some(match m {
+        Mnemonic::Fpatan => HostMaths::Fpatan,
+        Mnemonic::Fyl2x => HostMaths::Fyl2x,
+        Mnemonic::Fyl2xp1 => HostMaths::Fyl2xp1,
+        Mnemonic::Fprem => HostMaths::Fprem,
+        Mnemonic::Fprem1 => HostMaths::Fprem1,
+        Mnemonic::F2xm1 => HostMaths::F2xm1,
+        Mnemonic::Fptan => HostMaths::Fptan,
+        Mnemonic::Fsin => HostMaths::Fsin,
+        Mnemonic::Fcos => HostMaths::Fcos,
+        Mnemonic::Fsincos => HostMaths::Fsincos,
+        _ => return None,
+    })
+}
+
 pub fn classify(insn: &Instruction) -> Watch {
     use Mnemonic::*;
     match insn.mnemonic() {
@@ -1137,7 +1162,8 @@ pub fn classify(insn: &Instruction) -> Watch {
         Minps | Maxps => Watch::Sse { insn: *insn, lanes: 4, width: 4, keeps_first: false },
         Addpd | Subpd | Mulpd | Divpd => Watch::Sse { insn: *insn, lanes: 2, width: 8, keeps_first: true },
         Minpd | Maxpd => Watch::Sse { insn: *insn, lanes: 2, width: 8, keeps_first: false },
-        Fpatan | Fscale | Fyl2x | Fyl2xp1 | Fprem | Fprem1 => Watch::X87Pair,
+        Fscale => Watch::X87Other { pair: true, host: None },
+        m @ (Fpatan | Fyl2x | Fyl2xp1 | Fprem | Fprem1 | F2xm1 | Fptan | Fsin | Fcos | Fsincos) => Watch::X87Other { pair: matches!(m, Fpatan | Fyl2x | Fyl2xp1 | Fprem | Fprem1), host: host_maths(m) },
         Fadd | Fsub | Fmul | Fdiv | Fsubr | Fdivr | Faddp | Fsubp | Fmulp | Fdivp | Fsubrp | Fdivrp => {
             let mem_ok = !(0..insn.op_count()).any(|k| insn.op_kind(k) == OpKind::Memory) || matches!(insn.memory_size().size(), 4 | 8);
             if mem_ok {
@@ -1212,7 +1238,11 @@ fn xmm_reg(r: Register) -> Option<RegisterX86> {
 pub fn check_marks<'a, S>(uc: &mut Unicorn<'a, S>, at: u32, w: &Watch) -> (Vec<(MarkKind, u32)>, Option<Pending>) {
     match w {
         Watch::Sse { insn, lanes, width, keeps_first } => sse_marks(uc, at, insn, *lanes, *width, *keeps_first),
-        Watch::X87Pair => x87_pair_marks(uc, at),
+        Watch::X87Other { pair, host } => {
+            let (mut now, pending) = if *pair { x87_pair_marks(uc, at) } else { (Vec::new(), None) };
+            now.extend(host.map(|i| (MarkKind::X87HostMaths(i), at)));
+            (now, pending)
+        }
         _ => (check_mark(uc, at, w).into_iter().collect(), None),
     }
 }
@@ -1260,7 +1290,7 @@ fn sse_marks<S>(uc: &Unicorn<S>, at: u32, insn: &Instruction, lanes: u8, width: 
     (now, pending)
 }
 
-/// The marks of an [`Watch::X87Pair`] instruction. All of them leave their result in `st0` (`fpatan` and `fyl2x` by
+/// The two-NaN marks of a [`Watch::X87Other`] instruction of a pair. All of them leave their result in `st0` (`fpatan` and `fyl2x` by
 /// popping the stack).
 fn x87_pair_marks<S>(uc: &Unicorn<S>, at: u32) -> (Vec<(MarkKind, u32)>, Option<Pending>) {
     let none = (Vec::new(), None);
@@ -1285,7 +1315,7 @@ fn x87_pair_marks<S>(uc: &Unicorn<S>, at: u32) -> (Vec<(MarkKind, u32)>, Option<
 
 fn check_mark<'a, S>(uc: &mut Unicorn<'a, S>, at: u32, w: &Watch) -> Option<(MarkKind, u32)> {
     match w {
-        Watch::None | Watch::Sse { .. } | Watch::X87Pair => None,
+        Watch::None | Watch::Sse { .. } | Watch::X87Other { .. } => None,
         Watch::X87Load { mem, bytes } => {
             let ea = effective_address(uc, mem)?;
             let b = uc.mem_read_as_vec(ea as u64, *bytes as usize).ok()?;
@@ -1979,7 +2009,9 @@ mod tests {
         let watch = classify(&Decoder::with_ip(32, code, 0x1000, DecoderOptions::NONE).decode());
         let (now, pending) = check_marks(&mut uc, 0x1000, &watch);
         uc.reg_write_long(out, result).unwrap();
-        now.into_iter().chain(pending.and_then(|p| p.resolve(&uc))).map(|(kind, _)| kind).collect()
+        let all = now.into_iter().chain(pending.and_then(|p| p.resolve(&uc))).map(|(kind, _)| kind);
+        // the host-maths mark does not depend on the result
+        all.filter(|k| !matches!(k, MarkKind::X87HostMaths(_))).collect()
     }
 
     #[test]
