@@ -888,6 +888,256 @@ mod tests {
     }
 }
 
+/// Job `t_banks`: the bank manager's update, requests and temporary banks against the exe's own bytes
+/// (`tests/fn_vectors/<va>.yaml` and `.vec`). Each test decodes the row's manager bytes into the port's manager, runs
+/// the port's item and compares everything the port's manager holds with the decoding of the exe's output bytes.
+#[cfg(test)]
+mod fn_vectors_t_banks {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The exe's manager as the port's: slots by their state word (0 free), the wanted and temporary entries and the
+    /// callbacks by their hash word (0 free). Word B of a callback, the requested byte `+0x10` and byte `+5` have no
+    /// port item.
+    fn manager_of(mgr: &[u8]) -> BankManager {
+        let mut port = BankManager::new();
+        for i in 0..BANK_SLOTS {
+            let at = 8 + 0x1C * i;
+            let state = match word(mgr, at + 0xC) {
+                0 => continue,
+                1 => LoadState::Loading,
+                3 => LoadState::Loaded,
+                4 => LoadState::Unloading,
+                other => panic!("slot {i}: state {other}"),
+            };
+            let (hash, type_hash) = (word(mgr, at), word(mgr, at + 4));
+            let kind = BankKind::from_type_hash(type_hash).expect("a bank type");
+            let timer = f32::from_bits(word(mgr, at + 0x14));
+            let slot = BankSlot { name: String::new(), hash, kind, owner: word(mgr, at + 0x18), state, timer, seq: i as u64 };
+            assert!(port.slots.insert((hash, kind), slot).is_none(), "slot {i}: the bank is held twice");
+        }
+        port.next_seq = BANK_SLOTS as u64;
+        for (i, entry) in port.wanted.iter_mut().enumerate() {
+            let at = 0x728 + 12 * i;
+            let (hash, type_hash, owner) = (word(mgr, at), word(mgr, at + 4), word(mgr, at + 8));
+            *entry = (hash != 0).then_some(WantedBank { hash, type_hash, owner });
+        }
+        for (i, entry) in port.temp.iter_mut().enumerate() {
+            let at = 0x824 + 12 * i;
+            let (hash, type_hash) = (word(mgr, at), word(mgr, at + 4));
+            *entry = (hash != 0).then_some(TempBank { hash, type_hash });
+        }
+        port.temp_count = mgr[0x8B4];
+        port.temp_mode = mgr[0x724] != 0;
+        for (i, entry) in port.callbacks.0.iter_mut().enumerate() {
+            let at = 0x8B8 + 16 * i;
+            let (hash, type_hash, id) = (word(mgr, at), word(mgr, at + 4), word(mgr, at + 8));
+            *entry = (hash != 0).then_some(QueuedCallback { hash, type_hash, id });
+        }
+        port.queued = mgr[0x10B8];
+        port
+    }
+
+    /// Everything the port's manager holds that the exe's has a word for.
+    #[derive(Debug, PartialEq)]
+    struct State {
+        /// `(hash, type, state, owner, timer bits of a loading slot)`, sorted.
+        slots: Vec<(u32, u32, u32, u32, u32)>,
+        wanted: Vec<Option<WantedBank>>,
+        temp: Vec<Option<TempBank>>,
+        temp_count: u8,
+        temp_mode: bool,
+        callbacks: Vec<Option<QueuedCallback>>,
+        queued: u8,
+    }
+
+    fn state_of(m: &BankManager) -> State {
+        let mut slots: Vec<_> = m
+            .slots
+            .values()
+            .map(|s| {
+                let (state, timer) = match s.state {
+                    LoadState::Requested | LoadState::Loading => (1, s.timer.to_bits()),
+                    LoadState::Loaded => (3, 0),
+                    LoadState::Unloading => (4, 0),
+                };
+                (s.hash, s.kind.type_hash(), state, s.owner, timer)
+            })
+            .collect();
+        slots.sort_unstable();
+        State {
+            slots,
+            wanted: m.wanted.to_vec(),
+            temp: m.temp.to_vec(),
+            temp_count: m.temp_count,
+            temp_mode: m.temp_mode,
+            callbacks: m.callbacks.0.iter().map(|e| e.filter(|c| c.hash != 0)).collect(),
+            queued: m.queued,
+        }
+    }
+
+    fn check(c: &Case, port: &BankManager) {
+        assert_eq!(state_of(port), state_of(&manager_of(&c.outputs[0])), "case {}", c.index);
+    }
+
+    /// A call's callback words as the port's one id: none when both words are 0.
+    fn callback_of(a: u32, b: u32) -> Option<CallbackId> {
+        (a | b != 0).then_some(a)
+    }
+
+    /// `0x601DD0` with its passes, the timer and the drain: [`BankManager::tick`] then
+    /// [`BankManager::drain_callbacks`].
+    #[test]
+    fn fn_00601dd0_update() {
+        let v = load(include_str!("../tests/fn_vectors/00601dd0.vec"), "0x00601dd0");
+        assert_eq!(v.cases.len(), 45);
+        let (mut fired, mut mode_rows, mut left_mode) = (0, 0, 0);
+        for c in &v.cases {
+            let input = manager_of(&c.inputs[0]);
+            let mut port = input.clone();
+            port.tick(c.input_f32(1));
+            let due = port.drain_callbacks();
+            check(c, &port);
+
+            // What fired is what the exe's table no longer holds.
+            let exe = manager_of(&c.outputs[0]);
+            let gone: Vec<CallbackId> = input
+                .callbacks
+                .0
+                .iter()
+                .zip(exe.callbacks.0.iter())
+                .filter_map(|(before, after)| if after.is_none() { before.map(|c| c.id) } else { None })
+                .collect();
+            assert_eq!(due, gone, "case {} the callbacks that fired", c.index);
+            fired += due.len();
+            mode_rows += usize::from(input.temp_mode);
+            left_mode += usize::from(input.temp_mode && !exe.temp_mode);
+        }
+        assert!(fired >= 8 && mode_rows >= 10 && left_mode >= 2, "fired {fired}, temporary rows {mode_rows}, left {left_mode}");
+    }
+
+    /// `0x6026C0`: [`BankManager::request`]. A row makes a stream request exactly when the port makes a slot.
+    #[test]
+    fn fn_006026c0_request() {
+        let v = load(include_str!("../tests/fn_vectors/006026c0.vec"), "0x006026c0");
+        assert_eq!(v.cases.len(), 24);
+        let mut new = 0;
+        for c in &v.cases {
+            let mut port = manager_of(&c.inputs[0]);
+            let held = port.slot_count();
+            let (callback, owner) = (callback_of(c.input_u32(1), c.input_u32(2)), c.input_u32(3));
+            let (hash, type_hash) = (c.input_u32(4), c.input_u32(5));
+            port.request("", hash, BankKind::from_type_hash(type_hash).expect("a bank type"), callback, owner);
+            check(c, &port);
+            let asked = word(&c.outputs[1], 0) != 0;
+            assert_eq!(port.slot_count() > held, asked, "case {} asked for", c.index);
+            new += usize::from(asked);
+        }
+        assert!(new >= 5 && new < v.cases.len(), "new slots {new}");
+    }
+
+    /// `0x6026C0` with all 65 slots held: no slot is freed, no request made, the callback queued. The exe's 65
+    /// identical filled slots are 65 banks of the port's.
+    #[test]
+    fn fn_006026c0_full_request_with_no_free_slot() {
+        let v = load(include_str!("../tests/fn_vectors/006026c0_full.vec"), "0x006026c0");
+        assert_eq!(v.cases.len(), 2);
+        for c in &v.cases {
+            let (input, out) = (&c.inputs[0], &c.outputs[0]);
+            let mut port = BankManager::new();
+            for i in 0..BANK_SLOTS as u32 {
+                assert!(port.request("", 0x1000 + i, BankKind::Wave, None, OWNER_SCRIPT), "case {} slot {i}", c.index);
+            }
+            assert_eq!(port.slot_count(), BANK_SLOTS, "case {} a full table", c.index);
+            for (i, entry) in port.callbacks.0.iter_mut().enumerate() {
+                let at = 0x8B8 + 16 * i;
+                let (hash, type_hash, id) = (word(input, at), word(input, at + 4), word(input, at + 8));
+                *entry = (hash != 0).then_some(QueuedCallback { hash, type_hash, id });
+            }
+            port.queued = input[0x10B8];
+            let before = state_of(&port).slots;
+            let (callback, owner) = (callback_of(c.input_u32(1), c.input_u32(2)), c.input_u32(3));
+            let kind = BankKind::from_type_hash(c.input_u32(5)).expect("a bank type");
+            assert!(port.request("", c.input_u32(4), kind, callback, owner), "case {} queued", c.index);
+            assert_eq!(state_of(&port).slots, before, "case {} slots", c.index);
+            assert_eq!(input[..0x8B8], out[..0x8B8], "case {} the exe writes no slot", c.index);
+            assert_eq!(word(&c.outputs[1], 0), 0, "case {} no stream request", c.index);
+            for (i, entry) in port.callbacks.0.iter().enumerate() {
+                let at = 0x8B8 + 16 * i;
+                let held = (word(out, at), word(out, at + 4), word(out, at + 8));
+                assert_eq!(entry.map(|c| (c.hash, c.type_hash, c.id)), Some(held), "case {} entry {i}", c.index);
+            }
+            assert_eq!(port.queued, out[0x10B8], "case {} count", c.index);
+        }
+    }
+
+    /// `0x602880`: [`BankManager::unload_key`].
+    #[test]
+    fn fn_00602880_unload() {
+        let v = load(include_str!("../tests/fn_vectors/00602880.vec"), "0x00602880");
+        assert_eq!(v.cases.len(), 21);
+        let mut freed = 0;
+        for c in &v.cases {
+            let mut port = manager_of(&c.inputs[0]);
+            let held = port.slot_count();
+            let kind = BankKind::from_type_hash(c.input_u32(2)).expect("a bank type");
+            port.unload_key(c.input_u32(1), kind, callback_of(c.input_u32(3), c.input_u32(4)));
+            check(c, &port);
+            freed += usize::from(port.slot_count() < held);
+        }
+        assert!(freed >= 1, "freed {freed}");
+    }
+
+    /// `0x602BD0`: [`BankManager::load_temp`] by hash. The entry's third word (owner 3) is written by the routine
+    /// the spec stubs, and the port holds no such word: it is not compared.
+    #[test]
+    fn fn_00602bd0_load_temp() {
+        let v = load(include_str!("../tests/fn_vectors/00602bd0.vec"), "0x00602bd0");
+        assert_eq!(v.cases.len(), 21);
+        let mut full = 0;
+        for c in &v.cases {
+            let mut port = manager_of(&c.inputs[0]);
+            let kind = BankKind::from_type_hash(c.input_u32(4)).expect("a bank type");
+            let took = port.load_temp_key(c.input_u32(1), kind, callback_of(c.input_u32(2), c.input_u32(3)));
+            check(c, &port);
+            assert_eq!(took, word(&c.outputs[1], 0) == 1, "case {} an entry was taken", c.index);
+            full += usize::from(!took);
+        }
+        assert!(full >= 1, "full {full}");
+    }
+
+    /// `0x602CC0`: [`BankManager::unload_temp`] by hash.
+    #[test]
+    fn fn_00602cc0_unload_temp() {
+        let v = load(include_str!("../tests/fn_vectors/00602cc0.vec"), "0x00602cc0");
+        assert_eq!(v.cases.len(), 20);
+        let mut missed = 0;
+        for c in &v.cases {
+            let mut port = manager_of(&c.inputs[0]);
+            let kind = BankKind::from_type_hash(c.input_u32(2)).expect("a bank type");
+            let freed = port.unload_temp_key(c.input_u32(1), kind, callback_of(c.input_u32(3), c.input_u32(4)));
+            check(c, &port);
+            missed += usize::from(!freed);
+        }
+        assert!(missed >= 2 && missed < v.cases.len(), "missed {missed}");
+    }
+}
+
 /// Job `b_chunks`: the bank manager's small functions against the exe's own bytes (`mercs2_probe fn-vectors`; the specs
 /// and vectors are `tests/fn_vectors/<va>.yaml` and `.vec`). Each test builds the port's manager from the row's input
 /// words, calls the port's item and compares what the port holds with the exe's output words.
