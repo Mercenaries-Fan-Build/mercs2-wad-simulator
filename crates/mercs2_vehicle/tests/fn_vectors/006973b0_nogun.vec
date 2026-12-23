@@ -1,0 +1,39 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006973b0
+# name: 0x6973B0 (attach), 0x538E40 answers 0: no weapon under the vehicle by that name
+# spec_sha256: 23e883b6e6da35ee24099ccb06ca81a37bbe8db4f9a59dabb68d898a9e7b56a7
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: this:inout48,rider:int,name:int,row:global12@0x017c0000,inv:global40@0x017c0100
+# captures: calls,out:this,out:inv
+# cases: 2
+# stub: 0 lookup at=0x00649440 args=rel:word,key:word,sub:word
+# stub: 1 sink at=0x0053c7f0 args=record:24
+# stub: 2 door at=0x004e57d0 args=record:13
+# stub: 3 inventory at=0x005857e0 args=key:word,table:word
+# stub: 4 release at=0x0051dfa0 args=weapon:word,speed:word,third:word
+# stub: 5 owner at=0x0051fee0 args=weapon:word,who:word
+# stub: 6 link at=0x00538e40 args=rel:word,name:word,parent:word
+# stub_args: 0 lookup unchecked the exe's code at 0x00649440 does not settle it: an indirect jump at 0x0064945c: where it goes is not in the code
+# stub_args: 1 sink unchecked the exe's code at 0x0053c7f0 does not settle it: an indirect jump at 0x0053c7f0: where it goes is not in the code
+# stub_args: 2 door unchecked the exe's code at 0x004e57d0 does not settle it: an indirect jump at 0x004e57d0: where it goes is not in the code
+# stub_args: 3 inventory unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x005857e0 does not say how many arguments its callers push
+# stub_args: 4 release unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0051dfa0 does not say how many arguments its callers push
+# stub_args: 5 owner unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0051fee0 does not say how many arguments its callers push
+# stub_args: 6 link unchecked the exe's code at 0x00538e40 does not settle it: an indirect jump at 0x00538e40: where it goes is not in the code
+# via: 1 | stub doorx1
+# via: 0 | stub doorx2
+# via: 0 | stub inventoryx1
+# via: 0-1 | stub linkx1
+# via: 1 | stub lookupx1
+# via: 0 | stub lookupx2
+# via: 0 | stub ownerx1
+# via: 0 | stub releasex1
+# via: 0 | stub sinkx1
+0	returned	-	000000000700000000000000000000000000000008000000550000000a0000000b000000010000000000000000000000,0c000000,33000000,000000005500000000000000,00000000000000000b00000000000000000000000000000000000000000000007700000000000000	09000000000000001c736900887ddf000a00000007000000010000009172690098ff0e0f0800000055000000040000000000803f0000000000000000020000005a736900c0ff0e0f01000000080000000a0000000003000000707369000c000000d8f37b01040000008f7369000b000000000080bf00000000050000009c7369000b0000000000000006000000e97369001091df00330000000800000000000000647469008875df0033000000080000000200000090746900e8ff0e0f00000000080000003300000000,000000000700000000000000000000000000000008000000000000003300000000000000010000000000000000000000,00000000000000000000000000000000000000000000000000000000000000007700000000000000
+1	returned	-	000000000700000000000000000000000000000008000000000000000000000000000000000000000000000000000000,0c000000,33000000,000000005500000000000000,00000000000000000b00000000000000000000000000000000000000000000007700000000000000	0300000006000000e97369001091df00330000000800000000000000647469008875df0033000000080000000200000090746900e8ff0e0f00000000080000003300000000,000000000700000000000000000000000000000008000000000000003300000000000000010000000000000000000000,00000000000000000b00000000000000000000000000000000000000000000007700000000000000
