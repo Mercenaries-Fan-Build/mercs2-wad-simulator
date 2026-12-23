@@ -1,0 +1,55 @@
+name: "0x697300 (input mapper: detach), no ControllerWeapon record and no inventory"
+function: 0x00697300
+# 00697300.yaml with 0x649440 and 0x5857E0 answering 0: the key is kept, the door is still posted and the name cleared;
+# the weapon word, its owner and its trigger stay.
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245d7c0, bytes: "887ddf00"}
+stubs:
+  - name: lookup
+    at: 0x00649440
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: key, reg: ecx}, {name: sub}]
+    returns: 0
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args: [{name: record, bytes: 24}]
+    returns: 0
+  - name: door
+    at: 0x004e57d0
+    convention: cdecl
+    args: [{name: record, reg: esi, bytes: 13}]
+    returns: 0
+  - name: inventory
+    at: 0x005857e0
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: table, reg: ecx}]
+    returns: 0
+  - name: release
+    at: 0x0051dfa0
+    convention: cdecl
+    args: [{name: weapon}, {name: speed}, {name: third}]
+    returns: 0
+  - name: owner
+    at: 0x0051fee0
+    convention: cdecl
+    args: [{name: weapon}, {name: who}]
+    returns: 0
+args:
+  - {name: this, kind: inout, size: 0x30, reg: edi, fields: [
+      {name: owner, offset: 4, kind: int, default: 7},
+      {name: entity, offset: 0x14, kind: int, default: 8},
+      {name: key, offset: 0x18, kind: int, default: 0x55},
+      {name: name, offset: 0x1C, kind: int, default: 10},
+      {name: weapon, offset: 0x20, kind: int, default: 11},
+      {name: door, offset: 0x24, kind: int, default: 1}]}
+  - {name: rider, kind: int, default: 12}
+capture: [calls, "out:this"]
+cases:
+  - {}
+  - {this: {door: 0}}
+  - {this: {name: 0}}
+  - {this: {weapon: 0}}
