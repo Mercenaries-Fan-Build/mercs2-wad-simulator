@@ -18,6 +18,12 @@ mod support {
         v
     }
 
+    /// Whether the exe's float word and the port's agree: bit for bit, except that the NaN of an invalid operation is
+    /// `0xFFC00000` on x86, which is what the exe gives, and `0x7FC00000` on the arm64 machine the tests run on.
+    pub fn same_f32(exe: u32, port: f32) -> bool {
+        exe == port.to_bits() || (exe == 0xFFC0_0000 && port.to_bits() == 0x7FC0_0000)
+    }
+
     /// The little-endian word at `off` of a buffer.
     pub fn word(b: &[u8], off: usize) -> u32 {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
@@ -45,10 +51,221 @@ mod support {
 }
 
 use mercs2_ai::post::{
-    Chatter, CooldownRows, Cooldowns, Durations, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS,
+    condition_4f18b0, row_weight, Chatter, ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Durations,
+    RemarkContext, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS,
 };
 use mercs2_formats::fn_vectors::Vectors;
-use support::{f, half, load, put, put16, word};
+use std::cell::RefCell;
+use support::{f, half, load, put, put16, same_f32, word};
+
+/// The callee stubs of `004f18b0.yaml` as the port's [`ConditionWorld`]: the same answers from the same block `v`, and
+/// the same records, sixteen bytes a callee.
+struct Stubs<'a> {
+    v: &'a [u8],
+    speaker: u32,
+    seen: RefCell<[u32; 44]>,
+}
+
+impl Stubs<'_> {
+    /// Counts a call of the callee whose record starts at `+16 * k` and records its words.
+    fn record(&self, k: usize, words: &[u32]) {
+        let mut seen = self.seen.borrow_mut();
+        seen[4 * k] += 1;
+        for (i, &w) in words.iter().enumerate() {
+            seen[4 * k + 1 + i] = w;
+        }
+    }
+
+    fn v(&self, off: usize) -> u32 {
+        word(self.v, off)
+    }
+
+    fn table(&self, table: u32, key: u32) -> bool {
+        self.record(9, &[table, key]);
+        table == self.v(0x2C) || table == self.v(0x30)
+    }
+}
+
+impl ConditionWorld for Stubs<'_> {
+    fn has_label(&self, guid: u32, label: u32) -> bool {
+        self.record(0, &[guid, label]);
+        label == self.v(0x00)
+    }
+    fn soldier_4f1ed0(&self, guid: u32) -> bool {
+        self.record(1, &[guid]);
+        self.v(0x04) as u8 != 0
+    }
+    fn vehicle_class_4f20d0(&self, guid: u32) -> u32 {
+        self.record(2, &[guid]);
+        self.v(0x08)
+    }
+    fn soldier_4f1fa0(&self, guid: u32) -> bool {
+        self.record(3, &[guid]);
+        self.v(0x0C) as u8 != 0
+    }
+    fn heavy_4f2090(&self, guid: u32) -> bool {
+        self.record(4, &[guid]);
+        self.v(0x10) as u8 != 0
+    }
+    fn listed_4e1270(&self, guid: u32) -> bool {
+        self.record(5, &[guid]);
+        self.v(0x14) as u8 != 0
+    }
+    fn faction_588350(&self, guid: u32) -> u32 {
+        self.record(6, &[guid]);
+        // The stub answers by whether eax is the speaker (`cmp eax,ebx`).
+        self.v(if guid == self.speaker { 0x18 } else { 0x1C })
+    }
+    fn relation_5880d0(&self, from: u32, to: u32) -> f32 {
+        self.record(7, &[from, to]);
+        f32::from_bits(self.v(0x20))
+    }
+    fn attitude_588730(&self, speaker: u32, subject: u32) -> f32 {
+        self.record(8, &[speaker, subject]);
+        f32::from_bits(self.v(0x24))
+    }
+    fn row_17bcc78(&self, guid: u32) -> Option<u32> {
+        self.table(0x017B_CC78, guid).then_some(self.v(0x34))
+    }
+    fn has_row_17bcae8(&self, key: u32) -> bool {
+        self.table(0x017B_CAE8, key)
+    }
+    fn has_row_17bcb88(&self, guid: u32) -> bool {
+        self.table(0x017B_CB88, guid)
+    }
+    fn has_row_17be168(&self, guid: u32) -> bool {
+        self.table(0x017B_E168, guid)
+    }
+    fn score_4efac0(&self, guid: u32, label: u32) -> f32 {
+        self.record(10, &[guid, label]);
+        f32::from_bits(self.v(0x28))
+    }
+    fn object_value_60(&self, _guid: u32) -> Option<f32> {
+        None
+    }
+    fn row_17bc778(&self, _guid: u32) -> Option<u32> {
+        None
+    }
+    fn side_6654b0(&self, a: u32) -> u32 {
+        a
+    }
+    fn vehicle_of_672f60(&self, b: u32) -> u32 {
+        b
+    }
+}
+
+/// `0x4F18B0`: xmm0, and each callee's number of calls and the words of its last one.
+#[test]
+fn fn_004f18b0_judge_a_subject_by_name() {
+    let v = load(include_str!("fn_vectors/004f18b0.vec"), "0x004f18b0");
+    assert!(v.cases.len() >= 100, "{}", v.cases.len());
+    let mut answers = std::collections::BTreeSet::new();
+    for c in &v.cases {
+        let input = |i: usize| word(&c.inputs[i], 0);
+        let stubs = Stubs { v: &c.inputs[5], speaker: input(2), seen: RefCell::new([0; 44]) };
+        let got = condition_4f18b0(input(0), input(1), input(2), input(3), &stubs);
+        assert_eq!(c.output_u32(0), got.to_bits(), "case {} condition {:08x}", c.index, input(0));
+        let seen = stubs.seen.borrow();
+        for k in 0..11 {
+            let exe: Vec<u32> = (0..4).map(|i| word(&c.outputs[1], 16 * k + 4 * i)).collect();
+            assert_eq!(exe, &seen[4 * k..4 * k + 4], "case {} condition {:08x} callee {k}", c.index, input(0));
+        }
+        answers.insert(got.to_bits());
+    }
+    assert!(answers.len() >= 4, "{answers:x?}");
+}
+
+/// The three judging callees of `0045d130.yaml`: each call logged (id and words) and answered from the block `v`.
+struct Judges<'a> {
+    v: &'a [u8],
+    log: RefCell<Vec<[u32; 5]>>,
+}
+
+impl ConditionWorld for Judges<'_> {
+    fn weight_4f1790(&self, a: u32, b: u32) -> f32 {
+        self.log.borrow_mut().push([1, a, b, 0, 0]);
+        f32::from_bits(word(self.v, 0))
+    }
+    fn has_label(&self, guid: u32, label: u32) -> bool {
+        self.log.borrow_mut().push([2, guid, label, 0, 0]);
+        self.v[4] != 0
+    }
+    fn judge_4f18b0(&self, condition: u32, subject: u32, speaker: u32, position: u32) -> f32 {
+        self.log.borrow_mut().push([3, condition, subject, speaker, position]);
+        f32::from_bits(word(self.v, 8))
+    }
+    fn vehicle_class_4f20d0(&self, _guid: u32) -> u32 {
+        unreachable!("the judging callees are replaced")
+    }
+    fn object_value_60(&self, _guid: u32) -> Option<f32> {
+        None
+    }
+    fn listed_4e1270(&self, _guid: u32) -> bool {
+        false
+    }
+    fn faction_588350(&self, _guid: u32) -> u32 {
+        0
+    }
+    fn relation_5880d0(&self, _from: u32, _to: u32) -> f32 {
+        0.0
+    }
+    fn attitude_588730(&self, _speaker: u32, _subject: u32) -> f32 {
+        0.0
+    }
+    fn row_17bcc78(&self, _guid: u32) -> Option<u32> {
+        None
+    }
+    fn has_row_17bcae8(&self, _key: u32) -> bool {
+        false
+    }
+    fn has_row_17bcb88(&self, _guid: u32) -> bool {
+        false
+    }
+    fn has_row_17be168(&self, _guid: u32) -> bool {
+        false
+    }
+    fn row_17bc778(&self, _guid: u32) -> Option<u32> {
+        None
+    }
+    fn side_6654b0(&self, a: u32) -> u32 {
+        a
+    }
+    fn vehicle_of_672f60(&self, b: u32) -> u32 {
+        b
+    }
+}
+
+/// The row of a case: six condition bytes and the kind at `+8`.
+fn row_of(b: &[u8]) -> ChatterRow {
+    ChatterRow { conditions: std::array::from_fn(|i| b[i]), kind: word(b, 8), lines: Vec::new() }
+}
+
+/// The context of a case: five words.
+fn context_of(b: &[u8]) -> RemarkContext {
+    RemarkContext { speaker: word(b, 0), kind: word(b, 4), a08: word(b, 8), a0c: word(b, 12), a10: word(b, 16) }
+}
+
+/// `0x45D130`: xmm0 and the judging calls in order.
+#[test]
+fn fn_0045d130_weigh_a_row() {
+    let v = load(include_str!("fn_vectors/0045d130.vec"), "0x0045d130");
+    assert!(v.cases.len() > 400, "{}", v.cases.len());
+    let mut weights = std::collections::BTreeSet::new();
+    for c in &v.cases {
+        let judges = Judges { v: &c.inputs[1], log: RefCell::new(Vec::new()) };
+        let got = row_weight(&row_of(&c.inputs[4]), &context_of(&c.inputs[3]), c.inputs[2][0] != 0, &judges);
+        assert!(same_f32(c.output_u32(0), got), "case {}: {:08x} {got}", c.index, c.output_u32(0));
+        let log = judges.log.borrow();
+        let exe = &c.outputs[1];
+        assert_eq!(word(exe, 0) as usize, log.len(), "case {}: calls {log:x?}", c.index);
+        for (k, call) in log.iter().enumerate() {
+            let words: [u32; 5] = std::array::from_fn(|i| word(exe, 4 + 32 * k + 4 * i));
+            assert_eq!(&words, call, "case {} call {k}", c.index);
+        }
+        weights.insert(got.to_bits());
+    }
+    assert!(weights.len() >= 7, "{weights:x?}");
+}
 
 /// The bytes of one cooldown table.
 const TABLE: usize = 0x1824;
