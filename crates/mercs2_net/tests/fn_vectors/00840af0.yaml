@@ -22,7 +22,11 @@ args:
       {name: n1cap, offset: 0x2E, kind: u16, min: 0, max: 8, edges: bounded, default: 8}, {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
       {name: n2next, offset: 0x48, kind: int, min: -1, max: -1, edges: none, default: -1},
       {name: n2cap, offset: 0x52, kind: u16, min: 0, max: 8, edges: bounded, default: 6}, {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16}]}
-  - {name: blk, kind: heap, size: 24}
+  # Distinct non-zero words, so that a case that refills takes bits that show where they came from.
+  - {name: blk, kind: heap, size: 24, fields: [
+      {name: w0, offset: 0, kind: int, edges: none, default: 0x7B3D19E5}, {name: w1, offset: 4, kind: int, edges: none, default: 0x2C6A84F3},
+      {name: w2, offset: 8, kind: int, edges: none, default: 0x51E7C92B}, {name: w3, offset: 12, kind: int, edges: none, default: 0x6D18B5A7},
+      {name: w4, offset: 16, kind: int, edges: none, default: 0x39F4627D}, {name: w5, offset: 20, kind: int, edges: none, default: 0x4A85DE13}]}
   - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
 capture: ["out:dst", "out:st", "out:nodes"]
 cases:
