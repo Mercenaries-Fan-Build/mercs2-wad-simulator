@@ -1,0 +1,27 @@
+name: "hkpPrismaticConstraintData::setInBodySpace, 0x8E0110"
+function: 0x008e0110
+convention: thiscall
+pops: 0x18
+fpu_cw: 0x027F
+# (pivotA, pivotB, axisA, axisB, perpA, perpB), each four floats; the w words are 0, as the builder 0x419DA0 passes them.
+# Imports: the square root of a squared length that is not 0 is msvcr80's _CIsqrt (0x9EE730), run from the dump; its
+# error path (a NaN) needs the thread's FLS words.
+imports: auto
+libraries: [msvcr80.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - {name: self, kind: this, size: 0xD0}
+  - {name: pa, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10}, {name: y, offset: 4, kind: f32, min: -10, max: 10}, {name: z, offset: 8, kind: f32, min: -10, max: 10}]}
+  - {name: pb, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10}, {name: y, offset: 4, kind: f32, min: -10, max: 10}, {name: z, offset: 8, kind: f32, min: -10, max: 10}]}
+  - {name: aa, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -2, max: 2}, {name: y, offset: 4, kind: f32, min: -2, max: 2}, {name: z, offset: 8, kind: f32, min: -2, max: 2}]}
+  - {name: ab, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -2, max: 2}, {name: y, offset: 4, kind: f32, min: -2, max: 2}, {name: z, offset: 8, kind: f32, min: -2, max: 2}]}
+  - {name: qa, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -2, max: 2}, {name: y, offset: 4, kind: f32, min: -2, max: 2}, {name: z, offset: 8, kind: f32, min: -2, max: 2}]}
+  - {name: qb, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -2, max: 2}, {name: y, offset: 4, kind: f32, min: -2, max: 2}, {name: z, offset: 8, kind: f32, min: -2, max: 2}]}
+capture: [this]
+# Zero-length axes (the factor 0), infinities and NaNs in an axis; then random ones.
+cases:
+  - {aa: {x: 0.0, y: 0.0, z: 0.0}, ab: {x: -0.0, y: 0.0, z: -0.0}, qa: {x: 1.0}, qb: {x: 0.0, y: 0.0, z: 0.0}}
+  - {aa: {x: "0x7F800000"}, ab: {x: 1.0}, qa: {y: "0x7FC00001"}, qb: {y: "0xFF800000"}}
+  - {aa: {x: "0x7FC00002", y: "0x7FC00003"}, ab: {y: 1.0}, qa: {x: 1.0}, qb: {z: 1.0}}
+  - {aa: {x: 1.0e38, y: 1.0e38}, ab: {x: 1.0e-30}, qa: {x: 1.0e-45}, qb: {z: 1.0}}
+generate: {seed: 6, count: 120, edges: true}
