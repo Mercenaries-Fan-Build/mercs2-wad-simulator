@@ -4,10 +4,10 @@
 # image_layout: pe
 # function: 0x004a6b60
 # name: fn_004a6b60
-# spec_sha256: 7dc5abe5b4e2dbe7d082347ac044989ff4b1a34862da70831b5acf06661b1765
+# spec_sha256: 321b917c3109321a01395ffa195db64f0ee0be5c14a5b762419f1c07d586dfc6
 # convention: thiscall
 # pops: 0
-# fpu_cw: 0x027f
+# fpu_cw: 0x007f
 # mxcsr: 0x1f80
 # args: p0:heap608,p1:heap608,p2:heap608,p3:heap608,p4:heap608,p5:heap608,p6:heap608,p7:heap608,s0:heap608,s1:heap608,s2:heap608,s3:heap608,eax:inout752
 # captures: out:eax
