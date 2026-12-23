@@ -152,7 +152,7 @@ args:
       {name: s44, offset: 0xB0, kind: f32, min: -2, max: 2, default: -0.16},
       {name: s48, offset: 0xC0, kind: f32, min: -2, max: 2, default: 0.51},
       {name: s52, offset: 0xD0, kind: f32, min: -2, max: 2, default: 0.95}]}
-capture: ["out:ylocal", "out:yflags", "out:ypose", "out:skel", "out:arr", calls]
+capture: ["out:ylocal", "out:yflags", "out:ypose", "out:skel", "out:arr", calls, "out:ymodel", "out:c0", "out:c1"]
 cases:
   - {}
   - {skel: {count: 0}}
