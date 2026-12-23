@@ -1,0 +1,90 @@
+# 0x580560 mind::measure: stdcall (sense, byte), ecx = record, edx = first, esi = senser, ret 8, al = enough was sensed.
+#   Writes the sense's +0x4C bit 1, +0x50..+0x70, +0x74, and through 0x56DE80 (run as the exe has it) the record's head.
+#   Reads [0x11766F0] (0), [0xB9C650] = 1.5, [0xB9B664] = 1, [0xB9776C] = 0.75, [0xB92874] = 2, all the image's.
+# Cases: heard within and past the range and at it; range 0, negative and NaN; seen near (under 2 m) behind him and with a
+#   short sight; before and behind him; the byte; first; an event and a man; flags2 bit 4; the least at, under and over.
+name: fn_00580560_measure
+function: 0x00580560
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - name: sense
+    kind: inout
+    size: 0x78
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0}
+      - {name: stamp, offset: 0x14, kind: int, default: 5}
+      - {name: bits, offset: 0x4C, kind: int, default: 0x55}
+      - {name: a64, offset: 0x64, kind: f32, default: 3}
+      - {name: marks, offset: 0x74, kind: int, default: 0}
+  - {name: byte, kind: int, default: 0}
+  - name: r
+    kind: in
+    size: 0x98
+    reg: ecx
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0}
+      - {name: flags2, offset: 0x04, kind: int, default: 0}
+      - {name: x, offset: 0x08, kind: f32, min: -30, max: 30, default: 0}
+      - {name: y, offset: 0x0C, kind: f32, min: -5, max: 5, default: 0}
+      - {name: z, offset: 0x10, kind: f32, min: -30, max: 30, default: 10}
+      - {name: stamp, offset: 0x14, kind: int, default: 9}
+      - {name: rx, offset: 0x18, kind: int, default: 0x11111111}
+      - {name: sx, offset: 0x28, kind: f32, default: 1.5}
+      - {name: amount, offset: 0x34, kind: f32, default: 7}
+      - {name: blamed, offset: 0x38, kind: int, default: 0x202}
+      - {name: id, offset: 0x40, kind: int, default: 0x101}
+      - {name: owner, offset: 0x44, kind: int, default: 0x201}
+      - {name: source, offset: 0x48, kind: int, default: 0x301}
+      - {name: bits, offset: 0x4C, kind: int, default: 2}
+      - {name: seen, offset: 0x58, kind: f32, min: 0, max: 60, default: 20}
+      - {name: heard, offset: 0x5C, kind: f32, min: 0, max: 60, default: 20}
+  - name: eyes
+    kind: in
+    size: 0x2C
+    reg: esi
+    fields:
+      - {name: x, offset: 0x00, kind: f32, default: 0}
+      - {name: y, offset: 0x04, kind: f32, default: 0}
+      - {name: z, offset: 0x08, kind: f32, default: 0}
+      - {name: fx, offset: 0x0C, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fy, offset: 0x10, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fz, offset: 0x14, kind: f32, min: -1, max: 1, default: 1}
+      - {name: hearing, offset: 0x18, kind: f32, min: 0, max: 2, default: 1}
+      - {name: vision, offset: 0x1C, kind: f32, min: 0, max: 2, default: 1}
+      - {name: cos, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.5}
+      - {name: gain, offset: 0x24, kind: f32, min: 0, max: 2, default: 1}
+      - {name: least, offset: 0x28, kind: f32, min: 0, max: 1, default: 0}
+  - {name: first, kind: int, reg: edx, default: 0}
+capture: [eax, "out:sense"]
+cases:
+  - {}
+  - {first: 1}
+  - {first: 0x101}
+  - {byte: 1, r: {z: 25}}
+  - {byte: 0x100, r: {z: 25}}
+  - {r: {z: 20}}
+  - {r: {z: 25}}
+  - {r: {heard: 0}}
+  - {r: {heard: -1}}
+  - {r: {heard: "nan"}}
+  - {r: {seen: 0}}
+  - {r: {seen: "nan"}}
+  - {r: {z: -10}}
+  - {r: {z: -1.5, seen: 1}}
+  - {r: {z: 1.5, seen: 1, heard: 0}, first: 1}
+  - {r: {z: 2, seen: 1}}
+  - {r: {z: -2}}
+  - {eyes: {cos: 1}}
+  - {r: {flags: 1}, first: 1}
+  - {r: {flags2: 0x10, z: 500}, first: 1}
+  - {r: {flags2: 0x10, flags: 1}}
+  - {eyes: {least: 1}}
+  - {eyes: {least: 0.5}}
+  - {r: {heard: 0, seen: 0}}
+  - {r: {heard: 20, seen: 0}, eyes: {least: 0.5}}
+  - {sense: {marks: 0xFFFFFFFF}, r: {heard: 0, seen: 0}}
+  - {sense: {marks: 0xFFFFFFFF, bits: 0xFFFFFFFF}, r: {bits: 0}}
+  - {sense: {stamp: 0xFFFFFFFF}}
+  - {r: {x: 3, y: -4, z: 12}, eyes: {x: 0.1, y: 1.3, z: -0.7}}
+generate: {seed: 9, count: 120, edges: false}
