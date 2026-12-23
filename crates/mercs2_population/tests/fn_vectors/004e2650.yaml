@@ -1,0 +1,31 @@
+name: RuntimeSpawner::release_full, FUN_004E2650 (the full release)
+function: 0x004e2650
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: esi = the spawner (+0x24 owner, +0x40 unit, +0x44 the unit array or 0, +0x89 state, +0x93 flags).
+# 0x4E2663: the virtual +0x64 of the container at 0xDF9710 (ecx = 0xDF9710, [esp] = owner; the callee pops 4) -> stub `erase`, reached through a vtable word the
+# spec builds. 0x4E266A: state = 0. [+0x40] != 0 and !(flags & 2): flags & 8 clear -> 0x5087E0(unit) (stub `despawn`, cdecl); [+0x40] = 0.
+# [+0x44] != 0: flags & 8 clear -> 8 slots, each non-zero one despawned and zeroed; count [0xDCC6E4] < cap [0xDCC6E8] (signed) -> [0xDCC5E0 + 4 count] = array,
+# count += 1; [+0x44] = 0.
+# Cases: unit 0 and not, array null and not (explicit), flags with every mix of 2 and 8, slots zero and not, count below, at and above the cap.
+stubs:
+  - {name: erase, convention: thiscall, args: [{name: table}, {name: owner}], returns: 0}
+  - {name: despawn, convention: cdecl, args: [{name: unit}], returns: 0, at: 0x005087E0}
+args:
+  - {name: spawner, kind: inout, size: 0x94, reg: esi, fields: [{name: owner, offset: 0x24, kind: int}, {name: unit, offset: 0x40, kind: int, default: 0x10001}, {name: array, offset: 0x44, kind: ptr, to: slots}, {name: state, offset: 0x89, kind: u8, min: 0, max: 5, edges: bounded}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 15, edges: bounded}]}
+  - {name: slots, kind: heap, size: 32, fields: [{name: s0, offset: 0, kind: int}, {name: s1, offset: 4, kind: int, min: 0, max: 1, edges: bounded}, {name: s2, offset: 8, kind: int}, {name: s3, offset: 12, kind: int, min: 0, max: 1, edges: bounded}, {name: s4, offset: 16, kind: int, min: 0, max: 1, edges: bounded}, {name: s5, offset: 20, kind: int}, {name: s6, offset: 24, kind: int, min: 0, max: 1, edges: bounded}, {name: s7, offset: 28, kind: int}]}
+  - {name: container, kind: global, address: 0x00DF9710, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 0x68, fields: [{name: erase, offset: 0x64, kind: stub, to: erase}]}
+  - {name: count, kind: global, address: 0x00DCC6E4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: cap, kind: global, address: 0x00DCC6E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: pool, kind: global, address: 0x00DCC5E0, size: 24}
+capture: [calls, "out:spawner", "out:slots", "out:count", "out:pool"]
+cases:
+  - {spawner: {unit: 0, array: 0}}
+  - {spawner: {array: 0, flags: 0}}
+  - {spawner: {array: 0, flags: 2}}
+  - {spawner: {array: 0, flags: 8}}
+  - {spawner: {flags: 0}, slots: {s0: 7, s2: 9, s5: 11, s7: 13}}
+  - {spawner: {flags: 8}, slots: {s0: 7}, count: {v: 5}, cap: {v: 5}}
+generate: {seed: 54, count: 200, edges: true}
