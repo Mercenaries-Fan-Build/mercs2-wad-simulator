@@ -1,0 +1,37 @@
+# 0x611720: add a text mark. EAX = the overlay (here 0x01900000: buffer byte at +4, counts at +0x18, records of
+# 0x24 bytes at +0xCC20, two buffers interleaved), stack: position*, guid, texture, text* or 0, flag byte; ret 0x14.
+# 0x6CDB70 (the owner's record; EAX = guid) is a stub that answers the block at 0x01940000, whose +0x5C is the
+# state. Branches: full list (count 8), state 1 and 2, text NULL, text copied. 00611720n.yaml has 0x6CDB70 answer
+# no record. Texts are at most 14 bytes: the exe copies a longer one into the next record.
+function: 0x00611720
+convention: stdcall
+fpu_cw: 0x027F
+# strncpy (IAT 0xB052EC) is a stub too: it records the source bytes and the count, which are the text the record
+# receives; the terminator the function writes is captured with the records.
+poke: [{address: 0x00B052EC, bytes: "1000200D"}]
+stubs:
+  - {name: owner, at: 0x006cdb70, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0x01940000}
+  - {name: strncpy, convention: cdecl, args: [{name: dst}, {name: src, bytes: 14}, {name: n}], returns: 0}
+args:
+  - {name: self, kind: int, reg: eax}
+  - {name: pos, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: y, offset: 4, kind: f32, min: -100, max: 100}, {name: z, offset: 8, kind: f32, min: -100, max: 100}]}
+  - {name: guid, kind: int}
+  - {name: texture, kind: int}
+  - {name: str, kind: in, size: 16}
+  - {name: flag, kind: int}
+  - {name: buffer, kind: global, address: 0x01900004, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8}, {name: c1, offset: 4, kind: int, min: 0, max: 8}]}
+  - {name: owner, kind: global, address: 0x0194005C, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 3}]}
+  - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0}]}
+capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
+cases:
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 1, buffer: {b: 0}, counts: {c0: 0, c1: 0}, owner: {state: 0}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 1, buffer: {b: 1}, counts: {c0: 0, c1: 3}, owner: {state: 0}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 0, buffer: {b: 0}, counts: {c0: 7, c1: 0}, owner: {state: 3}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 0, buffer: {b: 0}, counts: {c0: 8, c1: 0}, owner: {state: 0}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 0, buffer: {b: 0}, counts: {c0: 2, c1: 0}, owner: {state: 1}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "31323300000000000000000000000000", flag: 0, buffer: {b: 0}, counts: {c0: 2, c1: 0}, owner: {state: 2}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "00000000000000000000000000000000", flag: 1, buffer: {b: 0}, counts: {c0: 1, c1: 0}, owner: {state: 0}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: "41424344454647484950515253540000", flag: 1, buffer: {b: 0}, counts: {c0: 1, c1: 0}, owner: {state: 0}}
+  - {self: 0x01900000, pos: {x: 1, y: 2, z: 3}, guid: 7, texture: 9, str: null, flag: 1, buffer: {b: 0}, counts: {c0: 4, c1: 0}, owner: {state: 0}}
+  - {self: 0x01900000, pos: {x: "nan", y: "inf", z: "-0"}, guid: 0xFFFFFFFF, texture: 0, str: null, flag: 0x101, buffer: {b: 1}, counts: {c0: 0, c1: 7}, owner: {state: 0}}
