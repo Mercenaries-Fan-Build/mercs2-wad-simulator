@@ -255,4 +255,6 @@ cases:
   - {world: {v: 1}}
   - {dt: -1.0}
   - {rec0: {kind: 2}, trows: {a0: 0.05}}
+  # A seen guid that is negative as a signed word is not looked for, listed or not (`0x0052DEDB JLE`).
+  - {targets: {g0: -2147483647}, ray: {w1: -2147483647}}
 generate: {seed: 71, count: 120, edges: false}
