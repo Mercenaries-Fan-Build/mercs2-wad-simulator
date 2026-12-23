@@ -1,7 +1,7 @@
 //! The walk over the stimulus records and the reactions to what happened (`mind`), against the exe's bytes. The specs beside
 //! the vectors files say what stands in for the callees the port does not have.
 
-use mercs2_ai::mind::{consider, is_players, react, walk, walk_list, Heeding, Known, MindEvent, Notices, Reacts, Thinker};
+use mercs2_ai::mind::{consider, direction_known, is_players, measure, react, walk, walk_list, Direction, Heeding, Known, MindEvent, Notices, Reacts, Senser, Thinker};
 use mercs2_ai::stimulus::{Looks, Record, Store};
 use mercs2_core::glam::Vec3;
 use support::*;
@@ -51,6 +51,17 @@ mod support {
 
     pub fn put(b: &mut [u8], at: usize, w: u32) {
         b[at..at + 4].copy_from_slice(&w.to_le_bytes());
+    }
+
+    /// The NaN an invalid operation gives: `0xFFC00000` on x86, which is what the exe writes, and `0x7FC00000` on the arm64
+    /// machine the tests run on, for the same Rust. Where the exe's buffer holds the first and the port's the second at the
+    /// same word, the port's is taken as the first; nothing else is loosened.
+    pub fn host_nan(exe: &[u8], port: &mut [u8]) {
+        for at in (0..port.len() / 4 * 4).step_by(4) {
+            if word(exe, at) == 0xFFC0_0000 && word(port, at) == 0x7FC0_0000 {
+                put(port, at, 0xFFC0_0000);
+            }
+        }
     }
 
     /// The stubs a case called, in order.
@@ -443,6 +454,124 @@ fn fn_00588b20_linked() {
         let k = input(&v, c, "k");
         let entry = Known { flags: word(k, 0), flags2: word(k, 4), source: word(k, 0x48), ..Known::default() };
         assert_eq!(entry.linked(), word(output(&v, c, "eax"), 0), "case {}", c.index);
+    }
+}
+
+fn three(b: &[u8], at: usize) -> [f32; 3] {
+    std::array::from_fn(|i| float(b, at + 4 * i))
+}
+
+/// The words of a `Known` a sense or a move writes, put into its bytes (as far as `b` reaches).
+fn write_back(b: &mut [u8], k: &Known) {
+    let mut words = vec![(0, k.flags), (4, k.flags2), (0x14, k.thinks), (0x34, k.amount.to_bits()), (0x38, k.blamed), (0x3C, k.word_3c.to_bits())];
+    words.extend([(0x40, k.guid), (0x44, k.owner), (0x48, k.source), (0x4C, k.flags_4c), (0x5C, k.distance.to_bits()), (0x60, k.flat.to_bits())]);
+    words.extend([(0x64, k.sensed.to_bits()), (0x68, k.clearness.to_bits()), (0x6C, k.heard.to_bits()), (0x70, k.seen.to_bits())]);
+    words.extend([(0x80, k.seen_at.x.to_bits()), (0x84, k.seen_at.y.to_bits()), (0x88, k.seen_at.z.to_bits())]);
+    words.extend([(0x8C, k.unseen.to_bits()), (0x90, k.memory_left.to_bits()), (0xE8, k.flags_e8)]);
+    for (i, w) in k.block_18.into_iter().enumerate() {
+        words.push((0x18 + 4 * i, w));
+    }
+    for (at, v) in [(0x08, k.pos), (0x28, k.velocity), (0x50, k.facing)] {
+        words.extend(v.to_array().into_iter().enumerate().map(|(i, x)| (at + 4 * i, x.to_bits())));
+    }
+    for (at, w) in words {
+        if at < b.len() {
+            put(b, at, w);
+        }
+    }
+}
+
+/// A `Known` with every word a sense or a move reads, from as many bytes as there are.
+fn entry_of(b: &[u8]) -> Known {
+    let mut all = b.to_vec();
+    all.resize(0xF0, 0);
+    let b = &all[..];
+    Known {
+        pos: Vec3::from_array(three(b, 0x08)),
+        thinks: word(b, 0x14),
+        block_18: std::array::from_fn(|i| word(b, 0x18 + 4 * i)),
+        word_3c: float(b, 0x3C),
+        flags_4c: word(b, 0x4C),
+        facing: Vec3::from_array(three(b, 0x50)),
+        flat: float(b, 0x60),
+        clearness: float(b, 0x68),
+        seen_at: Vec3::from_array(three(b, 0x80)),
+        memory: float(b, 0x94),
+        ..known_of(b)
+    }
+}
+
+#[test]
+fn fn_00580560_measure() {
+    let v = load("00580560.vec", 0x0058_0560);
+    for c in &v.cases {
+        let (sb, r, e) = (input(&v, c, "sense"), input(&v, c, "r"), input(&v, c, "eyes"));
+        let record = Record {
+            at: three(r, 0x08),
+            stamp: word(r, 0x14),
+            rot: std::array::from_fn(|i| float(r, 0x18 + 4 * i)),
+            sound: three(r, 0x28),
+            amount: float(r, 0x34),
+            blamed: word(r, 0x38),
+            word_3c: float(r, 0x3C),
+            seen: float(r, 0x58),
+            heard: float(r, 0x5C),
+            ..record_of(r)
+        };
+        let senser = Senser { eyes: three(e, 0), facing: three(e, 0x0C), hearing: float(e, 0x18), vision: float(e, 0x1C), view_cos: float(e, 0x20), gain: float(e, 0x24), least: float(e, 0x28) };
+        let mut sense = entry_of(sb);
+        let mut marks = word(sb, 0x74);
+        let close = input(&v, c, "byte")[0] != 0;
+        let first = input(&v, c, "first")[0] & 1 != 0;
+        let enough = measure(&mut sense, &mut marks, &record, &senser, close, first);
+        assert_eq!(enough, output(&v, c, "eax")[0] != 0, "case {} al", c.index);
+        let mut want = sb.to_vec();
+        write_back(&mut want, &sense);
+        put(&mut want, 0x74, marks);
+        assert_eq!(output(&v, c, "out:sense"), want, "case {} sense", c.index);
+    }
+}
+
+#[test]
+fn fn_00580490_stand_from() {
+    let v = load("00580490.vec", 0x0058_0490);
+    for c in &v.cases {
+        let kb = input(&v, c, "k");
+        let mut k = entry_of(kb);
+        k.stand_from(three(input(&v, c, "eyes"), 0));
+        let mut want = kb.to_vec();
+        write_back(&mut want, &k);
+        host_nan(output(&v, c, "out:k"), &mut want);
+        assert_eq!(output(&v, c, "out:k"), want, "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_0056e4c0_move_on() {
+    let v = load("0056e4c0.vec", 0x0056_E4C0);
+    for c in &v.cases {
+        let (kb, table, other) = (input(&v, c, "k"), input(&v, c, "table"), input(&v, c, "other"));
+        let mut k = entry_of(kb);
+        // the table at +0x208 has the one key at index 5
+        let key = word(table, 0x21C);
+        let moved = k.move_on(|guid| (guid == key).then(|| entry_of(other)));
+        assert_eq!(moved, output(&v, c, "eax")[0] != 0, "case {} al", c.index);
+        let mut want = kb.to_vec();
+        write_back(&mut want, &k);
+        assert_eq!(output(&v, c, "out:k"), want, "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_005548b0_direction_known() {
+    let v = load("005548b0.vec", 0x0055_48B0);
+    for c in &v.cases {
+        let list = input(&v, c, "list");
+        let n = (word(list, 0x180) as i32).max(0) as usize;
+        assert!(n <= 3, "case {}: {n} directions", c.index);
+        let held: Vec<Direction> = (0..n).map(|i| 0x18 * i).map(|at| Direction { source: word(list, at), way: three(list, at + 4), kind: word(list, at + 0x10) }).collect();
+        let got = direction_known(&held, three(input(&v, c, "way"), 0), word(input(&v, c, "source"), 0), word(input(&v, c, "kind"), 0));
+        assert_eq!(got.map_or(u32::MAX, |i| i as u32), word(output(&v, c, "eax"), 0), "case {}", c.index);
     }
 }
 
