@@ -1150,9 +1150,9 @@ impl LightNode {
     /// the query ring steps on and its new write slot is cleared; on the first registration with a scene (`stamp`,
     /// `[scene + 0xC]`, differs from `+0x30`) a node with flag bit 1 is put in the list `list` under `handle` (vtable
     /// slot `+0x2C` = `0x004A5D50` → [`LightList::readd`]); the changed-view mask is cleared. Returns what `readd`
-    /// returned, true when it was not called. Not done: the query box's submission (Direct3D), the view's 16-byte row
-    /// and pointer (`0x00E8C220`, `0x00E8B280`), the job `0x0046E850` posts, and the branch for flag bit 4, which the
-    /// light constructors leave clear.
+    /// returned, true when it was not called. Not done: the posted node's 16-byte entry and pointer
+    /// (`0x00E8C220`, `0x00E8B280`, indexed by `[0x011759C8]`), the job `0x0046E850` posts, the count `[0x011759BC]`, and
+    /// the branch for flag bit 4, which the light constructors leave clear.
     pub fn register(
         &mut self,
         stamp: u32,
