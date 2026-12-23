@@ -11,6 +11,7 @@
 //! (`+0x10`, 0xC6) for a hinge and (`+0x10`, 0x12A) for a ragdoll. The field docs give the object's offsets.
 
 use super::motion::Motion;
+use super::shape::{inverse, rotate as turn, transform_position, Transform};
 use super::slab::Slab;
 use super::solver::{effective_mass_sum, not_greater, tag, Accumulator, QueryIn, SchemaRecord, EPS};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
@@ -393,6 +394,9 @@ const RAGDOLL_INITIALIZED: usize = 0x60;
 const RAGDOLL_LAST_TARGETS: usize = 0x64;
 /// The cone's offset memory as the constructor sets it (`0x8E1FA0` with 1).
 const CONE_OFFSET_MEMORY: u8 = 0x38;
+/// A slider's runtime: the byte set once the motor has run, and the target it last ran for (`0x8E06BC`, `0x8E06C5`).
+const PRISMATIC_INITIALIZED: usize = 0x40;
+const PRISMATIC_LAST_TARGET: usize = 0x44;
 
 impl LimitedHinge {
     /// The constructor `0x8DFF50`: identity frames, no motor, the motor off and the friction on (no torque),
@@ -526,9 +530,148 @@ fn to_local((axes, translation): (&Axes, V3), p: V3) -> V3 {
     axes.map(|a| st(fadd(fadd(fmul(ld(a[0]), d[0]), fmul(ld(a[1]), d[1])), fmul(ld(a[2]), d[2]))))
 }
 
+/// A LIN_FRICTION atom (type 0xA).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearFriction {
+    /// `+2` isEnabled, `+3` the axis of frame B.
+    pub enabled: bool,
+    pub axis: u8,
+    /// `+4` maxFrictionForce.
+    pub max_force: f32,
+}
+
+/// A LIN_LIMIT atom (type 9): the gap along an axis of frame B held between two distances. It has no enable byte.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearLimit {
+    /// `+2` the axis of frame B.
+    pub axis: u8,
+    /// `+4`, `+8`.
+    pub min: f32,
+    pub max: f32,
+}
+
+/// `hkpPrismaticConstraintData` (vtable `0xB595A4`, 0xD0 bytes): body B slides along one axis of its frame. Its stream
+/// (`+0x10`, 0xC0 bytes, getConstraintInfo `0x8E0480`; getRuntimeInfo `0x8E04A0`: 8 results, 0x48 bytes) is
+/// SET_LOCAL_TRANSFORMS, LIN_MOTOR, LIN_FRICTION, ANG (the three angular axes locked), two LIN (the other two linear
+/// axes locked) and LIN_LIMIT.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prismatic {
+    pub frames: LocalFrames,
+    /// `+0xA0` LIN_MOTOR: `+0xA2` isEnabled, `+0xA3` the axis, `+0xA8` the target position. Its runtime offsets
+    /// (`+0xA4`, `+0xA6`) are the constructor's: [`PRISMATIC_INITIALIZED`], [`PRISMATIC_LAST_TARGET`].
+    pub motor_atom: LinearMotorAtom,
+    /// `+0xAC`, a handle of [`super::Entities::motors`].
+    pub motor: Option<usize>,
+    /// `+0xB0`.
+    pub friction: LinearFriction,
+    /// `+0xBA`, `+0xBB`: the ANG atom's first locked axis of frame A and how many from there.
+    pub first_angular_axis: u8,
+    pub num_angular_axes: u8,
+    /// `+0xBE`, `+0xC2`: the axis of frame B each LIN atom locks.
+    pub locked_axes: [u8; 2],
+    /// `+0xC4`.
+    pub limit: LinearLimit,
+}
+
+/// The words of a `PHY2` joint record (kind 7) that `0x419DA0` reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrismaticRecord {
+    /// `+0x0C` the pivot, in body A.
+    pub pivot: V3,
+    /// `+0x98`, `+0x9C`: the travel, negated into the limit's max and min.
+    pub travel: [f32; 2],
+    /// `+0xA0` the slide axis, in body A.
+    pub axis: V3,
+    /// `+0xB8` the perpendicular axis in body A, `+0xC4` the one in body B, each in its own body.
+    pub perpendicular_a: V3,
+    pub perpendicular_b: V3,
+}
+
+/// `dword 0xB11AD8`, `0xBEAB40`: the constructor's limits.
+const PRISMATIC_MIN: f32 = f32::from_bits(0xFF7F_FFEE);
+const PRISMATIC_MAX: f32 = f32::from_bits(0x7F7F_FFEE);
+
+/// `-0.0 - x` as `SUBSS` does it (`0x41A19D`, `0x41A1AD`): a NaN `x` comes back quietened, its sign kept, where the
+/// host may compile the subtraction into a negation.
+fn neg_zero_minus(x: f32) -> f32 {
+    if x.is_nan() {
+        f32::from_bits(x.to_bits() | 0x0040_0000)
+    } else {
+        -0.0 - x
+    }
+}
+
+/// An axis normalized as `0x8E0110` does each of its four (`0x8E0170`–`0x8E01E4`): the squared length
+/// f32((y² + x²) + z²), the factor 0 when that is 0 (an unordered one is not), else f32(1 / f32(√)).
+fn normalize_body_axis([x, y, z]: V3) -> V3 {
+    let squared = st(fadd(fadd(fmul(ld(y), ld(y)), fmul(ld(x), ld(x))), fmul(ld(z), ld(z))));
+    let factor = if squared == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(squared))))) };
+    [x, y, z].map(|c| st(fmul(ld(factor), ld(c))))
+}
+
+impl Prismatic {
+    /// The constructor `0x8E05C0` with the atoms' `0x8E0AF0`: identity frames at the bodies' origins, the motor off and
+    /// empty, the friction on with no force, the three angular axes and the linear axes 1 and 2 locked, and axis 0 free
+    /// between -FLT_MAX-like bounds.
+    pub fn new() -> Prismatic {
+        Prismatic {
+            frames: LocalFrames::ORIGIN,
+            motor_atom: LinearMotorAtom { enabled: false, axis: 0, target: 0.0 },
+            motor: None,
+            friction: LinearFriction { enabled: true, axis: 0, max_force: 0.0 },
+            first_angular_axis: 0,
+            num_angular_axes: 3,
+            locked_axes: [1, 2],
+            limit: LinearLimit { axis: 0, min: PRISMATIC_MIN, max: PRISMATIC_MAX },
+        }
+    }
+
+    /// setInBodySpace `0x8E0110(pivotA, pivotB, axisA, axisB, perpA, perpB)` (`ret 0x18`): each body's frame is its
+    /// slide axis, its perpendicular (both normalized, the second not squared to the first) and their cross product.
+    /// Each vector is loaded and stored as a float on the x87.
+    pub fn set_in_body_space(&mut self, pivot_a: V3, pivot_b: V3, axis_a: V3, axis_b: V3, perp_a: V3, perp_b: V3) {
+        let frame = |axis: V3, perp: V3| {
+            let (t, p) = (normalize_body_axis(axis.map(|c| st(ld(c)))), normalize_body_axis(perp.map(|c| st(ld(c)))));
+            [t, p, cross(t, p)]
+        };
+        self.frames = LocalFrames {
+            axes_a: frame(axis_a, perp_a),
+            pivot_a: pivot_a.map(|c| st(ld(c))),
+            axes_b: frame(axis_b, perp_b),
+            pivot_b: pivot_b.map(|c| st(ld(c))),
+        };
+    }
+
+    /// `0x419DA0` (the record in `esi`, body A in `ecx`, body B in `eax`; called by `0x41A1D0` for kind 7): the data of
+    /// `record` between two bodies at their transforms. The record's pivot and axis are taken through A into the world
+    /// (`0x88EA10`, `0x88EB30`) and through B's inverse (`0x8931E0`) into B; the two perpendiculars go in as they are.
+    /// The limit is [-0.0 - travel[1], -0.0 - travel[0]].
+    pub fn from_record(record: &PrismaticRecord, a: &Transform, b: &Transform) -> Prismatic {
+        let inverse_b = inverse(b);
+        let widen = |[x, y, z]: V3| [x, y, z, 0.0];
+        let world_pivot = transform_position(a, &widen(record.pivot));
+        let world_axis = turn(a, &record.axis);
+        let pivot_b = transform_position(&inverse_b, &world_pivot);
+        let axis_b = turn(&inverse_b, &world_axis);
+        let mut data = Prismatic::new();
+        data.set_in_body_space(record.pivot, xyz(pivot_b), record.axis, axis_b, record.perpendicular_a, record.perpendicular_b);
+        data.limit.max = neg_zero_minus(record.travel[0]);
+        data.limit.min = neg_zero_minus(record.travel[1]);
+        data
+    }
+}
+
+impl Default for Prismatic {
+    fn default() -> Prismatic {
+        Prismatic::new()
+    }
+}
+
 /// A joint's data object, by its class (getType, data vtable `+0x10`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JointData {
+    /// 6 (`0x8E0530`).
+    Prismatic(Prismatic),
     /// 2 (`0x8DFC20`).
     LimitedHinge(LimitedHinge),
     /// 7 (`0x8E2360`).
@@ -552,7 +695,8 @@ impl JointData {
     /// `FUN_008F5310(atoms, size, info)` (`0x8F5310`–`0x8F54F7`, table `0x8F54F8`): 0x10 bytes for the header
     /// (a store SecuROM moved to `0x41D461`), then by atom (bytes, results, temps): ANG_MOTOR (0x40, 1, 3), RAGDOLL_MOTOR (0xC0, 3, 9), ANG_FRICTION
     /// (0x30·n, n, 2·n), ANG_LIMIT / TWIST_LIMIT / CONE_LIMIT (0x30, 1, 1), 2D_ANG (0x60, 2, 2), BALL_SOCKET
-    /// (0x90, 3, 3). It counts an atom whether or not it is enabled.
+    /// (0x90, 3, 3), LIN (0x30, 1, 1), LIN_LIMIT (0x40, 1, 1), LIN_FRICTION (0x40, 1, 2), LIN_MOTOR (0x50, 1, 3), ANG
+    /// (0x30·n, n, n). It counts an atom whether or not it is enabled.
     pub fn info(&self) -> ConstraintInfo {
         let friction = |f: &AngularFriction| {
             let n = usize::from(f.num_axes);
@@ -561,7 +705,11 @@ impl JointData {
         let limit = (0x30, 1, 1);
         let ball = (0x90, 3, 3);
         let atoms: &[(usize, usize, usize)] = match self {
-            JointData::LimitedHinge(h) => &[(0x40, 1, 3), friction(&h.friction), limit, (0x60, 2, 2), ball],
+            JointData::Prismatic(p) => {
+                let n = usize::from(p.num_angular_axes);
+                &[(0x50, 1, 3), (0x40, 1, 2), (0x30 * n, n, n), (0x30, 1, 1), (0x30, 1, 1), (0x40, 1, 1)]
+            }
+            JointData::LimitedHinge(h) =>&[(0x40, 1, 3), friction(&h.friction), limit, (0x60, 2, 2), ball],
             JointData::Ragdoll(r) => &[(0xC0, 3, 9), friction(&r.friction), limit, limit, limit, ball],
             // SET_LOCAL_ROTATIONS takes nothing.
             JointData::RagdollLimits(_) => &[limit, limit, limit],
@@ -569,9 +717,10 @@ impl JointData {
         atoms.iter().fold(ConstraintInfo { schema_bytes: 0x10, ..ConstraintInfo::default() }, |i, &(b, r, t)| ConstraintInfo { schema_bytes: i.schema_bytes + b, solver_results: i.solver_results + r, elem_temps: i.elem_temps + t })
     }
 
-    /// getRuntimeInfo (`0x8DFB90`, `0x8E1F70`, `0x8E9750`): the runtime's size in bytes.
+    /// getRuntimeInfo (`0x8DFB90`, `0x8E1F70`, `0x8E9750`, `0x8E04A0`): the runtime's size in bytes.
     pub fn runtime_bytes(&self) -> usize {
         match self {
+            JointData::Prismatic(_) => 0x48,
             JointData::LimitedHinge(_) => 0x50,
             JointData::Ragdoll(_) => 0x80,
             JointData::RagdollLimits(_) => 0x1C,
@@ -580,6 +729,7 @@ impl JointData {
 
     pub fn frames(&self) -> &LocalFrames {
         match self {
+            JointData::Prismatic(p) => &p.frames,
             JointData::LimitedHinge(h) => &h.frames,
             JointData::Ragdoll(r) => &r.frames,
             JointData::RagdollLimits(r) => &r.frames,
@@ -588,6 +738,7 @@ impl JointData {
 
     pub(crate) fn frames_mut(&mut self) -> &mut LocalFrames {
         match self {
+            JointData::Prismatic(p) => &mut p.frames,
             JointData::LimitedHinge(h) => &mut h.frames,
             JointData::Ragdoll(r) => &mut r.frames,
             JointData::RagdollLimits(r) => &mut r.frames,
@@ -597,6 +748,7 @@ impl JointData {
     /// The motors the data names, a handle for every slot that holds one.
     pub(crate) fn motors(&self) -> impl Iterator<Item = usize> {
         let slots = match self {
+            JointData::Prismatic(p) => [p.motor, None, None],
             JointData::LimitedHinge(h) => [h.motor, None, None],
             JointData::Ragdoll(r) => r.motors,
             JointData::RagdollLimits(_) => [None; 3],
@@ -678,8 +830,14 @@ impl Joint {
     /// or the motors off and the friction on; an instance in a world loses the results of its motor and friction
     /// rows (`0x8DFF3B`–`0x8DFF45`: 0x10 bytes; `0x8E29CB`–`0x8E29ED`: 0x30).
     /// The motor byte's store, which SecuROM moved off `0x8DFF16` / `0x8E29A6`, is at `0x4ADFD6` / `0x406ECF`.
+    /// The slider's is `0x8E0580(instance, on)` (`ret 8`), whose two rows are the first 0x10 bytes too.
     pub fn set_motors_active(&mut self, on: bool) {
         let results = match &mut self.data {
+            JointData::Prismatic(p) => {
+                p.motor_atom.enabled = on;
+                p.friction.enabled = !on;
+                0x10
+            }
             JointData::LimitedHinge(h) => {
                 h.motor_enabled = on;
                 h.friction.enabled = !on;
@@ -752,6 +910,17 @@ pub(crate) fn build_joint(data: &JointData, runtime: &mut Runtime, motors: &Slab
         result: 0,
     };
     match data {
+        // Cases 0xB, 0xA, 0xD, 7, 7 and 9 (`0xA1D55E`–`0xA1DA8C`, `0xA1DBCA`–`0xA1DCE0`), and no BALL_SOCKET.
+        JointData::Prismatic(p) => {
+            w.linear_motor(p, runtime, motors, schema);
+            w.linear_friction(&p.friction, runtime, schema);
+            w.angular_lock(p.first_angular_axis, p.num_angular_axes, schema);
+            for axis in p.locked_axes {
+                w.linear_lock(axis, schema);
+            }
+            w.linear_limit(&p.limit, schema);
+            return;
+        }
         JointData::LimitedHinge(h) => {
             w.angular_motor(h, runtime, motors, schema);
             w.angular_friction(&h.friction, runtime, schema);
@@ -1005,19 +1174,72 @@ impl Walk<'_, '_> {
         let i = usize::from(free);
         let (u, v) = (self.fb[(i + 1) % 3], self.fb[(i + 2) % 3]);
         for (axis, other) in [(v, u), (neg(u), v)] {
-            let (ang_a, ang_b, k) = self.angular_row(axis);
-            schema.push(SchemaRecord::Angular([
-                tag(ang_a[0], 0x0B),
-                ang_a[1],
-                ang_a[2],
-                st(ld(self.q.virt_mass_factor) / ld(k)),
-                ang_b[0],
-                ang_b[1],
-                ang_b[2],
-                st(-ld(dot(other, self.fa[i])) * ld(self.q.rhs_factor)),
-            ]));
-            self.result += 8;
+            self.angular_equality_row(axis, other, self.fa[i], schema);
         }
+    }
+
+    /// `FUN_00A222B0(P, q, &cursor)`: the opcode-0xB row about `axis` that takes `from` square to `to`: [3]
+    /// f32(virtMassFactor / K), [7] f32(−(from · to)·rhsFactor).
+    fn angular_equality_row(&mut self, axis: V3, from: V3, to: V3, schema: &mut Vec<SchemaRecord>) {
+        let (ang_a, ang_b, k) = self.angular_row(axis);
+        schema.push(SchemaRecord::Angular([
+            tag(ang_a[0], 0x0B),
+            ang_a[1],
+            ang_a[2],
+            st(ld(self.q.virt_mass_factor) / ld(k)),
+            ang_b[0],
+            ang_b[1],
+            ang_b[2],
+            st(-ld(dot(from, to)) * ld(self.q.rhs_factor)),
+        ]));
+        self.result += 8;
+    }
+
+    /// Case 0xD, ANG (`0xA1DBCA`–`0xA1DCE0`): a row about each locked axis i of frame A, which holds A's axis i + 1
+    /// square to B's axis i + 2.
+    fn angular_lock(&mut self, first: u8, count: u8, schema: &mut Vec<SchemaRecord>) {
+        for i in usize::from(first)..usize::from(first) + usize::from(count) {
+            self.angular_equality_row(self.fa[i % 3], self.fb[(i + 2) % 3], self.fa[(i + 1) % 3], schema);
+        }
+    }
+
+    /// Case 0xB, LIN_MOTOR (`0xA1D8DD`–`0xA1DA8C`): [`linear_motor_row`] along B's axis at the pivots, its runtime
+    /// bytes at the atom's offsets from the results' cursor; a skip when off or without a motor.
+    fn linear_motor(&mut self, p: &Prismatic, rt: &mut Runtime, motors: &Slab<PositionMotor>, schema: &mut Vec<SchemaRecord>) {
+        let frame_b = self.fb.map(|[x, y, z]| [x, y, z, 0.0]);
+        let (initialised, last_target) = (self.result + PRISMATIC_INITIALIZED, self.result + PRISMATIC_LAST_TARGET);
+        let mut runtime = LinearMotorRuntime { initialised: rt.byte(initialised), last_target: rt.float(last_target), memory: rt.float(self.result + 4) };
+        let motor = p.motor.map(|m| &motors[m]);
+        let Some(row) = linear_motor_row((self.a.accumulator, self.b.accumulator), &p.motor_atom, motor, &frame_b, [self.pa, self.pb], &mut runtime, self.q) else { return self.skip(1, schema) };
+        rt.set_byte(initialised, runtime.initialised);
+        rt.set_float(last_target, runtime.last_target);
+        schema.push(SchemaRecord::LinearMotor(row));
+        self.result += 8;
+    }
+
+    /// Case 0xA, LIN_FRICTION (`0xA1D7F8`–`0xA1D8D8`): a skip when off or unless 0 < the force (an unordered one
+    /// skips), else [`linear_row_op8`] along B's axis at A's pivot.
+    fn linear_friction(&mut self, f: &LinearFriction, rt: &Runtime, schema: &mut Vec<SchemaRecord>) {
+        if !(f.enabled && 0.0 < f.max_force) {
+            return self.skip(1, schema);
+        }
+        let row = linear_row_op8(self.a.accumulator, self.b.accumulator, self.pa, self.fb[usize::from(f.axis)], rt.float(self.result + 4), f.max_force, self.q);
+        schema.push(SchemaRecord::LinearFriction(row));
+        self.result += 8;
+    }
+
+    /// Case 7, LIN (`0xA1D572`–`0xA1D63B`): [`linear_axis_row`] from A's pivot to B's along B's axis, opcode 5.
+    fn linear_lock(&mut self, axis: u8, schema: &mut Vec<SchemaRecord>) {
+        let row = linear_axis_row(self.a.accumulator, self.b.accumulator, self.pa, self.pb, self.fb[usize::from(axis)], self.q);
+        schema.push(SchemaRecord::Ball(row));
+        self.result += 8;
+    }
+
+    /// Case 9, LIN_LIMIT (`0xA1D71C`–`0xA1D7F3`): [`linear_row_op7`] between the pivots along B's axis.
+    fn linear_limit(&mut self, l: &LinearLimit, schema: &mut Vec<SchemaRecord>) {
+        let row = linear_row_op7(self.a.accumulator, self.b.accumulator, self.pa, self.pb, self.fb[usize::from(l.axis)], [l.min, l.max], self.q);
+        schema.push(SchemaRecord::LinearLimit(row));
+        self.result += 8;
     }
 
     /// Case 5, BALL_SOCKET, `FUN_00A19490(q, frameA, frameB, &w)`: opcode 5, a row a world axis. The error is the
@@ -1435,5 +1657,190 @@ mod fn_vectors {
             let exe = f32_of_st0(&c.outputs[0]).to_le_bytes();
             compare(&port, &exe, &[c.input_u32(0), c.input_u32(1)], &[0], c.index);
         }
+    }
+}
+
+/// The slider against the exe's own bytes: the walk, the solver and the export over one island, and the constructor,
+/// setters and builder of its data.
+#[cfg(test)]
+mod fn_vectors_prismatic_data {
+    use super::*;
+    use crate::hkp::solver::{export, joint_header_words, solve, AccumulatorKind, ExportTargets};
+    use crate::hkp::world::{SolverInfo, Step, StepInfo, World};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty() && v.cases.iter().all(|c| c.end == End::Returned), "every case returns");
+        v
+    }
+
+    fn word(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    fn float(b: &[u8], o: usize) -> f32 {
+        f32::from_bits(word(b, o))
+    }
+
+    fn v3(b: &[u8], o: usize) -> V3 {
+        [float(b, o), float(b, o + 4), float(b, o + 8)]
+    }
+
+    fn v4(b: &[u8], o: usize) -> [f32; 4] {
+        [float(b, o), float(b, o + 4), float(b, o + 8), float(b, o + 12)]
+    }
+
+    fn axes(b: &[u8], o: usize) -> Axes {
+        [v3(b, o), v3(b, o + 16), v3(b, o + 32)]
+    }
+
+    /// The words of the exe and the port compared one by one. An invalid operation gives `0xFFC00000` on the exe's x86
+    /// and `0x7FC00000` on arm64 for the same Rust; only that exact pair is taken as equal.
+    fn assert_words(port: &[u32], exe: &[u8], case: u32, what: &str) {
+        assert_eq!(exe.len(), 4 * port.len(), "case {case}: {what} length");
+        for (k, &p) in port.iter().enumerate() {
+            let e = word(exe, 4 * k);
+            assert!(p == e || (e == 0xFFC0_0000 && p == 0x7FC0_0000), "case {case}: {what} word {k}: exe {e:08X} port {p:08X}");
+        }
+    }
+
+    /// The data of an atom stream (the object's `+0x10`, 0xC0 bytes).
+    fn stream(b: &[u8], motor: Option<usize>) -> Prismatic {
+        assert_eq!([b[0x00], b[0x90], b[0xA0], b[0xA8], b[0xAC], b[0xB0], b[0xB4]], [2, 11, 10, 13, 7, 7, 9], "the atoms' types");
+        assert!(b[0x93] < 3 && b[0xA3] < 3 && b[0xAA] < 3 && b[0xAB] <= 3 && b[0xAE] < 3 && b[0xB2] < 3 && b[0xB6] < 3, "an axis or count out of range");
+        assert_eq!([b[0x94], b[0x96]], [PRISMATIC_INITIALIZED as u8, PRISMATIC_LAST_TARGET as u8]);
+        Prismatic {
+            frames: LocalFrames { axes_a: axes(b, 0x10), pivot_a: v3(b, 0x40), axes_b: axes(b, 0x50), pivot_b: v3(b, 0x80) },
+            motor_atom: LinearMotorAtom { enabled: b[0x92] != 0, axis: b[0x93], target: float(b, 0x98) },
+            motor,
+            friction: LinearFriction { enabled: b[0xA2] != 0, axis: b[0xA3], max_force: float(b, 0xA4) },
+            first_angular_axis: b[0xAA],
+            num_angular_axes: b[0xAB],
+            locked_axes: [b[0xAE], b[0xB2]],
+            limit: LinearLimit { axis: b[0xB6], min: float(b, 0xB8), max: float(b, 0xBC) },
+        }
+    }
+
+    fn accumulator(b: &[u8]) -> Accumulator {
+        let kind = match b[0] {
+            0 => AccumulatorKind::Dynamic { deactivation_class: b[4] },
+            1 => AccumulatorKind::Fixed,
+            t => panic!("accumulator type {t}"),
+        };
+        Accumulator { kind, matrix_is_identity: b[1] != 0, linear_velocity: v4(b, 0x10), angular_velocity: v4(b, 0x20), inv_inertia_and_mass: v4(b, 0x30), sum_linear_velocity: v4(b, 0x40), rotation: [v4(b, 0x50), v4(b, 0x60), v4(b, 0x70)] }
+    }
+
+    fn query(b: &[u8]) -> QueryIn {
+        let f = |o| float(b, o);
+        QueryIn { sub_delta_time: f(0x00), micro_sub_delta_time: f(0x04), sub_inv_delta_time: f(0x08), frame_delta_time: f(0x0C), frame_inv_delta_time: f(0x10), inv_num_steps: f(0x14), friction_max_factor: f(0x18), rhs_factor: f(0x1C), virt_mass_factor: f(0x20), friction_rhs_factor: f(0x24), tau: f(0x40), damping: f(0x44) }
+    }
+
+    fn solver(b: &[u8]) -> (SolverInfo, Step) {
+        let mut si = World::default().solver_info;
+        si.one = float(b, 0x00);
+        si.integrate_velocity_factor = v4(b, 0x30);
+        si.inv_integrate_velocity_factor = v4(b, 0x40);
+        si.damp_div_tau = float(b, 0x50);
+        si.num_steps = word(b, 0x114) as i32;
+        si.num_micro_steps = word(b, 0x118) as i32;
+        si.inv_num_steps = float(b, 0x120);
+        assert!((1..=4).contains(&si.num_steps) && (1..=3).contains(&si.num_micro_steps), "step counts out of range");
+        si.deactivation_classes[2].slow_velocity = v4(b, 0x64 + 2 * 0x1C);
+        let step = Step { info: StepInfo { start_time: 0.0, end_time: 0.0, delta_time: 0.0, inv_delta_time: 0.0 }, global_accel_per_step: [0.0; 4], global_accel_per_substep: v4(b, 0x10), substep_delta_time: float(b, 0x10C), substep_inv_delta_time: 0.0, time_reset: None };
+        (si, step)
+    }
+
+    /// The stream of records in the exe's bytes: each record's words, the unwritten ones 0, as the buffer was.
+    fn record_words(r: &SchemaRecord, runtime: u32, elem: &[f32]) -> Vec<u32> {
+        let row = |xs: &[f32], len: usize| {
+            let mut w: Vec<u32> = xs.iter().map(|x| x.to_bits()).collect();
+            w.resize(len, 0);
+            w
+        };
+        match r {
+            SchemaRecord::JointHeader { .. } => joint_header_words(r, 0.0, 8, runtime).expect("a header").to_vec(),
+            // Opcode 3 over a zero word: FLT_EPSILON tagged, then the count of results in byte 4.
+            SchemaRecord::Skip { results } => vec![tag(0.0, 3).to_bits(), *results as u32, 0, 0],
+            SchemaRecord::Ball(r) => row(r, 12),
+            SchemaRecord::Angular(r) => row(r, 8),
+            SchemaRecord::LinearLimit(r) => row(r, 16),
+            SchemaRecord::LinearFriction(r) => row(r, 16),
+            // The export writes the rhs it used back over `[3]` (`0xA3D459`).
+            SchemaRecord::LinearMotor(r) => {
+                let mut r = *r;
+                r[3] = st(ld(elem[2]) + ld(r[3]));
+                row(&r, 20)
+            }
+            other => panic!("a slider's walk wrote {other:?}"),
+        }
+    }
+
+    /// 0x00A1C940 (its prismatic cases), 0x00A2F840 (opcodes 7, 8 and 9 with 5 and 0xB) and 0x00A3CE20 over one island:
+    /// the rows, the solver's impulses and accumulators and the joint's runtime, every word.
+    #[test]
+    fn fn_00a1c940_00a2f840_00a3ce20_slider_island() {
+        let v = load(include_str!("../../tests/fn_vectors/00a1c940_prismatic.vec"), "0x00404000");
+        let (mut records, mut skips) = (std::collections::BTreeMap::<u32, usize>::new(), 0);
+        for c in &v.cases {
+            let [atoms, q, si, accs, ta, tb, motor, runtime] = [0, 2, 4, 9, 10, 11, 12, 13].map(|i| c.inputs[i].as_slice());
+            let mut motors = Slab::default();
+            let held = (!motor.is_empty()).then(|| motors.insert(PositionMotor::new(float(motor, 0x0C), float(motor, 0x10), float(motor, 0x14), float(motor, 0x18), float(motor, 0x1C), float(motor, 0x20))));
+            let data = JointData::Prismatic(stream(atoms, held));
+            assert_eq!(data.info(), expected_info(atoms[0xAB]), "case {}", c.index);
+            let query = query(q);
+            let mut acc: Vec<Accumulator> = (0..3).map(|k| accumulator(&accs[0x80 * k..])).collect();
+            let mut joint = Joint::new(0, 1, data, 1);
+            joint.runtime = Runtime(std::array::from_fn(|k| word(runtime, 4 * k)));
+            let body = |t: &[u8], k: usize| JointBody { accumulator: &acc[k], axes: axes(t, 0), translation: v3(t, 0x30) };
+            let mut schema = Vec::new();
+            build_joint(&joint.data, &mut joint.runtime, &motors, &query, body(ta, 1), body(tb, 2), (1, 2), 0, &mut schema);
+            let mut joints: Slab<Joint> = Slab::default();
+            joints.insert(joint);
+            let (si, step) = solver(si);
+            let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
+            solve(&si, &step, &schema, &mut acc, &mut elem);
+            export(&si, &step, &elem, &schema, &acc, ExportTargets { managers: &mut Slab::default(), joints: &mut joints, chains: &mut Slab::default() });
+
+            // The rows, the header's runtime pointer taken from the exe's own.
+            let rows = &c.outputs[0];
+            let mut port = Vec::new();
+            let mut e = 0;
+            for record in &schema {
+                port.extend(record_words(record, word(rows, 8), &elem[e..]));
+                e += record.elem_temps();
+                let first = port.len() - record_words(record, 0, &[0.0; 3]).len();
+                *records.entry(port[first] & 0xFF).or_default() += 1;
+                skips += usize::from(matches!(record, SchemaRecord::Skip { .. }));
+            }
+            assert!(4 * port.len() < rows.len(), "case {}: the rows' buffer", c.index);
+            port.resize(rows.len() / 4, 0);
+            // The export ends by clearing the stream's first word (`0xA3E999`); the port drops its records instead.
+            port[0] = 0;
+            assert_words(&port, rows, c.index, "rows");
+            let mut temps: Vec<u32> = elem.iter().map(|x| x.to_bits()).collect();
+            temps.resize(c.outputs[1].len() / 4, 0);
+            assert_words(&temps, &c.outputs[1], c.index, "elemTemp");
+            for (k, a) in acc.iter().enumerate() {
+                let words: Vec<u32> = [a.linear_velocity, a.angular_velocity, a.inv_inertia_and_mass, a.sum_linear_velocity, a.rotation[0], a.rotation[1], a.rotation[2]].into_iter().flatten().map(f32::to_bits).collect();
+                assert_words(&words, &c.outputs[2][0x80 * k + 0x10..0x80 * (k + 1)], c.index, "accumulator");
+            }
+            assert_words(&joints[0].runtime.0, &c.outputs[3], c.index, "runtime");
+        }
+        for op in [1, 3, 5, 7, 8, 9, 0xB] {
+            assert!(records.get(&op).copied().unwrap_or(0) > 2, "opcode {op}: {records:?}");
+        }
+        assert!(skips > 2);
+    }
+
+    /// getConstraintInfo `0x8E0480` over the stream: 0x1D0 bytes, 8 results and 11 temporaries with three angular axes.
+    fn expected_info(angular: u8) -> ConstraintInfo {
+        let n = usize::from(angular);
+        ConstraintInfo { schema_bytes: 0x140 + 0x30 * n, solver_results: 5 + n, elem_temps: 8 + n }
     }
 }
