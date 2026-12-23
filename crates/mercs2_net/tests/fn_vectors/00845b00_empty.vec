@@ -1,0 +1,42 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00845b00
+# name: 0x845B00: an empty friends list: refused with code 0xC
+# spec_sha256: 351ec699b4a9ebc30762ff67a6c00fd6059347c8a44d40e52721d2e128c741cf
+# convention: stdcall
+# pops: 36
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: name:int,u2:int,u3:int,peer:int,u5:int,u6:int,u7:int,u8:int,u9:int,mine:global8@0x017d6300,theirs:global8@0x017d6400,obj_c:global4@0x017d0c00,vt_c:global96@0x017d2000,obj_a:global4@0x017d0d00,vt_a:global96@0x017d2100,obj_q:global4@0x017d0e00,vt_q:global128@0x017d2200,obj_o:global4@0x017d1200,vt_o:global64@0x017d2700,obj_d:global4@0x017d1400,vt_d:global32@0x017d2b00,obj_l:global4@0x017d1500,vt_l:global32@0x017d2c00
+# captures: calls
+# cases: 1
+# stub: 0 dac0 at=0x0096dac0 args=
+# stub: 1 s40_0C00 at=0x0d200010 args=this:word
+# stub: 2 s44_0D00 at=0x0d200020 args=this:word
+# stub: 3 s74_0E00 at=0x0d200030 args=this:word
+# stub: 4 s30_1200 at=0x0d200040 args=this:word,k:word,d:word
+# stub: 5 s48_0C00 at=0x0d200050 args=this:word
+# stub: 6 s14_1400 at=0x0d200060 args=this:word
+# stub: 7 s10_1500 at=0x0d200070 args=this:word
+# stub: 8 s60_0E00 at=0x0d200080 args=this:word,peer:word,ok:word,code:word
+# stub_args: 0 dac0 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dac0 does not say how many arguments its callers push
+# stub_args: 1 s40_0C00 unchecked no function of the image stands at 0x0d200010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 2 s44_0D00 unchecked no function of the image stands at 0x0d200020 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 3 s74_0E00 unchecked no function of the image stands at 0x0d200030 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 4 s30_1200 unchecked no function of the image stands at 0x0d200040 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 5 s48_0C00 unchecked no function of the image stands at 0x0d200050 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 6 s14_1400 unchecked no function of the image stands at 0x0d200060 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 7 s10_1500 unchecked no function of the image stands at 0x0d200070 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 8 s60_0E00 unchecked no function of the image stands at 0x0d200080 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0 | stub dac0x5
+# via: 0 | stub s10_1500x1
+# via: 0 | stub s14_1400x1
+# via: 0 | stub s30_1200x1
+# via: 0 | stub s40_0C00x4
+# via: 0 | stub s44_0D00x3
+# via: 0 | stub s48_0C00x1
+# via: 0 | stub s60_0E00x1
+# via: 0 | stub s74_0E00x1
+0	returned	-	00000000,00000000,00000000,26000000,00000000,00000000,00000000,00000000,00000000,0000000000000000,0000000000000000,00207d01,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000200d000000005000200d0000000000000000000000000000000000000000,00217d01,00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000200d000000000000000000000000000000000000000000000000,00227d01,0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008000200d000000000000000000000000000000003000200d0000000000000000,00277d01,0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000200d000000000000000000000000,002b7d01,00000000000000000000000000000000000000006000200d0000000000000000,002c7d01,000000000000000000000000000000007000200d000000000000000000000000	1200000000000000155b8400010000001e5b8400000c7d01000000002b5b840001000000345b8400000c7d01020000003d5b8400000d7d01000000004a5b840001000000535b8400000c7d01020000005c5b8400000d7d0103000000655b8400000e7d01040000007f5b840000127d01382cbe00ffffffff00000000925b8400050000009b5b8400000c7d0106000000c95b840000147d0107000000d25b840000157d0100000000865c8400010000008f5c8400000c7d0102000000985c8400000d7d0108000000b05c8400000e7d0126000000000000000c000000
