@@ -1,26 +1,39 @@
-name: RuntimeSpawner::play_wakeup_effect, FUN_004E0CA0 (no transform is given, ecx = 0, so the owner's comes from 0x4E3CD0)
+name: RuntimeSpawner::play_wakeup_effect, FUN_004E0CA0 (no transform is given, ecx = 0, so it comes from 0x4E3CD0)
 function: 0x004e0ca0
 convention: cdecl
 pops: 0
 fpu_cw: 0x027F
 libraries: [d3dx9_36.dll]
 imports: auto
-# Same layout and comments as 004e0ca0_miss.yaml. ecx = 0 (0x4E0CC2 TEST ECX,ECX; JZ 0x4E0CD1): 0x4E0CD3 calls 0x4E3CD0 (stub, cdecl: &local block, the spawner; the caller pops 8)
-# and the exe goes on with the local block as the stub left it (stack junk). Only the first call of a case is compared, which is the 0x4E3CD0 one; the port reports it
-# and stops. Cases: flags 1 with an effect, flags 2 and 3, and flags 0 with an effect (a spawner that does nothing is not asked: the test of 0x4E0CAF returns first).
+slots: auto
+# Same layout and comments as 004e0ca0_miss.yaml. ecx = 0 (0x4E0CC2 TEST ECX,ECX; JZ 0x4E0CD1): 0x4E0CD3 calls 0x4E3CD0 (&local block, the spawner; the caller pops 8),
+# which runs here as the exe's code, with 0x665AF0 and 0x6886A0 answered from the case as in 004e3cd0.yaml (read its comments for the three pokes and the
+# recorded words). The exe does not look at 0x4E3CD0's al: a hardpoint the owner does not have leaves the owner's transform in the block, and the effects play
+# there. With no owner transform the block is unwritten stack and what the exe does with it is not compared.
+poke:
+  - {address: 0x00665AF0, bytes: "515657893d00217c018bfebe04207c01b908000000fcf3a55f5e59a000207c01c3"}
+  - {address: 0x00665B40, bytes: "565157a304217c018b442410a308217c01be04227c01b910000000fcf3a55f595ea100227c01c3"}
+  - {address: 0x006886A0, bytes: "e99bd4fdff"}
 stubs:
   - {name: marker, convention: stdcall, args: [{name: owner}, {name: pool, reg: eax}, {name: hash, reg: ecx}], returns: 0, at: 0x00649440}
   - {name: hit, convention: stdcall, args: [{name: zero, bytes: 4}, {name: position, bytes: 12}, {name: normal, bytes: 12}, {name: key}, {name: owner}, {name: a}, {name: b}], returns: 0, at: 0x00497180}
   - {name: spawn, convention: stdcall, args: [{name: manager}, {name: effect}, {name: at, bytes: 32}, {name: a}, {name: b}, {name: c}], returns: 0, at: 0x006746D0}
-  - {name: owner_at, convention: cdecl, args: [{name: block}, {name: spawner}], returns: 0, at: 0x004E3CD0}
 args:
-  - {name: spawner, kind: inout, size: 0x94, reg: eax, fields: [{name: owner, offset: 0x24, kind: int}, {name: effect, offset: 0x3C, kind: int}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 3, edges: bounded}]}
-  - {name: src, kind: in, size: 0x20, reg: ecx}
+  - {name: spawner, kind: inout, size: 0x94, reg: eax, fields: [{name: px, offset: 0x0, kind: f32, min: -5, max: 5}, {name: py, offset: 0x4, kind: f32, min: -5, max: 5}, {name: pz, offset: 0x8, kind: f32, min: -5, max: 5}, {name: qx, offset: 0x10, kind: f32, min: -1, max: 1}, {name: qy, offset: 0x14, kind: f32, min: -1, max: 1}, {name: qz, offset: 0x18, kind: f32, min: -1, max: 1}, {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1}, {name: owner, offset: 0x24, kind: int, default: 0x10001}, {name: hard, offset: 0x28, kind: int, default: 0x12345}, {name: effect, offset: 0x3C, kind: int, default: 0x1234}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 63, edges: bounded}]}
+  - {name: src, kind: int, reg: ecx, min: 0, max: 0, default: 0, edges: none}
   - {name: manager, kind: global, address: 0x01176108, size: 4}
-capture: [calls, "out:spawner"]
+  - {name: base, kind: global, address: 0x017C2000, size: 0x24, fields: [{name: has, offset: 0x0, kind: u8, min: 1, max: 1, default: 1, edges: none}, {name: x, offset: 0x4, kind: f32, min: -4000, max: 4000}, {name: y, offset: 0x8, kind: f32, min: -100, max: 400}, {name: z, offset: 0xC, kind: f32, min: -4000, max: 4000}, {name: word, offset: 0x10, kind: int}, {name: qx, offset: 0x14, kind: f32, min: -1, max: 1}, {name: qy, offset: 0x18, kind: f32, min: -1, max: 1}, {name: qz, offset: 0x1C, kind: f32, min: -1, max: 1}, {name: qw, offset: 0x20, kind: f32, min: -1, max: 1}]}
+  - {name: hp, kind: global, address: 0x017C2200, size: 0x44, fields: [{name: has, offset: 0x0, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: m00, offset: 0x04, kind: f32, min: -1, max: 1}, {name: m01, offset: 0x08, kind: f32, min: -1, max: 1}, {name: m02, offset: 0x0C, kind: f32, min: -1, max: 1}, {name: m10, offset: 0x14, kind: f32, min: -1, max: 1}, {name: m11, offset: 0x18, kind: f32, min: -1, max: 1}, {name: m12, offset: 0x1C, kind: f32, min: -1, max: 1}, {name: m20, offset: 0x24, kind: f32, min: -1, max: 1}, {name: m21, offset: 0x28, kind: f32, min: -1, max: 1}, {name: m22, offset: 0x2C, kind: f32, min: -1, max: 1}, {name: tx, offset: 0x34, kind: f32, min: -4000, max: 4000}, {name: ty, offset: 0x38, kind: f32, min: -100, max: 400}, {name: tz, offset: 0x3C, kind: f32, min: -4000, max: 4000}]}
+  - {name: log, kind: global, address: 0x017C2100, size: 12, fields: [{name: a, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: b, offset: 4, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: c, offset: 8, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: [calls, "out:spawner", "out:log"]
 cases:
-  - {src: null, spawner: {flags: 1, effect: 0x1234}}
-  - {src: null, spawner: {flags: 2, effect: 0}}
-  - {src: null, spawner: {flags: 3, effect: 0x1234}}
-  - {src: null, spawner: {flags: 0, effect: 0x1234}}
-  - {src: null, spawner: {flags: 0, effect: 0}}
+  - {spawner: {flags: 1, effect: 0x1234}}
+  - {spawner: {flags: 2, effect: 0}}
+  - {spawner: {flags: 3, effect: 0x1234}}
+  - {spawner: {flags: 0, effect: 0x1234}}
+  - {spawner: {flags: 0, effect: 0}}
+  - {spawner: {flags: 32, effect: 0x1234}}
+  - {spawner: {flags: 2}, hp: {has: 0, m00: 1, m11: 1, m22: 1}}
+  - {spawner: {flags: 0, effect: 0x1234}, base: {has: 0}}
+  - {spawner: {flags: 2, qw: 1}, hp: {m00: 1, m11: 1, m22: 1}}
+generate: {seed: 43, count: 60, edges: true}
