@@ -533,7 +533,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod fn_vectors_world_ops {
+pub(crate) mod fn_vectors_world_ops {
     //! `0x6B2140` against [`RigidBody::swap_motion`], and the guards of `0x6B15E0` against [`RigidBody::set_motion_type`].
     //! The exe's motion is the 0x120-byte object at the entity's `+0xD0`; [`motion_at`] reads the port's [`Motion`] out of
     //! one, field by field, at the offsets the struct documents.
@@ -558,7 +558,7 @@ mod fn_vectors_world_ops {
 
     /// The motion object at `off` of `b`: type `+0x08`, counter `+0x09`, the inactive counts `+0x0A`, `+0x0C`, the state from
     /// `+0x10`, the inertia and mass `+0xC0`, the velocities `+0xD0`, `+0xE0` and the deactivation reference `+0xF0`..`+0x114`.
-    fn motion_at(b: &[u8], off: usize) -> Motion {
+    pub(crate) fn motion_at(b: &[u8], off: usize) -> Motion {
         Motion {
             motion_type: b[off + 8],
             deactivation_integrate_counter: b[off + 9],
