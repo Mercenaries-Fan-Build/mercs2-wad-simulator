@@ -1,0 +1,48 @@
+# 0x4F1520 read_walk (post.rs). No arguments. When [0x14CA154] > [0x14CA150] (the start-up silence): queue 0's count
+# [0x14C0CDC] = 0. Else, with a count: 0x4F13F0 (ecx = queue 0), then, while the lines being said [0x14C6B08] are not
+# above 0, 0x4F1440 (eax = queue 0, stack priority, ret 4) for 2, 1, 0; then the count = 0.
+# The two callees are replaced by code that logs its call (0x100, or 0x200 | priority) at 0x17C9004 + 4 * n with n at
+# 0x17C9000, and sets [0x14C6B08] to the word at 0x17C9040 + 4 * n. Branches: silent, empty queue, something said by the
+# urgent ones or by priority 2 or 1, nothing said, a negative count of lines.
+name: fn_004f1520
+function: 0x004f1520
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004F13F0, bytes: "8B0D00907C01C7048D04907C01000100008B048D40907C01A3086B4C0141890D00907C01C3"}
+  - {address: 0x004F1440, bytes: "8B0D00907C018B4424040D0002000089048D04907C018B048D40907C01A3086B4C0141890D00907C01C20400"}
+args:
+  - name: silence
+    kind: global
+    address: 0x014CA150
+    size: 8
+    fields:
+      - {name: quiet, offset: 0, kind: f32, min: 0, max: 16, default: 8.0, edges: none}
+      - {name: quiet_for, offset: 4, kind: f32, min: 7, max: 9, default: 8.0, edges: none}
+  - {name: count, kind: global, address: 0x014C0CDC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: speaking, kind: global, address: 0x014C6B08, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}]}
+  - {name: log_n, kind: global, address: 0x017C9000, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: log, kind: global, address: 0x017C9004, size: 16}
+  - name: then
+    kind: global
+    address: 0x017C9040
+    size: 16
+    fields:
+      - {name: s0, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: s1, offset: 4, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: s2, offset: 8, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: s3, offset: 12, kind: int, min: 0, max: 1, default: 0, edges: none}
+capture: ["mem:0x014C0CDC:4", "mem:0x017C9000:4", "mem:0x017C9004:16"]
+cases:
+  - {}
+  - {silence: {quiet: 0.0}}
+  - {silence: {quiet: 7.999999}}
+  - {silence: {quiet: "nan"}}
+  - {silence: {quiet: 0.0}, count: {v: 0}}
+  - {count: {v: 0}}
+  - {then: {s0: 1}}
+  - {then: {s1: 1}}
+  - {then: {s2: 1}}
+  - {then: {s0: -1}}
+  - {speaking: {v: 1}}
+generate: {seed: 139, count: 60, edges: false}
