@@ -7,8 +7,8 @@
 //! virtual methods of the objects it hands out. The port does not hold that SDK (`0x96BD60..0x9C9770`), so each call
 //! into it is a method of [`SdkHost`]: `vcall(this, slot, args)` is one thiscall through the object's vtable
 //! (`slot` is the byte offset into the vtable, `args` the stack words first to last, the callee pops them, the result
-//! is `edx:eax`). Objects are named by the 32-bit value the exe holds for them. [`UnportedSdk`] logs one
-//! `[unported] 0x...` line per call and answers nothing.
+//! is `edx:eax`). Objects are named by the 32-bit value the exe holds for them. The port has no implementation of
+//! [`SdkHost`]: its answers come from the SDK.
 
 /// The services of the SDK and of the allocator that the handler classes reach.
 pub trait SdkHost {
@@ -25,39 +25,6 @@ pub trait SdkHost {
     /// `[0xE74EFC]` (getter `0x96DAD0`) slot `+0x44`(`name_global`, `password`, `mode`): the login service's request; the
     /// exe passes the address of a 32-byte stack copy of the password.
     fn auth_login(&mut self, name_global: u32, password: &[u8; 32], mode: u32);
-}
-
-/// The host that stands for an SDK the port does not have: every call logs and answers 0.
-pub struct UnportedSdk;
-
-impl SdkHost for UnportedSdk {
-    fn core(&mut self) -> u32 {
-        println!("[unported] 0x0096DAC0 FESL core singleton getter: none");
-        0
-    }
-
-    fn vcall(&mut self, this: u32, slot: u32, args: &[u32]) -> u64 {
-        println!("[unported] SDK virtual call on 0x{this:08X} slot +0x{slot:X} with {} argument(s)", args.len());
-        0
-    }
-
-    fn release(&mut self, obj: u32) {
-        println!("[unported] 0x009B2CC0 release of SDK object 0x{obj:08X}");
-    }
-
-    fn create(&mut self, kind: u32, name: u32, flag: u32) -> u32 {
-        println!("[unported] 0x009BD950 create SDK object kind {kind} name 0x{name:08X} flag {flag}: none");
-        0
-    }
-
-    fn message(&mut self, kind: u32, a: u32, b: u32) -> u32 {
-        println!("[unported] 0x009884A0 create SDK message kind {kind} sizes {a} {b}: none");
-        0
-    }
-
-    fn auth_login(&mut self, name_global: u32, _password: &[u8; 32], mode: u32) {
-        println!("[unported] 0x0096DAD0 login service request for 0x{name_global:08X} mode {mode}");
-    }
 }
 
 /// Length of the handler object's bytes: the fields the functions here touch end at `+0x58`.
