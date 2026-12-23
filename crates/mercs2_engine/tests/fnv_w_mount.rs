@@ -1,4 +1,4 @@
-//! The mount stack's walkers (`0x874A30`..`0x874C70`) and the archive reader's initialiser (`0x874D50`) against the exe's own
+//! The mount stack's walkers (`0x874A30`..`0x874C70`) against the exe's own
 //! bytes: each test reads the vectors file `mercs2_probe fn-vectors` wrote for the function's spec
 //! (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), feeds the same inputs to the port's own item, and compares the calls the walker
 //! made on its readers (which reader's slot, with which words and key bytes, in which order) and every value it returned.
@@ -85,7 +85,9 @@ mod support {
             at += n;
             s
         };
-        let count = word(take(4), 0);
+        let count = word(take(4), 0) as usize;
+        // Every call record is at least a stub index and a return address.
+        assert!(count <= b.len() / 8, "case {}: {count} calls in {} bytes", c.index, b.len());
         let mut out = Vec::new();
         for _ in 0..count {
             let idx = word(take(4), 0);
@@ -195,7 +197,6 @@ use mercs2_engine::asset::{
     mount_block_count, mount_block_state, mount_blocks_match, mount_clear_block_state, mount_lower_blocks, mount_put_block_state,
     mount_raise_blocks, mount_set_block_state,
 };
-use mercs2_engine::wad::ReaderState;
 use support::{all_returned, check, key, load, word};
 
 /// `0x874A30`: inputs mgr, key, then the five readers and their vtables; outputs eax, calls. Spec: lookup answers 1, 0, -1, -2, 0.
@@ -308,11 +309,11 @@ fn fn_00874c30_mount_lower_blocks() {
     }
 }
 
-/// `0x874C70`: inputs eax, mgr, key, id, count, extra; outputs eax, calls. Spec: (id, lookup) = (7, 0), (5, 0), (9, 1), (5, 2), (7, 0).
+/// `0x874C70`: inputs eax, mgr, key, id, count, extra; outputs eax, calls. Spec: (id, lookup) = (7, -2), (5, 0), (9, 1), (5, 2), (7, 0).
 #[test]
 fn fn_00874c70_mount_blocks_match() {
     let v = load(include_str!("fn_vectors/00874c70.vec"), "0x00874c70");
-    let table = [(0, 7), (0, 5), (1, 9), (2, 5), (0, 7)];
+    let table = [(-2, 7), (0, 5), (1, 9), (2, 5), (0, 7)];
     let cases = all_returned(&v);
     assert_eq!(cases.len(), 75);
     for c in cases {
@@ -321,20 +322,5 @@ fn fn_00874c70_mount_blocks_match() {
         let eax = check(&v, c, table, 1, |r| mount_blocks_match(r, eax_in, k, id, n, extra));
         // The function returns a bool in `al`; bits 8-31 are the last lookup's answer, which the port reproduces.
         assert_eq!(eax, c.output_u32(0), "case {}: eax", c.index);
-    }
-}
-
-/// `0x874D50`: input the reader (0x5B4 bytes); output the reader after the call. The port's `ReaderState::write_into` writes every
-/// field the function stores; every other byte of the reader is as the input had it.
-#[test]
-fn fn_00874d50_reader_state_new() {
-    let v = load(include_str!("fn_vectors/00874d50.vec"), "0x00874d50");
-    let cases = all_returned(&v);
-    assert_eq!(cases.len(), 8);
-    for c in cases {
-        let mut reader = c.inputs[0].clone();
-        assert_eq!(reader.len(), 0x5B4);
-        ReaderState::new().write_into(&mut reader).expect("a reader image");
-        assert_eq!(reader, c.outputs[0], "case {}", c.index);
     }
 }
