@@ -1,0 +1,15 @@
+name: "0x8459E0: the second slot 0x40 answer is null: clears +0x9C..+0xA8 without calling further"
+function: 0x008459e0
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: [0x017D0D00, 0]}
+args:
+  - {name: lob, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: e0, offset: 0x9C, kind: int}, {name: e1, offset: 0xA0, kind: int}, {name: e2, offset: 0xA4, kind: int}]}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+capture: [calls, "mem:0x017D0000:0x200"]
+cases:
+  - {lobby: {e0: 0x3333, e1: 0x4444, e2: 9}}
