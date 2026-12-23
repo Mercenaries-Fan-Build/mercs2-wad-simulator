@@ -1,0 +1,12 @@
+name: the source-music block's constructor, 0x5F9360 (FUN_005f9360; 0x5F9580 runs it on M+0xD350)
+function: 0x005f9360
+convention: cdecl
+fpu_cw: 0x027F
+# esi = the block, no stack arguments, plain `ret`. Runs 0x401860 (the array constructor) over 8 queue records with 0x5F9400 and
+#   24 playlists with 0x5F9420, and writes the block's other words. The block is filled 0xCD before the call: a word still
+#   0xCD afterwards is one the constructor does not write.
+args:
+  - {name: block, kind: out, size: 0x544, reg: esi, fill: 0xCD}
+capture: ["out:block"]
+cases:
+  - {}
