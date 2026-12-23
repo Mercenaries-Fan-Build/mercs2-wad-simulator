@@ -160,19 +160,6 @@ fn construct_links(slot_word: u32) -> Vec<SlotLink> {
     (0..SLOT_COUNT).map(|_| SlotLink::construct(slot_word).1).collect()
 }
 
-/// `0x842510` (`ecx` = the endpoint, stack: the index; `ret 4`), the endpoint's virtual `+0x20`: the handler's virtual
-/// `+8` (`closed(context, index)`), then `0x843200` on that slot, whether or not it is open.
-pub fn close_endpoint_slot(
-    ep: &mut Endpoint,
-    index: u32,
-    pool: &mut NodePool,
-    words: StaleWords,
-    closed: impl FnOnce(u32, u32),
-) {
-    closed(ep.context, index);
-    ep.reset_slot(index as usize, pool, words);
-}
-
 /// The transport object.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TransportObject {
@@ -336,7 +323,7 @@ impl TransportObject {
                 if ep.table.slot_open_flag(0) != 0 {
                     for i in 0..ep.table.slots.len() {
                         if at == EP28 || ep.table.slot_open_flag(i as u32) != 0 {
-                            close_endpoint_slot(&mut ep, i as u32, pool, words, |context, index| {
+                            ep.close_slot(i as u32, pool, words, |context, index| {
                                 host.endpoint_event(8, context, addr, index)
                             });
                         }
@@ -735,7 +722,7 @@ impl TransportObject {
         // the exe reads the endpoint without a test
         let Some(ep) = self.endpoints[EP24].as_mut() else { return };
         let Some(index) = slot_of_route(ep, args[1]) else { return };
-        close_endpoint_slot(ep, index, pool, words, |context, i| host.endpoint_event(8, context, addr, i));
+        ep.close_slot(index, pool, words, |context, i| host.endpoint_event(8, context, addr, i));
         self.forward(0x3C, &args, host);
     }
 
