@@ -1,0 +1,79 @@
+# 0x593CA0: `position_or_zero`. `edi` = the guid, stack: the out vector; plain `ret`, `eax` = the out pointer. 0x665AF0 is the exe's own,
+# over the guid map of `0059b3f0.yaml` (guids 1..4 sit in the records of `recs`: position at +0, rotation x, y, z, w at +0x10);
+# any other guid is not found. Captures the out vector.
+function: 0x00593CA0
+name: fn_00593ca0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: out, kind: out, size: 12}
+  - {name: guid, kind: int, reg: edi, edges: bounded, min: 0, max: 5, default: 1}
+  - name: map
+    kind: global
+    address: 0x00DF9C90
+    size: 0x4C
+    fields:
+      - {name: bits, offset: 8, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: flag, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: slots, offset: 0x3C, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: mult, offset: 0x40, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: keys, offset: 0x44, kind: ptr, to: wkeys}
+      - {name: idx, offset: 0x48, kind: ptr, to: widx}
+  - name: g_b0
+    kind: global
+    address: 0x00DF9CB0
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 256, max: 256, default: 256}]
+  - name: g_b4
+    kind: global
+    address: 0x00DF9CB4
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 524320, max: 524320, default: 524320}]
+  - name: g_d00
+    kind: global
+    address: 0x00DF9D00
+    size: 4
+    fields: [{name: v, offset: 0, kind: ptr, to: pages}]
+  - name: wkeys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: k2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: k3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: k4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: widx
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: i1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: i2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: i3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: i4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: pages
+    kind: heap
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: recs}]
+  - name: recs
+    kind: heap
+    size: 0xA0
+    fields:
+      - {name: g1x, offset: 0x20, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g1y, offset: 0x24, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g1z, offset: 0x28, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2x, offset: 0x40, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2y, offset: 0x44, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2z, offset: 0x48, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3x, offset: 0x60, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3y, offset: 0x64, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3z, offset: 0x68, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4x, offset: 0x80, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4y, offset: 0x84, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4z, offset: 0x88, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+capture: ["out:out"]
+cases:
+  - {guid: 1}
+  - {guid: 0}
+  - {guid: 5}
+generate: {seed: 9, count: 100, edges: true}
