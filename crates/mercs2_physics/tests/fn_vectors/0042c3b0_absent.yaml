@@ -1,0 +1,23 @@
+# 0x42C3B0 with an actor none of whose parts has the body (the parts' +0x38 hold 0): nothing is posted. See 0042c3b0.yaml.
+function: 0x0042c3b0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: impulse, at: 0x0042BD90, convention: cdecl, args: [{name: record, reg: esi, bytes: 40}], returns: 0}
+  - {name: message, at: 0x0042BEF0, convention: cdecl, args: [{name: message, reg: esi, bytes: 16}], returns: 0}
+args:
+  - {name: imp, kind: in, size: 0x10, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1.0}]}
+  - {name: body, kind: in, size: 0x10, reg: edx, fields: [{name: actor, offset: 0x0C, kind: ptr, to: actor}]}
+  - {name: pos, kind: in, size: 0x10}
+  - {name: report, kind: int, min: 1, max: 1, edges: none}
+  - {name: actor, kind: heap, size: 0x60, fields: [
+      {name: parts, offset: 0x4C, kind: ptr, to: list},
+      {name: count, offset: 0x50, kind: int, min: 1, max: 2, edges: none},
+      {name: many, offset: 0x54, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: list, kind: heap, size: 0x10, fields: [{name: p0, offset: 0x00, kind: ptr, to: q}, {name: p1, offset: 0x04, kind: ptr, to: q}]}
+  - {name: q, kind: heap, size: 0x80, fields: [{name: body, offset: 0x38, kind: int, min: 0, max: 0, edges: none}]}
+capture: [calls]
+cases:
+  - {actor: {count: 1}}
+  - {actor: {count: 2}}
+  - {actor: {count: -5}}
