@@ -1,0 +1,24 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cc1a0
+# name: view EA terms, 0x6CC1A0, the movie at the first lookup only (Session::view_terms)
+# spec_sha256: 929a512ef605f2746ed8d4a0027e6b5b0635a598c07a8e27733a34f2350df7a1
+# convention: stdcall
+# pops: 12
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: a0:int,a1:int,a2:int,g_world:global4@0x01175fb0,g_obj:global4@0x014d81e8
+# captures: calls
+# cases: 1
+# stub: 0 world at=0x00609940 args=w:word
+# stub: 1 ctor at=0x00401860 args=arr:word,size:word,count:word,fn:word
+# stub: 2 invoke at=0x0061c550 args=a:word,b:word,c:word,s:word,e:word
+# stub_args: 0 world checked ret=4 at=0x00609940
+# stub_args: 1 ctor unchecked the exe's code at 0x00401860 does not settle it: an indirect jump at 0x00401879: where it goes is not in the code
+# stub_args: 2 invoke unchecked the exe's code at 0x0061c550 does not settle it: an indirect jump at 0x0061c550: where it goes is not in the code
+# via: 0 | stub ctorx1
+# via: 0 | stub invokex1
+# via: 0 | stub worldx2
+0	returned	-	01000000,34120000,00000000,34120000,03000000	0400000000000000b0c16c003412000002000000cfc16c0000000000000000000000000000804d0138febc0001000000e9c16c00e0ff0e0f100000000200000050ea6c0000000000f4c16c0034120000
