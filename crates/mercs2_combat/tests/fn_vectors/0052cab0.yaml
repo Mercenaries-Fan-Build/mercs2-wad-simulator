@@ -1,0 +1,11 @@
+name: a weapon's new lock row, 0x52CAB0 (FUN_0052CAB0, RuntimeHomingWeapon::built)
+function: 0x0052cab0
+convention: cdecl
+fpu_cw: 0x027F
+# EAX = the 0x54 row, EDX = the weapon. A leaf. The row starts as random bytes, so that every word it writes shows.
+# Cases: the generated ones (guid 0, 1, -1 and the int ends through the edges).
+args:
+  - {name: row, kind: inout, reg: eax, size: 0x54}
+  - {name: weapon, kind: int, reg: edx}
+capture: ["out:row"]
+generate: {seed: 11, count: 24}
