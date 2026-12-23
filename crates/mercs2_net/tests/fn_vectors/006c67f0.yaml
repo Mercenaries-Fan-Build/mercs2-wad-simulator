@@ -8,7 +8,7 @@ slots: auto
 # Stubbed: 0x6654B0 (resolve), 0x6C61C0 (build), 0x6F8FD0 (fill), 0x6CDAC0 (players: 2), 0x6BC730 (queue), 0x50B4B0 (map removal).
 # The index pool maps key 0x100+i to record i (slot = key % 0x200), so a released record is found.
 stubs:
-  - {name: resolve, convention: cdecl, args: [{name: id}], returns: 0x0BADF00D, at: 0x006654B0}
+  - {name: resolve, convention: cdecl, args: [{name: id}], returns: [0x500000, 0x500001, 0x500002, 0x500003, 0x500004, 0x500005, 0x500006, 0x500007, 0x500008, 0x500009, 0x50000A, 0x50000B, 0x50000C, 0x50000D, 0x50000E, 0x50000F, 0x500010, 0x500011, 0x500012, 0x500013], at: 0x006654B0}
   - {name: build, convention: stdcall, args: [{name: guid, reg: eax}, {name: out}], returns: 1, at: 0x006C61C0}
   - {name: fill, convention: stdcall, args: [{name: w1, reg: ecx}, {name: w2, reg: edx}, {name: w0}, {name: w3}, {name: w4}], returns: 0, at: 0x006F8FD0}
   - {name: players, convention: cdecl, args: [], returns: 2, at: 0x006CDAC0}
