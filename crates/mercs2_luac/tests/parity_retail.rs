@@ -1,235 +1,383 @@
-//! Does `mercs2_luac` reproduce the bytecode the game actually ships?
+//! Does `mercs2_luac` emit the bytecode the game ships?
 //!
-//! The claim that it emits byte-for-byte identical output to `lua51-mercs2/luac.exe` has been
-//! documentation-only: verified once by hand through `mercs2_luac/examples/golden.rs`, against a
-//! `luac.exe` that is not in this repo, with no automated regression. Anything built on top of the
-//! compiler — a Lua linker that concatenates mod source onto a base script and recompiles the
-//! `scripts_vz` block — inherits that unverified claim.
+//! Every Lua chunk of the eight WADs the game ships is compared with `mercs2_luac::compile` of the
+//! decompiled file it came from (`common::corpus_root`): for each function and each function nested in
+//! it, the instructions, the constants in order (numbers by their float bits), the upvalue and
+//! parameter counts, the vararg flags and the stack size.
 //!
-//! This checks it against a better oracle than `luac.exe`: **the bytecode retail actually shipped**.
-//! Every ingredient is already in-tree or discoverable:
+//! Debug information is compared apart from that: the source name, the local variables (names and
+//! instruction ranges) and the upvalue names. **Line numbers are excluded** (`linedefined`,
+//! `lastlinedefined`, `lineinfo`): the corpus is decompiled, so its lines are the decompiler's. The
+//! number of chunks whose line numbers are equal too is printed, not asserted.
 //!
-//!   vendored corpus (`corpus::root()`, 370 decompiled scripts)
-//!     -> mercs2_luac::compile
-//!     -> diff against ScriptsBlock::extract_lua from the retail `scripts_vz` block
+//! A chunk that differs is listed below with what differs and why. The test fails when a chunk that
+//! is not listed differs, when a listed one differs in any other way, and when a listed one matches.
 //!
-//! ## Result
-//!
-//! **113 of 113 corpus scripts present in the block compile, every chunk is the exact length retail
-//! shipped, and 0 bytes differ outside line-number debug info.** Codegen — instructions, constants,
-//! structure — is identical to the shipping toolchain's.
-//!
-//! Two things had to be pinned down to see that:
-//!
-//! 1. The chunk name is stored verbatim in the header, and retail used the **bare script name** —
-//!    no `@` prefix, no `.lua`. Passing `@name.lua` made all 113 differ by a constant 5 bytes,
-//!    which is what identified it.
-//! 2. The remaining differences are line numbers. The corpus is **decompiled**, so `unluac`'s line
-//!    breaks are ~100 lines out of step with the original author's. `the_differences_from_retail_
-//!    are_confined_to_line_number_info` proves this rather than assuming it, by mapping where line
-//!    info lives (bytes that move when the source is shifted) and checking every retail difference
-//!    falls inside that map.
-//!
-//! So an exact byte match against this corpus is *not* achievable — the input is not the original
-//! source — and it is also not the property the linker needs. What the linker needs is that our
-//! codegen equals retail's, which is what is asserted.
+//! What a pass shows: the parser and code generator vendored here agree with the Lua compiler that
+//! built the shipped chunks, on the sources the decompiler recovers from those chunks. It runs no code
+//! of the game's exe, which links a parser of its own (Lua 5.1.2) for `loadstring`. Anything that
+//! compiler folded or dropped is not in the decompiled text and so is not exercised, and neither are
+//! syntax errors, limits, or constructs no shipped script uses.
 //!
 //! Game-gated, built by the `retail` feature: reads the `vz.wad` named by the repo-root
-//! `.mercs2-local.toml` and fails if it is absent, or if the vendored corpus (`common::corpus_root`)
-//! is missing. Run with `cargo xtask retail-test`. The hermetic dialect-header check over the same
-//! corpus lives in `parity.rs`.
+//! `.mercs2-local.toml` and the WADs beside it, and fails if one is absent.
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use mercs2_formats::ffcs::load_ffcs_archive;
-use mercs2_formats::scripts_block::ScriptsBlock;
+use mercs2_formats::luachunk::{decode, Proto};
+use mercs2_formats::scripts_block::{container_info, ScriptsBlock};
 use mercs2_formats::sges::decompress_block;
+use mercs2_formats::types::{type_id_for_type_hash, TYPE_HASH_SCRIPT};
 
-/// The retail `scripts_vz` block, decompressed.
-fn retail_scripts_block(wad: &Path) -> Result<Vec<u8>, String> {
-    let mut file = std::fs::File::open(wad).map_err(|e| e.to_string())?;
-    let size = file.metadata().map_err(|e| e.to_string())?.len();
-    let archive = load_ffcs_archive(&mut file, size).map_err(|e| e.to_string())?;
+/// The WADs the game ships, beside `vz.wad`, and the number of script chunks each holds. The `*-patch.wad`
+/// files an install may hold are mods, and a `dlc01.wad` with the bytes of `vz.wad` is a copy of it.
+const WADS: [(&str, usize); 8] = [
+    ("vz.wad", 645),
+    ("shell.wad", 28),
+    ("Loading.wad", 1),
+    ("English.wad", 1),
+    ("French.wad", 1),
+    ("German.wad", 1),
+    ("Italian.wad", 1),
+    ("Spanish.wad", 1),
+];
 
-    // Located by PTHS substring, the way `wad_builder build-skin` does it — there is no index
-    // constant to rely on, and the path string is what actually identifies the block.
-    let idx = archive
-        .paths
-        .iter()
-        .position(|p| p.to_lowercase().contains("scripts_vz"))
-        .ok_or("no scripts_vz path in PTHS")?;
-    decompress_block(&mut file, &archive.indx, idx as u16)
+/// The scripts whose corpus file is named after its content, not after the script: (chunk, file).
+const RENAMED: [(&str, &str); 3] = [("resident/c4", "Init"), ("resident/fx", "Multi"), ("vz/vz", "xQ!L")];
+
+/// The chunks the corpus has no file for. Each is its language's voice-over asset table; the corpus
+/// holds the English one.
+const NO_SOURCE: [&str; 4] = ["french/french", "german/german", "italian/italian", "spanish/spanish"];
+
+/// One chunk that differs: its name, each difference, and the reason.
+struct Listed {
+    chunk: &'static str,
+    differences: &'static [&'static str],
+    why: &'static str,
 }
 
-#[test]
-fn our_compiler_agrees_with_the_bytecode_retail_shipped() {
-    let wad = mercs2_formats::game_paths::local_config_vz_wad(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .unwrap_or_else(|e| panic!("{e}"));
-    let corpus = common::corpus_root().expect("the vendored Lua corpus (crates/mercs2_script/corpus) is missing");
-    let decompressed = match retail_scripts_block(&wad) {
-        Ok(d) => d,
-        Err(e) => panic!("reading the retail scripts_vz block: {e}"),
-    };
-    let block = ScriptsBlock::parse(&decompressed).expect("parse scripts_vz");
-    eprintln!("retail scripts_vz: {} entries", block.entries.len());
+/// The chunks whose code differs.
+const CODE_DIFFERS: [Listed; 3] = [
+    Listed {
+        chunk: "resident/fx",
+        differences: &["[0] constant 2"],
+        why: "Decompiled source: a line break at the start of a long string is one more than retail's \
+              string holds, and Lua drops only the first.",
+    },
+    Listed {
+        chunk: "resident/mrxguihudfactiongauge",
+        differences: &["[4] code 169/169, first at 78"],
+        why: "Compiler and source. Retail's instruction 78 is the bare jump Lua 5.1.2 emits for `if false \
+              then` (its luaK_goiftrue has a VFALSE case that 5.1.5 dropped), over to the `else` at 156. \
+              The corpus text writes it as `repeat ... do break end ... until true`, whose jump lands at 168. \
+              The exe's own parser has the 5.1.2 case (0x008720F0, the table at 0x00872168).",
+    },
+    Listed {
+        chunk: "vz/oilcon001",
+        differences: &["[94] code 26/29, first at 5"],
+        why: "Decompiled source: `_RabbitStart`'s `if` is written as the boolean expression `local res = \
+              not uDriver or Object.IsPlayerControlled(uDriver) or Ai.Goal(...)`, which stores a result in \
+              `res` on three paths (instructions 25 to 27) that retail does not have.",
+    },
+];
 
-    let vz_dir = corpus.join("vz");
-    let mut compiled_ok = 0usize;
-    let mut exact = 0usize;
-    let mut differed: Vec<(String, usize, usize)> = Vec::new();
-    let mut failed: Vec<(String, String)> = Vec::new();
-    let mut absent_from_block = 0usize;
+/// The chunks whose debug names differ.
+const DEBUG_DIFFERS: [Listed; 1] = [Listed {
+    chunk: "vz/oilcon001",
+    differences: &["[94] locals"],
+    why: "The three extra instructions of the code difference lengthen the ranges of `_RabbitStart`'s locals.",
+}];
 
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(&vz_dir)
-        .expect("read the vz corpus")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "lua"))
-        .collect();
-    entries.sort();
+/// One shipped chunk.
+struct Shipped {
+    /// `bank/name`: the corpus folder of the block it is in, and its script's INFO name.
+    chunk: String,
+    name: String,
+    main: Proto,
+}
 
-    for path in &entries {
-        let name = path.file_stem().unwrap().to_string_lossy().to_string();
-        let Some(idx) = block.find_by_name(&name) else {
-            absent_from_block += 1;
-            continue;
-        };
-        let source = std::fs::read_to_string(path).expect("read corpus script");
-        // The chunk name is stored verbatim in the LuaQ header, so it must match what the shipping
-        // toolchain used or every file differs by a constant. Retail used the BARE script name —
-        // no `@` prefix, no `.lua` extension — which is what the first run's uniform +5 byte delta
-        // (`@` + `.lua`) pinned down.
-        match mercs2_luac::compile(&source, &name) {
-            Ok(ours) => {
-                compiled_ok += 1;
-                let theirs = block.extract_lua(idx).expect("extract retail LuaQ");
-                if ours == theirs {
-                    exact += 1;
-                } else {
-                    differed.push((name, ours.len(), theirs.len()));
-                }
+/// The corpus folder for the scripts of block `path` of `wad`.
+fn bank(wad: &str, path: &str) -> Result<String, String> {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    let stem = file.strip_suffix("_P000_Q3.block").ok_or_else(|| format!("{wad}: script block `{path}`"))?;
+    Ok(match (wad, stem) {
+        ("vz.wad", "resident") => "resident".into(),
+        (_, "resident") => wad.trim_end_matches(".wad").to_ascii_lowercase(),
+        ("vz.wad", "scripts_vz") => "vz".into(),
+        ("vz.wad", "subtitles") => "vz_subtitles".into(),
+        ("vz.wad", "guilayouts") => "vz_guilayouts".into(),
+        ("vz.wad", s) if s.ends_with("hijack") || s.starts_with("hijack_") => "vz_hijacks".into(),
+        ("vz.wad", s) if s.ends_with("_con") || s.ends_with("_job") => "vz_missions".into(),
+        _ => return Err(format!("{wad}: no corpus folder is known for script block `{path}`")),
+    })
+}
+
+/// Every script chunk of `wad`, from the blocks its ASET table names for scripts.
+fn shipped(vz: &Path, wad: &str) -> Result<Vec<Shipped>, String> {
+    /// The largest block of a shipped WAD that holds scripts is the resident one, about 25 MB.
+    const MAX_BLOCK: u64 = 64 << 20;
+    let at = vz.with_file_name(wad);
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
+    let mut file = std::fs::File::open(&at).map_err(|e| fail(&e))?;
+    let size = file.metadata().map_err(|e| fail(&e))?.len();
+    let archive = load_ffcs_archive(&mut file, size).map_err(|e| fail(&e))?;
+    let script_type = type_id_for_type_hash(TYPE_HASH_SCRIPT).ok_or("no ASET type for scripts")?;
+    let blocks: BTreeSet<u16> = archive.aset.iter().filter(|a| a.type_id == script_type).map(|a| a.block_index()).collect();
+    let mut out = Vec::new();
+    for index in blocks {
+        let row = archive.indx.get(usize::from(index)).ok_or_else(|| fail(&format!("no block {index}")))?;
+        for pages in [row.compressed_page_count(), row.decompressed_page_count()] {
+            if u64::from(pages) * mercs2_formats::ffcs::PAGE_SIZE > MAX_BLOCK {
+                return Err(fail(&format!("block {index} claims {pages} pages")));
             }
-            Err(e) => failed.push((name, e.to_string().lines().next().unwrap_or("").to_string())),
+        }
+        let path = archive.paths.get(usize::from(index)).ok_or_else(|| fail(&format!("no path for block {index}")))?;
+        let bank = bank(wad, path)?;
+        let bytes = decompress_block(&mut file, &archive.indx, index).map_err(|e| fail(&e))?;
+        let block = ScriptsBlock::parse(&bytes).map_err(|e| fail(&format!("{path}: {e}")))?;
+        let before = out.len();
+        for (i, entry) in block.entries.iter().enumerate() {
+            if entry.type_hash != TYPE_HASH_SCRIPT {
+                continue;
+            }
+            let what = |e: &dyn std::fmt::Display| fail(&format!("{path} entry {i}: {e}"));
+            let name = container_info(&entry.bytes).map_err(|e| what(&e))?.name;
+            let main = decode(&block.extract_lua(i).map_err(|e| what(&e))?).map_err(|e| what(&e))?.main;
+            out.push(Shipped { chunk: format!("{bank}/{name}"), name, main });
+        }
+        if out.len() == before {
+            return Err(fail(&format!("{path}: ASET names it for scripts and it holds none")));
         }
     }
-
-    eprintln!(
-        "corpus vz/: {} scripts | in block: {} | compiled: {} | EXACT: {} | differed: {} | failed: {}",
-        entries.len(),
-        entries.len() - absent_from_block,
-        compiled_ok,
-        exact,
-        differed.len(),
-        failed.len()
-    );
-    for (name, why) in failed.iter().take(15) {
-        eprintln!("   FAILED  {name}: {why}");
-    }
-    for (name, a, b) in differed.iter().take(15) {
-        eprintln!("   differs {name}: ours {a} B, retail {b} B");
-    }
-    // Where the FIRST byte diverges is far more diagnostic than how many bytes do: a fixed early
-    // offset is a header field, a scattered one is codegen.
-    if let Some((name, ..)) = differed.first() {
-        let idx = block.find_by_name(name).unwrap();
-        let theirs = block.extract_lua(idx).unwrap();
-        let source = std::fs::read_to_string(vz_dir.join(format!("{name}.lua"))).unwrap();
-        let ours = mercs2_luac::compile(&source, name).unwrap();
-        if let Some(at) = ours.iter().zip(&theirs).position(|(a, b)| a != b) {
-            let lo = at.saturating_sub(8);
-            let hi = (at + 16).min(ours.len()).min(theirs.len());
-            eprintln!("   first divergence in {name} at byte {at} of {}", ours.len());
-            eprintln!("     ours  : {:02x?}", &ours[lo..hi]);
-            eprintln!("     retail: {:02x?}", &theirs[lo..hi]);
-            let same_len = ours.len() == theirs.len();
-            let diffs = ours.iter().zip(&theirs).filter(|(a, b)| a != b).count();
-            eprintln!("     {diffs} differing bytes total, same length: {same_len}");
-        }
-    }
-
-    // The load-bearing assertion. The linker recompiles a base script plus appended mod source, so
-    // "the corpus compiles in the game's dialect" is the property it depends on. Exact byte match
-    // against DECOMPILED input is not expected in general and is reported, not asserted.
-    assert!(compiled_ok > 0, "nothing compiled — the corpus or the compiler is broken");
-    let rate = compiled_ok as f64 / (entries.len() - absent_from_block).max(1) as f64;
-    assert!(
-        rate > 0.90,
-        "only {compiled_ok} of {} corpus scripts compile ({:.0}%) — the linker cannot rely on this",
-        entries.len() - absent_from_block,
-        rate * 100.0
-    );
+    Ok(out)
 }
 
-/// Our output and retail's differ — prove the differences live ONLY in line-number debug info, not
-/// in codegen.
-///
-/// The corpus is decompiled, so its line breaks are `unluac`'s, not the original author's, and every
-/// `lineinfo` entry shifts. That is the expected explanation for the diff. This turns it into a
-/// measurement: perturb the line numbering of a script we control (prepend blank lines, which cannot
-/// change semantics), and check that the byte positions retail disagrees with us about are the same
-/// positions that line-shifting perturbs.
-///
-/// If instructions or constants differed, the divergence would land outside that set.
+/// Every difference in code between two functions and those nested in them, as `[path] what`.
+fn code_differences(retail: &Proto, ours: &Proto, path: &str, out: &mut Vec<String>) {
+    let here = if path.is_empty() { "[]" } else { path };
+    let shape = |p: &Proto| (p.nups, p.num_params, p.is_vararg, p.max_stack);
+    if shape(retail) != shape(ours) {
+        out.push(format!("{here} upvalues, parameters, vararg, stack {:?}/{:?}", shape(retail), shape(ours)));
+    }
+    if retail.code != ours.code {
+        let first = retail.code.iter().zip(&ours.code).position(|(a, b)| a != b).unwrap_or(retail.code.len().min(ours.code.len()));
+        out.push(format!("{here} code {}/{}, first at {first}", retail.code.len(), ours.code.len()));
+    }
+    if retail.constants != ours.constants {
+        let first = retail.constants.iter().zip(&ours.constants).position(|(a, b)| a != b);
+        match first {
+            Some(k) if retail.constants.len() == ours.constants.len() => out.push(format!("{here} constant {k}")),
+            _ => out.push(format!("{here} constants {}/{}", retail.constants.len(), ours.constants.len())),
+        }
+    }
+    if retail.protos.len() != ours.protos.len() {
+        out.push(format!("{here} nested functions {}/{}", retail.protos.len(), ours.protos.len()));
+    }
+    for (i, (r, o)) in retail.protos.iter().zip(&ours.protos).enumerate() {
+        code_differences(r, o, &format!("{path}[{i}]"), out);
+    }
+}
+
+/// Every difference in source name, local variables and upvalue names, as `[path] what`.
+fn debug_differences(retail: &Proto, ours: &Proto, path: &str, out: &mut Vec<String>) {
+    let here = if path.is_empty() { "[]" } else { path };
+    if retail.source != ours.source {
+        out.push(format!("{here} source name"));
+    }
+    if retail.loc_vars != ours.loc_vars {
+        out.push(format!("{here} locals"));
+    }
+    if retail.upvalues != ours.upvalues {
+        out.push(format!("{here} upvalue names"));
+    }
+    for (i, (r, o)) in retail.protos.iter().zip(&ours.protos).enumerate() {
+        debug_differences(r, o, &format!("{path}[{i}]"), out);
+    }
+}
+
+fn same_lines(retail: &Proto, ours: &Proto) -> bool {
+    (retail.line_defined, retail.last_line_defined, &retail.line_info) == (ours.line_defined, ours.last_line_defined, &ours.line_info)
+        && retail.protos.len() == ours.protos.len()
+        && retail.protos.iter().zip(&ours.protos).all(|(r, o)| same_lines(r, o))
+}
+
+/// What is wrong with a list against what was found: unlisted, changed, and listed but matching.
+fn check(what: &str, listed: &[Listed], found: &BTreeMap<String, Vec<String>>, wrong: &mut Vec<String>) {
+    for (chunk, differences) in found {
+        match listed.iter().find(|l| l.chunk == chunk) {
+            None => wrong.push(format!("{what}: {chunk} differs and is not listed: {differences:?}")),
+            Some(l) if l.differences != differences.as_slice() => {
+                wrong.push(format!("{what}: {chunk} differs as {differences:?}, listed as {:?}", l.differences));
+            }
+            Some(_) => {}
+        }
+    }
+    for l in listed.iter().filter(|l| !found.contains_key(l.chunk)) {
+        wrong.push(format!("{what}: {} is listed ({}) and matches: take it off the list", l.chunk, l.why));
+    }
+}
+
+/// The corpus files, as `folder/stem`.
+fn sources(corpus: &Path) -> BTreeMap<String, PathBuf> {
+    let read = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .unwrap_or_else(|e| panic!("{}: {e}", d.display()))
+            .map(|e| e.unwrap_or_else(|e| panic!("{}: {e}", d.display())).path())
+            .collect()
+    };
+    let mut out = BTreeMap::new();
+    for folder in read(corpus).into_iter().filter(|p| p.is_dir()) {
+        for file in read(&folder).into_iter().filter(|p| p.extension().is_some_and(|x| x == "lua")) {
+            let key = format!("{}/{}", folder.file_name().unwrap().to_string_lossy(), file.file_stem().unwrap().to_string_lossy());
+            out.insert(key, file);
+        }
+    }
+    out
+}
+
 #[test]
-fn the_differences_from_retail_are_confined_to_line_number_info() {
-    let wad = mercs2_formats::game_paths::local_config_vz_wad(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .unwrap_or_else(|e| panic!("{e}"));
+fn every_shipped_chunk_is_what_our_compiler_emits_for_its_source() {
+    let vz = mercs2_formats::game_paths::local_config_vz_wad(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
     let corpus = common::corpus_root().expect("the vendored Lua corpus (crates/mercs2_script/corpus) is missing");
-    let block = ScriptsBlock::parse(&retail_scripts_block(&wad).expect("block")).expect("parse");
+    let files = sources(&corpus);
 
-    let name = "allcon001";
-    let path = corpus.join("vz").join(format!("{name}.lua"));
-    let source = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{name} is not readable in the corpus at {}: {e}", path.display()));
-    let idx = block.find_by_name(name).expect("in the retail block");
-    let retail = block.extract_lua(idx).expect("retail LuaQ");
-    let ours = mercs2_luac::compile(&source, name).expect("compile");
-    assert_eq!(ours.len(), retail.len(), "same source shape must give the same chunk length");
+    let mut wrong = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    let mut no_source = Vec::new();
+    let mut code = BTreeMap::new();
+    let mut debug = BTreeMap::new();
+    let (mut chunks, mut with_source, mut lines) = (0usize, 0usize, 0usize);
 
-    // Same program with every line number shifted. Semantically identical, so ONLY line info may
-    // move — which makes "the set of bytes a shift can perturb" a map of where line info lives.
-    //
-    // The union over SEVERAL shifts matters. A single +2 marks the low byte of a small line number
-    // and nothing else, so it under-reports badly: the decompiled corpus is ~100 lines out of step
-    // with the original, which moves bytes a +2 shift never touches. Sizes here span the observed
-    // magnitudes and cross byte boundaries in both directions.
-    let mut line_sensitive: std::collections::BTreeSet<usize> = Default::default();
-    for shift in [1usize, 2, 7, 40, 100, 250, 1000, 5000] {
-        let padded = format!("{}{source}", "\n".repeat(shift));
-        let shifted = mercs2_luac::compile(&padded, name).expect("compile shifted");
-        assert_eq!(shifted.len(), ours.len(), "line shifting must not change chunk length");
-        line_sensitive.extend(
-            ours.iter().zip(&shifted).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i),
-        );
+    for (wad, count) in WADS {
+        let found = shipped(&vz, wad).unwrap_or_else(|e| panic!("{e}"));
+        if found.len() != count {
+            wrong.push(format!("{wad}: {} script chunks, expected {count}", found.len()));
+        }
+        let (mut sourced, mut identical) = (0, 0);
+        for s in &found {
+            chunks += 1;
+            if !seen.insert(s.chunk.clone()) {
+                wrong.push(format!("{wad}: two chunks named {}", s.chunk));
+            }
+            // A script's INFO name and its file's name differ in case in places.
+            let file = match RENAMED.iter().find(|(chunk, _)| *chunk == s.chunk) {
+                Some((_, stem)) => format!("{}{stem}", &s.chunk[..s.chunk.len() - s.name.len()]),
+                None => s.chunk.clone(),
+            };
+            let Some((key, path)) = files.iter().find(|(k, _)| k.eq_ignore_ascii_case(&file)) else {
+                no_source.push(s.chunk.clone());
+                continue;
+            };
+            used.insert(key.clone());
+            sourced += 1;
+            let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            // The header keeps the chunk name verbatim, and retail used the bare script name.
+            let ours = match mercs2_luac::compile(&source, &s.name) {
+                Ok(bytes) => decode(&bytes).unwrap_or_else(|e| panic!("{}: our chunk: {e}", s.chunk)).main,
+                Err(e) => {
+                    wrong.push(format!("{}: does not compile: {e}", s.chunk));
+                    continue;
+                }
+            };
+            let mut differences = Vec::new();
+            code_differences(&s.main, &ours, "", &mut differences);
+            if differences.is_empty() {
+                identical += 1;
+            } else {
+                code.insert(s.chunk.clone(), differences);
+            }
+            let mut names = Vec::new();
+            debug_differences(&s.main, &ours, "", &mut names);
+            if !names.is_empty() {
+                debug.insert(s.chunk.clone(), names);
+            }
+            lines += usize::from(same_lines(&s.main, &ours));
+        }
+        with_source += sourced;
+        eprintln!("{wad}: {} chunks, {sourced} with a source, {identical} with identical code", found.len());
     }
-    let vs_retail: std::collections::BTreeSet<usize> = ours
-        .iter()
-        .zip(&retail)
-        .enumerate()
-        .filter(|(_, (a, b))| a != b)
-        .map(|(i, _)| i)
-        .collect();
 
-    let outside: Vec<usize> = vs_retail.difference(&line_sensitive).copied().collect();
+    let unused: Vec<&String> = files.keys().filter(|k| !used.contains(*k)).collect();
     eprintln!(
-        "{name}: {} bytes differ from retail, {} bytes are line-sensitive, {} differ OUTSIDE line info",
-        vs_retail.len(),
-        line_sensitive.len(),
-        outside.len()
+        "all: {chunks} chunks, {with_source} with a source, {} identical code, {} differ, {} without a source; \
+         debug names differ in {}; line numbers equal in {lines}; {} corpus files, {} used by no chunk",
+        with_source - code.len(),
+        code.len(),
+        no_source.len(),
+        debug.len(),
+        files.len(),
+        unused.len()
     );
-    if let Some(&first) = outside.first() {
-        let lo = first.saturating_sub(8);
-        let hi = (first + 16).min(ours.len());
-        eprintln!("  first non-line-info divergence at {first}:");
-        eprintln!("    ours  : {:02x?}", &ours[lo..hi]);
-        eprintln!("    retail: {:02x?}", &retail[lo..hi]);
+    for l in &CODE_DIFFERS {
+        eprintln!("   differs {}: {}", l.chunk, l.why);
+    }
+    for chunk in &no_source {
+        eprintln!("   no source: {chunk}");
     }
 
-    assert!(
-        outside.is_empty(),
-        "{} byte(s) differ from retail OUTSIDE line-number info — that would be a real codegen \
-         difference, not a decompilation artefact",
-        outside.len()
-    );
+    no_source.sort();
+    if no_source != NO_SOURCE {
+        wrong.push(format!("chunks without a source: {no_source:?}, listed: {NO_SOURCE:?}"));
+    }
+    if !unused.is_empty() {
+        wrong.push(format!("corpus files no chunk comes from: {unused:?}"));
+    }
+    check("code", &CODE_DIFFERS, &code, &mut wrong);
+    check("debug names", &DEBUG_DIFFERS, &debug, &mut wrong);
+    assert!(wrong.is_empty(), "{} finding(s):\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The comparison reports a change of each thing it claims to compare, in a nested function, and
+/// ignores line numbers. Needs no game data.
+#[test]
+fn the_comparison_sees_each_change_and_ignores_lines() {
+    let compile = |source: &str| {
+        decode(&mercs2_luac::compile(source, "t").expect("compile")).expect("decode").main
+    };
+    let base = compile("local u = 1\nfunction f(a)\n  local b = a + u\n  return b, 'x', 2.5\nend");
+    let code = |other: &Proto| {
+        let mut out = Vec::new();
+        code_differences(&base, other, "", &mut out);
+        out
+    };
+    let debug = |other: &Proto| {
+        let mut out = Vec::new();
+        debug_differences(&base, other, "", &mut out);
+        out
+    };
+    let changed = |edit: fn(&mut Proto)| {
+        let mut p = base.clone();
+        edit(&mut p.protos[0]);
+        p
+    };
+
+    let moved = compile("\n\nlocal u = 1\n\nfunction f(a)\n\n  local b = a + u\n  return b, 'x', 2.5\nend");
+    assert_eq!((code(&moved), debug(&moved)), (Vec::new(), Vec::new()));
+    assert!(!same_lines(&base, &moved));
+
+    assert!(code(&changed(|f| f.code[0] ^= 1 << 6))[0].starts_with("[0] code"));
+    assert!(code(&changed(|f| f.code.push(0x1e)))[0].starts_with("[0] code"));
+    assert_eq!(code(&changed(|f| f.constants.swap(0, 1))), ["[0] constant 0"]);
+    assert_eq!(code(&changed(|f| f.constants.truncate(1))), ["[0] constants 2/1"]);
+    for edit in [
+        (|f: &mut Proto| f.max_stack += 1) as fn(&mut Proto),
+        |f| f.nups += 1,
+        |f| f.num_params += 1,
+        |f| f.is_vararg += 2,
+    ] {
+        assert!(code(&changed(edit))[0].starts_with("[0] upvalues, parameters"));
+    }
+    let mut without = base.clone();
+    without.protos.clear();
+    assert_eq!(code(&without), ["[] nested functions 1/0"]);
+
+    assert_eq!(debug(&changed(|f| f.loc_vars[1].name.push(b'2'))), ["[0] locals"]);
+    assert_eq!(debug(&changed(|f| f.loc_vars[1].end_pc += 1)), ["[0] locals"]);
+    assert_eq!(debug(&changed(|f| f.upvalues[0].push(b'2'))), ["[0] upvalue names"]);
+    assert_eq!(debug(&changed(|f| f.source = Some(b"other".to_vec()))), ["[0] source name"]);
 }
