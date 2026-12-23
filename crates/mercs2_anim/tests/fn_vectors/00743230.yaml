@@ -5,7 +5,8 @@
 # [[+0x28]+0x1C]+0xC, their slots +0x34 (set time) and +0x24 (advance) are stubs. The four tracks (+0x48..+0x54) are globals
 # whose +0x14 takes the weight. The Result node (+0x28) is walked by 0x736B30 / 0x736A80 (run as they are) with no inputs;
 # its slot +0x40 is a stub. [0x17CFA88] = 90 degrees and [0x17CFAA0] = -30 degrees are the initialisers 0xA7D690 /
-# 0xA7D6B0 ([0xDFC20C] * [0xBEAC80], * [0xBEAFAC]). [0x19C66A8] bit 0 is the function's own static guard of [0x19C66A4].
+# 0xA7D6B0 ([0xDFC20C] * [0xBEAC80], * [0xBEAFAC]). [0x19C66A8] bit 0 is the function's own static guard of [0x19C66A4];
+# this function is the only writer of both words (xrefs), so with the guard set the value is -30 degrees and no other.
 # Branches: the angle up below -30 degrees and above, both clamps at both ends, mode 3 and 1, smoothed (+0x68 = 1) and not,
 # mix below one half and not, a zero direction, a zero quaternion (NaN), byte +0x2F4 = 0, no actor.
 # Another kind of actor: 00743230_kind.yaml.
