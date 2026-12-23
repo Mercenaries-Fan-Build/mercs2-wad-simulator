@@ -71,8 +71,8 @@ mod support {
 }
 
 use mercs2_net::game_session::{
-    copy_pose_record, pose_defaults, pose_position_pack, pose_reset, pose_velocity_pack, sort_by_key_descending, GameSession,
-    PoseHost, PoseRecord, SessionChannel, SessionLinks, SessionState, StateListener, StateMachine, POSE_COPY_LEN,
+    copy_player_record, pose_defaults, pose_position_pack, pose_reset, pose_velocity_pack, sort_by_key_descending, GameSession,
+    PoseHost, PoseRecord, SessionChannel, SessionLinks, SessionState, StateListener, StateMachine, PLAYER_RECORD_LEN,
     POSE_RECORD_LEN,
 };
 use std::cell::RefCell;
@@ -93,23 +93,23 @@ fn is_snan(bits: u32) -> bool {
     (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
 }
 
-/// `0x6D0000`: the 0x74-byte pose record copy.
+/// `0x6D0000`: the 0x74-byte per-player record copy.
 #[test]
-fn fn_006d0000_pose_record_copy() {
+fn fn_006d0000_player_record_copy() {
     const INT_WORDS: [usize; 8] = [0x00, 0x04, 0x14, 0x24, 0x34, 0x44, 0x54, 0x64];
     let v = load(include_str!("fn_vectors/006d0000.vec"), "0x006d0000");
     let rows = all_returned(&v, 43);
     let mut snan_rows = 0;
     for c in rows {
-        let src: [u8; POSE_COPY_LEN] = c.inputs[1].clone().try_into().expect("the source is 0x74 bytes");
-        let mut dst = [0xCDu8; POSE_COPY_LEN];
-        copy_pose_record(&mut dst, &src);
+        let src: [u8; PLAYER_RECORD_LEN] = c.inputs[1].clone().try_into().expect("the source is 0x74 bytes");
+        let mut dst = [0xCDu8; PLAYER_RECORD_LEN];
+        copy_player_record(&mut dst, &src);
         let mut exe = c.outputs[0].clone();
-        let snan = (0..POSE_COPY_LEN).step_by(4).any(|at| !INT_WORDS.contains(&at) && is_snan(word(&src, at)));
+        let snan = (0..PLAYER_RECORD_LEN).step_by(4).any(|at| !INT_WORDS.contains(&at) && is_snan(word(&src, at)));
         if snan {
             snan_rows += 1;
             let mut got = dst;
-            for at in (0..POSE_COPY_LEN).step_by(4) {
+            for at in (0..PLAYER_RECORD_LEN).step_by(4) {
                 if !INT_WORDS.contains(&at) {
                     let g = quiet_if_nan(word(&got, at));
                     got[at..at + 4].copy_from_slice(&g.to_le_bytes());
