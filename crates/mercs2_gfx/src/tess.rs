@@ -849,27 +849,91 @@ fn lerp_fill(a: &Fill, b: &Fill, t: f32) -> Result<Fill, String> {
     })
 }
 
-/// Bring a record list to absolute moves and split curves' shapes so two lists pair up edge for edge.
-/// A morph's end list may write an edge the start list writes as a curve as a line, and a style record
-/// may sit on one side only.
-fn edges_of(records: &[Record]) -> Vec<(Option<Record>, Option<Record>)> {
+/// An edge of a morph's shape, its points absolute.
+#[derive(Clone, Copy)]
+struct MorphEdge {
+    /// A line's is the point half way along it.
+    control: [f32; 2],
+    to: [f32; 2],
+    straight: bool,
+}
+
+/// Edges drawn with one set of styles from one move, as the exe's shape reader keeps them (`0x7F2530`): a style record
+/// ends a path, a path with no edge is dropped, and a path that follows another without a move starts at the pen.
+struct MorphPath {
+    fill0: u32,
+    fill1: u32,
+    line: u32,
+    from: [f32; 2],
+    edges: Vec<MorphEdge>,
+}
+
+fn morph_paths(records: &[Record]) -> Vec<MorphPath> {
+    let mut paths = Vec::new();
+    let (mut at, mut fill0, mut fill1, mut line) = ((0i32, 0i32), 0, 0, 0);
+    let twips = |p: (i32, i32)| [p.0 as f32, p.1 as f32];
+    let mut path = MorphPath { fill0, fill1, line, from: [0.0, 0.0], edges: Vec::new() };
+    for record in records {
+        match record {
+            Record::Style { move_to, fill0: f0, fill1: f1, line: l, .. } => {
+                at = move_to.unwrap_or(at);
+                fill0 = f0.unwrap_or(fill0);
+                fill1 = f1.unwrap_or(fill1);
+                line = l.unwrap_or(line);
+                let done = std::mem::replace(&mut path, MorphPath { fill0, fill1, line, from: twips(at), edges: Vec::new() });
+                if !done.edges.is_empty() {
+                    paths.push(done);
+                }
+            }
+            Record::Line { dx, dy } => {
+                let control = [*dx as f32 * 0.5 + at.0 as f32, *dy as f32 * 0.5 + at.1 as f32];
+                at = (at.0 + dx, at.1 + dy);
+                path.edges.push(MorphEdge { control, to: twips(at), straight: true });
+            }
+            Record::Curve { cx, cy, ax, ay } => {
+                let control = (at.0 + cx, at.1 + cy);
+                at = (control.0 + ax, control.1 + ay);
+                path.edges.push(MorphEdge { control: twips(control), to: twips(at), straight: false });
+            }
+        }
+    }
+    if !path.edges.is_empty() {
+        paths.push(path);
+    }
+    paths
+}
+
+/// The two shapes of a morph read `t` of the way from one to the other (`0x7FDF30`). The exe pairs edges, not records:
+/// each path it draws takes the fewer of what is left of the current start path and of the current end path, so either
+/// shape may break its paths where the other does not. A path drawn has the start path's styles and begins between the
+/// two current paths' moves, also where one of them is being continued, so there its first edge starts off the pen.
+fn morph_between(start: &[MorphPath], end: &[MorphPath], t: f32) -> Vec<MorphPath> {
+    let between = |a: [f32; 2], b: [f32; 2]| [(b[0] - a[0]) * t + a[0], (b[1] - a[1]) * t + a[1]];
     let mut out = Vec::new();
-    for r in records {
-        match r {
-            Record::Style { .. } => out.push((Some(r.clone()), None)),
-            _ => out.push((None, Some(r.clone()))),
+    // The path and the edge each shape is at.
+    let (mut s, mut used_s, mut e, mut used_e) = (0, 0, 0, 0);
+    while let (Some(a), Some(b)) = (start.get(s), end.get(e)) {
+        let count = (a.edges.len() - used_s).min(b.edges.len() - used_e);
+        let edges = a.edges[used_s..used_s + count]
+            .iter()
+            .zip(&b.edges[used_e..used_e + count])
+            .map(|(x, y)| MorphEdge {
+                control: between(x.control, y.control),
+                to: between(x.to, y.to),
+                straight: x.straight && y.straight,
+            })
+            .collect();
+        out.push(MorphPath { fill0: a.fill0, fill1: a.fill1, line: a.line, from: between(a.from, b.from), edges });
+        used_s += count;
+        used_e += count;
+        if used_s == a.edges.len() {
+            (s, used_s) = (s + 1, 0);
+        }
+        if used_e == b.edges.len() {
+            (e, used_e) = (e + 1, 0);
         }
     }
     out
-}
-
-fn as_curve(record: &Record) -> Result<(i32, i32, i32, i32), String> {
-    match record {
-        Record::Curve { cx, cy, ax, ay } => Ok((*cx, *cy, *ax, *ay)),
-        // A line as the curve its midpoint controls.
-        Record::Line { dx, dy } => Ok((dx / 2, dy / 2, dx - dx / 2, dy - dy / 2)),
-        Record::Style { .. } => Err("a style record where a morph wants an edge".into()),
-    }
 }
 
 /// A morph's shape at `ratio` of 65535.
@@ -891,41 +955,27 @@ pub fn tessellate_morph(morph: &Morph, ratio: u16) -> Result<Vec<Part>, String> 
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let end_edges: Vec<&Record> = morph.end.iter().filter(|r| !matches!(r, Record::Style { .. })).collect();
-    let end_moves: Vec<(i32, i32)> = morph
-        .end
-        .iter()
-        .filter_map(|r| match r {
-            Record::Style { move_to, .. } => *move_to,
-            _ => None,
-        })
-        .collect();
+    // Each point is rounded to the twips the record walker works in, so that edges which meet still do.
+    let twips = |p: [f32; 2]| (p[0].round() as i32, p[1].round() as i32);
     let mut records = Vec::new();
-    let mut edge = 0;
-    let mut mover = 0;
-    for (style, drawn) in edges_of(&morph.start) {
-        if let Some(Record::Style { move_to, fill0, fill1, line, styles }) = style {
-            let move_to = match move_to {
-                Some((x, y)) => {
-                    let (ex, ey) = *end_moves.get(mover).ok_or("a morph's end shape has too few moves")?;
-                    mover += 1;
-                    Some((lerp_i(x, ex, t), lerp_i(y, ey, t)))
-                }
-                None => None,
-            };
-            records.push(Record::Style { move_to, fill0, fill1, line, styles });
-        }
-        if let Some(start) = drawn {
-            let end = end_edges.get(edge).ok_or("a morph's end shape has too few edges")?;
-            edge += 1;
-            let (c0, c1, c2, c3) = as_curve(&start)?;
-            let (d0, d1, d2, d3) = as_curve(end)?;
-            records.push(Record::Curve {
-                cx: lerp_i(c0, d0, t),
-                cy: lerp_i(c1, d1, t),
-                ax: lerp_i(c2, d2, t),
-                ay: lerp_i(c3, d3, t),
+    for path in morph_between(&morph_paths(&morph.start), &morph_paths(&morph.end), t) {
+        let mut at = twips(path.from);
+        records.push(Record::Style {
+            move_to: Some(at),
+            fill0: Some(path.fill0),
+            fill1: Some(path.fill1),
+            line: Some(path.line),
+            styles: None,
+        });
+        for edge in path.edges {
+            let to = twips(edge.to);
+            records.push(if edge.straight {
+                Record::Line { dx: to.0 - at.0, dy: to.1 - at.1 }
+            } else {
+                let control = twips(edge.control);
+                Record::Curve { cx: control.0 - at.0, cy: control.1 - at.1, ax: to.0 - control.0, ay: to.1 - control.1 }
             });
+            at = to;
         }
     }
     walk(&records, fills, lines)
@@ -993,6 +1043,69 @@ mod fn_vectors_flash_miter {
             })
             .collect();
         (pen, run, exe_vertices, exe_triangles)
+    }
+
+    /// The records of the paths a row's page holds, as `0x7F2530` writes them (the spec's header has the layout).
+    fn page_records(page: &[u8], paths: usize) -> Vec<Record> {
+        let int = |at: usize| word(page, at) as i32;
+        let mut records = Vec::new();
+        let mut at = 8;
+        for _ in 0..paths {
+            let [head, fill0, fill1, line] = [0, 1, 2, 3].map(|k| page[at + k] as u32);
+            records.push(Record::Style {
+                move_to: Some((int(at + 4), int(at + 8))),
+                fill0: Some(fill0),
+                fill1: Some(fill1),
+                line: Some(line),
+                styles: None,
+            });
+            let curves = word(page, at + 12);
+            at += 16;
+            for edge in 0..head >> 4 {
+                if curves & (1 << edge) == 0 {
+                    records.push(Record::Line { dx: int(at), dy: int(at + 4) });
+                    at += 8;
+                } else {
+                    records.push(Record::Curve { cx: int(at), cy: int(at + 4), ax: int(at + 8), ay: int(at + 12) });
+                    at += 16;
+                }
+            }
+        }
+        records
+    }
+
+    #[test]
+    fn fn_007fdf30_a_morph_read_between_its_paths() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/007fdf30.vec")).expect("vectors");
+        assert_eq!(v.header("function"), Some("0x007fdf30"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // Inputs are the spec's arguments in order: character 2, start shape 6, end shape 7, their pages 8 and 9,
+            // the output paths 10.
+            let ratio = float(&c.inputs[2], 0x20);
+            let [start, end] = [(6, 8), (7, 9)].map(|(shape, page)| {
+                let paths = word(&c.inputs[shape], 0x38) as usize;
+                assert!(paths <= 2, "case {}: {paths} paths", c.index);
+                morph_paths(&page_records(&c.inputs[page], paths))
+            });
+            let ours = morph_between(&start, &end, ratio);
+            // The counts the case laid the exe's output paths out with.
+            let counts: Vec<usize> = [0x18, 0x3C, 0x60].iter().map(|at| word(&c.inputs[10], *at) as usize).filter(|n| *n > 0).collect();
+            assert_eq!(ours.iter().map(|p| p.edges.len()).collect::<Vec<_>>(), counts, "case {}", c.index);
+            for (i, path) in ours.iter().enumerate() {
+                let record = &c.outputs[0][i * 0x24..];
+                let styles = [word(record, 0), word(record, 4), word(record, 8)];
+                assert_eq!([path.fill0, path.fill1, path.line], styles, "case {} path {i}: styles", c.index);
+                let from = [word(record, 0x0C), word(record, 0x10)];
+                assert_eq!(path.from.map(f32::to_bits), from, "case {} path {i}: move", c.index);
+                for (j, edge) in path.edges.iter().enumerate() {
+                    let exe = [0, 4, 8, 12].map(|k| word(&c.outputs[1 + i], j * 16 + k));
+                    let port = [edge.control[0], edge.control[1], edge.to[0], edge.to[1]].map(f32::to_bits);
+                    assert_eq!(port, exe, "case {} path {i} edge {j}", c.index);
+                }
+            }
+        }
     }
 
     fn inside(t: [P; 3], q: [f64; 2]) -> bool {
