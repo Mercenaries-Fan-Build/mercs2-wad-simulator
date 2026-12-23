@@ -230,9 +230,11 @@ mod leaves {
             let [coll, parent, shape, vt, _world, _w, _t, m] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
             let chained = word(coll, 0xC) != 0;
             let root_filter = if chained { word(parent, 0x1C) } else { word(coll, 0x1C) };
-            let index = word(shape, 0xC) as usize;
-            assert!(index < 4, "case {}: material {index}", c.index);
-            let material = (chained && word(parent, 0) != 0).then(|| word(m, 0x110 + 4 * index));
+            let material = (chained && word(parent, 0) != 0).then(|| {
+                let index = word(shape, 0xC) as usize;
+                assert!(index < 4, "case {}: material {index}", c.index);
+                word(m, 0x110 + 4 * index)
+            });
             let answer = if word(vt, 0x10) == 0x0D20_0000 { 0x33 } else { 0x12 };
             let mut asked = false;
             let port = surface_on_layer_19(root_filter, material, || {
@@ -325,10 +327,13 @@ mod impulse {
             // the body's address as the matching parts hold it (0 when the row's first part was given none)
             let at = word(q2, 0x38);
             assert_ne!(at, 0, "case {}: the third part always holds the body", c.index);
-            let n = word(actor, 0x50) as usize;
-            assert!(n <= 3, "case {}: {n} parts", c.index);
-            let parts = [q0, q1, q2].iter().take(n).map(|q| (word(q, 0x38), word(q, 0x60))).collect();
-            let struck = (word(body, 0xC) != 0).then(|| StruckActor { object: word(actor, 0x10), parts });
+            // a case with no actor has a null word at [body + 0xC] and no actor bytes
+            let struck = (word(body, 0xC) != 0).then(|| {
+                let n = word(actor, 0x50) as usize;
+                assert!(n <= 3, "case {}: {n} parts", c.index);
+                let parts = [q0, q1, q2].iter().take(n).map(|q| (word(q, 0x38), word(q, 0x60))).collect();
+                StruckActor { object: word(actor, 0x10), parts }
+            });
             let impulse = [float(imp, 0), float(imp, 4), float(imp, 8)];
             let position = [float(pos, 0), float(pos, 4), float(pos, 8)];
             let port = body_impulse_messages(at, struck.as_ref(), impulse, position, report[0] != 0);
@@ -359,6 +364,22 @@ mod impulse {
             later += usize::from(message.part > 0);
         }
         assert!(silent > 2 && one > 3 && two > 3 && later > 1, "silent {silent} one {one} two {two} later {later}");
+    }
+
+    /// `0x42C3B0` with an actor none of whose parts has the body: nothing is posted.
+    #[test]
+    fn fn_0042c3b0_body_impulse_messages_without_a_part() {
+        let v = load(include_str!("fn_vectors/0042c3b0_absent.vec"), "0x0042c3b0");
+        for c in &v.cases {
+            let actor = &c.inputs[4];
+            // the count is signed in the exe (`jl`)
+            let n = (word(actor, 0x50) as i32).max(0) as usize;
+            assert!(n <= 2, "case {}: {n} parts", c.index);
+            let struck = StruckActor { object: word(actor, 0x10), parts: vec![(0, 0); n] };
+            // any body that no part has
+            assert_eq!(body_impulse_messages(1, Some(&struck), [1.0, 0.0, 0.0], [0.0; 3], true), None, "case {}", c.index);
+            assert!(v.calls(row(c), 0).expect("calls decode").is_empty(), "case {}", c.index);
+        }
     }
 }
 
@@ -417,6 +438,104 @@ mod feed {
             }
         }
         assert!(both > 3 && one > 1 && empty > 0, "both {both} one {one} empty {empty}");
+    }
+}
+
+mod tail {
+    use super::support::*;
+    use mercs2_physics::hkp::character::place_phantom_transform;
+    use mercs2_physics::hkp::ground_collector::{read_ground, GroundCollector};
+
+    /// `0x42DE80`, `place_phantom_transform`: the sixteen words of the phantom's transform and the context's state.
+    #[test]
+    fn fn_0042de80_place_phantom_transform() {
+        let v = load(include_str!("fn_vectors/0042de80.vec"), "0x0042de80");
+        let mut snan_rows = 0;
+        for c in &v.cases {
+            let (from, xf, ctx) = (&c.inputs[1], &c.inputs[3], &c.inputs[4]);
+            let mut port: [f32; 16] = std::array::from_fn(|k| float(xf, 4 * k));
+            let state = place_phantom_transform(&mut port, &std::array::from_fn(|k| float(from, 4 * k)));
+            let snan = has_snan((0..16).map(|k| word(from, 4 * k)));
+            snan_rows += usize::from(snan);
+            for (k, v) in port.iter().enumerate() {
+                same_float(word(&c.outputs[0], 4 * k), v.to_bits(), snan, &format!("case {} word {k}", c.index));
+            }
+            let mut want = ctx.clone();
+            put(&mut want, 0x40C, state);
+            assert_eq!(c.outputs[1], want, "case {} context", c.index);
+        }
+        assert!(snan_rows > 0);
+    }
+
+    /// `0x429190`, `read_ground`, up to the animation's height ratio: the actor's `+0x18C..+0x194` and `+0x3F8..+0x400`, and
+    /// the call of `0x41D410` with the object and the second collector's surface words.
+    #[test]
+    fn fn_00429190_read_ground() {
+        let v = load(include_str!("fn_vectors/00429190.vec"), "0x00429190");
+        let (mut resting, mut empty, mut on_object) = (0, 0, 0);
+        for c in &v.cases {
+            let [actor, _proxy, phantom, object, component, rest] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+            let reads = actor[0x224] == 0 && word(phantom, 8) != 0 && actor[0x7FC] != 0;
+            let mut a = GroundCollector::new(1);
+            a.accum = [float(actor, 0x604), float(actor, 0x608), float(actor, 0x60C)];
+            let mut b = GroundCollector::new(0);
+            b.accum = [float(actor, 0x7E4), float(actor, 0x7E8), float(actor, 0x7EC)];
+            let w = word(actor, 0x7B8);
+            b.surface = [w as u16, (w >> 16) as u16];
+            b.object = word(actor, 0x7C4);
+            let mut asked = None;
+            let port = read_ground(
+                reads,
+                [float(rest, 0), float(rest, 4), float(rest, 8)],
+                &a,
+                &b,
+                |o, words| {
+                    asked = Some((o, words));
+                    // what the stub answers
+                    0x33
+                },
+                |_| word(component, 0x10),
+                |_| word(object, 0x60),
+            );
+
+            let calls = v.calls(row(c), 1).expect("calls decode");
+            let surfaces: Vec<_> = calls.iter().filter(|x| x.stub == "surface").collect();
+            assert_eq!(surfaces.len(), usize::from(asked.is_some()), "case {}", c.index);
+            if let Some((o, words)) = asked {
+                assert_eq!(surfaces[0].args[0].word, o, "case {} object", c.index);
+                assert_eq!(surfaces[0].args[1].bytes, [words[0].to_le_bytes(), words[1].to_le_bytes()].concat(), "case {} words", c.index);
+            }
+            assert_eq!(calls.iter().any(|x| x.stub == "post"), reads, "case {} POST", c.index);
+            let got = &c.outputs[0];
+            let snan = has_snan([0x604, 0x60C, 0x7E4, 0x7EC].map(|o| word(actor, o)));
+            // the harness marks a row whose `addss` met two NaNs: its emulator keeps the other one than the processor, which
+            // keeps the first operand's (BRIEF_LANE.md, `# nan:` lines); there only NaN-ness is compared
+            let two_nans = !v.marks(c.index).is_empty();
+            for (k, v) in port.sums.iter().enumerate() {
+                let exe = word(got, 0x18C + 4 * k);
+                if two_nans && v.is_nan() {
+                    assert!(f32::from_bits(exe).is_nan(), "case {} sum {k}", c.index);
+                } else {
+                    same_float(exe, v.to_bits(), snan, &format!("case {} sum {k}", c.index));
+                }
+            }
+            let mut want = actor.clone();
+            want[0x18C..0x198].copy_from_slice(&got[0x18C..0x198]);
+            if let Some(ground) = port.ground {
+                for (k, v) in ground.iter().enumerate() {
+                    put(&mut want, 0x3F8 + 4 * k, *v);
+                }
+                if b.object == 0 {
+                    empty += 1;
+                } else {
+                    on_object += 1;
+                }
+            } else {
+                resting += 1;
+            }
+            assert_eq!(got, &want, "case {}", c.index);
+        }
+        assert!(resting >= 3 && empty > 0 && on_object > 3, "resting {resting} empty {empty} object {on_object}");
     }
 }
 
@@ -601,7 +720,8 @@ mod filter {
                 motion,
                 player: word(avt, 0x30) == PLAYER_YES,
                 kind: if word(ovt, 0xE0) == KIND_ONE { 1 } else { 2 },
-                value_60: word(value, 0x60),
+                // a case without the value object has a null property 0x2001 and no bytes for it
+                value_60: if value.is_empty() { 0 } else { word(value, 0x60) },
                 pushed: false,
             };
             let mut port = read(col, c.index);
@@ -619,6 +739,9 @@ mod filter {
             let snan = has_snan((0..8).map(|k| word(rec, 4 * k)));
             same_collector(&c.outputs[0], &want, snan, c.index);
 
+            *seen.entry("no ground property").or_insert(0) += usize::from(subject.ground_property == 0 && n > 0);
+            *seen.entry("no object").or_insert(0) += usize::from(subject.object.is_none());
+            *seen.entry("no owner").or_insert(0) += usize::from(actor == 0);
             *seen.entry("kept").or_insert(0) += usize::from(port.points.len() > before);
             *seen.entry("pushed").or_insert(0) += usize::from(exe.contains(&Call::Push));
             *seen.entry("impulse").or_insert(0) += usize::from(exe.contains(&Call::Impulse));
