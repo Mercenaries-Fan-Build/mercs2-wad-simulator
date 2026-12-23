@@ -1,0 +1,49 @@
+# ToPrimitive, 0x762090, past valueOf: an object or function made for the case, in the running game's environment
+# 0x1EADC6A0 (see 00762090_live.yaml). The object is `obj`; its object interface is obj+0x10, whose vtable `vt` holds
+# GetTextValue at +4 and GetMemberRaw at +0x2C. +4 is one of the image's own implementations: 0x811D30 (every class but the
+# ones below; answers NULL), 0x78AF80 (Boolean: "true"/"false" by the byte at obj+0x30), 0x7B8870 (Date: "Date"), 0x7AF1D0
+# (String: the text of the node at obj+0x30). +0x2C is one of three recording stubs: gm_no (0x0D200000, finds nothing),
+# gm_yes (0x0D200010, finds the member and leaves the value undefined, so the call 0x7636B0 of a value that is not a
+# function answers undefined), gm_no_then_yes (0x0D200020, finds no valueOf and then a toString).
+# obj+0x30 = the string node; 0x1EAC1A40 is "valueOf", 0x1EAC1A70 "toString".
+# Branches reached: valueOf found (0x762123, the result is the call's, whatever its type); not found, an object whose
+# GetTextValue answers a string (0x76219C, interned by 0x775D80) or NULL (0x7621E8, ToString 0x760AC0: the context's
+# "[object Object]" 0x1EAC1AA0); a function (ToString: "[type Function]" 0x1EAC1B00, no member looked up); a toString
+# found under the recursion guard 0x771880 (its value undefined, so the string is "undefined"). A NULL object is not
+# run: the port cannot hold one.
+function: 0x00762090
+name: fn_00762090_fall
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+libraries: [msvcr80.dll]
+thread: {fls: {6: block}}
+stubs:
+  - {name: gm_no, convention: thiscall, args: [{name: sc}, {name: name}, {name: out}], returns: 0}
+  - {name: gm_yes, convention: thiscall, args: [{name: sc}, {name: name}, {name: out}], returns: 1}
+  - {name: gm_no_then_yes, convention: thiscall, args: [{name: sc}, {name: name}, {name: out}], returns: [0, 1]}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  # The context's string manager [0x1EDA3658] = 0x294AA6B0, which 0x775D80 searches.
+  - {name: strings, kind: dump, address: 0x294AA000, size: 0x3000}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: text, offset: 4, kind: int, default: 0x00811D30, edges: none}, {name: member, offset: 0x2C, kind: int, default: 0x0D200000, edges: none}]}
+  - {name: obj, kind: heap, size: 0x80, fields: [{name: vt, offset: 0x10, kind: ptr, to: vt}, {name: word, offset: 0x30, kind: int, default: 0, edges: none}]}
+  - {name: v, kind: heap, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 5, max: 7, edges: none}, {name: o, offset: 4, kind: ptr, to: obj}]}
+  - {name: pv, kind: ptr, to: v, reg: eax}
+  - {name: result, kind: out, size: 0x10, fill: 0xCD}
+  - {name: env, kind: int, default: 0x1EADC6A0, edges: none}
+capture: ["out:result", calls]
+cases:
+  - {v: {t: 5}}
+  - {v: {t: 7}}
+  - {v: {t: 5}, vt: {member: 0x0D200010}}
+  - {v: {t: 7}, vt: {member: 0x0D200010}}
+  - {v: {t: 5}, vt: {text: 0x0078AF80}, obj: {word: 0}}
+  - {v: {t: 5}, vt: {text: 0x0078AF80}, obj: {word: 1}}
+  - {v: {t: 5}, vt: {text: 0x007B8870}}
+  - {v: {t: 5}, vt: {text: 0x007AF1D0}, obj: {word: 0x1EAC1A40}}
+  - {v: {t: 5}, vt: {text: 0x007AF1D0}, obj: {word: 0x1EAC1A70}}
+  - {v: {t: 5}, vt: {member: 0x0D200020}}
+  - {v: {t: 7}, vt: {member: 0x0D200020}}
