@@ -741,7 +741,10 @@ fn a_person_told_to_flee_runs_and_stops() {
     assert!(!frames[over][0], "the flight ends with it: Flee left");
     // "PathFollower" (`0x594AF0`) orders him along the path at the running stick, 0.67 times the turn's share.
     let along = |s: &[f32; 3]| (0..3).map(|k| s[k] * step_taken[k]).sum::<f32>() / 10.0;
-    assert!(street.moves.iter().any(|s| (0.4..0.68).contains(&along(s))), "{:?}", street.moves);
+    // He never leaves where he stands here, so the path stays straight ahead of him: the turn's share is 1.
+    // At detail 3 he heads for the point 2 m along the path, so the first order already points down it.
+    assert!(!street.moves.is_empty(), "he was never told to run");
+    assert!(street.moves.iter().all(|s| (along(s) - 0.67).abs() < 1e-4), "{:?}", street.moves);
 }
 
 /// `00594a90.yaml`: args self, p, a, log.
