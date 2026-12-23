@@ -11,7 +11,7 @@
 # fpu_cw 0x007F: the worker's, as 004a66f0.yaml. The function's own float work is SSE, so it does not depend on the word.
 # The matrix keeps its last column (0, 0, 0, 1) so that w is exactly 1 (the reciprocal estimate of 1.0 is the one value the CPU
 # model needs); rows are the identity plus a small perturbation and a translation.
-# Not covered: a GetData that returns S_OK; the packet's words (the builder is stubbed); the ring row's memory.
+# Not covered: an S_OK with a pixel count above 0; the packet's words (the builder is stubbed); the ring row's memory.
 function: 0x004a68f0
 name: fn_004a68f0
 convention: stdcall
