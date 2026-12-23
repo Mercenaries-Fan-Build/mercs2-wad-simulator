@@ -10,7 +10,9 @@
 #     [[0x01176288]+0x5BC], vtable+0x158) copies 0x40 bytes of the elements to a sink; the surface upload 0x74DAA0
 #     copies its bytes to a sink.
 # Branches: count 0 (0), wrong magic (1), short header (2), short table (8), short record header (9), a ReadData that
-# meets the end of the file (10: Load still returns true), records with and without data.
+# meets the end of the file (10: Load still returns true), records with and without data, a table entry whose flags
+# are not the header's (11), a data size under and over the header's length (12, 13). The log keeps its format pointer
+# at [0x019F0808].
 function: 0x00759350
 convention: thiscall
 fpu_cw: 0x027F
@@ -133,7 +135,7 @@ args:
       - {name: arena, offset: 0x20, kind: ptr, to: arena}
   - {name: sinks, kind: heap, size: 0x200, fields: [{name: s0, offset: 0, kind: int}]}
   - {name: arena, kind: heap, size: 0x400, fields: [{name: a0, offset: 0, kind: int}]}
-capture: [eax, "mem:0x019F2000:0x300", "out:sinks", "out:arena", "mem:0x019F0818:4"]
+capture: [eax, "mem:0x019F2000:0x300", "out:sinks", "out:arena", "mem:0x019F0818:4", "mem:0x019F0808:4"]
 cases:
   # 0: no records
   - {mgr: {hsize: 0x1c}, n: 0, file: {w00: 0x50524543, w01: 2, w02: 0, w03: 0x1c}, vars: {end: 16}}
@@ -181,3 +183,18 @@ cases:
     n: 10
     file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w06: 0x30, w08: 0x50, w0a: 16, w0c: 0x0CD5B660, w0e: 0x0CD5C000, w0f: 101, w10: 520, w12: 16, w13: 0x58, w14: 0x00010000, w15: 0x00030002}
     vars: {end: 0x58, d3d: 0x019F4000, vt: 0x019F3040}
+  # 11: a surface whose table flags (3, no data entry) are not its header's (1)
+  - mgr: {name: 0x00BD6E88, hsize: 0x28}
+    n: 11
+    file: {w00: 0x50524543, w01: 1, w02: 1, w03: 0x28, w04: 0xDC517E83, w05: 3, w06: 0x30, w0c: 0xDC517E83, w0d: 1, w0e: 0x0CD5C000, w0f: 75, w10: 2, w11: 1, w14: 320, w15: 240, w16: 0x58}
+    vars: {end: 0x60, d3d: 0x019F4000, vt: 0x019F3020}
+  # 12: an index record with no data bytes although its header says 20
+  - mgr: {hsize: 0x1c}
+    n: 12
+    file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w06: 0x30, w08: 0x50, w0c: 0x0CD5B660, w0e: 0x0CD5C000, w0f: 101, w10: 520, w12: 20, w13: 0x58}
+    vars: {end: 0x50, d3d: 0x019F4000, vt: 0x019F3040}
+  # 13: an index record with 16 data bytes where its header says 8
+  - mgr: {hsize: 0x1c}
+    n: 13
+    file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w06: 0x30, w08: 0x50, w0a: 16, w0c: 0x0CD5B660, w0e: 0x0CD5C000, w0f: 101, w10: 520, w12: 8, w13: 0x58, w14: 0x00010000, w15: 0x00030002, w16: 0x00050004, w17: 0x00070006}
+    vars: {end: 0x60, d3d: 0x019F4000, vt: 0x019F3040}
