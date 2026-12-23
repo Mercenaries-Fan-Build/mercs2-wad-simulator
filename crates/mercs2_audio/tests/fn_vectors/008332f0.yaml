@@ -1,0 +1,35 @@
+# 0x008332F0: set a region node's range and put it on the table's live list (RegionReads::set_range).
+#
+# Registers: EAX = the node, EDI = the size asked for, ESI = the file record (may be null). Stack: offset low, offset
+# high; `ret 8`. Reads: record u16 +4; [0x011763F4] = the table, its live list at +0x20 (+0x24 = the tail link), +0x2C.
+# Writes: node +0x30 = lo & ~0x7FF, +0x34 = +0x3C = hi, +0x38 = lo, +0x40 = ((size + lo + 0x7FF) & ~0x7FF) - +0x30 (32-bit),
+# +0x44 = size, u16 +0x98 = 1, +0x50 = +0x74 = 0, +0x2C = ESI; record u16 +4 = ((w & 0xFFFC) + 4) ^ (w & 3);
+# table +0x2C += 1; the link at node +8 appended. Branch: ESI == 0 (JZ at 0x83333E) = the {rec: null} cases.
+function: 0x008332f0
+name: stream region node range
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: lo, kind: int}
+  - {name: hi, kind: int}
+  - {name: node, kind: inout, reg: eax, size: 0xA0, fill: 0xA5}
+  - {name: size, kind: int, reg: edi}
+  - {name: rec, kind: inout, reg: esi, size: 8, fill: 0xA5, fields: [{name: refs, offset: 4, kind: u16}]}
+  - {name: table, kind: heap, size: 0x60, fields: [
+      {name: lnext, offset: 0x20, kind: ptr, to: tail, at: 8},
+      {name: lprev, offset: 0x24, kind: ptr, to: tail, at: 8},
+      {name: lcount, offset: 0x2C, kind: int}]}
+  - {name: tail, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: tnext, offset: 8, kind: ptr, to: table, at: 0x20},
+      {name: tprev, offset: 0xC, kind: ptr, to: table, at: 0x20},
+      {name: tnode, offset: 0x10, kind: ptr, to: tail}]}
+  - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+capture: ["out:node", "out:rec", "out:table", "out:tail"]
+cases:
+  - {lo: 0, hi: 0, size: 0, rec: {refs: 0}}
+  - {lo: 0x1262DAF0, hi: 0, size: 65520, rec: {refs: 0xFFFF}}
+  - {lo: 0xFFFFF801, hi: 7, size: 0x800, rec: {refs: 0xFFFC}}
+  - {lo: 0x800, hi: 1, size: 0x800, rec: null}
+  - {lo: 0x7FF, hi: 0, size: 0xFFFFFFFF, rec: {refs: 3}}
+generate: {seed: 83320, count: 80}
