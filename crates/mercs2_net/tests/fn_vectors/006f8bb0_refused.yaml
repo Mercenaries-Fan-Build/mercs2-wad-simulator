@@ -1,0 +1,13 @@
+name: 0x6F8BB0 with 0x6CDC90 answering no
+function: 0x006f8bb0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: may, convention: cdecl, args: [], returns: 0, at: 0x006CDC90}
+args:
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: block, kind: global, address: 0x00F77C98, size: 0x244, fields: [{name: n, offset: 0, kind: u8, default: 2, edges: none}]}
+  - {name: flag, kind: global, address: 0x0117618A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 9, edges: none}]}
+capture: ["mem:0x00F77C98:0x244", "mem:0x0117618A:1", calls]
+cases:
+  - {}
