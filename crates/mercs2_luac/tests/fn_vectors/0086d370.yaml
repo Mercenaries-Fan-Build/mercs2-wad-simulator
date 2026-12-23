@@ -1,0 +1,16 @@
+# FUN_0086D370 (pc-v10, 0x86D370..0x86D38C): `luaM_toobig` (lmem.c:66). cdecl, one stack argument L ([ebp+8]); `ret` pops 0 (0x86D38C).
+# It calls luaG_runerror(L, 0xBEA298 "memory allocation error: block too big") (0x86D37F, `add esp,8`; stubbed and recorded, the real one
+# longjmps) and returns 0 (`xor eax,eax`). Cases: any L; the call's L word and the 40 bytes behind the message are compared.
+function: 0x0086d370
+name: fn_0086d370
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: runerror, convention: cdecl, args: [{name: L}, {name: fmt, bytes: 40}], returns: 0, at: 0x0085ef30}
+args:
+  - {name: L, kind: int, edges: none, default: 0x1234}
+capture: [eax, calls]
+cases:
+  - {L: 0x1234}
+  - {L: 0}
+  - {L: 0xFFFFFFFF}
