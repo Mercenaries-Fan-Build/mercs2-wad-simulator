@@ -1,0 +1,60 @@
+name: "0x8DFC70: hkpLimitedHingeConstraintData setInWorldSpace(TA, TB, pivot, axis)"
+# thiscall, `ret 0x10` (0x008DFF02). Writes +0x20..+0x9F of the object: the two frames. A transform is three rotation
+# columns and the translation, 16 bytes each. The root is `_CIsqrt` (the thunk 0x009EE730), run as the game ran it.
+# The explicit cases are the outpost gate leaf's: axis (0, -1, 0) and (0, 1, 0) for bodies turned by yaw 0, 45, -45,
+# 90 and 135 degrees about y, each body at its own position.
+function: 0x008dfc70
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - {name: this, kind: this, size: 0xD0}
+  - name: ta
+    kind: in
+    size: 64
+    fields: &t
+      - {name: c0x, offset: 0, kind: f32, min: -1, max: 1}
+      - {name: c0y, offset: 4, kind: f32, min: -1, max: 1}
+      - {name: c0z, offset: 8, kind: f32, min: -1, max: 1}
+      - {name: c1x, offset: 16, kind: f32, min: -1, max: 1}
+      - {name: c1y, offset: 20, kind: f32, min: -1, max: 1}
+      - {name: c1z, offset: 24, kind: f32, min: -1, max: 1}
+      - {name: c2x, offset: 32, kind: f32, min: -1, max: 1}
+      - {name: c2y, offset: 36, kind: f32, min: -1, max: 1}
+      - {name: c2z, offset: 40, kind: f32, min: -1, max: 1}
+      - {name: px, offset: 48, kind: f32, min: -3000, max: 3000}
+      - {name: py, offset: 52, kind: f32, min: -100, max: 400}
+      - {name: pz, offset: 56, kind: f32, min: -3000, max: 3000}
+  - {name: tb, kind: in, size: 64, fields: *t}
+  - name: pivot
+    kind: in
+    size: 16
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -3000, max: 3000}
+      - {name: y, offset: 4, kind: f32, min: -100, max: 400}
+      - {name: z, offset: 8, kind: f32, min: -3000, max: 3000}
+  - name: axis
+    kind: in
+    size: 16
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -10, max: 10}
+      - {name: y, offset: 4, kind: f32, min: -10, max: 10}
+      - {name: z, offset: 8, kind: f32, min: -10, max: 10}
+capture: [this]
+cases:
+  - {ta: {c0x: 1, c0y: 0, c0z: 0, c1x: 0, c1y: 1, c1z: 0, c2x: 0, c2y: 0, c2z: 1}, tb: {c0x: 1, c0y: 0, c0z: 0, c1x: 0, c1y: 1, c1z: 0, c2x: 0, c2y: 0, c2z: 1}, axis: {x: 0, y: -1, z: 0}}
+  - {ta: {c0x: 0.70710677, c0y: 0, c0z: 0.70710677, c1x: 0, c1y: 1, c1z: 0, c2x: -0.70710677, c2y: 0, c2z: 0.70710677, px: 2719.85, py: -13.614767, pz: -1083.8398}, tb: {c0x: 0.70710677, c0y: 0, c0z: 0.70710677, c1x: 0, c1y: 1, c1z: 0, c2x: -0.70710677, c2y: 0, c2z: 0.70710677, px: 2721.68, py: -10.917, pz: -1076.38}, pivot: {x: 2724.5, y: -12.75, z: -1079.2}, axis: {x: 0, y: -1, z: 0}}
+  - {ta: {c0x: 0.70710677, c0y: 0, c0z: -0.70710677, c1x: 0, c1y: 1, c1z: 0, c2x: 0.70710677, c2y: 0, c2z: 0.70710677}, tb: {c0x: 0.70710677, c0y: 0, c0z: -0.70710677, c1x: 0, c1y: 1, c1z: 0, c2x: 0.70710677, c2y: 0, c2z: 0.70710677}, axis: {x: 0, y: 1, z: 0}}
+  - {ta: {c0x: 0, c0y: 0, c0z: 1, c1x: 0, c1y: 1, c1z: 0, c2x: -1, c2y: 0, c2z: 0}, tb: {c0x: 0, c0y: 0, c0z: -1, c1x: 0, c1y: 1, c1z: 0, c2x: 1, c2y: 0, c2z: 0}, axis: {x: 0, y: -1, z: 0}}
+  - {ta: {c0x: -0.70710677, c0y: 0, c0z: 0.70710677, c1x: 0, c1y: 1, c1z: 0, c2x: -0.70710677, c2y: 0, c2z: -0.70710677}, tb: {c0x: -0.70710677, c0y: 0, c0z: -0.70710677, c1x: 0, c1y: 1, c1z: 0, c2x: 0.70710677, c2y: 0, c2z: -0.70710677}, axis: {x: 0, y: -1, z: 0}}
+  - {axis: {x: 3, y: 1, z: 2}}
+  - {axis: {x: 3, y: 2, z: 1}}
+  - {axis: {x: 1, y: 3, z: 2}}
+  - {axis: {x: 2, y: 3, z: 1}}
+  - {axis: {x: 1, y: 1, z: 1}}
+  - {axis: {x: 0, y: 0, z: 0}}
+  - {axis: {x: "nan", y: 1, z: 2}}
+generate: {seed: 9, count: 100, edges: true}
