@@ -1,0 +1,25 @@
+# FUN_005AED70 (pc-v10, 0x5AED70..0x5AEF0D), `Camera.GetYaw`: handle 0x59FF50, else one nil; 0x70F560 (run as it is) finds
+# the camera, else one nil; else the yaw of its rotation is pushed. Only the nil answers are run here: a NULL handle
+# fails the lookup. The path with a camera is not run (the port has no camera to read).
+# Branches: argument 1 no userdata (cases 1-3), lookup 0 (4).
+function: 0x005aed70
+name: fn_005aed70
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+args:
+  - {name: L, kind: inout, size: 0x30, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x48}, {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}, {name: ci, offset: 20, kind: ptr, to: ci}, {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}]}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0x40, kind: int, default: 0, edges: none}
+      - {name: t0, offset: 0x44, kind: int, default: 0, edges: none}
+capture: [eax, "out:stk"]
+cases:
+  - {}
+  - {stk: {t0: 1}}
+  - {stk: {t0: 3}}
+  - {stk: {t0: 2}}
