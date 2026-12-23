@@ -143,6 +143,46 @@ pub fn feed_cast_and_start(
     }
 }
 
+/// What `0x429190` leaves at the actor: `+0x18C..+0x194` and, when it read the collectors, `+0x3F8..+0x400`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundRead {
+    /// `+0x18C`, `+0x190`, `+0x194`: the two collectors' sums (`+0x1D4`, `+0x1DC`, the middle word 0), or
+    /// `[0x11766F0]` when the collectors are not read.
+    pub sums: [f32; 3],
+    /// `+0x3F8`, `+0x3FC`, `+0x400`: the surface under the actor, the id of the object there and its `+0x60`;
+    /// `None` when the job leaves them as they were.
+    pub ground: Option<[u32; 3]>,
+}
+
+/// The reader `0x429190` (`[esp+4]` = the actor), up to the animation's height ratio. With `reads` false (the
+/// actor seated, byte `+0x224`; its phantom out of the world, `[+0x2B4] + 8`; or byte `+0x7FC` 0) only the
+/// sums are written, from `[0x11766F0]` (`rest`). Else, after the move's POST (`0x42DEC0`, which the caller
+/// runs), the sums are those of `cast` (`+0x430`) and `start` (`+0x610`), and the ground is that of the
+/// second: nothing without an object (`+0x1B4`), else `surface_of` (`0x41D410` of the object and the surface
+/// words), `component_id` (`[[object + 0x40] + 0x10]`) and `link_of` (`[object + 0x60]`).
+pub fn read_ground(
+    reads: bool,
+    rest: [f32; 3],
+    cast: &GroundCollector,
+    start: &GroundCollector,
+    surface_of: impl FnOnce(u32, [u16; 2]) -> u32,
+    component_id: impl FnOnce(u32) -> u32,
+    link_of: impl FnOnce(u32) -> u32,
+) -> GroundRead {
+    if !reads {
+        return GroundRead { sums: rest, ground: None };
+    }
+    let sums = [add(cast.accum[0], start.accum[0]), 0.0, add(cast.accum[2], start.accum[2])];
+    let object = start.object;
+    let ground = if object == 0 {
+        [0; 3]
+    } else {
+        let surface = surface_of(object, start.surface);
+        [surface, component_id(object), link_of(object)]
+    };
+    GroundRead { sums, ground: Some(ground) }
+}
+
 /// What the filtering add `0x424F50` reads about the object under a contact's second collidable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterSubject {
