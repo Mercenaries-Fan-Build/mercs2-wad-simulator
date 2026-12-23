@@ -1,0 +1,65 @@
+# 0x0066D630: the LightObject listener's complete. One stack word (the entity key), ret 4. Plain code in the image (its
+# first bytes match the dump's). The constructors 0x004A73F0 / 0x004A6F30 and the bounds 0x004A7660 / 0x004A7120 run as they
+# are. Four callees are replaced:
+#   0x005857E0 (the row lookup): mov eax,[0x017E0000]; ret           -> the row
+#   0x0084AC20 (the allocator, cdecl): mov eax,[0x017E0004]; ret     -> the node buffer, so that it is captured whole
+#   0x00665DC0 (the wake radius, in xmm0): movss xmm0,[0x017E0008]; ret
+#   0x00649CB0 (the entity's render object attach, stdcall): a recording stub
+# Constants: 0xB97EEC 0.01, 0xBEAB0C 1e-6, 0xB9285C pi, 0xB9B664 1.0, 0xBB3B5C 0.85, 0xDFDCB4 0.98 (read only).
+# Activation runs on the main thread: 0x027F.
+# Branches: type 2 and 3 (another type reads through a null pointer: no row); spot far above / below / NaN; exponent above /
+# below / NaN; outer angle below 0, above pi, within, NaN.
+function: 0x0066d630
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+poke:
+  - {address: 0x005857e0, bytes: "a100007e01c3"}
+  - {address: 0x0084ac20, bytes: "a104007e01c3"}
+  - {address: 0x00665dc0, bytes: "f30f100508007e01c3"}
+stubs:
+  - {name: attach, convention: stdcall, at: 0x00649cb0, args: [{name: node}], returns: 0}
+args:
+  - {name: key, kind: int, default: 5, edges: none}
+  - name: row
+    kind: heap
+    size: 0x34
+    fields:
+      - {name: type, offset: 0, kind: int, default: 2, min: 2, max: 3, edges: bounded}
+      - {name: r, offset: 4, kind: f32, min: 0, max: 1}
+      - {name: g, offset: 8, kind: f32, min: 0, max: 1}
+      - {name: b, offset: 12, kind: f32, min: 0, max: 1}
+      - {name: intensity, offset: 16, kind: f32, min: 0, max: 20}
+      - {name: near, offset: 20, kind: f32, min: 0, max: 5}
+      - {name: far, offset: 24, kind: f32, min: 0, max: 65}
+      - {name: exponent, offset: 28, kind: f32, min: 0, max: 2}
+      - {name: inner, offset: 32, kind: f32, min: -1, max: 4, edges: none}
+      - {name: outer, offset: 36, kind: f32, min: -1, max: 4, edges: none}
+      - {name: s6, offset: 40, kind: f32, default: 1.0, min: 1, max: 1, edges: none}
+      - {name: s7, offset: 44, kind: f32, default: 1.0, min: 1, max: 1, edges: none}
+      - {name: s8, offset: 48, kind: f32, default: 1.0, min: 1, max: 1, edges: none}
+  - {name: node, kind: heap, size: 0x260, fill: 0xCD, fields: [{name: first, offset: 0, kind: int, default: -842150451, min: -842150451, max: -842150451, edges: none}]}
+  - {name: rowslot, kind: global, address: 0x017e0000, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: row}]}
+  - {name: nodeslot, kind: global, address: 0x017e0004, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: node}]}
+  - {name: wake, kind: global, address: 0x017e0008, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 600}]}
+capture: ["out:node", calls]
+cases:
+  - {row: {type: 2, intensity: 4.0, near: 1.0, far: 33.0, exponent: 1.0, inner: 0.524, outer: 0.785}, wake: {v: 120.0}}
+  - {row: {type: 3, intensity: 10.0, near: 0.0, far: 45.0, exponent: 1.0, inner: 0.262, outer: 0.524}, wake: {v: 120.0}}
+  - {row: {type: 2, far: 0.0}, wake: {v: 78.0}}
+  - {row: {type: 2, far: "nan"}, wake: {v: 78.0}}
+  - {row: {type: 3, far: 0.0, outer: 0.5}, wake: {v: 78.0}}
+  - {row: {type: 3, far: "nan", outer: 0.5}, wake: {v: 78.0}}
+  - {row: {type: 3, far: 10.0, exponent: 0.0, outer: 0.5}}
+  - {row: {type: 3, far: 10.0, exponent: "0x358637BD", outer: 0.5}}
+  - {row: {type: 3, far: 10.0, exponent: "nan", outer: 0.5}}
+  - {row: {type: 3, far: 10.0, outer: -0.5, inner: 0.2}}
+  - {row: {type: 3, far: 10.0, outer: "-0", inner: 0.2}}
+  - {row: {type: 3, far: 10.0, outer: 4.0, inner: 0.2}}
+  - {row: {type: 3, far: 10.0, outer: "0x40490FDB", inner: 0.2}}
+  - {row: {type: 3, far: 10.0, outer: "nan", inner: 0.2}}
+  - {row: {type: 3, far: 10.0, outer: 0.5, inner: 2.0}}
+generate: {seed: 5, count: 200}
