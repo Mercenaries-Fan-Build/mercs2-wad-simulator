@@ -12,7 +12,7 @@
 //! - the queue `0x12761B0` (the player probe's): subscribe `0x423C70`, take `0x423B70`, unsubscribe `0x423CA0`,
 //!   compact `0x423E00`; 8 records of 16 bytes, u8 masks, guard byte `0x1276260`.
 //!
-//! Each queue holds up to [`CAPACITY`] records, a mask per record (the subscribed set at post time), the
+//! Each queue holds a fixed number of records ([`CAPACITY`]; 8 in the queue `0x12761B0`), a mask per record (the subscribed set at post time), the
 //! subscribed set, a pending count per consumer and a "closed" guard byte. The read semantics are gated against
 //! the exe's own bodies run on a capture (`tests/broadcast_exe.rs`). Spec:
 //! [`ai_runtime/reads_impl.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/ai_runtime/reads_impl.md) R2.
@@ -22,7 +22,9 @@
 //! The exe's lock (the AI ring's critical section) has no counterpart here: `&mut self` gives the same
 //! exclusion.
 
-/// Records a queue holds: `0x400` in the instantiations above (`count < 0x400` in each post); the clip-event queue
+/// Records a queue holds: `0x400` in the instantiations above but `0x12761B0` (`count < 0x400` in each post); the queue
+/// `0x12761B0` holds 8 (its slots `0x12761D8..0x1276258`; built with [`BroadcastQueue::with_capacity`] or
+/// [`BroadcastQueue::from_state_with_capacity`]) and the clip-event queue
 /// `0x1211B70` holds `0x100` ([`BroadcastQueue::with_capacity`], `cmp eax, 0x100` at `0x67BE9E`).
 pub const CAPACITY: usize = 0x400;
 
