@@ -47,8 +47,8 @@ mod support {
 
 use mercs2_ai::post::{
     health_walk, read_walk, score_4efac0, update_walk, weight_4f1790, Chatter, ChatterEngine, ChatterWorld, Cooldowns, Cue,
-    Durations, HealthLevel, HealthLevels, HealthWorld, Message, PassSteps, PlayerCharacter, Playing, Queue, ReadSteps,
-    ScoreWorld, UpdateSteps, CHATTER_TYPE, COOLDOWN_SLOTS, DURATION_SLOTS, HEALTH_RECORDS, QUEUE_MESSAGES,
+    Durations, HealthLevel, HealthLevels, HealthWorld, Message, PassSteps, PlayerCharacter, Playing, PollScripts, Queue,
+    ReadSteps, ScoreWorld, UpdateSteps, CHATTER_TYPE, COOLDOWN_SLOTS, DURATION_SLOTS, HEALTH_RECORDS, QUEUE_MESSAGES,
 };
 use mercs2_formats::fn_vectors::{Case, Vectors};
 use std::cell::{Cell, RefCell};
@@ -725,7 +725,7 @@ fn fn_004efe40_construct_the_manager() {
         assert_eq!(c.outputs[13], poll, "case {}: +0xEF7C", c.index);
         assert_eq!(c.outputs[14], chatter.missions, "case {}: +0xF004", c.index);
         assert_eq!(c.outputs[15][0], chatter.at_f244, "case {}", c.index);
-        assert_eq!(c.outputs[15][1], u8::from(chatter.locked), "case {}", c.index);
+        assert_eq!(c.outputs[15][1], u8::from(chatter.unlocked), "case {}", c.index);
         assert_eq!(c.outputs[15][4..8], chatter.quiet.to_le_bytes(), "case {}", c.index);
         assert_eq!(c.outputs[15][8..12], chatter.quiet_for.to_le_bytes(), "case {}", c.index);
         assert_eq!(c.outputs[16], chatter.duration_miss.to_le_bytes(), "case {}", c.index);
@@ -1283,4 +1283,72 @@ fn fn_004f0dc0_unload_the_chatter() {
         assert_eq!(engine.calls.len(), 22);
         poll_cleared(&v, n, &chatter, &engine);
     }
+}
+
+/// The scripts a row of `0x4F02C0` gives.
+struct Script {
+    answer: Option<bool>,
+    calls: Vec<&'static str>,
+}
+
+impl PollScripts for Script {
+    fn is_locked(&mut self) -> Option<bool> {
+        if self.answer.is_some() {
+            self.calls.push("ask");
+        }
+        self.answer
+    }
+
+    fn poll_missions(&mut self) {
+        self.calls.push("missions");
+    }
+}
+
+/// `0x4F02C0`: whether it asked and polled, the flag, the silence and the two ages.
+#[test]
+fn fn_004f02c0_poll_the_lock() {
+    let v = load(include_str!("fn_vectors/004f02c0.vec"), "0x004f02c0");
+    assert!(v.cases.len() > 100, "{}", v.cases.len());
+    let (mut locked, mut polled_now, mut asked_nothing) = (0, 0, 0);
+    for (n, c) in v.cases.iter().enumerate() {
+        // Script available: the game's byte +0x63, a module pointer, its state nibble 5.
+        let available = c.inputs[4][0x63] != 0 && word(&c.inputs[5], 0) != 0 && c.inputs[6][0x44] & 0xF == 5;
+        let has_result = word(&c.inputs[7], 0) > word(&c.inputs[7], 4);
+        // A result counts when it is the boolean (type 1) true.
+        let truth = has_result && word(&c.inputs[8], 4) == 1 && word(&c.inputs[8], 0) != 0;
+        let mut script = Script { answer: available.then_some(truth), calls: Vec::new() };
+        let mut chatter = Chatter {
+            unlocked: c.inputs[2][1] != 0,
+            quiet: f(c, 2, 4),
+            ask_age: f(c, 3, 0),
+            poll_age: f(c, 3, 4),
+            ..Chatter::default()
+        };
+        chatter.poll_lock(c.input_f32(1), &mut script);
+        let calls: Vec<String> = v.calls(n, 0).expect("the calls decode").iter().map(|x| x.stub.clone()).collect();
+        assert_eq!(calls, script.calls, "case {}: the calls", c.index);
+        for call in v.calls(n, 0).expect("the calls decode") {
+            match call.stub.as_str() {
+                "ask" => {
+                    assert_eq!(call.args[0].word, 0x4456_8127, "case {}: MrxState", c.index);
+                    assert_eq!(&call.args[1].bytes[..9], b"IsLocked\0", "case {}", c.index);
+                }
+                _ => assert_eq!(call.args[0].word, 0x014B_AF08, "case {}", c.index),
+            }
+        }
+        assert_eq!(c.outputs[1], [u8::from(chatter.unlocked)], "case {}: +0xF245", c.index);
+        assert!(same_f32(word(&c.outputs[2], 0), chatter.quiet), "case {}: +0xF248", c.index);
+        assert!(same_f32(word(&c.outputs[3], 0), chatter.ask_age), "case {}: the ask age", c.index);
+        assert!(same_f32(word(&c.outputs[3], 4), chatter.poll_age), "case {}: the poll age", c.index);
+        if !chatter.unlocked {
+            locked += 1;
+        }
+        if script.calls.contains(&"missions") {
+            polled_now += 1;
+        }
+        if script.calls.is_empty() {
+            asked_nothing += 1;
+        }
+    }
+    assert!(locked > 3 && polled_now > 3 && asked_nothing > 10, "locked {locked} polled {polled_now} quiet {asked_nothing}");
 }
