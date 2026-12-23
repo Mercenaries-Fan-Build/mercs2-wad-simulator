@@ -1,0 +1,47 @@
+# 0x56E260 mind::Known::change_feeling: stack: the entry, who, delta; ret 0xC. Unless the entry is a player's that 0x591950
+#   flags, +0xE4 + delta held between -100 and 100 goes to 0x56EBB0 (run as the exe has it, 0x56DDF0 stubbed).
+# Cases: flagged or not, a player or not; sums at and beyond both limits, NaN, infinities.
+name: fn_0056e260_change_feeling
+function: 0x0056e260
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: told, convention: stdcall, args: [{name: who, bytes: 4}], returns: 0, at: 0x0056DDF0}
+args:
+  - name: k
+    kind: inout
+    size: 0xF0
+    fields:
+      - {name: flags2, offset: 0x04, kind: int, default: 0x40}
+      - {name: id, offset: 0x40, kind: int, default: 0x201, edges: none}
+      - {name: e4, offset: 0xE4, kind: f32, default: 0}
+  - {name: who, kind: int, edges: none, default: 0x201}
+  - {name: delta, kind: f32, min: -250, max: 250}
+  - name: mgr
+    kind: heap
+    size: 0x4C0
+    fields:
+      - {name: a0, offset: 0x414, kind: int, default: 0x201, edges: none}
+      - {name: af, offset: 0x464, kind: int, default: 0, edges: none}
+      - {name: n, offset: 0x4BC, kind: int, default: 1, min: 0, max: 1, edges: none}
+  - {name: slot, kind: global, address: 0x01175E54, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+  - {name: quiet, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0, edges: none}]}
+capture: [calls, "out:k"]
+cases:
+  - {delta: 0}
+  - {delta: -50}
+  - {delta: 250}
+  - {delta: -250}
+  - {delta: 100}
+  - {delta: 100.00001}
+  - {delta: -100}
+  - {delta: -100.00001}
+  - {delta: "nan"}
+  - {delta: 1, k: {e4: "nan"}}
+  - {delta: "inf", k: {e4: "-inf"}}
+  - {delta: -50, mgr: {af: 1}}
+  - {delta: -50, mgr: {af: 1}, k: {flags2: 0}}
+  - {delta: -50, mgr: {af: 1}, k: {id: 0x999}}
+  - {delta: -50, k: {flags2: 0}}
+  - {delta: -50, quiet: {b: 1}}
+generate: {seed: 17, count: 60, edges: true}
