@@ -9,7 +9,7 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("ObjectFilter")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult};
+use mercs2_luac::rt::{LightUserData, Lua, MultiValue, Result as LuaResult, Value};
 
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
@@ -68,20 +68,33 @@ pub fn compare_float(op: u8, a: f32, b: f32) -> bool {
     }
 }
 
-/// `0x005F78D0`: the end of `bytes[begin..end]` with trailing C-locale white space (`isspace`: `0x09..=0x0D`, `0x20`)
-/// taken off. The scan reads `bytes[end - 1]` downwards and stops at index `begin`, whose byte it never reads; with
-/// `end - 1 <= begin` nothing is read and `end` comes back.
-pub fn trim_end(bytes: &[u8], begin: usize, end: usize) -> usize {
-    let mut end = end;
-    let mut i = end.wrapping_sub(1);
-    if i <= begin {
-        return end;
+pub use mercs2_core::object_filter::trim_end;
+
+/// Argument `i` read as a handle the way `0x0059FF50` accepts one here: a light userdata. Anything else is `None`.
+fn handle(args: &MultiValue, i: usize) -> Option<u64> {
+    let value = args.get(i);
+    matches!(value, Value::LightUserData(_)).then(|| Guid::from_value(&value).raw())
+}
+
+/// Argument `i` as the boolean reader `0x0059F6D0` reads it: a boolean, or `false` for an explicit nil; `None` for an
+/// absent argument or any other type.
+fn flag(args: &MultiValue, i: usize) -> Option<bool> {
+    if i >= args.len() {
+        return None;
     }
-    while i > begin && matches!(bytes.get(i), Some(0x09..=0x0D | 0x20)) {
-        i -= 1;
-        end -= 1;
+    match args.get(i) {
+        Value::Boolean(b) => Some(b),
+        Value::Nil => Some(false),
+        _ => None,
     }
-    end
+}
+
+/// `GetObjects` for a selector that lists excluded entries: the host has no query for them.
+fn unlisted_entries() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        eprintln!("[unported] 0x005F86A0 ObjectFilter.GetObjects: the excluded entries are not listed (no host query)")
+    });
 }
 
 /// Object query filters, backed by the real `mercs2_core::ObjectFilterRegistry` on the host: a label
@@ -92,41 +105,65 @@ pub fn trim_end(bytes: &[u8], begin: usize, end: usize) -> usize {
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
-    // A filter handle is an engine handle like any other, so it leaves as lightuserdata (`crate::guid`)
-    // and comes back through `Guid`'s `FromLua`.
+    // A filter handle is an engine handle like any other, so it leaves as lightuserdata (`crate::guid`). Every cfunc
+    // reads its handles with `0x0059FF50`: an argument that is not a userdata answers one nil ([`handle`]), and a
+    // mutator that ran answers `true`.
     let h = host.clone();
     b.real("Create", lua.create_function(move |_, _: MultiValue| Ok(Guid(h.borrow_mut().object_filter_create())))?)?;
     let h = host.clone();
-    b.real("Copy", lua.create_function(move |_, src: Guid| Ok(Guid(h.borrow_mut().object_filter_copy(src.raw()))))?)?;
+    b.real("Copy", lua.create_function(move |_, args: MultiValue| {
+        let Some(src) = handle(&args, 0) else { return Ok(Value::Nil) };
+        let copy = h.borrow_mut().object_filter_copy(src);
+        Ok(if copy == 0 { Value::Nil } else { Value::LightUserData(LightUserData(Guid(copy).as_ptr()?)) })
+    })?)?;
 
     // Configuration mutators → the registry filter.
     let h = host.clone();
-    b.real("SetFilter", lua.create_function(move |_, (f, expr): (Guid, String)| {
-        h.borrow_mut().object_filter_set_expr(f.raw(), &expr);
-        Ok(())
+    b.real("SetFilter", lua.create_function(move |lua, args: MultiValue| {
+        let Some(f) = handle(&args, 0) else { return Ok(Value::Nil) };
+        // `0x0059FA40`: a string, or a number as its text.
+        let Some(expr) = lua.coerce_string(args.get(1))? else { return Ok(Value::Nil) };
+        h.borrow_mut().object_filter_set_expr(f, &expr.to_string_lossy());
+        Ok(Value::Boolean(true))
     })?)?;
     let h = host.clone();
-    b.real("ClearFilter", lua.create_function(move |_, f: Guid| { h.borrow_mut().object_filter_set_expr(f.raw(), ""); Ok(()) })?)?;
+    b.real("ClearFilter", lua.create_function(move |_, args: MultiValue| {
+        let Some(f) = handle(&args, 0) else { return Ok(Value::Nil) };
+        h.borrow_mut().object_filter_set_expr(f, "");
+        Ok(Value::Boolean(true))
+    })?)?;
     let h = host.clone();
     // Arg 3 is **bExclude**, not bInclude — retail's add primitive clears the include bit when the
     // flag is set (Xbox `0x8247D5AC`: `cmplwi flag,0` → `andc` vs `or`), the PC omitted-arg default
     // is 0, and `mrxtaskobjective.lua` passes `true` from `RemoveTarget` to un-target. The default
     // coincides either way; every explicit argument was inverted before 2026-07-26.
-    b.real("AddObject", lua.create_function(move |_, (f, guid, exclude): (Guid, Guid, Option<bool>)| {
-        h.borrow_mut().object_filter_add(f.raw(), guid.raw(), exclude.unwrap_or(false));
-        Ok(())
+    b.real("AddObject", lua.create_function(move |_, args: MultiValue| {
+        let (Some(f), Some(guid)) = (handle(&args, 0), handle(&args, 1)) else { return Ok(Value::Nil) };
+        h.borrow_mut().object_filter_add(f, guid, flag(&args, 2) == Some(true));
+        Ok(Value::Boolean(true))
     })?)?;
     let h = host.clone();
-    b.real("RemoveObject", lua.create_function(move |_, (f, guid): (Guid, Guid)| {
-        h.borrow_mut().object_filter_remove(f.raw(), guid.raw());
-        Ok(())
+    b.real("RemoveObject", lua.create_function(move |_, args: MultiValue| {
+        let (Some(f), Some(guid)) = (handle(&args, 0), handle(&args, 1)) else { return Ok(Value::Nil) };
+        h.borrow_mut().object_filter_remove(f, guid);
+        Ok(Value::Boolean(true))
     })?)?;
     let h = host.clone();
-    b.real("ClearObjects", lua.create_function(move |_, f: Guid| { h.borrow_mut().object_filter_clear(f.raw()); Ok(()) })?)?;
+    b.real("ClearObjects", lua.create_function(move |_, args: MultiValue| {
+        let Some(f) = handle(&args, 0) else { return Ok(Value::Nil) };
+        h.borrow_mut().object_filter_clear(f);
+        Ok(Value::Boolean(true))
+    })?)?;
     let h = host.clone();
-    b.real("UsePlayers", lua.create_function(move |_, (f, on): (Guid, Option<bool>)| {
-        h.borrow_mut().object_filter_use_players(f.raw(), on.unwrap_or(true));
-        Ok(())
+    // `0x005F72E0`: "use players" is the any-character sentinel added to the object set; there is no removal. An absent
+    // argument, or one that is neither a boolean nor nil, adds it; `false` and an explicit nil do nothing.
+    // `mrxtaskobjective.lua:22` passes `tConfig.bTgtPlayers`, which no shipped mission sets.
+    b.real("UsePlayers", lua.create_function(move |_, args: MultiValue| {
+        let Some(f) = handle(&args, 0) else { return Ok(Value::Nil) };
+        if flag(&args, 1) != Some(false) {
+            h.borrow_mut().object_filter_add(f, mercs2_player::roster::ANY_CHARACTER_SENTINEL, false);
+        }
+        Ok(Value::Boolean(true))
     })?)?;
 
     // Evaluators → query the registry filter.
@@ -135,21 +172,54 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `mrxtaskobjectiveaction.lua:21` feeds each element to `Pg.AddContextAction`, and the same
     // objective's `_TargetActioned`/`_TargetDestroyed` gate on `type(uGuid) == "userdata"` (:31, :40)
     // before calling `RemoveTarget`. Integers made both gates fail closed.
-    b.real("GetObjects", lua.create_function(move |_, (f, _which): (Guid, Option<bool>)| {
-        Ok(h.borrow().object_filter_objects(f.raw()).into_iter().map(Guid).collect::<Vec<_>>())
+    //
+    // `0x005F7130`: `false` (an explicit nil too) lists the included entries, `true` the excluded ones, no argument
+    // both. Every shipped call passes `false`.
+    b.real("GetObjects", lua.create_function(move |lua, args: MultiValue| {
+        let Some(f) = handle(&args, 0) else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+        let selector = flag(&args, 1);
+        if selector == Some(true) {
+            unlisted_entries();
+            return Ok(MultiValue::new());
+        }
+        if selector.is_none() {
+            unlisted_entries();
+        }
+        let h = h.borrow();
+        let mut objects = h.object_filter_objects(f);
+        // The set iterator `0x02474020` goes on past a set that holds a player sentinel with the players' characters.
+        if h.object_filter_coop_player_guid(f).is_some() {
+            if let Some(world) = h.player_world_ref() {
+                objects.extend(mercs2_core::object_filter::player_entries(
+                    mercs2_player::roster::REPORTED_MAX_PLAYERS as usize,
+                    |i| world.roster.get(i as u32).filter(|p| p.is_joined()).map(|p| p.character),
+                ));
+            }
+        }
+        let table = lua.create_sequence_from(objects.into_iter().map(Guid))?;
+        Ok(MultiValue::from_vec(vec![Value::Table(table)]))
     })?)?;
     let h = host.clone();
-    b.real("Eval", lua.create_function(move |_, (f, guid): (Guid, Guid)| {
-        Ok(h.borrow().object_filter_eval(f.raw(), guid.raw()))
+    b.real("Eval", lua.create_function(move |_, args: MultiValue| {
+        let (Some(f), Some(guid)) = (handle(&args, 0), handle(&args, 1)) else { return Ok(Value::Nil) };
+        Ok(Value::Boolean(h.borrow().object_filter_eval(f, guid)))
     })?)?;
     let h = host.clone();
-    b.real("_GC", lua.create_function(move |_, f: Guid| { h.borrow_mut().object_filter_gc(f.raw()); Ok(()) })?)?;
+    // The metamethod signature: no value, except the nil of a bad argument.
+    b.real("_GC", lua.create_function(move |_, args: MultiValue| {
+        let Some(f) = handle(&args, 0) else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+        h.borrow_mut().object_filter_gc(f);
+        Ok(MultiValue::new())
+    })?)?;
 
     // The player sentinel in the filter's set (`FUN_005F8790`), else the "no such handle" GUID, which surfaces as nil.
     let h = host.clone();
     b.real(
         "GetCoopPlayerGuid",
-        lua.create_function(move |_, f: Guid| Ok(h.borrow().object_filter_coop_player_guid(f.raw()).map(Guid).unwrap_or(Guid::NONE)))?,
+        lua.create_function(move |_, args: MultiValue| {
+            let Some(f) = handle(&args, 0) else { return Ok(Guid::NONE) };
+            Ok(h.borrow().object_filter_coop_player_guid(f).map(Guid).unwrap_or(Guid::NONE))
+        })?,
     )?;
 
     // Filter-graph association/relation edges → recorded ObjectFilter commands; nothing reads them.
