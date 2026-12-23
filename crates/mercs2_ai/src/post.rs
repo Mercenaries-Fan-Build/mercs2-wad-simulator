@@ -26,6 +26,8 @@ use std::sync::Once;
 
 use mercs2_formats::shader_registry::pool_find;
 
+use crate::mind::Known;
+
 /// The seconds from the manager's start during which queue 0 is emptied unread (`[0xBAAFA4]`).
 pub const QUIET_SECONDS: f32 = 8.0;
 
@@ -563,7 +565,7 @@ impl Default for Durations {
 }
 
 /// What the manager sends to a speaker's object about a line (`0x58FB10`): the words of its stack record.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cue {
     /// `+0x00`: the speaker.
     pub speaker: u32,
@@ -584,6 +586,47 @@ impl Cue {
     pub fn of_message(m: &Message) -> Cue {
         Cue { speaker: m.sender, kind: m.kind, a08: m.a08, seconds: 0.0, flag: 1, a14: m.a24 }
     }
+}
+
+/// The two records the manager leaves on a speaker's mind.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RemarkBoxes {
+    /// Mind `+0x1734`, 24 bytes; its `flag` (`+0x1744`) marks it full.
+    pub cue: Cue,
+    /// Mind `+0x17F4`, 48 bytes.
+    pub urgent: Message,
+    /// Mind `+0x1824` (byte).
+    pub urgent_waiting: bool,
+}
+
+impl RemarkBoxes {
+    /// `0x5733D0(eax = &cue, ecx = mind)`: unless a cue is still there (`+0x1744` not 0), stores this one; for the
+    /// kinds `0xB00CF020` and `0x74DC4E1B` its seconds (`+0x1740`) are then 1.0 (`[0xB9B664]`).
+    pub fn store_cue(&mut self, cue: &Cue) {
+        if self.cue.flag != 0 {
+            return;
+        }
+        self.cue = *cue;
+        if cue.kind == 0xB00C_F020 || cue.kind == 0x74DC_4E1B {
+            self.cue.seconds = 1.0;
+        }
+    }
+
+    /// `0x5734C0(ecx = &message, eax = mind)`: stores the message over whatever was there and marks it waiting.
+    pub fn store_urgent(&mut self, message: &Message) {
+        self.urgent = *message;
+        self.urgent_waiting = true;
+    }
+}
+
+/// `0x575E10(edi = mind, ecx = subject; out)`, the mind's own attitude to a subject, from its record of it
+/// (`known`, none when the mind has no record): the record's `+0xE4`, no higher than -38.0 (`[0xBEACA4]`) when bit 9 of
+/// its `+0xE8` is set.
+pub fn remembered_575e10(known: Option<&Known>) -> Option<f32> {
+    let known = known?;
+    let value = known.at_e4;
+    // COMISS, JBE: an unordered value is kept.
+    Some(if known.flags_e8 & 0x200 != 0 && value > -38.0 { -38.0 } else { value })
 }
 
 /// The manager's callees outside this module's data.
@@ -1452,15 +1495,17 @@ pub trait ConditionWorld {
         self.vehicle_class_4f20d0(guid) == 2 && self.object_value_60(guid).is_some_and(|v| v > 3000.0)
     }
     /// `0x4E1270(edi = guid)` (the body `0x50FA60`): whether `guid` is the unit (`+0x40`) of one of the window
-    /// spawners (`0xDCCB00`, count `[0xDCCE24]`); false for 0. None when the host cannot say.
+    /// spawners (`0xDCCB00`, count `[0xDCCE24]`; `mercs2_population`'s `RuntimeSpawner::unit`); false for 0. None when
+    /// the host cannot say.
     fn listed_4e1270(&self, guid: u32) -> Option<bool>;
     /// `0x588350(eax = guid)`.
     fn faction_588350(&self, guid: u32) -> u32;
     /// `0x5880D0(from, to)`: how `from` feels about `to`.
     fn relation_5880d0(&self, from: u32, to: u32) -> f32;
     /// `0x588730(speaker; esi = subject)`: how `speaker` takes `subject`. For a speaker with SeatLink rows
-    /// (`0xDF8188`), the lowest answer among the seats' riders (each its own memory of the subject, `0x58FBD0`, else
-    /// `0x5880D0`), 0.0 when no seat counts; else its own memory, else `0x5880D0`. None when the host cannot say.
+    /// (`0xDF8188`), the lowest answer among the seats' riders (each its own memory of the subject,
+    /// [`remembered_575e10`], else `0x5880D0`), 0.0 when no seat counts; else its own memory, else `0x5880D0`. None
+    /// when the host cannot say.
     fn attitude_588730(&self, speaker: u32, subject: u32) -> Option<f32>;
     /// The word `+0x00` of the row of `guid` in the table `0x17BCC78` (`TimerResponse`). The inner None: no row. The
     /// outer: the host cannot say.
@@ -2037,8 +2082,8 @@ pub trait LineOut: ChatterEngine + LineText {
     /// starts the line in the speaker's voice, through the voice manager.
     fn play_line(&mut self, speaker: u32, line: u32, at_1175d12: u8);
     /// `0x446340` with the record `{0, speaker, 6, 0, -1.0, line, 1}`: a request on the sound system's own channel
-    /// (`0x122CEF8`), which `0x5FD5F0` reads and starts on the sound player (`0x5FD760`), past the voice manager. The
-    /// last byte asks for the line's reports.
+    /// (`0x122CEF8`), which `0x5FD5F0` reads and hands to the sound player (`0x5FD760`, whose `0x607510` adds a play
+    /// request), past the voice manager. The last byte asks for the line's reports.
     fn send_line(&mut self, speaker: u32, line: u32);
     /// `[0x1175D12]`.
     fn at_1175d12(&self) -> u8;
@@ -2121,7 +2166,8 @@ impl Chatter {
     /// `0x4F1230(message, here, count, rows)`: tries the rows from a drawn one on until one gives a line. A line played
     /// here is held back for its own seconds (5 when not above 0, `[0xB9B700]`), its kind for the kind's, takes a
     /// record for 15 s (`[0xB977CC]`), sends the message's cue when `+0x24` is not 0, and is played. Else it is held
-    /// back 1.5 s (`[0xB9C650]`) and only its event is sent. Tells whether it was played. `rows` are indices of
+    /// back 1.5 s (`[0xB9C650]`) and only [`LineOut::send_line`] is given it. Tells whether it was started here. `rows`
+    /// are indices of
     /// `asset.rows`; the record's `+0x14` holds `row << 16 | line` where the exe holds the line's address.
     pub fn say_row(
         &mut self,
