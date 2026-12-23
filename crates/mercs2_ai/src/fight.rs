@@ -97,6 +97,9 @@ pub struct WeaponFacts {
     pub empty: bool,
     /// Less than 0.15 of the magazine is left (bit 5 of the weapon record's `+0x34`, `0x585912`, `0xB9C328`).
     pub low: bool,
+    /// `0x591A60` answers no for the one who holds it: no viewer's cone holds him ([`seen_by_a_viewer`] at his position,
+    /// `inner + 0x280`), and the pause between his bursts is doubled ([`WeaponHint::burst`]).
+    pub unseen: bool,
 }
 
 /// Where the trigger is (`rec + 0xCC` bits 8..11).
@@ -178,7 +181,6 @@ impl Aim {
             }
         } else {
             self.look(own, target, dt, world);
-            world.unported("the pause doubled for a shooter no viewer's cone holds (0x591A60)", 0x59_1A60);
             self.trigger(own, weapon, target, may_fire, dt, out);
         }
         Shot { clear: self.clear, far: self.far, down: self.trigger == Trigger::Down, over: self.clock <= 0.0 }
@@ -234,7 +236,7 @@ impl Aim {
             _ => {}
         }
         let flat = Vec3::new(target.pos.x - own.pos.x, 0.0, target.pos.z - own.pos.z).length();
-        let (on, off) = weapon.hint.burst(target.distance, true);
+        let (on, off) = weapon.hint.burst(target.distance, !weapon.unseen);
         if self.clock < FRESH_BELOW {
             self.clock = f64::from((FIRST_DELAY - off).min(0.0));
         }
@@ -615,6 +617,40 @@ mod tests {
         let (on, off) = h.burst(12.0, true);
         assert!((on - 0.8).abs() < 1e-6 && (off - 3.2348).abs() < 1e-3, "{on} {off}");
         assert_eq!(h.burst(100.0, true), (0.8, 10.8));
+    }
+
+    /// The trigger's presses of a rifleman at 12 m over 20 s at 60 steps a second, the burst held until he lets go.
+    fn presses(unseen: bool) -> Vec<f32> {
+        let words: [u32; 13] = [3, 1, 7, 0x3F80_0000, 0x428C_0000, 2, 0x3F4C_CCCD, 0x412C_CCCD, 0, 0, 0, 0x3F4C_CCCD, 0x3FE6_6666];
+        let mut b = [0u8; 52];
+        for (i, w) in words.iter().enumerate() {
+            b[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        let own = crate::mind::tests::own();
+        let target = Known { distance: 12.0, ..crate::mind::tests::known() };
+        let mut weapon = WeaponFacts { guid: 7, hint: WeaponHint::from_le(&b), held: false, empty: false, low: false, unseen };
+        let (mut aim, mut at) = (Aim { clear: true, ..Aim::default() }, Vec::new());
+        for i in 0..1200 {
+            let mut out = Vec::new();
+            aim.trigger(&own, weapon, &target, true, 1.0 / 60.0, &mut out);
+            for c in out {
+                match c {
+                    Command::Press { .. } => (weapon.held, at) = (true, [at, vec![i as f32 / 60.0]].concat()),
+                    Command::Release { .. } => weapon.held = false,
+                    _ => {}
+                }
+            }
+        }
+        at
+    }
+
+    /// `0x587CCD`: the pause of a shooter no viewer's cone holds is doubled. The first burst comes no later.
+    #[test]
+    fn an_unseen_shooter_pauses_twice_as_long() {
+        let (seen, unseen) = (presses(false), presses(true));
+        assert!((seen[0] - unseen[0]).abs() < 0.02, "{seen:?} {unseen:?}");
+        let pause = |at: &[f32]| at[1] - at[0] - 0.8;
+        assert!((pause(&seen) - 3.2348).abs() < 0.05 && (pause(&unseen) - 6.4696).abs() < 0.05, "{seen:?} {unseen:?}");
     }
 }
 
