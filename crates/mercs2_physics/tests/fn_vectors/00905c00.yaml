@@ -12,6 +12,9 @@
 # A count above 6 can end at the harness' 100000-instruction limit, so the generated cases keep 4..6; cases 2 and 3 (count 7, 8) return.
 # Case 0 and 1 have every point 0: the weld leaves one vertex (a port refusal, `keep_zero_w` count below four, 0x9399F8).
 # The points' w lanes are 0 (the field list sets them): the car hull's own points have w 0.
+# A refused hull is retried with block byte 1 set, which runs 0x9389C0. Its frame's `sub esp` is the jump 0x9389C6 ->
+# [0x2455390], whose body no dump holds; the poke replaces the jump with `sub esp, 0x94` (read 00905c00_flat.yaml).
+poke: [{address: 0x009389C6, bytes: "81EC94000000"}]
 function: 0x00905c00
 name: fn_00905c00
 convention: cdecl
