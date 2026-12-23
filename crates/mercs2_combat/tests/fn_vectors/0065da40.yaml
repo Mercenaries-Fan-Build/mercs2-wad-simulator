@@ -1,0 +1,43 @@
+name: the HomingProjectile template's loader, 0x65DA40 (FUN_0065DA40), for stats::HomingStats' defaults
+function: 0x0065da40
+convention: cdecl
+fpu_cw: 0x027F
+# Stack: (key). It reads MaxAngle, TurnSpeed and DetonationDistance by name, builds the 12-byte record and inserts
+# it. Stand-ins as in 0065db10.yaml; 0x656320 knows 0xBC79C4 (MaxAngle), 0xBC9BB8 (TurnSpeed), 0xBC9BC4
+# (DetonationDistance). The insert stand-in copies 16 bytes; the record is the first 12.
+poke:
+  - {address: 0x00656320, bytes: "81FAC479BC007519833D00001001007409F30F100504001001C3F30F10442404C381FAB89BBC007519833D08001001007409F30F10050C001001C3F30F10442404C381FAC49BBC007519833D10001001007409F30F100514001001C3F30F10442404C3CC"}
+  - {address: 0x0065DC00, bytes: "C20C00"}
+  - {address: 0x0064A600, bytes: "5657518B742414BF00011001B904000000F3A5595F5EC20800"}
+  - {address: 0x00EDC6D8, bytes: "40001001"}
+# Reaching the branches: every field absent (the defaults) and every field present.
+args:
+  - {name: key, kind: int, min: 0x7001, max: 0x7001}
+  - name: fields
+    kind: global
+    address: 0x01100000
+    size: 0x18
+    fields:
+      - {name: has_angle, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: angle, offset: 0x04, kind: f32}
+      - {name: has_turn, offset: 0x08, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: turn, offset: 0x0C, kind: f32}
+      - {name: has_distance, offset: 0x10, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: distance, offset: 0x14, kind: f32}
+  - name: object
+    kind: global
+    address: 0x01100040
+    size: 4
+    fields: [{name: vtable, offset: 0, kind: int, min: 0x01100080, max: 0x01100080}]
+  - name: vtable
+    kind: global
+    address: 0x01100080
+    size: 0x20
+    fields: [{name: slot, offset: 0x1C, kind: int, min: 0x0065DC00, max: 0x0065DC00}]
+capture: ["mem:0x01100100:12"]
+cases:
+  - {}
+  - {fields: {has_angle: 1, angle: 45.0, has_turn: 1, turn: 2.5, has_distance: 1, distance: 1.5}}
+  - {fields: {has_turn: 1, turn: 7.0}}
+  - {fields: {has_distance: 1, distance: 7.0}}
+generate: {seed: 7, count: 8, edges: false}
