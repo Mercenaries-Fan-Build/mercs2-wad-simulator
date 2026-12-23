@@ -1,11 +1,11 @@
 # 0x004A70E0: a light node's registration (vtable slot +0x20). ecx = the node, one stack word (the scene), ret 4. Calls
 # 0x0046E500 (esi = the node, ecx = the scene), which calls the node's slot +0x2C (0x004A5D50 -> 0x004A6690 on the list at
 # [[0x00E7ADFC]+0x104]+0x430) when the scene's +0x0C differs from the node's +0x30 and flag bit 1 is set, then writes the
-# view's row at 0x00E8C220 + [0x011759C8]*16 and, when its byte 4 or 6 is set, calls 0x0046E850 (the job post: a recording
-# stub here). The vtable is the image's point-light one, 0x00BACA38.
+# 16-byte entry at 0x00E8C220 + [0x011759C8]*16 and, when its byte 4 or 6 is set, calls 0x0046E850 (the job post: a
+# recording stub here). The vtable is the image's point-light one, 0x00BACA38.
 # Flag bit 4 (the budget branch) is kept clear: the light constructors set 0x82 and the port does not have the branch.
-# Branches: same scene / new scene; bit 1 set / clear; the node absent from the list / in it (0x004A6690's own branches are
-# covered by 004a6690.yaml).
+# Branches: same scene / new scene; bit 1 set / clear. Every row has the node absent from the list (slot -1); a node
+# already in it is 004a6690.yaml's.
 function: 0x004a70e0
 convention: thiscall
 fpu_cw: 0x007F
