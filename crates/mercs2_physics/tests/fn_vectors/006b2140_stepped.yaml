@@ -1,0 +1,63 @@
+# FUN_006B2140 for a body in no world whose motion has stepped (com1.w != 0): the collapse time is
+# f32(f32(1.0 / com1.w) + com0.w) (0x6B23E9..0x6B23FB). Beside 006b2140.yaml (com1.w = 0) and 006b2140_world.yaml.
+# 0x8DD7D0 is a recording stub. The port's item is `RigidBody::swap_motion`; tested by `fn_vectors_world_ops` in entity.rs.
+function: 0x006b2140
+name: fn_006b2140_stepped
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [msvcr80.dll]
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+stubs:
+  - {name: boxes, at: 0x008DD7D0, convention: thiscall, args: [{name: entity}, {name: world}, {name: shape}], returns: 0}
+args:
+  - name: esi
+    kind: inout
+    size: 0x200
+    reg: esi
+    fill: 0
+    fields:
+      - {name: q, offset: 0x2A, kind: u16, min: 3, max: 3, default: 3, edges: none}
+      - {name: vt, offset: 0xD0, kind: int, min: 0x00B5921C, max: 0x00B5921C, default: 0x00B5921C, edges: none}
+      - {name: type, offset: 0xD8, kind: u8, min: 4, max: 4, default: 4, edges: none}
+      - {name: counter, offset: 0xD9, kind: u8, min: 0, max: 255, edges: none}
+      - {name: tx, offset: 0x110, kind: f32, min: -100, max: 100, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 100, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -100, max: 100, edges: none}
+      - {name: c0x, offset: 0x120, kind: f32, min: -100, max: 100, edges: none}
+      - {name: c0y, offset: 0x124, kind: f32, min: -100, max: 100, edges: none}
+      - {name: c0z, offset: 0x128, kind: f32, min: -100, max: 100, edges: none}
+      - {name: c0w, offset: 0x12C, kind: f32, min: 0, max: 63, edges: none}
+      - {name: c1x, offset: 0x130, kind: f32, min: -100, max: 100, edges: none}
+      - {name: c1y, offset: 0x134, kind: f32, min: -100, max: 100, edges: none}
+      - {name: c1z, offset: 0x138, kind: f32, min: -100, max: 100, edges: none}
+      - {name: c1w, offset: 0x13C, kind: f32, min: 1, max: 120, edges: none}
+      - {name: q0x, offset: 0x140, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q0y, offset: 0x144, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q0z, offset: 0x148, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q0w, offset: 0x14C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q1x, offset: 0x150, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q1y, offset: 0x154, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q1z, offset: 0x158, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q1w, offset: 0x15C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: lx, offset: 0x160, kind: f32, min: -10, max: 10, edges: none}
+      - {name: ly, offset: 0x164, kind: f32, min: -10, max: 10, edges: none}
+      - {name: lz, offset: 0x168, kind: f32, min: -10, max: 10, edges: none}
+      - {name: massinv, offset: 0x19C, kind: f32, min: 0, max: 5, edges: none}
+      - {name: saved, offset: 0x1E8, kind: ptr, to: saved_block}
+      - {name: sq, offset: 0x1EC, kind: u16, min: 3, max: 3, default: 3, edges: none}
+  - {name: t, kind: int, min: 7, max: 7, default: 7, edges: none}
+  - {name: new_dyn, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: old_dyn, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: w, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: saved_block, kind: heap, size: 0x130}
+capture: ["out:esi", "mem:0x0C000000:288"]
+cases:
+  - {esi: {type: 4, q: 3}, t: 7, new_dyn: 0, old_dyn: 1}
+  - {esi: {type: 4, q: 3, c1w: 0}, t: 7, new_dyn: 0, old_dyn: 1}
+generate: {seed: 31, count: 30, edges: false}
