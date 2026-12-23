@@ -1,0 +1,58 @@
+name: the bank manager's load request (FUN_006026C0, BankManager::request)
+function: 0x006026c0
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# Reads: [esp+4] = the bank manager, [esp+8]/[esp+0xC] = callback words A and B, [esp+0x10] = the owner (`ret 0x10`);
+#   edi = the name hash, esi = the type hash. Under the manager's critical section. The loop (0x6026E6-0x602709) keeps the
+#   first slot with state 0 as free and stops at the first slot holding (hash, type).
+# Branches: a slot holds the bank, byte +0x10 set (0x6027E8: only the callback); clear (0x6027EA: asked for again; no slot
+#   of the port has it clear, so no case does); no slot and a free one (0x602714: state 1, byte 1, owner; two stream requests
+#   for a soundbank, one else); no slot and none free (0x60270E: only the callback); A | B == 0 (0x6027B3: no callback).
+# The filled slots are 0, 1 and 64; the buffer is filled with 0, or (full) with 0x01 bytes, every slot held.
+stubs:
+  - {name: stream_load, at: 0x00873F20, convention: stdcall, args: [{name: msg}, {name: kind}], returns: 0}
+args:
+  - name: mgr
+    kind: inout
+    size: 0x10E0
+    fields:
+      - {name: s0h, offset: 0x008, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: s0t, offset: 0x00C, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: s0st, offset: 0x014, kind: int, min: 3, max: 4, default: 0, edges: none}
+      - {name: s0f, offset: 0x018, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s0o, offset: 0x020, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: s64h, offset: 0x708, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: s64t, offset: 0x70C, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: s64st, offset: 0x714, kind: int, min: 1, max: 1, default: 0, edges: none}
+      - {name: s64f, offset: 0x718, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s64o, offset: 0x720, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: c0h, offset: 0x8B8, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: c0t, offset: 0x8BC, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: c0a, offset: 0x8C0, kind: int, default: 9, min: 1, max: 9, edges: none}
+      - {name: queued, offset: 0x10B8, kind: u8, min: 1, max: 1, default: 0, edges: none}
+  - {name: cb_a, kind: int, min: 0, max: 50, default: 11, edges: none}
+  - {name: cb_b, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: owner, kind: int, min: 0, max: 4, default: 4, edges: none}
+  - {name: hash, kind: int, reg: edi, min: 101, max: 103, default: 101, edges: none}
+  - {name: type_hash, kind: int, reg: esi, min: -1618228720, max: -1618228720, default: "0x9F8BCA10", edges: none}
+  - {name: g_stream, kind: global, address: 0x01176630, size: 4}
+capture: ["out:mgr", calls]
+cases:
+  # A free table: a new slot 0, a soundbank (two stream requests), with a callback.
+  - {mgr: {}, cb_a: 11, owner: 4, hash: 101}
+  # A wavebank: one stream request. No callback.
+  - {mgr: {}, cb_a: 0, owner: 0, hash: 101, type_hash: "0xF753F6D0"}
+  # The first free slot is 1.
+  - {mgr: {s0h: 101, s0st: 3}, cb_a: 12, hash: 102}
+  # Held and resident, loading (slot 64) and unloading: only the callback.
+  - {mgr: {s0h: 101, s0st: 3, s0o: 0}, cb_a: 13, hash: 101}
+  - {mgr: {s64h: 101, s64st: 1, s64o: 3}, cb_a: 14, hash: 101, type_hash: "0xF753F6D0"}
+  - {mgr: {s0h: 101, s0st: 4, s0o: 0}, cb_a: 15, hash: 101}
+  # The same name under the other type is another bank.
+  - {mgr: {s0h: 101, s0st: 3}, cb_a: 16, hash: 101, type_hash: "0xF753F6D0"}
+  # A callback queued behind a held one.
+  - {mgr: {s0h: 101, s0st: 4, c0h: 101, queued: 1}, cb_a: 17, hash: 101}
+generate: {seed: 62, count: 16, edges: false}
