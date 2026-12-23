@@ -4,7 +4,7 @@
 //! 22 assets of type `0xFA0B8DBC` (chatter) named at `0xD28548` (`0x4F0D20`). Its members that this module has:
 //!
 //! - `+0x10`: one [`Queue`] per player (stride `0x5DC8`), filled by [`Chatter::post`] (`0x4F10D0`) and read by
-//!   [`read_walk`] (`0x4F1520`, queue 0 only);
+//!   [`read_walk`] (`0x4F1520`, which reads queue 0; no reader of queue 1 is known);
 //! - `+0xD758`: the seconds each message kind is still held back ([`Cooldowns`], `0x4F0E90`);
 //! - `+0xBF34`: the same for each chatter line (`0x4F0F40`);
 //! - `+0xBC64`: the 20 records of the lines being said ([`Playing`]), with their two lists.
@@ -12,7 +12,9 @@
 //! Its frame is [`update_walk`] (`0x4F06C0`). Beside it, in globals of their own, are the players' health records
 //! ([`HealthLevels`]), which post remarks as health falls.
 
-/// The seconds the manager waits between readings of the queues (`[0xBAAFA4]`).
+use std::sync::Once;
+
+/// The seconds from the manager's start during which queue 0 is emptied unread (`[0xBAAFA4]`).
 pub const QUIET_SECONDS: f32 = 8.0;
 
 /// The players whose queues the manager holds (`0x4F1129` clamps the count `[0x1175D8C]` to it).
@@ -39,7 +41,8 @@ pub struct Message {
     pub a14: u32,
     /// `+0x18`: not written by the builders.
     pub a18: u32,
-    /// `+0x1C`: 0 when posted; the queue's reader puts the speaker's voice there.
+    /// `+0x1C`: 0 when posted. `0x4F16F0` puts the speaker's chatter asset hash there, and `0x4F1490` loads that asset
+    /// (type [`CHATTER_TYPE`]).
     pub voice: u32,
     /// `+0x20`: how far from a player's listening point the sender may be.
     pub radius: f32,
@@ -436,8 +439,7 @@ pub trait ReadSteps {
 }
 
 /// `0x4F1520`: during the start-up silence queue 0 is emptied unread. After it, when the queue holds something: the
-/// urgent messages; then, while nothing is being said, priority 2, 1 and 0; then the queue is emptied. Queue 1 is not
-/// read.
+/// urgent messages; then, while nothing is being said, priority 2, 1 and 0; then the queue is emptied.
 pub fn read_walk(steps: &mut impl ReadSteps) {
     if !steps.silent_start() {
         if steps.queued() == 0 {
@@ -604,7 +606,12 @@ impl Chatter {
         if !self.kind_cooldowns_on {
             return None;
         }
-        Some(self.duration_of(kind)).filter(|&s| s > 0.0)
+        let seconds = Some(self.duration_of(kind)).filter(|&s| s > 0.0);
+        if seconds.is_some() {
+            static INSERT: Once = Once::new();
+            INSERT.call_once(|| println!("[unported] 0x004F25C0 the insert of a kind's cooldown: the kind is not held back"));
+        }
+        seconds
     }
 
     /// `0x4F02C0(manager; xmm2 = dt)`: while unlocked, polls the missions every 3 s (`[0xBA8990]`) and asks
@@ -639,16 +646,21 @@ impl Chatter {
     }
 
     /// `0x4F0BD0`, after it has reset its base: opens the three event channels, empties the list of lines being said and
-    /// frees the 20 records, the first to be taken being record 0.
+    /// frees the 20 records, the first to be taken being record 0. Its calls of `0x4F0150` (the base's reset) and
+    /// `0x4F0E30` are not ported.
     pub fn start(&mut self, engine: &mut impl ChatterEngine) {
+        static RESET: Once = Once::new();
+        RESET.call_once(|| println!("[unported] 0x004F0150 and 0x004F0E30 at the chatter manager's start"));
         self.channels = engine.open_channels();
         self.speaking.clear();
         self.silent = (0..PLAYING_LINES).rev().collect();
     }
 
-    /// `0x4F0CF0`: closes the three event channels.
+    /// `0x4F0CF0`: closes the three event channels. Its last call, of `0x4F0E30`, is not ported.
     pub fn stop(&mut self, engine: &mut impl ChatterEngine) {
         engine.close_channels(self.channels);
+        static CLEAR: Once = Once::new();
+        CLEAR.call_once(|| println!("[unported] 0x004F0E30 at the chatter manager's stop"));
     }
 
     /// `0x4F0D20`: unless the byte `+0x60` of `[0x1175CDC]` is set (`skip_assets`), asks for the 22 chatter assets; then
@@ -672,7 +684,7 @@ impl Chatter {
 
     /// The members both `0x4F0D20` and `0x4F0DC0` end with.
     fn clear_poll(&mut self) {
-        self.missions.fill(0);
+        self.mission_keys.fill(0);
         self.at_ef7c = 0;
         self.at_f244 = 0;
         self.quiet = 0.0;
@@ -775,12 +787,13 @@ pub struct Chatter {
     pub speaking: Vec<usize>,
     /// `+0xBC08`, count `+0xBC5C`: the free records, the last taken first.
     pub silent: Vec<usize>,
-    /// `+0xEF7C`.
+    /// `+0xEF7C`: cleared with the mission keys.
     pub at_ef7c: u32,
     /// `+0xEF80` (byte).
     pub at_ef80: u8,
-    /// `+0xF004`: 0x200 bytes the mission poll writes.
-    pub missions: Vec<u8>,
+    /// `+0xF004`: the 0x200 bytes of the key index of the missions (0x80 keys), which the poll `0x4F0490` reads
+    /// (`0x4F05CC`). It puts each mission's state byte at `+0xF204`, which the port does not hold.
+    pub mission_keys: Vec<u8>,
     /// `+0xF244` (byte).
     pub at_f244: u8,
     /// `+0xF245`: 0 while `MrxState.IsLocked` answered true at the last asking, else 1.
@@ -826,7 +839,7 @@ impl Default for Chatter {
             silent: Vec::new(),
             at_ef7c: 0,
             at_ef80: 0,
-            missions: vec![0; 0x200],
+            mission_keys: vec![0; 0x200],
             at_f244: 0,
             unlocked: true,
             ask_age: 0.0,
