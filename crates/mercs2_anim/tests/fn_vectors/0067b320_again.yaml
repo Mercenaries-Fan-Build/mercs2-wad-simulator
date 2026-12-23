@@ -1,0 +1,79 @@
+name: "0x67B320 on a controller that already has a skeleton with one clip"
+function: 0x0067b320
+convention: stdcall
+pops: 28
+fpu_cw: 0x027F
+# As 0067b320.yaml, but +0x14 already holds an animated skeleton (at 0x0198E200, listener 0x0198E208) with one control
+# (at 0x0198E300) started with a token. The builder keeps the skeleton (0x67B363), ends the clips of the new clip's token
+# first (0x67B3CF: 0x67BC10) and appends. The old control has mem size 0, so removing it deletes nothing.
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+poke: [{address: 0x00DFE750, bytes: "01000000"}]
+thread: {tls_slots: {1: mem}}
+stubs:
+  - name: model
+    at: 0x00649f00
+    convention: cdecl
+    args: [{name: object, reg: eax}]
+    returns: 0x0198E500
+  - name: asset
+    at: 0x0043d200
+    convention: cdecl
+    args: [{name: hash, reg: eax}]
+    returns: 0x0198E600
+args:
+  - {name: controller, kind: ptr, to: ctl}
+  - {name: object, kind: int, min: 77, max: 77, default: 77, edges: none}
+  - {name: hash, kind: int, min: 88, max: 88, default: 88, edges: none}
+  - {name: hold, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: token, kind: int, min: 0, max: 3, default: 3, edges: none}
+  - {name: blend, kind: f32, min: 0, max: 1, default: 0.5}
+  - {name: start, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: ctl, kind: heap, size: 0x18, fields: [{name: skeleton, offset: 0x14, kind: int, min: 26796544, max: 26796544, default: "0x0198E200", edges: none}]}
+  - {name: mem, kind: heap, size: 0x60, fields: [{name: free, offset: 0x50, kind: ptr, to: node}]}
+  - {name: node, kind: heap, size: 0x18}
+  - {name: model_obj, kind: global, address: 0x0198E500, size: 8, fields: [{name: skel, offset: 0, kind: ptr, to: skel}]}
+  - {name: skel, kind: heap, size: 0x28, fields: [
+      {name: hk, offset: 0x04, kind: ptr, to: hk},
+      {name: slots, offset: 0x14, kind: int, min: 8, max: 8, default: 8, edges: none},
+      {name: values, offset: 0x1C, kind: ptr, to: values},
+      {name: hashes, offset: 0x20, kind: ptr, to: hashes},
+      {name: missing, offset: 0x24, kind: int, min: -1, max: -1, default: "0xFFFFFFFF", edges: none}]}
+  - {name: hk, kind: heap, size: 0x28, fields: [{name: bones, offset: 0x10, kind: int, min: 3, max: 3, default: 3, edges: none}]}
+  - {name: hashes, kind: heap, size: 32, fields: [{name: h0, offset: 0, kind: int, min: 8, max: 8, default: 8, edges: none}]}
+  - {name: values, kind: heap, size: 32, fields: [{name: v0, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: entry, kind: global, address: 0x0198E600, size: 0x30, fields: [
+      {name: type, offset: 0x14, kind: u16, min: 2, max: 2, default: 2, edges: none},
+      {name: tracks, offset: 0x18, kind: ptr, to: tracks},
+      {name: anim, offset: 0x1C, kind: ptr, to: anim}]}
+  - {name: tracks, kind: heap, size: 16, fields: [{name: t0, offset: 0, kind: int, min: 8, max: 8, default: 8, edges: none}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [
+      {name: duration, offset: 0x0C, kind: f32, min: 2, max: 2, default: 2.0},
+      {name: transforms, offset: 0x10, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: old_skeleton, kind: global, address: 0x0198E200, size: 0x24, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: cap, offset: 0x18, kind: int, min: -2147483646, max: -2147483646, default: "0x80000002", edges: none}]}
+  - {name: arr, kind: heap, size: 8, fields: [{name: e0, offset: 0, kind: int, min: 26796800, max: 26796800, default: "0x0198E300", edges: none}]}
+  - {name: old, kind: global, address: 0x0198E300, size: 0xB0, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: la},
+      {name: lcount, offset: 0x30, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: t, offset: 0x74, kind: f32, min: 0, max: 1, default: 0.25},
+      {name: status, offset: 0x78, kind: int, min: 0, max: 1, default: 0, edges: none},
+      {name: token, offset: 0xA0, kind: int, min: 0, max: 3, default: 3, edges: none}]}
+  - {name: la, kind: heap, size: 4, fields: [{name: l, offset: 0, kind: int, min: 26796552, max: 26796552, default: "0x0198E208", edges: none}]}
+capture: [eax, "out:ctl", "out:old_skeleton", "out:arr", "out:old", "mem:0x0C000000:0x200"]
+cases:
+  - {}
+  - {blend: 0.0}
+  - {token: 0}
+  - {token: 2}
+  - {token: 0, old: {token: 0}}
+  - {old: {status: 1}}
