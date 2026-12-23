@@ -256,7 +256,7 @@ fn fn_005fa320_stop_part() {
 }
 
 /// `0x005FD5F0`'s command loop against `take_commands` over the command queue, each command through `command_request`:
-/// the requests made of the player, in order.
+/// the requests made of the player, in order, and the queue the loop leaves.
 #[test]
 fn fn_005fd5f0_command_loop_part() {
     let v = load(include_str!("fn_vectors/005fd5f0.vec"), "0x005fd5f0", 173);
@@ -269,6 +269,7 @@ fn fn_005fd5f0_command_loop_part() {
         fill(&mut queues.commands, c, 4);
         let mut commands: Vec<EngineEvent> = Vec::new();
         take_commands(&mut queues, reader, |command| commands.push(command)).expect("a handle a subscribe answers, or 0");
+        check(&queues.commands, c, 1);
         let want: Vec<Vec<u32>> = commands
             .iter()
             .filter_map(|command| command_request(command, &gate).expect("a category the object holds"))
