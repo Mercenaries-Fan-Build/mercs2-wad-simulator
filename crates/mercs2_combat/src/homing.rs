@@ -666,23 +666,27 @@ pub struct SeekView {
     pub angle: f32,
 }
 
-/// What [`best_target_record`] found: the record and, for it, the squared distance from its box of the point the
-/// view reaches at its depth, its distance and the cosine of its bearing.
+/// What [`best_target_record`] found: the record and, for it, its signature, its distance and the cosine of its
+/// bearing, which the exe writes back through its `quality`, `range` and `angle` pointers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scored {
     pub index: usize,
-    pub box_distance: f32,
+    pub signature: f32,
     pub distance: f32,
     pub cosine: f32,
 }
 
 /// The scoring half of `FUN_0052D350`. A record is a candidate when its guid is not `ignore`, its signature reaches
 /// `quality` (when that is above 0), it is ahead (the cosine not below 0), its depth along the view is no more than
-/// `range`, and the point the view reaches at that depth is within `depth · tan(angle)` of its box. The best has the
+/// `range`, and the point the view reaches at that depth is within `depth · tan(angle)` of its box (the view's angle
+/// until a record is the best, then that record's cosine, taken as radians). The best has the
 /// highest `5 · (1 − distance / range) + 0.1 · 50 · signature + 45 · cosine`, above 0.
 pub fn best_target_record(view: &SeekView, records: &[TargetRecord], ignore: u32) -> Result<Option<Scored>, String> {
     let mut best: Option<Scored> = None;
     let mut best_score = 0.0f32;
+    // The exe reads the angle through its pointer for every record (`0x0052D500`) and writes each new best's cosine
+    // through that pointer (`0x0052D695`): after a best, its cosine is the half angle.
+    let mut angle = view.angle;
     for (index, record) in records.iter().enumerate() {
         if record.guid == ignore {
             continue;
@@ -710,7 +714,7 @@ pub fn best_target_record(view: &SeekView, records: &[TargetRecord], ignore: u32
         if depth > view.range {
             continue;
         }
-        let index_of_angle = cvttss2si(TURN / TAU * view.angle + HALF) as u32;
+        let index_of_angle = cvttss2si(TURN / TAU * angle + HALF) as u32;
         let tangent = sine(index_of_angle) / neg_zero_minus(sine(index_of_angle.wrapping_sub(0x800)));
         let radius = tangent * depth;
         let reached = std::array::from_fn(|i| view.pos[i] + view.dir[i] * depth);
@@ -730,7 +734,8 @@ pub fn best_target_record(view: &SeekView, records: &[TargetRecord], ignore: u32
             + cosine * AHEAD_WEIGHT;
         if score > best_score {
             best_score = score;
-            best = Some(Scored { index, box_distance: outside, distance, cosine });
+            best = Some(Scored { index, signature, distance, cosine });
+            angle = cosine;
         }
     }
     Ok(best)
