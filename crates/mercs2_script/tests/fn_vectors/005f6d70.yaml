@@ -1,0 +1,37 @@
+# 0x005F6D70, ObjectFilter.SetFilter: nil unless argument 1 is a userdata and argument 2 a string; the parse 0x005F8980
+# (stubbed, answering 0) and then true whatever it answered. The string is a TString whose text is at +0x10. A number
+# argument (converted by the C library's formatting) has no case.
+function: 0x005f6d70
+name: fn_005f6d70
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: set_filter, at: 0x005f8980, convention: stdcall, args: [{name: filter, reg: edi}, {name: text, bytes: 8}], returns: 0}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x50}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0x40, kind: int, default: 0x1234, edges: none}
+      - {name: t1, offset: 0x44, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 0x48, kind: ptr, to: tstr}
+      - {name: t2, offset: 0x4c, kind: int, default: 4, edges: none}
+  - {name: tstr, kind: heap, size: 0x20, fields: [{name: a, offset: 0x10, kind: int, default: 0x656e6f41, edges: none}]}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {t2: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t2: 2}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 4}}
