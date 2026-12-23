@@ -1,0 +1,16 @@
+# 0x4F0CF0 Chatter::stop (post.rs). ecx = the manager. 0x4B23A0 (stack &+0xBBA0), 0x4B6E70 (stack &+0xBBA4), 0x4F2490
+# (edi = &+0xBBA8), then 0x4F0E30(manager). All recording stubs that also keep the handle behind the pointer.
+name: fn_004f0cf0
+function: 0x004f0cf0
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: close_a, convention: stdcall, args: [{name: handle, bytes: 4}], returns: 0, at: 0x004B23A0}
+  - {name: close_b, convention: stdcall, args: [{name: handle, bytes: 4}], returns: 0, at: 0x004B6E70}
+  - {name: close_c, convention: cdecl, args: [{name: handle, reg: edi, bytes: 4}], returns: 0, at: 0x004F2490}
+  - {name: other, convention: stdcall, args: [{name: mgr}], returns: 0, at: 0x004F0E30}
+args:
+  - {name: mgr, kind: int, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - {name: handles, kind: global, address: 0x014C6AA8, size: 12}
+capture: [calls]
+generate: {seed: 163, count: 12, edges: false}
