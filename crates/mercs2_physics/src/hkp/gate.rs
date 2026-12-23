@@ -21,9 +21,11 @@
 //! The kind-7 (prismatic) builder `0x419DA0` is not ported: a kind-7 record makes no constraint, so it gets no
 //! row. Its row targets, motor values and position reader are here.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
-use mercs2_formats::phy2_wrapper::JointRecord;
+use mercs2_core::d3dx::neg_zero_minus;
+use mercs2_formats::phy2_wrapper::{JointRecord, Node};
 
 use super::body::{instance_body, merges, node_world_matrix, BuildArgs, InstanceBody, Matrix, ModelPhysics, RCPPS_ONE_CAPTURE_CPU};
 use super::joint::{JointData, PositionMotor};
@@ -154,7 +156,8 @@ pub struct GateEvent {
 pub fn row_targets(record: &JointRecord) -> Option<(f32, f32)> {
     match record.kind {
         KIND_HINGE => Some((record.hinge[1] * DEGREE, 0.0)),
-        KIND_SLIDER => Some((-0.0 - record.slider_limits[1], record.slider_limits[0])),
+        // `subss` from `[0xBEAA2C]` = −0.0 (`0x410154`): a NaN keeps its sign.
+        KIND_SLIDER => Some((neg_zero_minus(record.slider_limits[1]), record.slider_limits[0])),
         _ => None,
     }
 }
@@ -193,9 +196,10 @@ fn world_axis(axis: [f32; 3], a: &Matrix) -> [f32; 3] {
     }
 }
 
-/// `D3DXVec3TransformCoord`. A w with no reciprocal makes the DLL's refinement step NaN.
-fn point(v: [f32; 3], m: &Matrix) -> [f32; 3] {
-    super::body::d3dx_vec3_transform_coord(v, m, RCPPS_ONE_CAPTURE_CPU).unwrap_or([f32::NAN; 3])
+/// `D3DXVec3TransformCoord`, with the value the CPU's `rcpps` gives for 1. A w with no reciprocal makes the
+/// DLL's refinement step NaN.
+fn point(v: [f32; 3], m: &Matrix, rcpps_one: u32) -> [f32; 3] {
+    super::body::d3dx_vec3_transform_coord(v, m, rcpps_one).unwrap_or([f32::NAN; 3])
 }
 
 /// `0x892FA0` through `0x41DC50`: a body's world matrix, the rotation's columns as rows and the translation in
@@ -227,11 +231,12 @@ pub fn carried_by_b(rest_a: &Matrix, rest_b: &Matrix, world_b: &Matrix) -> Matri
 }
 
 /// `0x401080`: how far the slider of a kind-7 record has slid: the record's pivot as body A holds it minus the
-/// same point as body B carries it, along the record's axis.
-pub fn slider_position(pivot: [f32; 3], axis: [f32; 3], rest_a: &Matrix, rest_b: &Matrix, world_a: &Matrix, world_b: &Matrix) -> f32 {
+/// same point as body B carries it, along the record's axis. `rcpps_one` as
+/// [`super::body::d3dx_vec3_transform_coord`] takes it.
+pub fn slider_position(pivot: [f32; 3], axis: [f32; 3], [rest_a, rest_b, world_a, world_b]: [&Matrix; 4], rcpps_one: u32) -> f32 {
     let axis = world_axis(axis, world_a);
-    let a = point(pivot, world_a);
-    let b = point(pivot, &carried_by_b(rest_a, rest_b, world_b));
+    let a = point(pivot, world_a, rcpps_one);
+    let b = point(pivot, &carried_by_b(rest_a, rest_b, world_b), rcpps_one);
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     (d[1] * axis[1] + d[2] * axis[2]) + d[0] * axis[0]
 }
@@ -369,14 +374,10 @@ impl PoweredGates {
         if merges(model, args)? {
             return Ok(());
         }
-        for (node, record) in chains(model) {
-            let other = model.records.joints[record].other;
-            let (Some(a), Some(b)) = (instance_body(bodies, node), other.and_then(|n| instance_body(bodies, n))) else { continue };
-            let key = (model.records.header.name_hash, record);
-            if self.joints.iter().any(|j| j.body_a == a && j.record == key) {
-                continue;
-            }
-            self.make_joint(world, model, record, (node, a), b, l);
+        let hash = model.records.header.name_hash;
+        let made = |a: usize, record: usize| self.joints.iter().any(|j| j.body_a == a && j.record == (hash, record));
+        for site in joint_sites(&model.records.nodes, &model.records.joints, bodies, made) {
+            self.make_joint(world, model, site, l);
         }
         Ok(())
     }
@@ -385,15 +386,15 @@ impl PoweredGates {
     /// data, built from these two bodies if no instance has built it yet, an instance of it in the world, and both
     /// bodies woken. A record of a kind whose builder is not ported logs it and makes nothing. A body that is in
     /// no world yet is added first, as `0x416A50` does.
-    fn make_joint(&mut self, world: &mut HavokWorld, model: &ModelPhysics, record: usize, (node_a, a): (usize, usize), b: usize, l: &mut dyn EntityListener) -> Option<usize> {
+    fn make_joint(&mut self, world: &mut HavokWorld, model: &ModelPhysics, site: JointSite, l: &mut dyn EntityListener) -> Option<usize> {
+        let JointSite { node: node_a, record, body_a: a, body_b: b } = site;
         let j = &model.records.joints[record];
         let node_b = j.other?;
         let key = (model.records.header.name_hash, record);
-        if !self.shared.contains_key(&key) {
-            let data = build_data(key, j, world.motion(a), world.motion(b))?;
-            self.shared.insert(key, Shared { data, joints: Vec::new() });
-        }
-        let shared = self.shared.get_mut(&key)?;
+        let shared = match self.shared.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(Shared { data: build_data(key, j, world.motion(a), world.motion(b))?, joints: Vec::new() }),
+        };
         let joint = world.entities.create_joint(a, b, shared.data, JOINT_PRIORITY);
         shared.joints.push(joint);
         let outside: Vec<usize> = [a, b].into_iter().filter(|&e| !world.entities.bodies[e].in_world).collect();
@@ -417,10 +418,10 @@ impl PoweredGates {
         if self.rows.iter().any(|r| r.entity == entity) {
             return;
         }
-        for (node, record) in chains(model) {
+        // The same walk as the joint loop's, without its test of what body A has (`0x410275`–`0x41031C`).
+        for JointSite { record, body_a: a, body_b: b, .. } in joint_sites(&model.records.nodes, &model.records.joints, bodies, |_, _| false) {
             let j = &model.records.joints[record];
             // 0x4100F0.
-            let (Some(a), Some(b)) = (instance_body(bodies, node), j.other.and_then(|n| instance_body(bodies, n))) else { continue };
             let Some(targets) = row_targets(j) else { continue };
             let key = (model.records.header.name_hash, record);
             let Some(joint) = self.joints.iter().find(|p| p.body_a == a && p.record == key).map(|p| p.joint) else { continue };
@@ -487,10 +488,7 @@ impl PoweredGates {
     fn command(&mut self, world: &mut HavokWorld, entity: u32, open: bool) {
         for row in self.rows.iter_mut().filter(|r| r.entity == entity) {
             let Some(joint) = row.joint else { continue };
-            row.open = open;
-            row.done = false;
-            row.at_rest = false;
-            let target = if open { row.open_target } else { row.closed_target };
+            let target = command_row(row, open);
             let Some(key) = self.joints.iter().find(|p| p.joint == joint).map(|p| p.record) else { continue };
             set_target(world, &mut self.shared, key, row.kind, target);
         }
@@ -589,36 +587,72 @@ impl PoweredGates {
     }
 }
 
-/// The nodes that hold a joint with each record of their chains, in node order.
-fn chains(model: &ModelPhysics) -> Vec<(usize, usize)> {
+/// One call the joint walk makes: the record, the node that holds it and the instance's two bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JointSite {
+    pub node: usize,
+    pub record: usize,
+    pub body_a: usize,
+    pub body_b: usize,
+}
+
+/// The walk of `0x68F940`: every record of the chain of every node that holds one, in node order, with the
+/// instance's body of that node (A) and of the record's other node (B). A record with a body missing, or that
+/// `made` says body A has a constraint from already, gives nothing.
+pub fn joint_sites(nodes: &[Node], joints: &[JointRecord], bodies: &[InstanceBody], made: impl Fn(usize, usize) -> bool) -> Vec<JointSite> {
     let mut out = Vec::new();
-    for (n, node) in model.records.nodes.iter().enumerate() {
-        let mut next = node.joint;
-        while let Some(j) = next {
-            // A chain cannot be longer than the records there are.
-            if out.len() >= model.records.joints.len() {
-                break;
+    for (node, holder) in nodes.iter().enumerate() {
+        let mut next = holder.joint;
+        // A chain cannot be longer than the records there are.
+        for _ in 0..joints.len() {
+            let Some(record) = next else { break };
+            next = joints[record].next;
+            let Some(body_a) = instance_body(bodies, node) else { continue };
+            let Some(body_b) = joints[record].other.and_then(|n| instance_body(bodies, n)) else { continue };
+            if !made(body_a, record) {
+                out.push(JointSite { node, record, body_a, body_b });
             }
-            out.push((n, j));
-            next = model.records.joints[j].next;
         }
     }
     out
 }
 
-/// The builders `0x41A1D0` switches to (table `0x41A550`).
+/// The builder `0x41A1D0` switches to for a kind (table `0x41A550`, kinds 3 to 9); `None` for a kind with none.
+pub fn builder(kind: u32) -> Option<u32> {
+    match kind {
+        3 | 8 => Some(0x0041_8B80),
+        KIND_HINGE => Some(0x0041_8760),
+        5 => Some(0x0041_94F0),
+        KIND_SLIDER => Some(0x0041_9DA0),
+        9 => Some(0x0041_9990),
+        _ => None,
+    }
+}
+
+/// The data the ported builders give; an unported one logs its address (a hinge without limits is the arm of
+/// `0x418760` that builds `0x8E5D80`).
 fn build_data(key: RecordKey, j: &JointRecord, a: &Motion, b: &Motion) -> Option<JointData> {
-    let builder = match j.kind {
+    let missing = match j.kind {
         KIND_HINGE if j.limited => return Some(JointData::LimitedHinge(hinge_joint(j, a, b))),
         5 => return Some(JointData::Ragdoll(ragdoll_joint(j, a, b))),
-        KIND_HINGE => "0x008E5D80",
-        3 | 8 => "0x00418B80",
-        KIND_SLIDER => "0x00419DA0",
-        9 => "0x00419990",
-        _ => return None,
+        KIND_HINGE => 0x008E_5D80,
+        kind => builder(kind)?,
     };
-    eprintln!("[unported] {builder}: the kind-{} joint of model 0x{:08X} record {} gets no constraint", j.kind, key.0, key.1);
+    eprintln!("[unported] 0x{missing:08X}: the kind-{} joint of model 0x{:08X} record {} gets no constraint", j.kind, key.0, key.1);
     None
+}
+
+/// The row's part of `0x4103E0` (open) and of `0x5D19E0`'s row loop (close), for a row with an instance: the
+/// flags, and the target that goes into the data.
+pub fn command_row(row: &mut GateRow, open: bool) -> f32 {
+    row.open = open;
+    row.done = false;
+    row.at_rest = false;
+    if open {
+        row.open_target
+    } else {
+        row.closed_target
+    }
 }
 
 /// The target into the record's data, so into every instance of it (`0x410471`, `0x41047F`, `0x5D1AAE`).
@@ -643,7 +677,7 @@ fn position(reader: &Reader, a: &Motion, b: &Motion) -> f32 {
     let (wa, wb) = (body_matrix(a), body_matrix(b));
     match reader.kind {
         KIND_HINGE => hinge_position(reader.axis, &reader.rest_a, &reader.rest_b, &wa, &wb),
-        KIND_SLIDER => slider_position(reader.pivot, reader.axis, &reader.rest_a, &reader.rest_b, &wa, &wb),
+        KIND_SLIDER => slider_position(reader.pivot, reader.axis, [&reader.rest_a, &reader.rest_b, &wa, &wb], RCPPS_ONE_CAPTURE_CPU),
         _ => 0.0,
     }
 }
