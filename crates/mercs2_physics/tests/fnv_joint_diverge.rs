@@ -69,6 +69,9 @@ fn fn_008e5d80_hinge_new() {
     for c in &v.cases {
         let exe = &c.outputs[0];
         let h = Hinge::new();
+        // The object the doc of `Hinge` names: the vtable and the types of the three atoms.
+        let types = [0x10, 0xA0, 0xA4].map(|at| support::word(exe, at) & 0xFFFF);
+        assert_eq!((support::word(exe, 0), types), (0x00B5_9764, [2, 0xC, 5]), "case {}", c.index);
         compare(&h, exe, false, c.index);
         assert_eq!(h.free_axis, exe[0xA2], "case {}: the free axis", c.index);
     }
@@ -81,6 +84,9 @@ fn fn_008e5960_hinge_set_in_body_space() {
         let [pa, pb, aa, ab] = [1, 2, 3, 4].map(|i| v3(&c.inputs[i], 0));
         let mut h = Hinge::new();
         h.set_in_body_space(pa, pb, aa, ab);
+        // The setter writes the frames alone.
+        let (before, after) = (&c.inputs[0], &c.outputs[0]);
+        assert_eq!((&after[..0x20], &after[0xA0..]), (&before[..0x20], &before[0xA0..]), "case {}", c.index);
         compare(&h, &c.outputs[0], snan_row(&c.inputs[1..]), c.index);
     }
 }
