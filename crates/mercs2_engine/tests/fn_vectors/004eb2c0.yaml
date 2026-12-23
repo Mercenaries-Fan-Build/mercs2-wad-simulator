@@ -1,0 +1,47 @@
+# 0x004EB2C0 (eax = the live params P, one stack f32 t, `ret 4`): the blend of the start buffer 0xDCD420 and the target 0xDCDFB0 into the
+# live look. Run here for the words of the live look it keeps: P+0 (time) is written only when the speed [L+0x14] is 0 (`ucomiss` at
+# 0x4EB2EF, `jp`; L = [[0xE7ADFC]+0x104]+0x10 = P), P+4 (speed) and P+0x18 (light angle) have no store, and the look words +0x130 / +0x134
+# (bloom threshold, multiplier: 0xDCD550, 0xDCD554 and 0xDCE0E0, 0xDCE0E4) are not read: all four are poked with one marker pattern
+# 0x4E7A11D5 (from == to, so any blend of them is the marker too), and no captured word holds it.
+# P+0x180 is the post object the function writes (+4..+0x2C and +0x38), P+0x184 a second object (+0x1F0..+0x248).
+function: 0x004EB2C0
+name: fn_004eb2c0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x00dcd550, bytes: "d5117a4ed5117a4e"}
+  - {address: 0x00dce0e0, bytes: "d5117a4ed5117a4e"}
+args:
+  - name: l
+    kind: heap
+    size: 0x200
+    fields:
+      - {name: time, offset: 0x10, kind: f32, min: -1, max: 2, default: 0.3}
+      - {name: speed, offset: 0x14, kind: f32, min: -1, max: 2, default: 0}
+      - {name: angle, offset: 0x28, kind: f32, min: -180, max: 180, default: -150}
+      - {name: post, offset: 0x190, kind: ptr, to: post}
+      - {name: other, offset: 0x194, kind: ptr, to: other}
+  - {name: p, kind: ptr, to: l, at: 0x10, reg: eax}
+  - {name: t, kind: f32, min: 0, max: 1, default: 0.5}
+  - {name: from_time, kind: global, address: 0x00DCD44C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 1, default: 0.2}]}
+  - {name: to_time, kind: global, address: 0x00DCDFDC, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 1, default: 0.8}]}
+  - {name: g_mgr, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: m}]}
+  - {name: m, kind: heap, size: 0x110, fields: [{name: m_l, offset: 0x104, kind: ptr, to: l}]}
+  # The ramp table `0x4A45E0` writes starts at post+0x39 and is 0x400 bytes.
+  - {name: post, kind: heap, size: 0x440, fields: [{name: flag, offset: 0x38, kind: u8, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: other, kind: heap, size: 0x250}
+capture: ["out:l", "out:post"]
+cases:
+  - {}
+  - {l: {speed: "-0"}}
+  - {l: {speed: 0.5}}
+  - {l: {speed: -0.5}}
+  - {l: {speed: "nan"}}
+  - {l: {speed: 1.0e-45}}
+  - {l: {speed: "inf"}}
+  - {t: 0}
+  - {t: 1}
+# Seeded draws only (each row is large); the speed's edge values are the cases above.
+generate: {seed: 15, count: 40, edges: false}
