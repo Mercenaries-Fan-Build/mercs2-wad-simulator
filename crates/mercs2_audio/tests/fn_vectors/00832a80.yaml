@@ -6,16 +6,16 @@ fpu_cw: 0x027F
 # Entry: [esp+4] = the audio system object (EBP). ESI is set to it before each call of 0x831F60. ret 4.
 # Reads: [obj+0x388] the property set (vtable slots 0xC Get, 0x10 Set), [obj+0x74] listener 0's preset row, the ids at
 #   0xCF1334 + 0xB0 * n, the defaults at 0x19FA000, the floats 0xB9B664 (1.0), 0xB984AC, 0xD2D8BC, 0xBEAB6C (the 0x28-byte block).
-# Writes: [obj+0x3BC..0x43C] eight GUIDs (0xB6A740, 0xB6A730, 0xB6A720, 0xB6A710 and 0xB6A800), [obj+0x38C] and [obj+0x3AC] (the
-#   16 bytes each lookup answers), when [obj+0x38C] is not the null GUID: the rows' +0x40 values, [obj+0x220/0x290/0x300],
-#   [obj+0x70] = 1.0, [obj+0x78] = [obj+0x79] = 0.
-# Calls: Set (slot 0x10) and Get (slot 0xC), stdcall; 0x831F60 (hr check, ESI = obj); 0x832FC0 (the effect GUID lookup: eax = obj,
-#   [esp+4] = a buffer, [esp+8] = the key GUID, ret 8, answers a pointer to a 16-byte GUID: here the globals at 0x019FAD40 and
-#   0x019FAD50); 0x830510 runs as the exe has it (the 16-byte compare with 0xB6A800).
-#   Order: effect_guid(0xB6A790); when not null: Set(ps, 0xB6A750, 2, 0, 0, obj+0x38C, 0x10), hr_ok, the rows as in 0x8325A0,
-#   the final Set(ps, obj+0x38C, 1, ..., 0x70), hr_ok; effect_guid(0xB6A760); when not null: Set(ps, obj+0x3AC, 0x10005, 0, 0, &0, 4),
-#   hr_ok, Set(ps, obj+0x3AC, 1, 0, 0, block, 0x28), hr_ok. Returns AL = 1 on every path.
-# Branches: first GUID null (skips the table) and not null; second GUID null and not null; rows as in 0x8325A0.
+# Writes: [obj+0x3BC..0x43C] eight GUIDs (0xB6A740, 0xB6A730, 0xB6A720, 0xB6A710 and 0xB6A800), the taken slots' keys (by the
+#   lookup), [obj+0x38C] and [obj+0x3AC] (the 16 bytes each lookup answers), when [obj+0x38C] is not the null GUID: the rows'
+#   +0x40 values, [obj+0x220/0x290/0x300], [obj+0x70] = 1.0, [obj+0x78] = [obj+0x79] = 0.
+# Calls: Set (slot 0x10) and Get (slot 0xC), stdcall; 0x831F60 (hr check, ESI = obj); 0x832FC0 (the effect GUID lookup, the exe's
+#   own: 00832fc0.yaml); 0x830510 runs as the exe has it (the 16-byte compare with 0xB6A800).
+#   Order: the lookup of 0xB6A790; when not null: Set(ps, 0xB6A750, 2, 0, 0, obj+0x38C, 0x10), hr_ok, the rows as in 0x8325A0,
+#   the final Set(ps, obj+0x38C, 1, ..., 0x70), hr_ok; the lookup of 0xB6A760; when not null: Set(ps, obj+0x3AC, 0x10005, 0, 0,
+#   &0, 4), hr_ok, Set(ps, obj+0x3AC, 1, 0, 0, block, 0x28), hr_ok. Returns AL = 1 on every path.
+# Branches: first GUID null (skips the table: 00832a80_null1.yaml) and not null; second GUID null (00832a80_null2.yaml) and not
+#   null; rows as in 0x8325A0.
 poke:
   - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
 stubs:
@@ -34,11 +34,6 @@ stubs:
     at: 0x00831F60
     args: [{name: hr}, {name: obj, reg: esi}]
     returns: 1
-  - name: effect_guid
-    convention: stdcall
-    at: 0x00832FC0
-    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
-    returns: [0x019FAD40, 0x019FAD50]
 args:
   - name: self
     kind: inout
@@ -62,16 +57,13 @@ args:
       - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
       - {name: pattern, offset: 4, kind: int, edges: none}
       - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
-  - {name: gsrc1, kind: global, address: 0x019FAD40, size: 16}
-  - {name: gsrc2, kind: global, address: 0x019FAD50, size: 16}
 capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
 cases:
-  # first GUID null / not null, second GUID null / not null
-  - {gsrc1: "00000000000000000000000000000000", gsrc2: "00000000000000000000000000000000"}
-  - {gsrc1: "00000000000000000000000000000000", gsrc2: "112233445566778899aabbccddeeff00"}
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "00000000000000000000000000000000"}
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100"}
-  - {gsrc1: "00000000000000000000000000000001", gsrc2: "00000100000000000000000000000000", g: {retlen: 0x6C}}
-  - {gsrc1: "ffffffffffffffffffffffffffffffff", gsrc2: "ffffffffffffffffffffffffffffffff", g: {pattern: "0x01020304"}, self: {preset0: 25}}
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "112233445566778899aabbccddeeff00", self: {preset0: 0}}
+  # the first lookup takes slot 0, the second slot 1; with pattern 0xFFFF0000 the state the first lookup reads is 0 (it sets
+  # the key first)
+  - {}
+  - {g: {pattern: "0xFFFF0000"}}
+  - {g: {retlen: 0x6C}}
+  - {g: {pattern: "0x01020304"}, self: {preset0: 25}}
+  - {self: {preset0: 0}}
 generate: {seed: 8329, count: 2, edges: false}
