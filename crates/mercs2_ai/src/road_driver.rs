@@ -126,6 +126,9 @@ pub trait RoadWorld {
     fn join_road(&mut self, join: &RoadJoin);
     /// The four words of `owner`'s row in the pool `0x17BFAB8` (`0x5857E0`): the next direction, word, road and lane.
     fn store_next(&mut self, owner: u32, next: [u32; 4]);
+    /// `0x5518C0` (the population's `members_near`): how many members of `road`'s `lane` (`forward`: the driver's lane
+    /// number is above 0) are within 15 m of `point` (the last argument, 8).
+    fn members_near(&mut self, point: [f32; 3], lane: i32, forward: bool, road: u32) -> u32;
 }
 
 /// The membership `0x553390` files: the arguments of `0x504680`, the population's "add a road member"
@@ -220,6 +223,8 @@ pub struct RoadDriver {
     /// `+0x178`, `+0x188`: each lane's least and greatest distance across the road.
     pub lane_min: [f32; 4],
     pub lane_max: [f32; 4],
+    /// `+0x198`: a word per lane; a neighbouring lane may be changed to when its word equals the driver's lane's.
+    pub lane_group: [u32; 4],
     /// `+0x1B8`: the bits of [`flag`].
     pub flags: u8,
     /// `+0x1B9`: bit 0, set when the vehicle ahead stands and passes `0x6CD880`.
@@ -369,6 +374,42 @@ impl RoadDriver {
         } else {
             1
         };
+    }
+
+    /// `0x5538B0` (stack out; `esi` = record; `ret 4`): which lanes beside the driver's are free to change into.
+    /// None within 6 m of the road's end. Else the lane one up and one down, when it is there and of the same group as
+    /// the driver's: free when nobody on it is near the point 8 m behind the vehicle, shifted 6 m along its X axis (to
+    /// -X for one up, to +X for one down). Answers how many are free, and which.
+    pub fn free_lanes(&self, world: &mut dyn RoadWorld) -> (u32, [bool; 4]) {
+        let mut free = [false; 4];
+        if self.near_end(6.0) {
+            return (0, free);
+        }
+        let own = self.lane.unsigned_abs() as usize;
+        let group = self.lane_group.get(own);
+        let mut count = 0;
+        for (i, lane_free) in free.iter_mut().enumerate() {
+            if self.lane_there[i] == 0 || i == own {
+                continue;
+            }
+            let shift: f32 = if i == own.wrapping_add(1) {
+                -6.0
+            } else if i.wrapping_add(1) == own {
+                6.0
+            } else {
+                continue;
+            };
+            if group != Some(&self.lane_group[i]) {
+                continue;
+            }
+            let point = std::array::from_fn(|a| (self.point[a] - self.forward[a] * 8.0) + self.side[a] * shift);
+            let lane = if self.lane < 0 { -(i as i32) } else { i as i32 };
+            if world.members_near(point, lane, self.lane > 0, self.member_road) == 0 {
+                count += 1;
+                *lane_free = true;
+            }
+        }
+        (count, free)
     }
 
     /// `0x554190` (`ecx` = record): at the road's end (`t` one step on reads 1, or one step back reads 0 for a negative
