@@ -126,6 +126,8 @@ struct Fake {
     /// The aim's position carries the weapon's key in `x`, as the stand-in of `0x0052ED00` writes it.
     keyed_aim: bool,
     signatures_asked: u32,
+    /// [`Self::signatures_asked`] as each run of the state machine found it.
+    asked_at_machine: Vec<u32>,
     /// The predicates the weapon collection asked, in order, each with its words.
     asked: Vec<(&'static str, Vec<u32>)>,
     /// The view objects asked for, in order.
@@ -239,6 +241,7 @@ impl LockHost for Fake {
     ) -> Result<(), String> {
         assert!(weapons.iter().all(|w| w.row < rows.len()), "every record names a lock row");
         self.machine.push((weapons.to_vec(), dt, targets.to_vec()));
+        self.asked_at_machine.push(self.signatures_asked);
         Ok(())
     }
 }
@@ -932,6 +935,11 @@ fn fn_0052e730_lock_pass() {
         }
         let seekers: u32 = calls.iter().filter(|k| k.stub == "seek").map(|k| k.args[3].word).sum();
         assert_eq!(host.signatures_asked, seekers, "{what}: seekers that looked");
+        // The exe's order: the state machine (`0x0052E88B`) before the seekers (`0x0052E8AD`).
+        let order: Vec<&str> =
+            calls.iter().map(|k| k.stub.as_str()).filter(|s| *s == "machine" || *s == "seek").collect();
+        assert!(order == [] as [&str; 0] || order == ["machine", "seek"], "{what}: {order:?}");
+        assert!(host.asked_at_machine.iter().all(|&n| n == 0), "{what}: a seeker looked before the state machine");
         seeks += seekers;
         compared += 1;
     }
