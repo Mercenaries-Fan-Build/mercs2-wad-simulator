@@ -1,0 +1,92 @@
+# FUN_00634A30 (pc-v10, 0x634A30..0x634E9C): sets one profile item from the movie's text. eax = the value (a string),
+# ecx = the profile record (profile+0x10), the item's key on the stack; `ret 4`. The port's item is
+# `mercs2_player::profile::PlayerProfile::set_item`.
+# atoi, _stricmp, strncpy: the dump's msvcr80. 0x824270 (the name hash) runs. 0x4BDE40 (event), 0x6366C0 (options apply) are
+# stubs that record; 0x634810 (the profile name) returns a global's address. The profile is the singleton's own address
+# 0x01578A88 ([0x01176054] points at it), so the byte +0xA869 it writes is the image's 0x015832F1.
+# Cases: every key with a changing and an unchanging value, the ignored value (hash 0x03C3FC4B is "undefined"), an unknown key.
+function: 0x00634a30
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+stubs:
+  - {name: event, convention: cdecl, args: [{name: e, bytes: 8}], returns: 0, at: 0x004bde40}
+  - {name: apply, convention: cdecl, args: [], returns: 0, at: 0x006366c0}
+  - {name: profile_name, convention: cdecl, args: [], returns: 0x01582000, at: 0x00634810}
+args:
+  - name: value
+    kind: in
+    size: 0x48
+    reg: eax
+    fields:
+      - {name: w0, offset: 0x00, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w1, offset: 0x04, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w2, offset: 0x08, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w3, offset: 0x0C, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w4, offset: 0x10, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w5, offset: 0x14, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w6, offset: 0x18, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w7, offset: 0x1C, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w8, offset: 0x20, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w9, offset: 0x24, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w10, offset: 0x28, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w11, offset: 0x2C, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w12, offset: 0x30, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w13, offset: 0x34, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w14, offset: 0x38, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w15, offset: 0x3C, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: w16, offset: 0x40, kind: int, default: 0, edges: none, min: 0, max: 0}
+  - {name: record, kind: int, reg: ecx, default: 0x01578A98, min: 0x01578A98, max: 0x01578A98, edges: none}
+  - {name: key, kind: int}
+  - name: profile
+    kind: global
+    address: 0x01578A98
+    size: 0x230
+    fields: [{name: fill, offset: 0, kind: u8}]
+  - name: owner
+    kind: global
+    address: 0x01176054
+    size: 4
+    fields: [{name: p, offset: 0, kind: int, default: 0x01578A88, min: 0x01578A88, max: 0x01578A88, edges: none}]
+  - {name: g340, kind: global, address: 0x00DFC340, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+  - {name: g34d, kind: global, address: 0x00DFC34D, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: g365, kind: global, address: 0x00DFC365, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: pname, kind: global, address: 0x01582000, size: 0x42, fields: [{name: c0, offset: 0, kind: u16, default: 0x61}]}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: ["out:profile", "mem:0x015832F1:1", "mem:0x00DFC340:4", "mem:0x00DFC34D:1", "mem:0x00DFC365:1", calls]
+cases:
+  # The text is given as little-endian words: "1" = 0x31, "t" = 0x74, "undefined" = 0x65646e75 0x656e6966 0x64.
+  - {value: {w0: 0x31}, key: 0x632BA428}
+  - {value: {w0: 0x30}, key: 0x632BA428}
+  - {value: {w0: 0x32}, key: 0x331FE044}
+  - {value: {w0: 0x74}, key: 0x08ED01E6}
+  - {value: {w0: 0x66}, key: 0x08ED01E6}
+  - {value: {w0: 0x33}, key: 0x0B7392A9}
+  - {value: {w0: 0x31}, key: 0x1D923EF8}
+  - {value: {w0: 0x74}, key: 0x3A5BE9C4}
+  - {value: {w0: 0x393939}, key: 0x409ECB45}
+  - {value: {w0: 0x74}, key: 0x5B170C27}
+  - {value: {w0: 0x32}, key: 0xB0F35842}
+  - {value: {w0: 0x33}, key: 0x859543EA}
+  - {value: {w0: 0x31}, key: 0x859543EA}
+  # A 68-character map and mission filter (longer than the 63 copied).
+  - {value: {w0: 0x41414141, w1: 0x42424242, w2: 0x43434343, w3: 0x44444444, w4: 0x45454545, w5: 0x46464646, w6: 0x47474747, w7: 0x48484848, w8: 0x49494949, w9: 0x4a4a4a4a, w10: 0x4b4b4b4b, w11: 0x4c4c4c4c, w12: 0x4d4d4d4d, w13: 0x4e4e4e4e, w14: 0x4f4f4f4f, w15: 0x50505050, w16: 0x51515151}, key: 0x64A093AB}
+  - {value: {w0: 0x32}, key: 0x804FB7A2}
+  - {value: {w0: 0x32}, key: 0x8FEF2A84}
+  - {value: {w0: 0x74}, key: 0xAEE32C3B}
+  - {value: {w0: 0x415a56}, key: 0xE6D0D9CB}
+  - {value: {w0: 0x61}, key: 0xB1426825}
+  - {value: {w0: 0x62}, key: 0xB1426825}
+  - {value: {w0: 0x62e9}, key: 0xB1426825}
+  - {value: {w0: 0x35}, key: 0xBBBE452B}
+  - {value: {w0: 0x74}, key: 0xF38852D1}
+  - {value: {w0: 0x30}, key: 0xF38852D1}
+  - {value: {w0: 0x65646e75, w1: 0x656e6966, w2: 0x64}, key: 0x331FE044}
+  - {value: {w0: 0x65646e75, w1: 0x656e6966, w2: 0x64}, key: 0xB1426825}
+  - {value: {w0: 0x31}, key: 0x12345678}
+  - {value: {w0: 0x312d2020}, key: 0x331FE044}
+  - {value: {w0: 0x39393939, w1: 0x39393939, w2: 0x393939}, key: 0x331FE044}
+generate: {seed: 14, count: 0, edges: false}
