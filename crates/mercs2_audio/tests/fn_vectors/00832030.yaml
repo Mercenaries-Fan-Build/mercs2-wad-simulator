@@ -14,7 +14,7 @@ fpu_cw: 0x027F
 # Calls: CreateSoundBuffer (slot 0xC, stdcall: this, desc, ppbuf, outer), QueryInterface (slot 0, stdcall: this, iid, ppv) three times,
 #   0x831FE0 (eax = obj, stack: guid, prop; ret 8; true when the support bits are 3), 0x831F60 (hr check, ESI = obj), the
 #   fill function of the version (0x832A80 / 0x832710 / 0x8325A0 / 0x832470, run as the exe has them: their callees are the
-#   stubs below), 0x832E10 (teardown, eax = obj), 0x832FC0 (the effect GUID lookup, as in 0x832A80's spec).
+#   stubs below), 0x832E10 (teardown, eax = obj), 0x832FC0 (the effect GUID lookup, the exe's own: 00832fc0.yaml).
 # Stubs: 0x831FE0 answers true on all 16 queries (versions 2..5 all supported); 0x831F60 answers true.
 # Branches here: ds null; [+0x201] zero; create ok; the three QueryInterface; version 5 (Set of property 8 true); [+0x215] zero
 #   (the teardown path: AL = [+0x202]) and non-zero (the fill dispatch); the sample rate: the four-byte chain and [+0x210].
@@ -50,11 +50,6 @@ stubs:
     at: 0x00831F60
     args: [{name: hr}, {name: obj, reg: esi}]
     returns: 1
-  - name: effect_guid
-    convention: stdcall
-    at: 0x00832FC0
-    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
-    returns: [0x019FAD40, 0x019FAD50]
   - name: teardown
     convention: stdcall
     at: 0x00832E10
@@ -104,21 +99,19 @@ args:
       - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
       - {name: pattern, offset: 4, kind: int, edges: none}
       - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
-  - {name: gsrc1, kind: global, address: 0x019FAD40, size: 16}
-  - {name: gsrc2, kind: global, address: 0x019FAD50, size: 16}
 capture: [eax, "out:self", "mem:0x00CF1330:4576", "mem:0x019FAD80:18", calls]
 cases:
-  # the dispatch with the fill (b215 = 1) and the teardown path (b215 = 0); gsrc1 and gsrc2 are the lookups' GUIDs
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100"}
-  - {self: {b215: 0}, gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100"}
+  # the dispatch with the fill (b215 = 1) and the teardown path (b215 = 0)
+  - {}
+  - {self: {b215: 0}}
   # ds null; b201 zero
   - {self: {ds: 0}}
   - {self: {b201: 0}}
   # the sample rate: all four bytes set; each one clear; i210 >= 1 with the chain broken; i210 = 0 and -1
-  - {self: {b200: 1, b20c: 1, b202: 1, b215: 1, i210: 0}, gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "00000000000000000000000000000000"}
-  - {self: {b200: 0, b20c: 1, b202: 1, b215: 1, i210: 0}, gsrc1: "00000000000000000000000000000000", gsrc2: "00000000000000000000000000000000"}
-  - {self: {b200: 1, b20c: 0, b202: 1, b215: 1, i210: 0}, gsrc1: "00000000000000000000000000000000", gsrc2: "00000000000000000000000000000000"}
-  - {self: {b200: 1, b20c: 1, b202: 0, b215: 1, i210: 0}, gsrc1: "00000000000000000000000000000000", gsrc2: "00000000000000000000000000000000"}
+  - {self: {b200: 1, b20c: 1, b202: 1, b215: 1, i210: 0}}
+  - {self: {b200: 0, b20c: 1, b202: 1, b215: 1, i210: 0}}
+  - {self: {b200: 1, b20c: 0, b202: 1, b215: 1, i210: 0}}
+  - {self: {b200: 1, b20c: 1, b202: 0, b215: 1, i210: 0}}
   - {self: {b200: 1, b20c: 1, b202: 1, b215: 0, i210: 0}}
   - {self: {b200: 0, i210: 1, b215: 0}}
   - {self: {b200: 0, i210: 2, b215: 0}}
