@@ -351,7 +351,13 @@ pub struct DamageQueueGame {
     reported: [bool; 5],
     /// The slots bit 2 ([`DAMAGE_CONTROLLERS`]) took since the last [`Self::take_controllers`], at most [`CAPACITY`].
     controllers: Vec<Slot>,
+    /// The slots bit 1 ([`DAMAGE_REACTOR`]) took since the last [`Self::take_reactor`], at most [`CAPACITY`].
+    reactor: Vec<Slot>,
 }
+
+/// The index of the AI stimulus reactor's reader `0x59BE00` in [`RETAIL_SUBSCRIBERS`]: it is read at its place in the
+/// frame and its slots are kept for the reactor's frame ([`DamageQueueGame::take_reactor`]).
+pub const DAMAGE_REACTOR: usize = 1;
 
 /// The index of the controllers' reader `0x696C90` in [`RETAIL_SUBSCRIBERS`]: it runs at its place in the frame and keeps its
 /// slots for the controller pass ([`DamageQueueGame::take_controllers`]).
@@ -365,11 +371,16 @@ impl Default for DamageQueueGame {
     fn default() -> Self {
         let mut queue = DamageQueue::default();
         let handles = RETAIL_SUBSCRIBERS.map(|_| queue.subscribe());
-        DamageQueueGame { queue, handles, taken: [0; 5], reported: [false; 5], controllers: Vec::new() }
+        DamageQueueGame { queue, handles, taken: [0; 5], reported: [false; 5], controllers: Vec::new(), reactor: Vec::new() }
     }
 }
 
 impl DamageQueueGame {
+    /// The damage messages the reactor's reader (bit 1, [`DAMAGE_REACTOR`]) has taken, in order (`0x59BE00`'s third queue).
+    pub fn take_reactor(&mut self) -> Vec<Slot> {
+        std::mem::take(&mut self.reactor)
+    }
+
     /// The damage messages the controllers' reader `0x696C90` (bit 2, [`DAMAGE_CONTROLLERS`]) has taken, in order, each for the
     /// controller of its guid (vtable `+0x38` = `0x68A450`, [`crate::spawn::controllers_struck`]).
     pub fn take_controllers(&mut self) -> Vec<Slot> {
@@ -397,7 +408,8 @@ impl DamageQueueGame {
     /// pops is reported on one stderr line naming the subscriber, its reader, the stream that owns it and the slot's
     /// guid, amount, `+0x04` and `+0x0C` words and `+0x3C` bits, and nothing else follows from any; the queue itself
     /// drains as retail's does. The reader's own conditions on running are not modelled (they are its unported code).
-    /// Its place in the frame: [`FRAME_READERS`]. Answers the slots it popped.
+    /// Its place in the frame: [`FRAME_READERS`]. Answers the slots it popped. Two bits keep their slots instead of
+    /// logging them: [`DAMAGE_CONTROLLERS`] and [`DAMAGE_REACTOR`].
     pub fn drain_reader(&mut self, sub: usize) -> Result<usize, String> {
         let s = RETAIL_SUBSCRIBERS.get(sub).ok_or_else(|| format!("the damage queue 0x1194470 has no subscriber {sub}"))?;
         if sub == DAMAGE_APPLIER {
@@ -413,6 +425,9 @@ impl DamageQueueGame {
             if sub == DAMAGE_CONTROLLERS {
                 let room = CAPACITY - self.controllers.len();
                 self.controllers.extend_from_slice(&buffer[..n.min(room)]);
+            } else if sub == DAMAGE_REACTOR {
+                let room = CAPACITY - self.reactor.len();
+                self.reactor.extend_from_slice(&buffer[..n.min(room)]);
             } else if !std::mem::replace(&mut self.reported[sub], true) {
                 let slot = &buffer[0];
                 eprintln!(
