@@ -1,0 +1,22 @@
+# FUN_00634990 (pc-v10, 0x634990..0x634A20): the profile block's defaults, the block (profile+0x18, 0x3458 bytes) in eax.
+# It runs 0x634710 (`jmp [0x0245E114]`, slot body 0x03150000, run here from the dump: slots) and two memsets (imports).
+# [0x0117604C] is the Lua save version (written by 0x5E6120); the dump holds 3.
+# The port's items are `mercs2_player::profile::PlayerProfile::clear_block` (fields) and, on a save buffer,
+# `read_save_games`'s bad-header branch (bytes). No branch.
+function: 0x00634990
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+args:
+  - {name: block, kind: inout, reg: eax, size: 0x3458}
+  - name: version
+    kind: global
+    address: 0x0117604C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int}]
+capture: ["out:block"]
+cases:
+  - {version: {v: 3}}
+  - {version: {v: 9}}
+generate: {seed: 5, count: 3, edges: false}
