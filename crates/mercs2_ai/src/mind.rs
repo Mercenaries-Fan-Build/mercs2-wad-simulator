@@ -4462,27 +4462,30 @@ mod fn_vectors_r7_react {
     use super::*;
     use mercs2_formats::fn_vectors::{End, Vectors};
 
-    /// The entry the game's own two makers of entries give him: `0x56E7D0` (`0x56EF8F`) leaves in `+0xA0` and `+0xE4` what
-    /// each row of the vectors leaves there, the one value.
+    /// The entries of the game's own two makers of entries: given the value of a row of `0x56E7D0` (`0x56EF8F` calls it
+    /// for a new entry), they have in `+0xA0` and `+0xE4` what the row leaves there.
     #[test]
     fn fn_0056e7d0_a_new_entry_has_the_feeling() {
         let v = Vectors::parse(include_str!("../tests/fn_vectors/0056e7d0.vec")).expect("vectors parse");
         assert_eq!(v.header("function"), Some("0x0056e7d0"));
-        let out = v.header("captures").expect("captures").split(',').position(|c| c == "out:k").expect("out:k");
+        let at = |line: &str, name: &str| {
+            v.header(line).and_then(|l| l.split(',').position(|c| c.split(':').next() == Some(name) || c == name)).expect("named in the header")
+        };
+        let (value, out) = (at("args", "value"), at("captures", "out:k"));
+        let own = own();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
-            let k = &c.outputs[out];
-            assert_eq!(k[0xA0..0xA4], k[0xE4..0xE8], "case {}", c.index);
-        }
-        let person = Person { guid: 0x201, pos: Vec3::new(0.0, 1.0, 5.0), velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, relation: -71.0, visibility: 90.0, audibility: 5.0, looked_at: true, in_view: true, dead: false };
-        let own = own();
-        let mut seen = Mind::default();
-        seen.notice(&own, &person, 1.0);
-        let mut told = Mind::default();
-        assert!(told.learn_of(&own, &[person], person.guid));
-        for mind in [&seen, &told] {
-            assert_eq!(mind.known()[0].relation, -71.0);
-            assert_eq!(mind.known()[0].at_e4, -71.0);
+            let relation = c.input_f32(value);
+            let person = Person { guid: 0x201, pos: Vec3::new(0.0, 1.0, 5.0), velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, relation, visibility: 90.0, audibility: 5.0, looked_at: true, in_view: true, dead: false };
+            let mut seen = Mind::default();
+            seen.notice(&own, &person, 1.0);
+            let mut told = Mind::default();
+            assert!(told.learn_of(&own, &[person], person.guid));
+            for mind in [&seen, &told] {
+                let k = mind.known()[0];
+                assert_eq!(k.relation.to_le_bytes()[..], c.outputs[out][0xA0..0xA4], "case {}", c.index);
+                assert_eq!(k.at_e4.to_le_bytes()[..], c.outputs[out][0xE4..0xE8], "case {}", c.index);
+            }
         }
     }
 }
