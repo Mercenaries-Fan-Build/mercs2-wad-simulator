@@ -1,0 +1,24 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006c98b0
+# name: network manager hosting request, 0x6C98B0, with the object's own virtual +0x28 run (0x6D6B70)
+# spec_sha256: ec8345b95cca7f9dc2558e5e22605db54c9a9cc7b9f40a06808980027a0350bf
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,rec:in204,hl:heap48,obj:heap16,vtb:heap64,g_hl:global4@0x01176184,g_net:global1@0x00dfbd74,g_mode:global4@0x017c0bc8,g_tr:global4@0x014cf36c,g_m:global1@0x014cf380,g_host:global32@0x017c0bcc,g_level:global16@0x01175ab8
+# captures: calls
+# cases: 1
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 shut at=0x006ccb00 args=o:word,tr:word,n:word
+# stub: 1 host at=0x004b8a90 args=s1:16,s2:16,k:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 shut unchecked the exe's code at 0x006ccb00 does not settle it: an indirect jump at 0x006ccb1f: where it goes is not in the code
+# stub_args: 1 host unchecked the exe's code at 0x004b8a90 does not settle it: an indirect jump at 0x004b8a96: where it goes is not in the code
+# via: 0 | strncpyx2
+# via: 0 | stub hostx1
+# via: 0 | stub shutx1
+0	returned	-	3cf24c01,616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610061616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100616161616161616161616161,0000000000000000000000000000000000000000000000000000000000000000000000000004000e0000000000000000,1005000e000000000000000000000000,00000000000000000000000000000000000000000000000000000000000000000000000000000000706b6d000000000000000000000000000000000000000000,d002000e,01,01000000,00000000,01,6800000000000000000000000000000000000000000000000000000000000000,767a0000000000000000000000000000	0200000000000000599a6c000004000e000000000200000001000000829a6c00e8ff0e0f767a0000000000000000000000000000e8ff0e0f767a000000000000000000000000000002000000
