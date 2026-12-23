@@ -1,0 +1,49 @@
+# FUN_005DB340 (pc-v10), `Player.SetPDAMapModeCancelCallback`: handle, function reader 0x5A0560, lookup 0x423DC0, store only
+# when the map-mode object exists, true. Stubs as in 005db1e0.yaml; the row has no object.
+# Branches: true (case 1), argument 1 not a handle (2, 3).
+function: 0x005db340
+name: fn_005db340
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x019c6170, bytes: "00709c01"}
+stubs:
+  - name: lookup
+    convention: cdecl
+    args: [{name: guid, reg: eax}, {name: pool, reg: esi}]
+    returns: 0x019c6170
+    at: 0x00423dc0
+  - name: readfn
+    convention: stdcall
+    args: [{name: state}, {name: out}, {name: index, reg: eax}]
+    returns: 1
+    at: 0x005a0560
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x50}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0x40, kind: int, default: 0x1234, edges: none}
+      - {name: t1, offset: 0x44, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 0x48, kind: int, default: 0, edges: none}
+      - {name: t2, offset: 0x4c, kind: int, default: 6, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 5}}
