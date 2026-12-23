@@ -3,11 +3,11 @@ function: 0x006f9b50
 convention: cdecl
 fpu_cw: 0x027F
 # edx = the message {+0 key, +4 id, +6 flags}. Reads [0xDFBD77], [0xDFBD78], [0x1176140] (table: [[p+0x20]+k*4+4]),
-# [0x1176164]. Stubbed: 0x6C7620 (eax), 0x6C76D0 (eax), 0x6C7740 (eax, esi), and the vtable slot +0x14 of the net
+# [0x1176164]. Stubbed: 0x6C7620 (eax), 0x6C76D0 (eax, esi), 0x6C7740 (eax, esi), and the vtable slot +0x14 of the net
 # state table's slot 10 (at 0x14FA058) and slot 900 (0x14FF3C8). Kinds other than 4 and 5 run 0x6C77B0 itself.
 stubs:
   - {name: revive, convention: cdecl, args: [{name: character, reg: eax}], returns: 0, at: 0x006C7620}
-  - {name: after, convention: cdecl, args: [{name: character, reg: eax}], returns: 0, at: 0x006C76D0}
+  - {name: after, convention: cdecl, args: [{name: character, reg: eax}, {name: table, reg: esi}], returns: 0, at: 0x006C76D0}
   - {name: serve, convention: cdecl, args: [{name: character, reg: eax}, {name: table, reg: esi}], returns: 0, at: 0x006C7740}
   - {name: slot_receive, convention: thiscall, args: [{name: slot}, {name: message, bytes: 8}], returns: 0}
 args:
@@ -41,3 +41,6 @@ cases:
   - {msg: {flags: 3, id: 900}}
   - {msg: {flags: 0x0B, id: 900}}
   - {msg: {flags: 1, id: 900}}
+  # kinds 4 and 5 hand [0x1176164] to their callee without reading through it
+  - {tbl: {p: 0x014A5000}}
+  - {msg: {flags: 5}, server: {v: 1}, tbl: {p: 0x014A6000}}
