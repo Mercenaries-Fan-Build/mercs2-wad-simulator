@@ -529,12 +529,14 @@ pub struct RuntimeFlightNoise {
 }
 
 /// `RuntimeHomingProjectile` (container `0x017BF6F8`, stride `0x58`; registrar `FUN_00645EF0`): a guided
-/// missile in flight, one row per round. `FUN_0052D120` inserts it and `FUN_0052CBB0`
-/// ([`crate::homing::step_missile`]) steps it. The fields are the exe record's that the step reads or writes.
+/// missile in flight, one row per round. `FUN_0052D120` (a weapon's launch) and `FUN_00629470` (an airstrike's
+/// targeted ordnance) insert it, and `FUN_0052CBB0` ([`crate::homing::step_missile`]) steps it. The fields are the
+/// exe record's that the step reads or writes.
 ///
 /// Offsets the step does not read: `+0x00`, `+0x08` and `+0x0C` (the container, generation and cached row of the
 /// round's handle), the handle at `+0x10`–`+0x1F` (its key `+0x14` is the launching weapon, `FUN_0052D120`), and
-/// `+0x44`, `+0x48`, which the launch writes 0.
+/// `+0x44`, `+0x48`, which both builders write 0, and `+0x50`, which `FUN_00629470` writes 0 and `FUN_0052D120`
+/// does not write.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RuntimeHomingProjectile {
     /// `+0x04`: the round whose record frame (`+0x40`) the step turns.
