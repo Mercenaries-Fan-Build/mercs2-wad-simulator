@@ -1,0 +1,43 @@
+name: received layer message dispatch, 0x6F9B50 (dispatch_layer_message)
+function: 0x006f9b50
+convention: cdecl
+fpu_cw: 0x027F
+# edx = the message {+0 key, +4 id, +6 flags}. Reads [0xDFBD77], [0xDFBD78], [0x1176140] (table: [[p+0x20]+k*4+4]),
+# [0x1176164]. Stubbed: 0x6C7620 (eax), 0x6C76D0 (eax), 0x6C7740 (eax, esi), and the vtable slot +0x14 of the net
+# state table's slot 10 (at 0x14FA058) and slot 900 (0x14FF3C8). Kinds other than 4 and 5 run 0x6C77B0 itself.
+stubs:
+  - {name: revive, convention: cdecl, args: [{name: character, reg: eax}], returns: 0, at: 0x006C7620}
+  - {name: after, convention: cdecl, args: [{name: character, reg: eax}], returns: 0, at: 0x006C76D0}
+  - {name: serve, convention: cdecl, args: [{name: character, reg: eax}, {name: table, reg: esi}], returns: 0, at: 0x006C7740}
+  - {name: slot_receive, convention: thiscall, args: [{name: slot}, {name: message, bytes: 8}], returns: 0}
+args:
+  - {name: msg, kind: in, size: 8, reg: edx, fields: [{name: key, offset: 0, kind: int, default: 0x2A, edges: none}, {name: id, offset: 4, kind: u16, default: 10, edges: none}, {name: flags, offset: 6, kind: u16, default: 4, edges: none}]}
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: refs, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: reftable}]}
+  - {name: reftable, kind: heap, size: 0x24, fields: [{name: arr, offset: 0x20, kind: ptr, to: refarr}]}
+  - {name: refarr, kind: heap, size: 0x808, fields: [{name: e3, offset: 16, kind: int, default: 0x5555, edges: none}, {name: e511, offset: 0x800, kind: int, default: 0x7777, edges: none}]}
+  - {name: tbl, kind: global, address: 0x01176164, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014F9F48, edges: none}]}
+  - {name: slot10, kind: global, address: 0x014FA058, size: 0x18, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: f12, offset: 0x12, kind: u16, default: 0x00FF, edges: none}]}
+  - {name: slot900, kind: global, address: 0x014FF3C8, size: 0x18, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: f12, offset: 0x12, kind: u16, default: 0x0021, edges: none}]}
+  - {name: vtab, kind: heap, size: 0x20, fields: [{name: s14, offset: 0x14, kind: stub, to: slot_receive}]}
+capture: ["mem:0x014FA06A:2", "mem:0x014FF3DA:2", calls]
+cases:
+  - {}
+  - {client: {v: 0}}
+  - {msg: {key: 0x40000003}}
+  - {msg: {key: 0x400001FF}}
+  - {msg: {key: 0x40000200}}
+  - {msg: {key: 0xC0000003}}
+  - {msg: {key: 0x80001234, flags: 0xFFFC}}
+  - {msg: {flags: 5}}
+  - {msg: {flags: 5}, server: {v: 1}, client: {v: 0}}
+  - {msg: {flags: 0x0D, key: 0x40000003}, server: {v: 2}}
+  - {msg: {flags: 0}}
+  - {msg: {flags: 1}}
+  - {msg: {flags: 2}}
+  - {msg: {flags: 7}}
+  - {msg: {flags: 3}}
+  - {msg: {flags: 3, id: 900}}
+  - {msg: {flags: 0x0B, id: 900}}
+  - {msg: {flags: 1, id: 900}}
