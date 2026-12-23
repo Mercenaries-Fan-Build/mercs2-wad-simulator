@@ -1,12 +1,15 @@
-//! The voice pool: allocation, **priority-steal**, and the **16-state instance FSM**.
+//! The voice pool: the sound instances, the waves that make them audible, and the **16-state instance FSM**.
 //!
 //! **Oracle (audio_code_map.md §1, §3.1, §3.5, §8):** the PC build has **no hardware voice pool** —
 //! the entire `PalSoundXenonVoiceManager::{CreateVoice,DeleteVoice,KillOldVoice,…}` family has *no PC
-//! counterpart*. Waves are software-mixed into one streaming DirectSound buffer, and contention is
-//! handled purely in shared code via:
-//! * `PalSoundInstance::GetLowestPrioritySound` **`FUN_00837830`** — victim selection.
-//! * `PalSoundInstance::StealWave` **`FUN_00837c50`** — wave→Stop(1), state→3/2, `FUN_008387b0` detach.
-//! * `PalSoundInstance::GetWavePriority` **`~0x00837e30`** (Ghidra gap; string `0xbe2120`).
+//! counterpart*. Waves are software-mixed into one streaming DirectSound buffer. The exe pools two things, both sized by
+//! the descriptor `FUN_006067B0` builds: sound instances ([`VoicePool::DEFAULT_CAPACITY`]; with none free nothing
+//! starts) and waves ([`VoicePool::WAVE_CAPACITY`]; an instance that is due to start takes one, and with none free it
+//! can take the wave of a lower-priority instance):
+//! * `PalSoundInstance::CreateWave` **`FUN_00837830`** — takes a wave.
+//! * **`FUN_0082F990`** — victim selection: the lowest priority among the instances holding a wave.
+//! * `PalSoundInstance::StealWave` **`FUN_00837c50`** — wave→Stop(1), state→0/3/2, `FUN_008387b0` detach.
+//! * `PalSoundInstance::GetWavePriority` **`FUN_00837e10`** (through a SecuROM slot; body at `0x00837E26`).
 //!
 //! The per-instance lifetime is `PalSoundInstance::Update` **`FUN_00836c70`** (a ~3 KB state machine
 //! with 8 inlined scope-named sub-passes: CalcSubmitValues / CreateWave / WaveUpdate / MaxDistCheck /
@@ -105,13 +108,13 @@ pub struct VoiceId(pub u32);
 pub struct VoiceRequest {
     /// Resolved cue GUID (for diagnostics / VO cancel-by-cue).
     pub cue_guid: u32,
-    /// Steal priority (higher wins). oracle: `GetWavePriority`.
+    /// Steal priority (higher wins): where the voice's [`Voice::wave_priority`] starts.
     pub priority: u8,
     /// Category id (indexes [`crate::categories::Categories`]).
     pub category: u8,
     /// Base linear gain before category/attenuation.
     pub gain: f32,
-    /// True if the voice loops until stopped.
+    /// True if the voice loops until stopped (the exe's loop byte `0xFF`): without a wave it waits for one.
     pub looping: bool,
     /// True if 3D-positional (panned/attenuated).
     pub positional: bool,
@@ -150,8 +153,15 @@ pub struct Voice {
     pub positional: bool,
     /// Remaining start delay in seconds.
     pub start_delay: f32,
-    /// Age in seconds since the voice entered [`InstanceState::Playing`] (tie-breaker for steal).
+    /// Age in seconds since the voice entered [`InstanceState::Playing`].
     pub age: f32,
+    /// The sound group's priority (`+0x10` of the group, a float the exe compares after scaling by
+    /// [`wave_volume`](Self::wave_volume)).
+    pub wave_priority: f32,
+    /// The wave's distance volume (`FUN_00837F00`, cached at instance `+0x84`); 1.0 for a wave that is not positional.
+    pub wave_volume: f32,
+    /// Position in the order the voices were started: the order [`VoicePool::tick`] gives out waves in.
+    started: u64,
 }
 
 impl Voice {
@@ -168,14 +178,31 @@ impl Voice {
             positional: false,
             start_delay: 0.0,
             age: 0.0,
+            wave_priority: 0.0,
+            wave_volume: 1.0,
+            started: 0,
         }
+    }
+
+    /// `FUN_00837E10` (body `0x00837E26`..`0x00837EEE`): the group's priority times the wave's distance volume.
+    fn priority_now(&self) -> f32 {
+        self.wave_priority * self.wave_volume
     }
 }
 
-/// The fixed-capacity voice pool: the port's side of the exe's sound instance pool. The capacity is configurable here.
+/// The fixed-capacity voice pool: the port's side of the exe's sound instance pool and wave pool. A voice is a sound
+/// instance; it holds a wave from the tick that creates it until it ends, is stopped or has it stolen. Only a voice
+/// with a wave is audible. The capacities are configurable here.
 #[derive(Clone, Debug)]
 pub struct VoicePool {
     voices: Vec<Voice>,
+    /// The voices holding a wave, in the order they took it: the exe's list at `[0x11763FC]+0x68`, which
+    /// `FUN_00836C70` appends to at the tail (`0x00837657..0x0083768B`) and `FUN_00837D50` unlinks from.
+    waves: Vec<VoiceId>,
+    /// The number of waves (`+0x102` of the allocator, the capacity of its `+0x4C` ring).
+    wave_capacity: usize,
+    /// Voices started so far.
+    started: u64,
     /// The instance allocator whose `+0xAC` ring ([`InstanceAllocator::recycled`]) hands slots out in release order
     /// (`FUN_00834660` pops it, `FUN_008346E0` pushes onto it). The ring holds a slot's index plus one: the exe's ring
     /// holds instance pointers and returns 0 for an empty ring, so a slot id of 0 is held as 1. The `+0x7C` ring is
@@ -184,15 +211,24 @@ pub struct VoicePool {
 }
 
 impl VoicePool {
-    /// The pool size the engine builds. It is not the exe's: the descriptor `FUN_006067B0` builds asks for `0x180` =
-    /// 384 sound instances (`+0x10A`, the capacity of the `+0xAC` ring).
-    pub const DEFAULT_CAPACITY: usize = 160;
+    /// The number of sound instances: `0x180`, the word `FUN_006067B0` writes at `+0x12` of the engine-init descriptor
+    /// (`0x00606864`, `0x00606873`), which `FUN_0082EC40` passes to `FUN_00833950` for `+0x10A` and the `+0xAC` ring.
+    pub const DEFAULT_CAPACITY: usize = 0x180;
 
-    /// A pool with `capacity` slots, all [`InstanceState::Free`]. The instance ring is filled in slot order, slot 0 at
-    /// the head: `FUN_00833E80` builds the `[+0x10A]` instances in order and pushes each at the tail of the `+0xAC`
-    /// ring (inline, `0x834378..0x8343CA`); that ring's capacity is the instance count (`FUN_00833950` gives the `+0xAC`
-    /// ring and `+0x10A` the same argument).
+    /// The number of waves: `0x40`, the word `FUN_006067B0` writes at `+0x06` of the descriptor (`0x00606899`), which
+    /// reaches `+0x102` and the `+0x4C` ring of the allocator the same way.
+    pub const WAVE_CAPACITY: usize = 0x40;
+
+    /// A pool with `capacity` slots, all [`InstanceState::Free`], and [`WAVE_CAPACITY`](Self::WAVE_CAPACITY) waves. The
+    /// instance ring is filled in slot order, slot 0 at the head: `FUN_00833E80` builds the `[+0x10A]` instances in order
+    /// and pushes each at the tail of the `+0xAC` ring (inline, `0x834378..0x8343CA`); that ring's capacity is the
+    /// instance count (`FUN_00833950` gives the `+0xAC` ring and `+0x10A` the same argument).
     pub fn new(capacity: usize) -> VoicePool {
+        Self::with_waves(capacity, Self::WAVE_CAPACITY)
+    }
+
+    /// [`new`](Self::new) with another number of waves.
+    pub fn with_waves(capacity: usize, wave_capacity: usize) -> VoicePool {
         let voices: Vec<Voice> = (0..capacity)
             .map(|i| Voice::free(VoiceId(i as u32)))
             .collect();
@@ -206,7 +242,31 @@ impl VoicePool {
         for v in &voices {
             alloc.recycled.push(v.id.0.wrapping_add(1));
         }
-        VoicePool { voices, alloc }
+        VoicePool { voices, waves: Vec::new(), wave_capacity, started: 0, alloc }
+    }
+
+    /// Total number of waves.
+    pub fn wave_capacity(&self) -> usize {
+        self.wave_capacity
+    }
+
+    /// The number of waves held.
+    pub fn waves_in_use(&self) -> usize {
+        self.waves.len()
+    }
+
+    /// Whether the voice holds a wave (instance `+0x30` non-zero).
+    pub fn holds_wave(&self, id: VoiceId) -> bool {
+        self.waves.contains(&id)
+    }
+
+    /// Give a voice the two factors of its priority: the sound group's `+0x10` and the wave's distance volume. The
+    /// volume also decides whether a voice due to start takes a wave at all (see [`tick`](Self::tick)).
+    pub fn set_wave_priority(&mut self, id: VoiceId, group_priority: f32, distance_volume: f32) {
+        if let Some(v) = self.get_mut(id) {
+            v.wave_priority = group_priority;
+            v.wave_volume = distance_volume;
+        }
     }
 
     /// Total slot count.
@@ -242,57 +302,104 @@ impl VoicePool {
             .filter(|v| v.state != InstanceState::Free)
     }
 
-    /// `PalSoundInstance::GetLowestPrioritySound` (`FUN_00837830`): the *stealable* voice with the
-    /// lowest priority. Ties broken by **oldest** (largest `age`) — the exe's KillOldVoice bias.
-    /// Free/terminal/steal-pending slots are not victims. Returns `None` if nothing is stealable.
+    /// `FUN_0082F990`: the voice with the lowest priority among those holding a wave, `None` when no voice holds one.
+    /// The list is walked from its oldest entry and a later one replaces the choice only when the choice's priority is
+    /// greater (`comiss` / `cmova` at `0x0082F9C2`), so of equal priorities the one that has held its wave longest is
+    /// chosen, and a NaN priority neither replaces nor is replaced.
     pub fn get_lowest_priority(&self) -> Option<VoiceId> {
-        self.voices
-            .iter()
-            .filter(|v| {
-                v.state != InstanceState::Free
-                    && v.state != InstanceState::StealPending
-                    && !v.state.is_terminal()
-            })
-            .min_by(|a, b| {
-                a.priority
-                    .cmp(&b.priority)
-                    .then(b.age.total_cmp(&a.age)) // older loses ties
-            })
-            .map(|v| v.id)
-    }
-
-    /// Acquire a voice for `req`.
-    ///
-    /// 1. Take the slot at the head of the instance ring (`FUN_00834660`, as `FUN_00840280` and `FUN_0083BEC0` do): the
-    ///    slot that has been free longest. A voice goes back on the ring's tail when it is reaped ([`tick`](Self::tick)).
-    /// 2. Otherwise pick the lowest-priority active voice (`get_lowest_priority`). If its priority is
-    ///    **strictly less** than the request's, **steal** it (`StealWave` `FUN_00837c50`) and reuse
-    ///    the slot; if not, the request is denied. This step is the port's: on an empty ring `FUN_00834660` returns 0
-    ///    and `FUN_00840280` then starts nothing.
-    pub fn acquire(&mut self, req: &VoiceRequest) -> Option<VoiceId> {
-        // 1. the head of the instance ring
-        let popped = self.alloc.pop_instance();
-        if popped != 0 {
-            if let Some(v) = self.voices.get_mut(popped.wrapping_sub(1) as usize) {
-                let id = v.id;
-                Self::start_voice(v, req);
-                return Some(id);
+        let priority = |id: VoiceId| self.voices.get(id.0 as usize).map_or(0.0, Voice::priority_now);
+        let mut best = *self.waves.first()?;
+        for &id in &self.waves[1..] {
+            if priority(best) > priority(id) {
+                best = id;
             }
         }
-        // 2. steal the lowest-priority voice if we outrank it
-        let victim = self.get_lowest_priority()?;
-        let victim_prio = self.voices[victim.0 as usize].priority;
-        if req.priority <= victim_prio {
-            return None; // cannot outrank the field — cue is dropped, faithful to the exe
+        Some(best)
+    }
+
+    /// Acquire a voice for `req`: the slot at the head of the instance ring (`FUN_00834660`, as `FUN_00840280` and
+    /// `FUN_0083BEC0` do), which is the slot that has been free longest. With every instance in use the ring is empty and
+    /// nothing starts: `None`, and no playing sound is touched. A voice goes back on the ring's tail when it is reaped
+    /// ([`tick`](Self::tick)). The voice has no wave yet.
+    pub fn acquire(&mut self, req: &VoiceRequest) -> Option<VoiceId> {
+        let popped = self.alloc.pop_instance();
+        if popped == 0 {
+            return None;
         }
-        // StealWave: stop + detach the victim, then reuse the slot.
-        {
-            let v = &mut self.voices[victim.0 as usize];
-            v.state = InstanceState::StealPending;
-        }
-        let v = &mut self.voices[victim.0 as usize];
+        let v = self.voices.get_mut(popped.wrapping_sub(1) as usize)?;
+        let id = v.id;
+        self.started += 1;
         Self::start_voice(v, req);
-        Some(victim)
+        v.started = self.started;
+        Some(id)
+    }
+
+    /// `FUN_00837D50`: the voice gives its wave back.
+    fn release_wave(&mut self, id: VoiceId) {
+        self.waves.retain(|&w| w != id);
+    }
+
+    /// `PalSoundInstance::StealWave` (`FUN_00837C50`): the voice loses its wave. One that was playing (exe state 0 or 1)
+    /// goes back to waiting for a wave when it loops forever (state 0, `0x00837CD2`) and is over otherwise (state 3,
+    /// `0x00837CDE`); one already stopping is over (state 2, `0x00837CEA`). A paused looping voice stays paused and waits
+    /// for a wave when it is resumed.
+    pub fn steal_wave(&mut self, id: VoiceId) {
+        if !self.holds_wave(id) {
+            return;
+        }
+        self.release_wave(id);
+        let Some(v) = self.get_mut(id) else { return };
+        v.state = match v.state {
+            InstanceState::Paused if v.looping => InstanceState::Paused,
+            InstanceState::Paused => InstanceState::StealPending,
+            InstanceState::CreatingWave | InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => {
+                if v.looping {
+                    InstanceState::CreatingWave
+                } else {
+                    InstanceState::StealPending
+                }
+            }
+            _ => InstanceState::Stopping,
+        };
+    }
+
+    /// `PalSoundInstance::CreateWave` (`FUN_00837830`) for a voice due to start:
+    /// 1. A looping voice whose distance volume is 0 or less waits (`0x008378E5..0x00837903`). One that does not loop
+    ///    and whose volume is under 0.01 in magnitude (`[0x00B97EEC]`, `0x00837909..0x00837937`) is over.
+    /// 2. With no wave free, the voice chosen by [`get_lowest_priority`](Self::get_lowest_priority) loses its wave if
+    ///    this voice's priority is strictly greater (`0x00837A06..0x00837A17`).
+    /// 3. With still no wave the voice waits if it loops and is over otherwise (`0x00837B15..0x00837B21`).
+    ///
+    /// Waiting is [`CreatingWave`](InstanceState::CreatingWave) without a wave, tried again on the next tick; over is
+    /// [`Finished`](InstanceState::Finished).
+    fn create_wave(&mut self, id: VoiceId) {
+        let Some(v) = self.voices.get(id.0 as usize) else { return };
+        let (looping, volume, priority) = (v.looping, v.wave_volume, v.priority_now());
+        if volume <= 0.0 && looping {
+            return;
+        }
+        let mut refused = volume.abs() < 0.01 && !looping;
+        if !refused && self.waves.len() >= self.wave_capacity {
+            if let Some(victim) = self.get_lowest_priority() {
+                if priority > self.voices.get(victim.0 as usize).map_or(0.0, Voice::priority_now) {
+                    self.steal_wave(victim);
+                }
+            }
+            refused = self.waves.len() >= self.wave_capacity;
+            if refused && looping {
+                return;
+            }
+        }
+        if !refused {
+            self.waves.push(id);
+        }
+        if let Some(v) = self.get_mut(id) {
+            v.state = match (refused, looping) {
+                (true, _) => InstanceState::Finished,
+                (false, true) => InstanceState::Looping,
+                (false, false) => InstanceState::Playing,
+            };
+        }
     }
 
     fn start_voice(v: &mut Voice, req: &VoiceRequest) {
@@ -305,6 +412,8 @@ impl VoicePool {
         v.positional = req.positional;
         v.start_delay = req.start_delay;
         v.age = 0.0;
+        v.wave_priority = f32::from(req.priority);
+        v.wave_volume = 1.0;
         v.state = if req.start_delay > 0.0 {
             InstanceState::StartDelay
         } else {
@@ -313,8 +422,13 @@ impl VoicePool {
     }
 
     /// Request a stop on a voice (`Sound.StopSound`). With `fade > 0` it enters [`FadingOut`];
-    /// otherwise it goes straight to [`Stopping`]. (InstanceState `+0x88` → 2.)
+    /// otherwise, or with no wave to fade, it goes straight to [`Stopping`] and gives its wave back.
+    /// (InstanceState `+0x88` → 2.)
     pub fn stop(&mut self, id: VoiceId, fade: bool) {
+        let fade = fade && self.holds_wave(id);
+        if !fade {
+            self.release_wave(id);
+        }
         if let Some(v) = self.get_mut(id) {
             v.state = if fade {
                 InstanceState::FadingOut
@@ -325,12 +439,15 @@ impl VoicePool {
     }
 
     /// Advance every voice's FSM by `dt` seconds. This is the shared-code half of
-    /// `PalSoundInstance::Update` (`FUN_00836c70`): resolve start delays, promote Starting→Playing,
-    /// tear down Stopping/Finished, and recycle terminal slots to Free. Sample production and the
-    /// end-of-wave `CheckFinished` signal come from the mixer, which flips a voice to
-    /// [`Finished`](InstanceState::Finished) via [`mark_finished`](Self::mark_finished).
+    /// `PalSoundInstance::Update` (`FUN_00836c70`): resolve start delays, create waves, tear down
+    /// Stopping/Finished, and recycle terminal slots to Free. Sample production and the end-of-wave
+    /// `CheckFinished` signal come from the mixer, which flips a voice to
+    /// [`Finished`](InstanceState::Finished) via [`mark_finished`](Self::mark_finished). Waves are given out after the
+    /// other steps, to the voices due one in the order they were started.
     pub fn tick(&mut self, dt: f32) {
         let alloc = &mut self.alloc;
+        let waves = &mut self.waves;
+        let mut due: Vec<(u64, VoiceId)> = Vec::new();
         for v in &mut self.voices {
             match v.state {
                 InstanceState::StartDelay => {
@@ -342,15 +459,15 @@ impl VoicePool {
                 InstanceState::Starting => {
                     v.state = InstanceState::CreatingWave;
                 }
-                InstanceState::CreatingWave => {
-                    v.state = if v.looping {
-                        InstanceState::Looping
-                    } else {
-                        InstanceState::Playing
-                    };
-                }
+                InstanceState::CreatingWave => due.push((v.started, v.id)),
                 InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => {
-                    v.age += dt;
+                    // A voice resumed after its wave was stolen while paused has none.
+                    if waves.contains(&v.id) {
+                        v.age += dt;
+                    } else {
+                        v.state = InstanceState::CreatingWave;
+                        due.push((v.started, v.id));
+                    }
                 }
                 InstanceState::FadingOut => {
                     v.age += dt;
@@ -361,14 +478,17 @@ impl VoicePool {
                     }
                 }
                 InstanceState::StealPending | InstanceState::Stopping => {
+                    waves.retain(|&w| w != v.id);
                     v.state = InstanceState::Detaching;
                 }
                 InstanceState::Finished
                 | InstanceState::MaxDistCulled
                 | InstanceState::Detaching => {
+                    waves.retain(|&w| w != v.id);
                     v.state = InstanceState::Reaped;
                 }
                 InstanceState::Reaped => {
+                    waves.retain(|&w| w != v.id);
                     *v = Voice::free(v.id);
                     // `FUN_008346E0` (and inline in `FUN_0083FEE0`, `0x84012B..0x84017E`): the released instance goes
                     // onto the instance ring's tail.
@@ -377,21 +497,24 @@ impl VoicePool {
                 InstanceState::Free | InstanceState::Paused | InstanceState::Allocated => {}
             }
         }
+        due.sort_unstable_by_key(|&(started, _)| started);
+        for (_, id) in due {
+            self.create_wave(id);
+        }
     }
 
-    /// The mixer signals a wave reached its end (`CheckFinished`): finish it, or restart if looping.
+    /// The mixer signals a wave reached its end (`CheckFinished`, `0x008376D2..0x008376E5`): the voice gives the wave
+    /// back and is over. A wave that loops forever does not report it.
     pub fn mark_finished(&mut self, id: VoiceId) {
+        self.release_wave(id);
         if let Some(v) = self.get_mut(id) {
-            if v.looping {
-                v.age = 0.0; // loop: keep playing
-            } else {
-                v.state = InstanceState::Finished;
-            }
+            v.state = InstanceState::Finished;
         }
     }
 
     /// The mixer signals a positional voice went past `max_dist` (`MaxDistCheck`).
     pub fn mark_maxdist(&mut self, id: VoiceId) {
+        self.release_wave(id);
         if let Some(v) = self.get_mut(id) {
             v.state = InstanceState::MaxDistCulled;
         }
