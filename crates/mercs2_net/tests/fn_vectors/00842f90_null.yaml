@@ -1,0 +1,20 @@
+# 0x00842F90: NodePool::shutdown with no node array ([0x01176414] = 0): the block is freed, the free queue reset, cleared and freed,
+# and the globals zeroed; the vector destructor is skipped. See 00842f90.yaml.
+function: 0x00842F90
+name: fn_00842f90_null
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: free, convention: cdecl, at: 0x0084ACD0, args: [{name: p, reg: esi}], returns: 0}
+args:
+  - {name: head, kind: heap, size: 0x1C, fill: 0x5A, fields: [{name: count, offset: 8, kind: int, default: 2}]}
+  - {name: blk, kind: heap, size: 16}
+  - {name: base, kind: global, address: 0x01176414, size: 4}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: head}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2}]}
+  - {name: each, kind: global, address: 0x01176420, size: 4, fields: [{name: n, offset: 0, kind: int, default: 8}]}
+  - {name: blkp, kind: global, address: 0x0117642C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: blk}]}
+capture: ["mem:0x01176414:0x1C", "out:head", calls]
+cases:
+  - {base: "00000000"}
