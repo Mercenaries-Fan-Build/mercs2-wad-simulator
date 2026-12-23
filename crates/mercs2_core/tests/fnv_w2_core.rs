@@ -117,9 +117,10 @@ fn fn_00423ca0_unsubscribe() {
 #[test]
 fn fn_0041fe00_close() {
     let v = load(include_str!("fn_vectors/0041fe00.vec"), 0x0041_FE00);
-    for c in all_returned(&v, 132) {
-        let [obj, subscribed, count, pending, masks] = [0, 1, 2, 3, 4].map(|i| c.inputs[i].as_slice());
-        let mut q = queue_of(count, subscribed[0], pending, masks, None);
+    let mut moved = 0;
+    for c in all_returned(&v, 134) {
+        let [obj, subscribed, count, pending, masks, records] = [0, 1, 2, 3, 4, 5].map(|i| c.inputs[i].as_slice());
+        let mut q = queue_of(count, subscribed[0], pending, masks, Some(records));
         let mut handle = word(obj, 0x10);
         q.unsubscribe_handle(&mut handle).unwrap_or_else(|e| panic!("case {}: {e}", c.index));
         let mut after = obj.to_vec();
@@ -127,8 +128,12 @@ fn fn_0041fe00_close() {
         assert_eq!(after, c.outputs[0], "case {}: the object", c.index);
         assert_eq!(q.subscribed(), c.outputs[1][0], "case {}: the subscribed byte", c.index);
         assert_eq!(pending_words(&q), c.outputs[3], "case {}: the pending counts", c.index);
-        check_slots(&q, &c.outputs[2], &c.outputs[4], None, c.index);
+        check_slots(&q, &c.outputs[2], &c.outputs[4], Some(&c.outputs[5]), c.index);
+        if c.outputs[5] != records {
+            moved += 1;
+        }
     }
+    assert!(moved > 0, "a case whose compaction moves a record");
 }
 
 #[test]
