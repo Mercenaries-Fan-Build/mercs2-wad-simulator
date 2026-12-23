@@ -1,0 +1,10 @@
+name: tank engine model, constructor
+function: 0x00604350
+convention: cdecl
+fpu_cw: 0x027F
+# EAX = 0xA0 bytes of new memory (0x6044F0 gets them from 0x84AC20). Every byte written is captured over a 0xCD fill.
+args:
+  - {name: self, kind: out, reg: eax, size: 0xA0}
+capture: ["out:self"]
+cases:
+  - []
