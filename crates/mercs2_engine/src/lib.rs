@@ -83,6 +83,7 @@ pub mod player_reticle;
 pub mod havok;
 pub mod ribbon;
 pub mod riding;
+pub mod rumble;
 /// `0x533EC0`: whether a man may stand at a point, the exit's spot test.
 pub mod exit_spot;
 pub mod link_tree;
