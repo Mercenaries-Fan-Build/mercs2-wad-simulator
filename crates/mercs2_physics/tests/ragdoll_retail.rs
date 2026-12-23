@@ -62,7 +62,7 @@ fn the_ragdoll_template_is_the_captured_one() {
                 off(&format!("joint {k} plane"), &[g.plane.min_angle, g.plane.max_angle, g.plane.tau], &w[at(0x12C)..], &mut differences);
                 &g.frames
             }
-            JointData::RagdollLimits(_) => panic!("joint {k}: a limits-only data, which no joint of the person is built from"),
+            other => panic!("joint {k}: a data kind no joint of the person is built from: {other:?}"),
         };
         for (side, axes, pivot) in [(0x20, &f.axes_a, &f.pivot_a), (0x60, &f.axes_b, &f.pivot_b)] {
             for c in 0..3 {
