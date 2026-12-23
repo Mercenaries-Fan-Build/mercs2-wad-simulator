@@ -348,7 +348,11 @@ pub trait NetHost {
     /// Call the exe's function at `target` with `args`; the answer is `eax`. The order of `args` is fixed per target, not by
     /// one rule: stack words come in argument order (the last pushed first), and a register argument stands before them
     /// (`eax`/`ecx`: `0x844B60`, `0x846760`, `0x847550`) or after them (`esi`/`edi`: `0x61C550`, `0x74BA90`; `edi`:
-    /// `0x8468F0`). Each call site in the port is the list for its target.
+    /// `0x8468F0`). A target has one list, with one exception: `0x8468F0`'s `edi` is in the lists of
+    /// [`request_leaderboard_page`](Session::request_leaderboard_page) and
+    /// [`request_leaderboard_previous`](Session::request_leaderboard_previous) and not in those of
+    /// [`lobby_select_default`](Session::lobby_select_default) and [`lobby_player_row`](Session::lobby_player_row), where
+    /// the exe passes 1.
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32;
 }
 
