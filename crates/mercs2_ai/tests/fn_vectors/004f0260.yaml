@@ -1,0 +1,47 @@
+# 0x4F0260 Chatter::missions_allow (post.rs), the slot [0x2458F1C] = 0x6014B0 (poked with the dump's value, with the
+# constant [0x246041C] = 1 it compares a state with). eax = a pointer to a line's three mission bytes, esi = the manager.
+# Returns al. States at +0xF204. Branches: the running mission alone (both ways), with others, barred in state 2 and not,
+# done below 2 and at 2 or above, no mission named, a NULL pointer.
+name: fn_004f0260
+function: 0x004f0260
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x02458F1C, bytes: "b0146000"}
+  - {address: 0x0246041C, bytes: "01000000"}
+args:
+  - name: missions
+    kind: in
+    size: 3
+    reg: eax
+    fields:
+      - {name: done, offset: 0, kind: u8, min: 0, max: 4, default: 0xFF, edges: none}
+      - {name: running, offset: 1, kind: u8, min: 0, max: 4, default: 0xFF, edges: none}
+      - {name: barred, offset: 2, kind: u8, min: 0, max: 4, default: 0xFF, edges: none}
+  - {name: mgr, kind: int, reg: esi, default: 0x014BAF08, edges: none, min: 0x014BAF08, max: 0x014BAF08}
+  - name: states
+    kind: global
+    address: 0x014CA10C
+    size: 8
+    fields:
+      - {name: s0, offset: 0, kind: u8, min: 0, max: 3, default: 0, edges: none}
+      - {name: s1, offset: 1, kind: u8, min: 0, max: 3, default: 1, edges: none}
+      - {name: s2, offset: 2, kind: u8, min: 0, max: 3, default: 2, edges: none}
+      - {name: s3, offset: 3, kind: u8, min: 0, max: 3, default: 3, edges: none}
+      - {name: s4, offset: 4, kind: u8, min: 0, max: 3, default: 0xFF, edges: none}
+capture: [eax]
+cases:
+  - {missions: null}
+  - {}
+  - {missions: {running: 1}}
+  - {missions: {running: 0}}
+  - {missions: {running: 1, done: 0}}
+  - {missions: {running: 0, done: 2}}
+  - {missions: {running: 0, done: 1}}
+  - {missions: {running: 0, barred: 2}}
+  - {missions: {running: 0, barred: 3}}
+  - {missions: {barred: 2}}
+  - {missions: {barred: 1, done: 3}}
+  - {missions: {done: 4}}
+  - {missions: {done: 2}}
+generate: {seed: 73, count: 200, edges: false}
