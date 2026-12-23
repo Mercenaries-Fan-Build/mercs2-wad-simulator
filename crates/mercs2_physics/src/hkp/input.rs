@@ -362,7 +362,10 @@ pub struct OutputPoint {
 pub const OUTPUT_NO_TOI_BITS: u32 = 0x7F7F_FFEE;
 
 /// The point capacity of the output: points sit from `+0x10` up to the ToI record at `+0x3030`
-/// (`FUN_008FDA80`'s `local_30a0`), 256 whole points. The exe's behaviour past it is not read.
+/// (`FUN_008FDA80`'s `local_30a0`), 256 whole points. `FUN_008FDA80` has no test of the write pointer against it: what
+/// bounds an entry's points is its one contact manager, whose addContactPoint `0x8D3DA0` refuses a point once the atom
+/// would pass maxNumContactPoints − 2 (0x1400 bytes / the properties' stride 0x14 = 256), and
+/// a point is written past the cursor only with an id that manager gave.
 pub const OUTPUT_CAPACITY: usize = 256;
 
 /// `hkpProcessCollisionOutput` for one top-level entry: `+0x00` the write pointer is
@@ -383,10 +386,10 @@ impl Default for ProcessOutput {
 
 impl ProcessOutput {
     /// Appends a point at the write pointer (`*output = point; output += 0x30`).
+    ///
+    /// The exe's agents store at the pointer and advance it with no test (`0x8B22FC`..`0x8B230F`), and nothing in
+    /// `FUN_008FDA80` handles a full buffer: neither does this. See [`OUTPUT_CAPACITY`] for why it is not reached.
     pub fn push(&mut self, p: OutputPoint) {
-        if self.points.len() >= OUTPUT_CAPACITY {
-            panic!("process output: a {}th point passes the {OUTPUT_CAPACITY}-point buffer of FUN_008FDA80, whose overflow handling is not read", self.points.len() + 1);
-        }
         self.points.push(p);
     }
 }
@@ -396,13 +399,31 @@ pub trait ContactMgr {
     /// Slot `+0x0C` addContactPoint `0x8D3DA0` (cdA, cdB, input, output, gskCache, cp): answers the
     /// new point's id, or 0xFFFF when the manager refuses it.
     fn add_contact_point(&mut self, point: &ContactPoint) -> u16;
-    /// Slot `+0x14` removeContactPoint `0x8D4180` (id zero-extended, output.constraintOwner).
+    /// Slot `+0x14` removeContactPoint `0x8D4180` (id zero-extended, constraint owner). The owner is an
+    /// `hkpConstraintOwner`: the process output's `+0x04` (the deferred owner `FUN_008FDA80` puts there) from an agent's
+    /// process, the island from a destroy. The manager hands it to the removed listeners and, when `0x8D4070` answers no
+    /// point left, calls its slot `+0x10` with the manager's constraint instance (`0x8D4237`..`0x8D4246`). The port has
+    /// no argument for it: [`super::entities::Entities::remove_contact_point`] records that call
+    /// ([`super::entities::OwnerCall::Remove`]) and the world, which is the owner, makes it
+    /// ([`super::havok_world::HavokWorld`]).
     fn remove_contact_point(&mut self, id: u16);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The write pointer only advances (`0x8B230F`): a push past the exe's buffer does not stop the game.
+    #[test]
+    fn a_push_past_the_exes_buffer_keeps_the_point() {
+        let point = ContactPoint { position: [0.0; 4], separating_normal: [0.0; 4] };
+        let mut output = ProcessOutput::default();
+        for id in 0..=OUTPUT_CAPACITY as u32 {
+            output.push(OutputPoint { point, id });
+        }
+        assert_eq!(output.points.len(), OUTPUT_CAPACITY + 1);
+        assert_eq!(output.points[OUTPUT_CAPACITY].id, OUTPUT_CAPACITY as u32);
+    }
 
     /// Quality info[0] of the capture `20261103_new-game-first-mission-start` (dispatcher
     /// `0x2021D930 + 0x1C60` = `0x2021F590`): +0x04 `0x3DCCCCCD`, +0x08 `0xBBA3D70B`, +0x0C
