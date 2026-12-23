@@ -8,7 +8,7 @@
 //! it would have handed over. The exe leaves every word of the buffer it does not write as it was on the stack;
 //! [`NetEvent`] keeps which bytes the handler wrote.
 
-use crate::session::{NetArg, NetHost, RECORD_SIZE, Session, c_str, strncpy_into};
+use crate::session::{NetArg, NetHost, NetHostFill, RECORD_SIZE, Session, c_str, strncpy_into};
 
 /// Bytes the wide post `0x4BDDA0` copies (`mov ecx,0x48; rep movsd`).
 pub const WIDE_EVENT_SIZE: usize = 0x120;
@@ -347,6 +347,76 @@ impl Session {
         }
         if let Some(movie) = shell_movie(host) {
             invoke(host, movie, 0xBB_C688, &[(0, 4, 2), (8, 1, 1)], 1);
+        }
+    }
+
+    /// `0x6CB1B0` (`ret 4`, the stack word unused, `ecx` = manager + `0x18`): the connection ended.
+    ///
+    /// With `[0xDFBD8A]` 1 clears the byte `[0x1175FFE]`; when the dword at `[0x1175C7C]+4` is `0x51BFF7B1`, `+0x15A` = 0.
+    /// With a shell movie from `0x609940([0x1175FB0])` whose `+0x1E8` is 3, invokes `0xBBC688` with the boolean true.
+    /// Calls `0x6C9640` (`eax` = the manager), then clears the bytes `[0xEDB198]`, `[0xEDB158]` and `[0x1175FBF]`.
+    ///
+    /// With `[0xDFBD8A]` and `[0xDFBD78]` set: logs `[0xea0d6da3]` (`0x60A120`; `*NULL*`, `0xBCFDF0`, when
+    /// `0x464230(0xEA0D6DA3)` answers 0); with `[0xDFBD75]` set calls `0x841450` (`eax` = the transport; the stack word
+    /// `[[transport+0x28]+0x7C]`, 0 when `+0x28` is null) and then the virtual `+0x20` of the object at transport `+0x24`
+    /// with 1.
+    ///
+    /// Otherwise with `[0xDFBD77]` set: `+0xDA64` = 1 and, with an object at `[[0x1176184]+0x24]`, `0x6CCE70` (`edi` =
+    /// the object). Otherwise, with `[0xDFBD8A]` clear: with a shell movie and the string `0x464230(0xEA0D6DA3)` answers,
+    /// `connectingDisplay` (`0xBCFDBC`) is invoked with it; with the byte `[0x1175FBE]` set `0x6158C0` is called; and with
+    /// the movie asked for again `0xBBC3B4` is invoked with no argument (the list pointer is on the stack, its first word
+    /// 0). The exe reads the transport without a test; the port leaves out the two calls on it when there is none.
+    pub fn connection_ended<H: NetHostFill>(&mut self, host: &mut H) {
+        let logs = host.load(0xDF_BD8A, 1) & 0xFF;
+        if logs == 1 {
+            host.store_byte(0x117_5FFE, 0);
+        }
+        let screen = host.load(0x117_5C7C, 4);
+        if screen != 0 && host.load(screen.wrapping_add(4), 4) == 0x51BF_F7B1 {
+            self.lobby.flag_15a = 0;
+        }
+        if let Some(movie) = shell_movie(host) {
+            invoke(host, movie, 0xBB_C688, &[(0, 4, 2), (8, 1, 1)], 1);
+        }
+        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport);
+        let logs = host.load(0xDF_BD8A, 1) & 0xFF != 0;
+        for address in [0xED_B198, 0xED_B158, 0x117_5FBF] {
+            host.store_byte(address, 0);
+        }
+        if logs && host.load(0xDF_BD78, 1) & 0xFF != 0 {
+            let text: &[u8] = if host.call(0x464230, &[NetArg::Word(0xEA0D_6DA3)]) != 0 { b"[0xea0d6da3]" } else { b"*NULL*" };
+            host.call(0x60A120, &[NetArg::Bytes(text)]);
+            if host.load(0xDF_BD75, 1) & 0xFF == 0 || self.connection.is_none() {
+                return;
+            }
+            host.call(0x841450, &[NetArg::Transport, NetArg::Word(self.transport.peer_7c)]);
+            let endpoint = self.transport.endpoint_24;
+            let vtable = host.load(endpoint, 4);
+            let function = host.load(vtable.wrapping_add(0x20), 4);
+            host.call(function, &[NetArg::Word(endpoint), NetArg::Word(1)]);
+        } else if host.load(0xDF_BD77, 1) & 0xFF != 0 {
+            self.lobby.field_da64 = 1;
+            let holder = host.load(0x117_6184, 4);
+            let object = host.load(holder.wrapping_add(0x24), 4);
+            if object != 0 {
+                host.call(0x6CCE70, &[NetArg::Word(object)]);
+            }
+        } else if !logs {
+            let text = host.call(0x464230, &[NetArg::Word(0xEA0D_6DA3)]);
+            if let Some(movie) = shell_movie(host) {
+                if text != 0 {
+                    invoke(host, movie, 0xBC_FDBC, &[(0, 4, 5), (8, 4, text)], 1);
+                }
+            }
+            if host.load(0x117_5FBE, 1) & 0xFF != 0 {
+                host.call(0x6158C0, &[]);
+            }
+            if let Some(movie) = shell_movie(host) {
+                host.call(
+                    0x61C550,
+                    &[NetArg::Record(&[(0, 4, 0)]), NetArg::Word(0), NetArg::Word(0), NetArg::Word(movie), NetArg::Word(0xBB_C3B4)],
+                );
+            }
         }
     }
 
