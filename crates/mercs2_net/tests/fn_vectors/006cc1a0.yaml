@@ -1,0 +1,28 @@
+name: view EA terms, 0x6CC1A0 (Session::view_terms)
+function: 0x006cc1a0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# 0x609940([0x1175FB0]) = p (the constant 0x14D8000; [p+0x1E8] is g_obj): p and state 3: 0x61C550(0,0,0; esi p, edi 0xBCFE38).
+# Then byte a0 != 0: 0x401860 (array of two 0x10-byte elements), 0x609940 again, and on state 3 the list (boolean 1, type 4
+# value a1) and 0x61C550(list, 2, 0; edi 0xBCFE48). The list is on the stack; `mem:0x0F0EFFE0:0x20` reads it back (its address is
+# the word the 0x401860 stub records).
+# Branches: state 3 or not, a0 byte 0 or not.
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: fn}], returns: 0, at: 0x00401860}
+  - {name: invoke, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: a0, kind: int, default: 1}
+  - {name: a1, kind: int, default: 0x1234}
+  - {name: a2, kind: int, edges: none}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+capture: ["mem:0x0F0EFFE0:0x20", calls]
+cases:
+  - {}
+  - {a0: 0}
+  - {a0: 0x100}
+  - {g_obj: {v: 2}}
+  - {g_obj: {v: 2}, a0: 0}
+generate: {seed: 610, count: 16, edges: true}
