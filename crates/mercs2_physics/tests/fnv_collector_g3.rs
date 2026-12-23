@@ -146,7 +146,7 @@ mod support {
 mod leaves {
     use super::support::*;
     use mercs2_physics::hkp::entity::{Material, RigidBody};
-    use mercs2_physics::hkp::ground_collector::{character_mass_of, rigid_body_of, surface_on_layer_19, PROPERTY_CHARACTER_MASS};
+    use mercs2_physics::hkp::ground_collector::{push_divisor_of, rigid_body_of, surface_on_layer_19, PROPERTY_PUSH_DIVISOR};
     use mercs2_physics::hkp::motion::Motion;
 
     /// `0x4077D0`, `rigid_body_of`: the collidable's address is the exe's own, so the answer is compared as the signed offset
@@ -174,7 +174,7 @@ mod leaves {
 
     /// `0x406130`, `RigidBody::has_property(0x2009)`.
     #[test]
-    fn fn_00406130_has_character_mass() {
+    fn fn_00406130_has_push_divisor() {
         let v = load(include_str!("fn_vectors/00406130.vec"), "0x00406130");
         let (mut yes, mut no) = (0, 0);
         for c in &v.cases {
@@ -187,7 +187,7 @@ mod leaves {
             for k in 0..n {
                 rigid.add_property(word(props, 16 * k), 0);
             }
-            let port = rigid.has_property(PROPERTY_CHARACTER_MASS);
+            let port = rigid.has_property(PROPERTY_PUSH_DIVISOR);
             assert_eq!(c.output_u32(0) & 0xFF, u32::from(port), "case {}", c.index);
             if port {
                 yes += 1;
@@ -198,17 +198,17 @@ mod leaves {
         assert!(yes > 3 && no > 3);
     }
 
-    /// `0x427610`, `character_mass_of`: the result in `xmm0`, bit for bit.
+    /// `0x427610`, `push_divisor_of`: the result in `xmm0`, bit for bit.
     #[test]
-    fn fn_00427610_character_mass_of() {
+    fn fn_00427610_push_divisor_of() {
         let v = load(include_str!("fn_vectors/00427610.vec"), "0x00427610");
         let (mut forced_rows, mut own, mut default) = (0, 0, 0);
         for c in &v.cases {
             let (body, props, forced) = (&c.inputs[0], &c.inputs[1], float(&c.inputs[2], 0));
             let n = word(body, 0x78) as usize;
             assert!(n <= 2, "case {}: {n} properties", c.index);
-            let property = (0..n).find(|&k| word(props, 16 * k) == PROPERTY_CHARACTER_MASS).map(|k| word(props, 16 * k + 8));
-            let port = character_mass_of(forced, property);
+            let property = (0..n).find(|&k| word(props, 16 * k) == PROPERTY_PUSH_DIVISOR).map(|k| word(props, 16 * k + 8));
+            let port = push_divisor_of(forced, property);
             assert_eq!(c.output_u32(0), port.to_bits(), "case {}", c.index);
             if forced >= 0.0 {
                 forced_rows += 1;
@@ -259,13 +259,13 @@ mod leaves {
 
 mod push {
     use super::support::*;
-    use mercs2_physics::hkp::character::{push_on_massed_body, PushContact};
-    use mercs2_physics::hkp::ground_collector::{character_mass_of, PROPERTY_CHARACTER_MASS};
+    use mercs2_physics::hkp::character::{push_on_marked_body, PushContact};
+    use mercs2_physics::hkp::ground_collector::{push_divisor_of, PROPERTY_PUSH_DIVISOR};
     use mercs2_physics::hkp::motion::{Motion, MOTION_SPHERE_INERTIA};
 
-    /// `0x427670`, `push_on_massed_body`: `al`, the impulse and the position the exe writes.
+    /// `0x427670`, `push_on_marked_body`: `al`, the impulse and the position the exe writes.
     #[test]
-    fn fn_00427670_push_on_massed_body() {
+    fn fn_00427670_push_on_marked_body() {
         let v = load(include_str!("fn_vectors/00427670.vec"), "0x00427670");
         let (mut pushed, mut none, mut zero_dt, mut massed) = (0, 0, 0, 0);
         for c in &v.cases {
@@ -279,15 +279,15 @@ mod push {
             motion.inertia_and_mass_inv = [float(body, 0x190), float(body, 0x194), float(body, 0x198), float(body, 0x19C)];
             let n = word(body, 0x78) as usize;
             assert!(n <= 1, "case {}: {n} properties", c.index);
-            let property = (0..n).find(|&k| word(props, 16 * k) == PROPERTY_CHARACTER_MASS).map(|k| word(props, 16 * k + 8));
-            let mass = character_mass_of(float(forced, 0), property);
+            let property = (0..n).find(|&k| word(props, 16 * k) == PROPERTY_PUSH_DIVISOR).map(|k| word(props, 16 * k + 8));
+            let mass = push_divisor_of(float(forced, 0), property);
             let position = [float(rec, 0), float(rec, 4), float(rec, 8), float(rec, 12)];
             let normal = [float(rec, 16), float(rec, 20), float(rec, 24), float(rec, 28)];
             let velocity = [float(proxy, 0x10), float(proxy, 0x14), float(proxy, 0x18), 0.0];
             let gravity = [float(world, 0x10), float(world, 0x14), float(world, 0x18)];
             let proxy_mass = float(proxy, 0x70);
             let contact = PushContact { character_velocity: velocity, character_mass: proxy_mass, position, normal, gravity, dt };
-            let port = push_on_massed_body(&contact, &motion, || motion.get_inertia_inv_world(), mass);
+            let port = push_on_marked_body(&contact, &motion, || motion.get_inertia_inv_world(), mass);
 
             let snan = has_snan([0, 4, 8, 16, 20, 24].map(|o| word(rec, o))) || has_snan([0x190, 0x19C].map(|o| word(body, o)));
             assert_eq!(c.output_u32(0) & 0xFF, u32::from(port.is_some()), "case {} al", c.index);
@@ -574,7 +574,7 @@ mod velocity {
 mod filter {
     use super::support::*;
     use mercs2_formats::fn_vectors::RecordedCall;
-    use mercs2_physics::hkp::ground_collector::{character_mass_of, surface_on_layer_19, CollectorCalls, ContactRecord, FilterBody, FilterObject, FilterSubject};
+    use mercs2_physics::hkp::ground_collector::{push_divisor_of, surface_on_layer_19, CollectorCalls, ContactRecord, FilterBody, FilterObject, FilterSubject};
     use mercs2_physics::hkp::motion::Motion;
     use mercs2_physics::hkp::shape::Vec4;
 
@@ -635,7 +635,7 @@ mod filter {
         fn surface_material(&mut self, _collidable: u32) -> [u8; 6] {
             NO_MATERIAL
         }
-        fn actor_is_player(&mut self) -> bool {
+        fn actor_flag_40(&mut self) -> bool {
             self.calls.push(Call::Player);
             self.player
         }
@@ -728,9 +728,9 @@ mod filter {
                 }),
                 body: (body[0x28] == 1).then(|| FilterBody {
                     layer: filter & 0x1F,
-                    has_character_mass: property(0x2009).is_some(),
+                    has_push_divisor: property(0x2009).is_some(),
                     motion_type: body[0xD8],
-                    character_mass: character_mass_of(float(forced, 0), property(0x2009)),
+                    push_divisor: push_divisor_of(float(forced, 0), property(0x2009)),
                     has_200a: property(0x200A).is_some(),
                 }),
             };
