@@ -1,0 +1,23 @@
+name: free every slot, restoring the records, 0x82FBF0 (FUN_0082fbf0, categories::CategoryTable::restore_slots)
+function: 0x0082FBF0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: eax = the slots object. Stack: [esp+4] = restore (its low byte); `ret 4`. Callers: 0x6079C0 (kind 0), 0x5FAB20, 0x5E4200
+#   (Sound.StopAndFlushAllSounds). Nothing is called. 0xB9B664 = 1.0 (the image's own bytes).
+# Slots 0, 1, 7, 16, 17, 31 have fields; every other slot is zero (no record, so only freed).
+# Branches (cases that reach each): restore byte 0: case 0 (and 0x100, case 1). restore: linked volume slot, linked pitch slot, unlinked
+#   slot: case 2; a kind other than the bank's: case 3.
+# Control word 0x027F (INFERRED main thread; FLD/FSTP only).
+args:
+  - {name: slots, kind: heap, size: 0x584, fields: [{name: a0, offset: 0x004, kind: ptr, to: recs}, {name: v0, offset: 0x008, kind: f32, min: -1, max: 2}, {name: w0, offset: 0x00C, kind: f32, min: -1, max: 2}, {name: s0, offset: 0x010, kind: int, min: 0, max: 3}, {name: k0, offset: 0x014, kind: int, min: 0, max: 1, edges: bounded}, {name: r0, offset: 0x018, kind: int, min: 0, max: 3}, {name: a1, offset: 0x030, kind: ptr, to: recs, at: 0x10}, {name: v1, offset: 0x034, kind: f32, min: -1, max: 2}, {name: k1, offset: 0x040, kind: int, min: 0, max: 1, edges: bounded}, {name: a7, offset: 0x138, kind: ptr, to: recs, at: 0x20}, {name: v7, offset: 0x13C, kind: f32, min: -1, max: 2}, {name: a16, offset: 0x2C4, kind: ptr, to: recs, at: 0x30}, {name: w16, offset: 0x2CC, kind: f32, min: -1, max: 2}, {name: k16, offset: 0x2D4, kind: int, min: 0, max: 1, default: 1, edges: bounded}, {name: a17, offset: 0x2F0, kind: ptr, to: recs, at: 0x10}, {name: w17, offset: 0x2F8, kind: f32, min: -1, max: 2}, {name: k17, offset: 0x300, kind: int, min: 0, max: 1, default: 1, edges: bounded}, {name: a31, offset: 0x558, kind: ptr, to: recs, at: 0x20}, {name: w31, offset: 0x560, kind: f32, min: -1, max: 2}, {name: k31, offset: 0x568, kind: int, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: slotp, kind: ptr, to: slots, reg: eax}
+  - {name: restore, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: recs, kind: heap, size: 0x40}
+capture: ["out:slots", "out:recs"]
+cases:
+  - {restore: 0, slots: {v0: 0.25, v1: 0.5}}
+  - {restore: "0x00000100", slots: {v0: 0.25, v1: 0.5}}
+  - {restore: 1, slots: {v0: 0.25, w0: 0.3, v1: 0.5, v7: 0.6, w16: 1.5, w17: 1.25, w31: 0.75}}
+  - {restore: 1, slots: {v0: 0.25, w0: 0.3, k0: 1, k16: 0, w16: 1.5}}
+generate: {seed: 82820, count: 30, edges: true}
