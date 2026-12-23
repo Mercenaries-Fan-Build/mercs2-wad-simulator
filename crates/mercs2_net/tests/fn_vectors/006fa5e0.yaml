@@ -6,11 +6,11 @@ fpu_cw: 0x027F
 # 0x6B4FA0, which runs itself), [0x1176630]. Stubbed: 0x6FB3E0 (edi = outgoing +4, ecx = incoming +4), 0x6FAF60 (edi =
 # outgoing), 0x665AF0 (edi = the object), 0x8732D0 (the two words), 0x441810, 0x6FA8A0 (the incoming half).
 stubs:
-  - {name: list, convention: stdcall, args: [{name: incoming}, {name: current, reg: edi}], returns: 1, at: 0x006FB3E0}
-  - {name: remove, convention: cdecl, args: [{name: current, reg: edi}], returns: 0, at: 0x006FAF60}
+  - {name: list, convention: stdcall, args: [{name: incoming, bytes: 60}, {name: current, reg: edi, bytes: 60}], returns: 1, at: 0x006FB3E0}
+  - {name: remove, convention: cdecl, args: [{name: current, reg: edi, bytes: 64}], returns: 0, at: 0x006FAF60}
   - {name: transform, convention: cdecl, args: [{name: object, reg: edi}], returns: 1, at: 0x00665AF0}
-  - {name: known, convention: stdcall, args: [{name: name, bytes: 8}], returns: 1, at: 0x008732D0}
-  - {name: ready, convention: cdecl, args: [], returns: 1, at: 0x00441810}
+  - {name: known, convention: stdcall, args: [{name: name, bytes: 8}], returns: 0x00A01234, at: 0x008732D0}
+  - {name: ready, convention: cdecl, args: [{name: resource, reg: eax}], returns: 1, at: 0x00441810}
   - {name: build, convention: stdcall, args: [{name: incoming, bytes: 64}], returns: 0, at: 0x006FA8A0}
 args:
   - {name: rec, kind: this, size: 0x88, fields: [
