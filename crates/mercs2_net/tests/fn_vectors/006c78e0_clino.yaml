@@ -1,0 +1,33 @@
+name: net state table per-frame pump, 0x6C78E0, client with a busy peer, no player object and every answer false
+function: 0x006c78e0
+convention: cdecl
+fpu_cw: 0x027F
+# Globals and stubs as 006c78e0_cli.yaml, with 0x6BA070, 0x700590, 0x700650 and 0x6BB730 answering 0 and 0x6CDAF0 answering 0.
+# Cases: [0x1176190] set with no player object: nothing marked, 0x5A4440 still called 0; the flagged kind 6 refused, a slot
+#   wanted and 0x700590 refused, +0x5553 stays 0 1; no longer wanted and 0x700650 refused, +0x5553 stays 1 2; a queued word
+#   with no player objects is not sent 3.
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: 2, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: channel, reg: edi}, {name: message, bytes: 8}], returns: 0, at: 0x006BA070}
+  - {name: word, convention: cdecl, args: [{name: arg, reg: ecx}, {name: local, reg: esi}], returns: [0x014A6700], at: 0x006D3A10}
+  - {name: apply, convention: thiscall, args: [{name: slot}], returns: 0}
+  - {name: slot, convention: cdecl, args: [{name: local}], returns: 0, at: 0x006CD960}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: 0, at: 0x006CDAF0}
+  - {name: mark, convention: cdecl, args: [], returns: 0, at: 0x005A4440}
+  - {name: begin, convention: stdcall, args: [{name: arg}], returns: 0, at: 0x00700590}
+  - {name: end, convention: stdcall, args: [{name: arg}], returns: 0, at: 0x00700650}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 5, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 1}, {name: server, offset: 4, kind: u8, default: 0}]}
+  - {name: f190, kind: global, address: 0x01176190, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: slots, kind: global, address: 0x014F9F68, size: 0x5490, fill: 0x01, fields: [{name: a12, offset: 0x8A, kind: u16, default: 0x0101}, {name: a14, offset: 0x8C, kind: u8, default: 1}]}
+  - {name: queued, kind: global, address: 0x014FF3F8, size: 0x80, fields: [{name: w0, offset: 0, kind: int, default: 0}]}
+  - {name: sent, kind: global, address: 0x014FF478, size: 0x20}
+  - {name: state, kind: global, address: 0x014FF498, size: 4, fields: [{name: f0, offset: 0, kind: u8, default: 0}, {name: f1, offset: 1, kind: u8, default: 0}, {name: f2, offset: 2, kind: u8, default: 1}, {name: f3, offset: 3, kind: u8, default: 0}]}
+  - {name: words, kind: global, address: 0x014A6700, size: 4, fields: [{name: a, offset: 0, kind: int, default: 0x900}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: apply, offset: 0x1C, kind: stub, to: apply}]}
+capture: ["mem:0x014FF3F8:0xA4", calls]
+cases:
+  - {f190: {v: 1}}
+  - {state: {f1: 1, f2: 0}, slots: {a14: 5, a12: 0x80}}
+  - {state: {f3: 1}}
+  - {queued: {w0: 0x55}}
