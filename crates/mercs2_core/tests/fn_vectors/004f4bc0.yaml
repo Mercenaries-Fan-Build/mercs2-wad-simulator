@@ -84,6 +84,8 @@ args:
   - {name: steps, kind: int, min: -2, max: 10, edges: bounded, default: 1}
 capture: ["out:c"]
 cases:
+  # Row 0 is spent resolving the VM's own slot and is not compared; every case below it is.
+  - {dt: 0.02}
   - {}
   - {steps: 0}
   - {steps: -1}
