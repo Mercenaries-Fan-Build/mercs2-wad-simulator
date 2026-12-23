@@ -90,6 +90,7 @@ mod monochrome;
 mod movie;
 pub mod net;
 mod object;
+pub use object::ObjectAnimation;
 pub mod object_filter;
 mod object_state;
 mod pg;
@@ -842,8 +843,8 @@ const UNPORTED_SILENT: &[(&str, u32)] = &[
     ("Object.SetHibernationDistance", 0x5C_F4F0), ("Object.SetModelName", 0x5C_CD00),
     ("Object.CloseGate", 0x5D_19E0), ("Object.OpenGate", 0x5D_18E0), ("Object.PlayMaterialAnimation", 0x5D_1660),
     ("Object.StopMaterialAnimation", 0x5D_17F0), ("Object.ApplyImpulse", 0x5C_FEE0), ("Object.ApplyPointImpulse", 0x5D_0060),
-    ("Object.AddToDisposer", 0x5D_2900), ("Object.PlayAnimation", 0x5D_0BD0), ("Object.AddQualityRef", 0x5D_1B00),
-    ("Object.RemoveQualityRef", 0x5D_1C70), ("Object.StopAllAnimation", 0x5D_0FD0), ("Object.StopAnimationChannel", 0x5D_0EE0),
+    ("Object.AddToDisposer", 0x5D_2900), ("Object.AddQualityRef", 0x5D_1B00),
+    ("Object.RemoveQualityRef", 0x5D_1C70),
     ("Vehicle.EnableTurret", 0x5E_87A0), ("Vehicle.SetCanPlayerUse", 0x5E_7650), ("Vehicle.ClearControls", 0x5E_9C40),
     ("Debug.GetCallstack", 0x6D_5640), ("Graphics.Atmosphere.SetSky", 0x6D_5640), ("Graphics.Atmosphere.SetAmbientCube", 0x5B_1A80),
     ("Player.SetOutfit", 0x5D_F980), ("Sound.FadeCategoryDown", 0x5E_3910), ("Sound.FadeCategoryUp", 0x5E_3A20),
