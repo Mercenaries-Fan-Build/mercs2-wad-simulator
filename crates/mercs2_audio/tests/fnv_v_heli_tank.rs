@@ -106,6 +106,7 @@ fn actor<'a>(rows: &Rows, c: &'a mercs2_formats::fn_vectors::Case, class: u32) -
         return None;
     }
     let mut action = rows.input(c, "action").to_vec();
+    assert_eq!(action.is_empty(), word(actor, 0x140) == 0, "case {}: the actor's action pointer", c.index);
     action.resize(0x370, 0);
     Some((actor, action))
 }
@@ -205,7 +206,7 @@ fn tank_at(b: &[u8]) -> TankEngine {
         surface: f(0x20),
         health: f(0x24),
         submerged: f(0x2C),
-        rise: f(0x34),
+        turning: f(0x34),
         gears: gears_at(b, 0x38),
         springs: wheels_at(b, 0x6C),
         changes: wheels_at(b, 0x84),
@@ -214,7 +215,7 @@ fn tank_at(b: &[u8]) -> TankEngine {
 }
 
 fn put_tank(b: &mut [u8], m: &TankEngine) {
-    for (at, value) in [(0x04, m.rpm), (0x08, m.speed), (0x10, m.load), (0x14, m.reverse), (0x18, m.braking), (0x1C, m.occupied), (0x20, m.surface), (0x24, m.health), (0x2C, m.submerged), (0x34, m.rise), (0x9C, m.airborne)] {
+    for (at, value) in [(0x04, m.rpm), (0x08, m.speed), (0x10, m.load), (0x14, m.reverse), (0x18, m.braking), (0x1C, m.occupied), (0x20, m.surface), (0x24, m.health), (0x2C, m.submerged), (0x34, m.turning),(0x9C, m.airborne)] {
         putf(b, at, value);
     }
     put_gears(b, 0x38, &m.gears);
@@ -228,6 +229,7 @@ fn put_tank(b: &mut [u8], m: &TankEngine) {
 fn fn_005fc4f0_tank_update() {
     let rows = load(include_str!("fn_vectors/005fc4f0.vec"), "0x005fc4f0", 149);
     let (mut unread, mut idle, mut heard, mut silenced) = (0, 0, std::collections::BTreeSet::new(), 0);
+    assert!(rows.cases.iter().any(|c| rows.input(c, "action").is_empty()), "a row with no action");
     for c in &rows.cases {
         let before = rows.input(c, "self");
         let mut model = tank_at(before);
@@ -239,7 +241,7 @@ fn fn_005fc4f0_tank_update() {
                 turn: float(&action, 0x2C),
                 speed_ratio: float(&action, 0x364),
                 forward: float(a, 0x14),
-                velocity: [float(a, 0x18), float(a, 0x1C), float(a, 0x20)],
+                angular_velocity: [float(a, 0x18), float(a, 0x1C), float(a, 0x20)],
                 surface: word(a, 0x24),
                 submerged: submerged(&rows, c, a),
                 probes: std::array::from_fn(|i| float(&action, 0x30 + 0x80 * i)),
@@ -280,6 +282,7 @@ fn put_heli(b: &mut [u8], m: &HeliEngine) {
 fn fn_005fbfe0_heli_update() {
     let rows = load(include_str!("fn_vectors/005fbfe0.vec"), "0x005fbfe0", 147);
     let (mut unread, mut held_low, mut held_high, mut heard) = (0, 0, 0, std::collections::BTreeSet::new());
+    assert!(rows.cases.iter().any(|c| rows.input(c, "action").is_empty()), "a row with no action");
     for c in &rows.cases {
         let before = rows.input(c, "self");
         let mut model = heli_at(before);
@@ -356,6 +359,13 @@ fn answers(rows: &Rows, answer: impl Fn(&[u8]) -> bool) {
     assert!(seen[0] > 0 && seen[1] > 0, "both answers: {seen:?}");
 }
 
+/// The tank's slot `+0x4` is the car's and the boat's function, run by `fn_vectors.rs` over the speed at `+0x08`.
+#[test]
+fn fn_006041b0_tank_may_stop() {
+    let rows = load(include_str!("fn_vectors/006041b0.vec"), "0x006041b0", 219);
+    answers(&rows, |b| EngineModel::Tank(TankEngine { speed: float(b, 8), ..TankEngine::default() }).may_stop());
+}
+
 #[test]
 fn fn_00604310_heli_may_stop() {
     let rows = load(include_str!("fn_vectors/00604310.vec"), "0x00604310", 56);
@@ -427,7 +437,7 @@ fn fn_005fc8d0_tank_params() {
             surface: f(0x20),
             health: f(0x24),
             submerged: f(0x2C),
-            rise: f(0x34),
+            turning: f(0x34),
             ..TankEngine::default()
         };
         assert_list(&c.outputs[0], &EngineModel::Tank(model).params(), c.index);
