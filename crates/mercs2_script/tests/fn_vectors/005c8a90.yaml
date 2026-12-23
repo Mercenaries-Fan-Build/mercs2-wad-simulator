@@ -94,7 +94,8 @@ cases:
   - {stk: {t1: 0}}
   - {stk: {t2: 1}}
   - {stk: {t3: 0}}
-  - {slot: {p: 0}}
+  # no object for the guid
+  - {obj: null}
   - {obj: {id: -1}}
   - {obj: {live: 0}}
   # one player, then none
