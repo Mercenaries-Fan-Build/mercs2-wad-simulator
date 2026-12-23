@@ -96,7 +96,7 @@ let bullet = t.projectile_physics[&carbine.ammo_template];
 
 | Module | Owns |
 | --- | --- |
-| `components` | The live ECS instances: `RuntimeWeapon`, `RuntimeProjectile` (the exe's `0xA0` record and its `PF_*` flags), `RuntimeOwnerGuid`, `RuntimeHomingWeapon`, `RuntimeExplosion`, `HomingState`, `RuntimeInventory`. (`Health` is `mercs2_core::Health`.) |
+| `components` | The live ECS instances: `RuntimeWeapon`, `RuntimeProjectile` (the exe's `0xA0` record and its `PF_*` flags), `RuntimeOwnerGuid`, `RuntimeHomingProjectile`, `RuntimeExplosion`, `HomingState`, `RuntimeInventory`. (`Health` is `mercs2_core::Health`.) |
 | `stats` | The weapon and ammo template records (`WeaponTemplates`, `WeaponProjectileBase`, `WeaponScatter`, `WeaponBarrel`, `EquipmentRecord`, `ProjectilePhysics`, `ControllerVelocity`), `round_interval`, and the stat structs the firing / projectile / homing / damage passes read (`WeaponStats`, `ExplosiveStats`, `HomingStats`, `FireType`). |
 | `firing` | Trigger → shot: rate-of-fire, magazine/reload, the hitscan stand-in; defers homing launches. |
 | `homing` | The lock-on FSM, the guided launch (an error) and the guided-flight stand-in. |
