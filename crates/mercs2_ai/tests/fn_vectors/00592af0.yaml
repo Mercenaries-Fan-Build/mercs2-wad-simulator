@@ -1,0 +1,54 @@
+# 0x592AF0: `behaviours::leave_group`, the +0x1C of a node with children. ECX = the node. Each child with bit 1 of +0x2C: +0x1C, bit 1
+# cleared, and with bit 6 removed (0x592850, +4, +0(1)). Then 0x592350 on the node: its hook +0x24, +0x54 = FLT_MAX.
+# Virtual slots are functions poked into unused image memory that log (tag, this) at 0x011A5000: +0x1C (7), 0x592850 (8, through a jump
+# poked at its address), +4 (9), +0 (0x0A, `ret 4`), +0x24 (0x0C).
+function: 0x00592AF0
+name: fn_00592af0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175E52, bytes: "00"}
+  - {address: 0x00592850, bytes: "e92b26c100"}
+  - {address: 0x011A4E40, bytes: "8b1500501a01c704d504501a0107000000890cd508501a01ff0500501a01c3"}
+  - {address: 0x011A4E80, bytes: "8b1500501a01c704d504501a0108000000890cd508501a01ff0500501a01c3"}
+  - {address: 0x011A4EC0, bytes: "8b1500501a01c704d504501a0109000000890cd508501a01ff0500501a01c3"}
+  - {address: 0x011A4F00, bytes: "8b1500501a01c704d504501a010a000000890cd508501a01ff0500501a01c20400"}
+  - {address: 0x011A4FC0, bytes: "8b1500501a01c704d504501a010c000000890cd508501a01ff0500501a01c3"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: free, offset: 0x00, kind: int, edges: none, min: 0x011A4F00, max: 0x011A4F00, default: 0x011A4F00}
+      - {name: dtor, offset: 0x04, kind: int, edges: none, min: 0x011A4EC0, max: 0x011A4EC0, default: 0x011A4EC0}
+      - {name: leave, offset: 0x1C, kind: int, edges: none, min: 0x011A4E40, max: 0x011A4E40, default: 0x011A4E40}
+      - {name: hook, offset: 0x24, kind: int, edges: none, min: 0x011A4FC0, max: 0x011A4FC0, default: 0x011A4FC0}
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - &vt {name: vt, offset: 0, kind: ptr, to: vt}
+      - &flags {name: flags, offset: 0x2C, kind: int, edges: none, min: 0, max: 0x7F, default: 0}
+      - &stime {name: stime, offset: 0x54, kind: f32, edges: none, min: 0, max: 5, default: 2}
+      - {name: child, offset: 0x64, kind: ptr, to: c0}
+  - name: c0
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *flags, *stime, {name: sib, offset: 0x60, kind: ptr, to: c1}]
+  - name: c1
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *flags, *stime, {name: sib, offset: 0x60, kind: ptr, to: c2}]
+  - name: c2
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *flags, *stime]
+  - {name: log, kind: global, address: 0x011A5000, size: 0x84, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: ["out:p", "out:c0", "out:c1", "out:c2", "mem:0x011A5000:0x84"]
+cases:
+  - {}
+  - {c0: {flags: 2}, c1: {flags: 0x42}, c2: {flags: 0x40}}
+  - {c0: {flags: 0x43}, c1: {flags: 1}, c2: {flags: 3}}
+generate: {seed: 45, count: 30, edges: false}
