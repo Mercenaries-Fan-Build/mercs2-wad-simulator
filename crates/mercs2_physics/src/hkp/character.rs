@@ -442,13 +442,13 @@ pub struct HumanPhysicsActor {
     /// `0x4258CC`, `0x4258D4`, `0x4258DC`, xmm0 zeroed at `0x4255DA`). The civilian stance node reads x and
     /// z (`0x7396CC`). Its per-frame writer is PRE's checkSupport wrapper `FUN_00428380`: the
     /// hkpSurfaceInfo velocity checkSupport `0x9500F0` returns (`0x42846D`, `0x42847B`, `0x428489`), beside
-    /// the supported bytes `+0x3E8`/`+0x3E9` and the normal `+0x404`..`+0x40C`; the field holds the
-    /// activation value until that is ported.
+    /// the supported bytes `+0x3E8`/`+0x3E9` and the normal `+0x404`..`+0x40C`
+    /// ([`HumanPhysicsActor::check_support`], which the step does not call: the field holds the activation
+    /// value).
     pub surface_velocity: Vec3,
     /// `+0x430` and `+0x610`: the two ground collectors the activation builds (`0x424E00`, `0x42596E` and
     /// `0x42597B`): the first owned by the actor (its id is the proxy's [`CharacterController::listener_id`]),
-    /// the second by nobody. `0x42CFC0` feeds the first the cast's hits and the second its start points. Nothing
-    /// in the port's step feeds them yet.
+    /// the second by nobody. `0x42CFC0` feeds the first the cast's hits and the second its start points.
     pub ground_collectors: [GroundCollector; 2],
     /// `+0x254`: the record's gravity word 22 (`+0x58`), a positive magnitude copied unchanged
     /// (`fld [ecx+0x58]` / `fstp [edi+0x254]`, `0x4261FF`); the step job takes it to `+0x408`
@@ -551,6 +551,13 @@ impl HumanPhysicsActor {
         };
         let ground_collectors = [GroundCollector::new(proxy.listener_id()), GroundCollector::new(0)];
         HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false, heading: Vec3::ZERO, surface_velocity: Vec3::ZERO, ground_collectors, gravity: physics.gravity }
+    }
+
+    /// `0x428380` (`eax` = the actor): checkSupport of the proxy along `(0, down, 0, 0)` (`down` is
+    /// `[0xDFDB5C]`), as the actor keeps it. The exe hands checkSupport a ground collector of its own on the
+    /// stack (owner 0, `0x4283E6`), which only the manifold refresh feeds.
+    pub fn check_support(&self, world: &HavokWorld, down: f32) -> ActorSupport {
+        self.proxy.check_support(world, [0.0, down, 0.0, 0.0]).into()
     }
 
     /// `+0x2B4`: the phantom (the proxy's `+0x30`).
@@ -888,6 +895,110 @@ impl CharacterController {
         s
     }
 
+    /// checkSupport `0x9500F0(direction, out, collector)` (`ecx` = the proxy, `ret 0xC`): whether the character is
+    /// held against `direction`, by what normal and on a surface moving how fast.
+    ///
+    /// Every manifold point becomes its surface constraint at time 0 (slot `+0x10`, `0x94E1B0`) with its upright
+    /// plane where it is too steep (`0x94DF40`); the constraints' velocities are put aside and zeroed, and the
+    /// simplex solver runs with `direction` as the velocity and `[0xB58FB0]` as both times (`0x8D3700`; the
+    /// listeners' processConstraintsCallback `0x94EA40` comes first, and the actor's is `ret 8`). Where the
+    /// solver gives the direction back (each of x, y, z within `[0xB126E0]` = 0.001) there is no support.
+    /// Else the state is 2 when what comes out has a squared length under 0.001, or when `1 - c² >= s²` (`c` the
+    /// direction along the unit output, `s` the max slope cosine), and 1 when not; and the normal (unit) and the
+    /// mean velocity are those of the touched planes with `n . direction < -0.08`. Without such a plane there is
+    /// no support.
+    ///
+    /// With `refreshManifoldInCheckSupport` set (`+0xB0`, which the game's activation leaves clear) the exe first
+    /// rebuilds the manifold (`0x950010`, which feeds `collector`); that is not ported.
+    pub fn check_support(&self, world: &HavokWorld, direction: Vec4) -> SurfaceInfo {
+        if self.refresh_manifold_in_check_support {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| println!("[unported] 0x00950010 the manifold refresh of checkSupport"));
+        }
+        let mut constraints: Vec<SurfaceConstraint> = self
+            .manifold
+            .iter()
+            .map(|p| {
+                let mut c = self.surface(world, p, 0.0);
+                // `0x94E1B0` pushes a penetrating plane's velocity out on all four lanes, the w by the contact's
+                // distance (`0x94E421`); `surface` moves x, y, z
+                let depth = p.normal[3] - self.keep_distance;
+                if depth < -f32::EPSILON {
+                    let out = st(fmul(ld(-depth), ld(self.penetration_recovery_speed)));
+                    c.velocity[3] = st(fadd(fmul(ld(out), ld(p.normal[3])), ld(c.velocity[3])));
+                }
+                c
+            })
+            .collect();
+        for k in 0..self.manifold.len() {
+            add_max_slope_plane_x87(&self.up, self.max_slope_cosine, &mut constraints, k);
+        }
+        // 0x950487..0x9504D1: put aside through the x87, and zeroed
+        let aside: Vec<Vec4> = constraints.iter_mut().map(|c| std::mem::take(&mut c.velocity).map(|x| st(ld(x)))).collect();
+        let time = f32::from_bits(0x3C88_8889);
+        let out = simplex::solve(&SimplexInput {
+            velocity: direction,
+            max_surface_velocity: self.max_character_speed_for_solver,
+            up: self.up,
+            delta_time: time,
+            min_delta_time: time,
+            constraints: &constraints,
+        });
+        let none = SurfaceInfo { state: 0, normal: [0.0; 4], velocity: [0.0; 4] };
+        let least = f32::from_bits(0x3A83_126F);
+        let v = out.velocity;
+        if (0..3).all(|k| st(fsub(ld(v[k]), ld(direction[k]))).abs() <= least) {
+            return none;
+        }
+        let square = |a: [f32; 4]| fmul(ld(a[0]), ld(a[0])) + fmul(ld(a[1]), ld(a[1]));
+        let length = st(fadd(square(v), fmul(ld(v[2]), ld(v[2]))));
+        // 0x950624: a squared length under the tolerance (ordered) is state 2 without the slope test
+        let state = if length < least {
+            2
+        } else {
+            let inverse = if length == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(length))))) };
+            let n: Vec4 = std::array::from_fn(|k| st(fmul(ld(inverse), ld(v[k]))));
+            let along = st(fadd(fadd(fmul(ld(n[1]), ld(direction[1])), fmul(ld(direction[0]), ld(n[0]))), fmul(ld(direction[2]), ld(n[2]))));
+            let slope = ld(self.max_slope_cosine);
+            let across = st(fsub(1.0, fmul(ld(along), ld(along))));
+            if ld(across) < fmul(slope, slope) {
+                1
+            } else {
+                2
+            }
+        };
+        let mut count = 0u32;
+        let mut normal = [0.0f32; 4];
+        let mut velocity = [0.0f32; 4];
+        for (k, c) in constraints.iter().enumerate() {
+            if !out.interactions[k].touched {
+                continue;
+            }
+            let p = c.plane;
+            let dot = st(fadd(fadd(fmul(ld(p[1]), ld(direction[1])), fmul(ld(p[0]), ld(direction[0]))), fmul(ld(p[2]), ld(direction[2]))));
+            // float [0xB5B054] = -0.08
+            if dot < f32::from_bits(0xBDA3_D70A) {
+                count += 1;
+                for i in 0..4 {
+                    normal[i] = st(fadd(ld(normal[i]), ld(p[i])));
+                    velocity[i] = st(fadd(ld(aside[k][i]), ld(velocity[i])));
+                }
+            }
+        }
+        if count == 0 {
+            return none;
+        }
+        let square = fadd(fadd(fmul(ld(normal[1]), ld(normal[1])), fmul(ld(normal[0]), ld(normal[0]))), fmul(ld(normal[2]), ld(normal[2])));
+        let length = st(square);
+        let inverse = if length == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(length))))) };
+        let share = st(fdiv(1.0, f64::from(count)));
+        SurfaceInfo {
+            state,
+            normal: normal.map(|x| st(fmul(ld(inverse), ld(x)))),
+            velocity: velocity.map(|x| st(fmul(ld(share), ld(x)))),
+        }
+    }
+
     /// The game's addMaxSlopePlane `0x42C650(maxSlopeCosine, constraints, add)`: whether the surface is steeper
     /// than the character climbs; with `add`, a copy of it stood upright goes in as well.
     fn slope_plane(&self, constraints: &mut Vec<SurfaceConstraint>, index: usize, add: bool) -> bool {
@@ -938,8 +1049,8 @@ impl CharacterController {
     /// The game's applySurfaceInteractions `0x42DF80(stepInfo, gravity)` with its listener's objectInteraction
     /// `0x424C30`: each contact with a dynamic body pushes it. The impulse along the normal takes out 0.9 of the
     /// closing speed (and 0.4 of a penetration per step), at most characterStrength × the step, and the
-    /// character's weight presses on top. The listener's own change of the impulse for bodies with a mass of their
-    /// own (property `0x2009`, `0x406130`) is [`push_on_massed_body`] (`0x427670`), which this does not call.
+    /// character's weight presses on top. The listener's own change of the impulse for bodies with property
+    /// `0x2009` (`0x406130`) is [`push_on_marked_body`] (`0x427670`), which this does not call.
     fn push_bodies(&self, world: &mut HavokWorld, job: &ProxyJob) {
         for p in &self.manifold {
             let BroadphaseHandle::Entity(e) = p.body else { continue };
@@ -1032,7 +1143,7 @@ impl CharacterController {
     }
 }
 
-/// What [`push_on_massed_body`] reads of the character, its contact and the step.
+/// What [`push_on_marked_body`] reads of the character, its contact and the step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PushContact {
     /// The proxy's velocity (`+0x10`, through `0x94DBC0`).
@@ -1050,20 +1161,20 @@ pub struct PushContact {
 }
 
 /// `0x427670` (`eax` = the body, `ecx` = the contact's record; `[esp+4]` = the actor, `+8` = the impulse out,
-/// `+0xC` = the position out; `ret 0xC`): the push of a character on a body with a mass of its own, `Some`
+/// `+0xC` = the position out; `ret 0xC`): the push of a character on a body with property `0x2009`, `Some`
 /// with the impulse at the contact's position when its part along the normal is over 0.0001.
 ///
 /// The closing speed is `(v_body(p) - v_character) . n`. Where it is above 0 the impulse along the normal is
 /// `-closing / k` (`k` the body's inverse mass at the point, `inertia_inv_world` = the motion's virtual
-/// `+0x28` times the arm `(p - com) x n`, `0x88EBB0`); with `body_mass` above 0 (`0x427610`) it is raised to
-/// `min(0, -closing / (body_mass*k + k))`, and not left above 0. The character's weight over the step
+/// `+0x28` times the arm `(p - com) x n`, `0x88EBB0`); with `divisor` above 0 (`0x427610`) it is raised to
+/// `min(0, -closing / (divisor*k + k))`, that is at most to 1 / (1 + divisor) of it, and not left above 0. The character's weight over the step
 /// (`(g dt) . n`, less the closing speed where that is negative) is added where below `-1.19e-7`.
 /// `dt` is `[0x1175A90]`; a `dt` of 0 gives nothing.
-pub fn push_on_massed_body(
+pub fn push_on_marked_body(
     contact: &PushContact,
     body: &Motion,
     inertia_inv_world: impl FnOnce() -> [[f32; 4]; 3],
-    body_mass: f32,
+    divisor: f32,
 ) -> Option<[f32; 3]> {
     let &PushContact { character_velocity: c, character_mass, position, normal: n, gravity, dt } = contact;
     if dt == 0.0 {
@@ -1089,8 +1200,8 @@ pub fn push_on_massed_body(
         let spin = sse::add(sse::add(sse::mul(turned[2], arm[2]), sse::mul(turned[1], arm[1])), sse::mul(arm[0], turned[0]));
         let k = sse::add(spin, body.inertia_and_mass_inv[3]);
         along = sse::div(back, k);
-        if body_mass > 0.0 {
-            let mut least = sse::div(back, sse::add(sse::mul(body_mass, k), k));
+        if divisor > 0.0 {
+            let mut least = sse::div(back, sse::add(sse::mul(divisor, k), k));
             if least > 0.0 {
                 least = 0.0;
             }
@@ -1127,6 +1238,40 @@ pub const PLACED_STATE: u32 = 6;
 pub fn place_phantom_transform(phantom: &mut Transform, from: &Transform) -> u32 {
     *phantom = from.map(|x| st(ld(x)));
     PLACED_STATE
+}
+
+/// What checkSupport `0x9500F0` writes (`hkpSurfaceInfo`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceInfo {
+    /// `+0x00`: 0 unsupported, 1 sliding, 2 supported.
+    pub state: u32,
+    /// `+0x10`.
+    pub normal: Vec4,
+    /// `+0x20`.
+    pub velocity: Vec4,
+}
+
+/// What `0x428380` (`eax` = the actor) writes from checkSupport's answer: the bytes `+0x3E8` (state 2) and
+/// `+0x3E9` (state 1), the normal `+0x404..+0x40C` and the surface velocity `+0x3EC..+0x3F4`. The direction it
+/// asks [`CharacterController::check_support`] about is `(0, [0xDFDB5C], 0, 0)`, `(0, -1, 0, 0)` in the dumps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActorSupport {
+    pub supported: u8,
+    pub sliding: u8,
+    pub normal: [f32; 3],
+    pub surface_velocity: [f32; 3],
+}
+
+impl From<SurfaceInfo> for ActorSupport {
+    /// `0x428421`..`0x428489`.
+    fn from(s: SurfaceInfo) -> ActorSupport {
+        ActorSupport {
+            supported: u8::from(s.state == 2),
+            sliding: u8::from(s.state == 1),
+            normal: [s.normal[0], s.normal[1], s.normal[2]],
+            surface_velocity: [s.velocity[0], s.velocity[1], s.velocity[2]],
+        }
+    }
 }
 
 /// One human's share of the character pass: where its feet go without the moving bodies, and what it stands on.
@@ -1751,7 +1896,7 @@ mod fn_vectors {
     }
 
     /// `n` entities (`0..n`) in a fresh opening-level world: the rows' bodies, whose motion the rows set.
-    fn bodies(n: u32) -> HavokWorld {
+    pub(super) fn bodies(n: u32) -> HavokWorld {
         let filter = crate::hkp::narrowphase::GroupFilter { layer_table: crate::hkp::narrowphase::OPENING_LEVEL_LAYER_TABLE };
         let mut w = HavokWorld::new(
             crate::hkp::world::World::default(),
@@ -2605,5 +2750,141 @@ mod fn_vectors_listeners_g1 {
             phantoms += np;
         }
         assert!(bodies >= 6 && phantoms >= 6, "bodies {bodies}, phantoms {phantoms}");
+    }
+}
+
+/// The test of checkSupport the job `collector_g3` added.
+#[cfg(test)]
+mod fn_vectors_collector_g3 {
+    use super::fn_vectors::bodies;
+    use super::fn_vectors_i1_physics_character::controller;
+    use super::tests::{record, CHRIS};
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    fn word(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    fn float(b: &[u8], o: usize) -> f32 {
+        f32::from_bits(word(b, o))
+    }
+
+    /// The two collidables of a row: one of type 1 is a fixed body of the world, at rest; any other is no entity.
+    fn things(col0: &[u8], col1: &[u8]) -> (HavokWorld, [BroadphaseHandle; 2]) {
+        let mut w = bodies(2);
+        let mut handles = [BroadphaseHandle::Phantom(0); 2];
+        for (e, col) in [col0, col1].into_iter().enumerate() {
+            if col[0x18] == 1 {
+                w.motion_mut(e).motion_type = MOTION_FIXED;
+                handles[e] = BroadphaseHandle::Entity(e);
+            }
+        }
+        (w, handles)
+    }
+
+    /// The proxy a row's bytes describe, with its 0..3 contacts (the first and third on the first collidable).
+    fn proxy_of(proxy: &[u8], man: &[u8], handles: [BroadphaseHandle; 2], case: u32) -> CharacterController {
+        let mut p = controller();
+        p.dynamic_friction = float(proxy, 0x34);
+        p.static_friction = float(proxy, 0x38);
+        p.up = std::array::from_fn(|k| float(proxy, 0x40 + 4 * k));
+        p.extra_up_static_friction = float(proxy, 0x50);
+        p.extra_down_static_friction = float(proxy, 0x54);
+        p.keep_distance = float(proxy, 0x58);
+        p.max_character_speed_for_solver = float(proxy, 0x68);
+        p.max_slope_cosine = float(proxy, 0xA4);
+        p.penetration_recovery_speed = float(proxy, 0xA8);
+        let count = word(proxy, 0x78) as usize;
+        assert!(count <= 3, "case {case}: {count} contacts");
+        p.manifold = (0..count)
+            .map(|i| {
+                let f = |a: usize| float(man, 0x30 * i + a);
+                ManifoldPoint::of_cast([f(0), f(4), f(8), f(12)], [f(16), f(20), f(24), f(28)], handles[i % 2], NO_KEY)
+            })
+            .collect();
+        p
+    }
+
+    /// `0x9500F0`, `CharacterController::check_support`: the state, the normal and the velocity it writes, on
+    /// manifolds of 0..3 contacts with things that do not move. The signalling-NaN and default-NaN allowances of
+    /// BRIEF_LANE.md, and NaN-ness only on the rows the harness marks as meeting two NaNs.
+    #[test]
+    fn fn_009500f0_check_support() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/009500f0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009500f0"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let (mut states, mut moving_entities) = ([0usize; 3], 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let [proxy, dir, info, _collector, man, col0, col1, ..] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+            let (w, handles) = things(col0, col1);
+            moving_entities += handles.iter().filter(|h| matches!(h, BroadphaseHandle::Entity(_))).count();
+            let port = proxy_of(proxy, man, handles, c.index).check_support(&w, std::array::from_fn(|k| float(dir, 4 * k)));
+
+            let got = &c.outputs[0];
+            assert_eq!(word(got, 0), port.state, "case {} state", c.index);
+            assert_eq!(&got[4..0x10], &info[4..0x10], "case {} the words it leaves", c.index);
+            let snan = |b: u32| (b >> 23) & 0xFF == 0xFF && b & 0x007F_FFFF != 0 && b & 0x0040_0000 == 0;
+            let snan_row = (0..4).any(|k| snan(word(dir, 4 * k)));
+            let two_nans = !v.marks(c.index).is_empty();
+            for (o, x) in port.normal.iter().chain(port.velocity.iter()).enumerate().map(|(k, x)| (0x10 + 4 * k, x)) {
+                let (mut exe, mut mine) = (word(got, o), x.to_bits());
+                if snan_row && snan(exe) {
+                    exe |= 0x0040_0000;
+                }
+                if snan_row && snan(mine) {
+                    mine |= 0x0040_0000;
+                }
+                let both_nan = x.is_nan() && f32::from_bits(exe).is_nan();
+                if both_nan && (two_nans || (exe, mine) == (0xFFC0_0000, 0x7FC0_0000)) {
+                    continue;
+                }
+                assert_eq!(exe, mine, "case {} word at {o:#x}", c.index);
+            }
+            states[port.state as usize] += 1;
+        }
+        assert!(states.iter().all(|&n| n > 3) && moving_entities > 3, "states {states:?}, fixed bodies {moving_entities}");
+    }
+
+    /// `0x428380`, `HumanPhysicsActor::check_support`: the bytes `+0x3E8`, `+0x3E9`, the normal `+0x404..` and the
+    /// surface velocity `+0x3EC..`; every other byte of the actor stays.
+    #[test]
+    fn fn_00428380_actor_check_support() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00428380.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00428380"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let (mut supported, mut sliding, mut neither) = (0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let [actor, down, proxy, man, col0, col1, ..] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+            let (mut w, handles) = things(col0, col1);
+            let mut human = HumanPhysicsActor::activate(&mut w, &record(CHRIS), Vec3::ZERO, &mut 0);
+            human.proxy = proxy_of(proxy, man, handles, c.index);
+            let port = human.check_support(&w, float(down, 0));
+            let mut want = actor.clone();
+            want[0x3E8] = port.supported;
+            want[0x3E9] = port.sliding;
+            for k in 0..3 {
+                want[0x404 + 4 * k..0x408 + 4 * k].copy_from_slice(&port.normal[k].to_bits().to_le_bytes());
+                want[0x3EC + 4 * k..0x3F0 + 4 * k].copy_from_slice(&port.surface_velocity[k].to_bits().to_le_bytes());
+            }
+            let got = &c.outputs[0];
+            let two_nans = !v.marks(c.index).is_empty();
+            for o in (0..got.len()).step_by(4) {
+                let (exe, mine) = (word(got, o), word(&want, o));
+                let both_nan = f32::from_bits(exe).is_nan() && f32::from_bits(mine).is_nan();
+                if both_nan && (two_nans || (exe, mine) == (0xFFC0_0000, 0x7FC0_0000)) {
+                    continue;
+                }
+                assert_eq!(exe, mine, "case {} word at {o:#x}", c.index);
+            }
+            match (port.supported, port.sliding) {
+                (1, _) => supported += 1,
+                (_, 1) => sliding += 1,
+                _ => neither += 1,
+            }
+        }
+        assert!(supported > 3 && sliding > 3 && neither > 3, "supported {supported} sliding {sliding} neither {neither}");
     }
 }
