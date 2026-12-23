@@ -1,0 +1,289 @@
+# 0x58A800 Store::make_from_events (stimulus.rs): the frame's maker of records from what happened. cdecl, one stack byte: dt is 0 (the
+#   queues are drained and nothing is made; the damage queue's reader 0x58A610 gets the byte). Nothing unless [0x1175E50] (ready),
+#   not [0xDFBD77] (client) and [0x1175DD7] (running). Arms in order: the hit ring (0x4B6B20, 0x5C bytes), the two sound queues
+#   (0x58C600 32 bytes, 0x58C7C0 28 bytes), 0x58A610, the deaths (0x4B2230, 12 bytes), the link events (0x406540, 0x24 bytes), the
+#   weapon events (0x4F4050, 16 bytes).
+# The queues are the exe's own, built as its pops read them: a total count, the count waiting for subscriber 0 (the handle ~0 at
+#   [0xED9C60..78]), a mask per record with the bits of subscribers 0 and 1 (so no pop compacts), and the records. The pops run.
+# Replaced by code (poke): 0x5857E0 (answers from [0x17CB010 + 4 i] for Stimulus 0x17BD308, FactionValue 0x17BD7B8, RuntimeWeapon
+#   0x17BEC08, WeaponEffects 0x17BC688 and keeps the key at [0x17CB000 + 4 i]; code at 0x17CA000); 0x665AF0 (the block 0x17C9000, as in
+#   00588d90.yaml); 0x432740 (answers [0x17CB020]); 0x433EB0 (copies the six floats of 0x17CB030; code at 0x17CA100); 0x442820 (keeps its
+#   argument at [0x17CB050], answers [0x17CB054]). Stubbed: 0x58A610 (ported and tested by itself), 0x401860 (builds locals).
+# The makers 0x588D90, 0x588D10, 0x589000, 0x5891C0, 0x589060, 0x588C20, 0x58C5D0, 0x56F160 and the sqrt 0x401740 run as the exe has them;
+#   records come from the bump allocator at 0x0C000000. The held record (for the sound arms and a weapon's second event) is at 0x17C9400,
+#   entered in the id table under the case's ids.
+# Cases that reach each branch: each gate off; each arm alone, with the byte set; all arms at once; a sound of order 1 and an id without a
+#   record; a death with a Stimulus row, with FactionValue and an object, with FactionValue and no object, with neither; a link event of
+#   another kind and one whose maker gives none; a weapon event of another hash, without a weapon row, of a thrown weapon, without an owner,
+#   with bits 2-3 = 4, without a transform; a new weapon record with and without a WeaponEffects row; a held one.
+name: fn_0058a800_make_from_events
+function: 0x0058a800
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 200000
+# the pops keep a word of the thread's TLS block (fs:[0x2C], first block, +8)
+thread: {tls_array: {0: tlsblk}}
+poke:
+  - {address: 0x0246017C, bytes: "00F0FFFF"}
+  - {address: 0x02460510, bytes: "FFFFFFFF"}
+  - {address: 0x0245FE00, bytes: "01000000"}
+  - {address: 0x024605CC, bytes: "06000000"}
+  - {address: 0x02460008, bytes: "1E000000"}
+  # the hit ring's records, at the address the slot 0x245FC30 names
+  - {address: 0x0245FC30, bytes: "28D01701"}
+  # 0x58C5D0's answer for a miss: the word [[0x24605F4]] = the zero word 0x17B6FFC the inline lookups use
+  - {address: 0x024605F4, bytes: "FC6F7B01"}
+  - {address: 0x017B6FB8, bytes: "B86F7B01B86F7B010000000000000000C86F7B01C86F7B010000000000000000D86F7B01D86F7B010000000000000000E86F7B01E86F7B010000000000000000"}
+  - {address: 0x00ED9C60, bytes: "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"}
+  - {address: 0x005857E0, bytes: "E91B482401"}
+  - {address: 0x017CA000, bytes: "81F908D37B01750BA300B07C01A110B07C01C381F9B8D77B01750BA304B07C01A114B07C01C381F908EC7B01750BA308B07C01A118B07C01C381F988C67B01750BA30CB07C01A11CB07C01C333C0C3"}
+  - {address: 0x00665AF0, bytes: "803D00907C0100744A8B0D04907C01890E8B0D08907C01894E048B0D0C907C01894E088B0D10907C01894E0C8B0D14907C01894E108B0D18907C01894E148B0D1C907C01894E188B0D20907C01894E1CB001C330C0C3"}
+  - {address: 0x00432740, bytes: "A120B07C01C3"}
+  - {address: 0x00433EB0, bytes: "E94B623901"}
+  - {address: 0x017CA100, bytes: "A130B07C01894700A134B07C01894704A138B07C01894708A13CB07C0189470CA140B07C01894710A144B07C01894714C3"}
+  - {address: 0x00442820, bytes: "A350B07C01A154B07C01C3"}
+stubs:
+  - {name: damage, convention: cdecl, args: [{name: drain}], returns: 0, at: 0x0058A610}
+  - {name: locals, convention: stdcall, args: [{name: at}, {name: size}, {name: n}, {name: ctor}], returns: 0, at: 0x00401860}
+args:
+  - {name: drain, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - {name: tlsblk, kind: heap, size: 16}
+  - {name: g_run, kind: global, address: 0x01175DD7, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: g_client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: none}]}
+  # the hit ring: two records of 0x5C bytes at 0x117D028
+  - {name: hit_n, kind: global, address: 0x0117D000, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: hit_w, kind: global, address: 0x0117D008, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: hit_m, kind: global, address: 0x01194028, size: 2, fields: [{name: a, offset: 0, kind: u8, min: 3, max: 3, default: 3, edges: none}, {name: b, offset: 1, kind: u8, min: 3, max: 3, default: 3, edges: none}]}
+  - name: hit_d
+    kind: global
+    address: 0x0117D028
+    size: 0xB8
+    fields:
+      - {name: round, offset: 0x00, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x4001, edges: none}
+      - {name: hit, offset: 0x04, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x4002, edges: none}
+      - {name: px, offset: 0x24, kind: f32, min: -100, max: 100, default: 1.0, edges: none}
+      - {name: py, offset: 0x28, kind: f32, min: -100, max: 100, default: 2.0, edges: none}
+      - {name: pz, offset: 0x2C, kind: f32, min: -100, max: 100, default: 3.0, edges: none}
+      - {name: dx, offset: 0x30, kind: f32, min: -1, max: 1, default: 0.5, edges: none}
+      - {name: dy, offset: 0x34, kind: f32, min: -1, max: 1, default: -0.5, edges: none}
+      - {name: dz, offset: 0x38, kind: f32, min: -1, max: 1, default: 0.25, edges: none}
+      - {name: round2, offset: 0x5C, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x5001, edges: none}
+      - {name: hit2, offset: 0x60, kind: int, min: 0, max: 0x7FFFFFFF, default: 0, edges: none}
+      - {name: px2, offset: 0x80, kind: f32, min: -100, max: 100, default: -1.0, edges: none}
+      - {name: dx2, offset: 0x8C, kind: f32, min: -1, max: 1, default: 1.0, edges: none}
+  # the sound queues: {order, object, ...}
+  - {name: s1_n, kind: global, address: 0x01228CB0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: s1_w, kind: global, address: 0x01228CB8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: s1_m, kind: global, address: 0x0122CCD8, size: 2, fields: [{name: a, offset: 0, kind: u8, min: 3, max: 3, default: 3, edges: none}, {name: b, offset: 1, kind: u8, min: 3, max: 3, default: 3, edges: none}]}
+  - name: s1_d
+    kind: global
+    address: 0x01228CD8
+    size: 0x40
+    fields:
+      - {name: order, offset: 0x00, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: object, offset: 0x04, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x2001, edges: none}
+      - {name: order2, offset: 0x20, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: object2, offset: 0x24, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x2002, edges: none}
+  - {name: s2_n, kind: global, address: 0x0122CEF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: s2_w, kind: global, address: 0x0122CF00, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: s2_m, kind: global, address: 0x0122DD20, size: 2, fields: [{name: a, offset: 0, kind: u8, min: 3, max: 3, default: 3, edges: none}, {name: b, offset: 1, kind: u8, min: 3, max: 3, default: 3, edges: none}]}
+  - name: s2_d
+    kind: global
+    address: 0x0122CF20
+    size: 0x38
+    fields:
+      - {name: order, offset: 0x00, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: object, offset: 0x04, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x2001, edges: none}
+      - {name: order2, offset: 0x1C, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: object2, offset: 0x20, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x2002, edges: none}
+  # the held record, entered in the table under one of the sound ids
+  - name: held
+    kind: global
+    address: 0x017C9400
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, min: 0, max: 0x7FFFFFFF, default: 7, edges: none}
+      - {name: stamp, offset: 0x14, kind: int, min: 0, max: 100, default: 3, edges: none}
+      - {name: heard, offset: 0x5C, kind: f32, min: 0, max: 40, default: 4.0, edges: none}
+      - {name: age, offset: 0x60, kind: f32, min: 0, max: 5, default: 1.25, edges: none}
+      - {name: fade, offset: 0x80, kind: f32, min: 0, max: 5, default: 0.5, edges: none}
+  - {name: k_sound, kind: global, address: 0x017B8A14, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x8D6E99B9, max: 0x8D6E99B9, default: 0x8D6E99B9, edges: none}]}
+  - {name: v_sound, kind: global, address: 0x017B75C4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}]}
+  - {name: k_weapon, kind: global, address: 0x017B8BA0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x69D39B0C, default: 0, edges: none}]}
+  - {name: v_weapon, kind: global, address: 0x017B7750, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x017C9400, default: 0, edges: none}]}
+  # the deaths: {guid, source, blamed}
+  - {name: d_n, kind: global, address: 0x011BA1C8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: d_w, kind: global, address: 0x011BA1D0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: d_m, kind: global, address: 0x011BD250, size: 8, fields: [{name: a, offset: 0, kind: int, min: 3, max: 3, default: 3, edges: none}, {name: b, offset: 4, kind: int, min: 3, max: 3, default: 3, edges: none}]}
+  - name: d_d
+    kind: global
+    address: 0x011BA250
+    size: 0x18
+    fields:
+      - {name: guid, offset: 0x00, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x6001, edges: none}
+      - {name: source, offset: 0x04, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x6002, edges: none}
+      - {name: blamed, offset: 0x08, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x6003, edges: none}
+      - {name: guid2, offset: 0x0C, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x6004, edges: none}
+      - {name: blamed2, offset: 0x14, kind: int, min: 0, max: 0x7FFFFFFF, default: 0, edges: none}
+  # the link events: +0x0C the kind, +0x10 the guid
+  - {name: l_n, kind: global, address: 0x011CA560, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: l_w, kind: global, address: 0x011CA568, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: l_m, kind: global, address: 0x011CB3B8, size: 4, fields: [{name: a, offset: 0, kind: u16, min: 3, max: 3, default: 3, edges: none}, {name: b, offset: 2, kind: u16, min: 3, max: 3, default: 3, edges: none}]}
+  - name: l_d
+    kind: global
+    address: 0x011CA5A8
+    size: 0x48
+    fields:
+      - {name: kind, offset: 0x0C, kind: int, min: 0, max: 5, default: 3, edges: none}
+      - {name: guid, offset: 0x10, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x7001, edges: none}
+      - {name: kind2, offset: 0x30, kind: int, min: 0, max: 5, default: 3, edges: none}
+      - {name: guid2, offset: 0x34, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x7002, edges: none}
+  # the weapon events: {weapon, event}
+  - {name: w_n, kind: global, address: 0x01271948, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: w_w, kind: global, address: 0x01271950, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: w_m, kind: global, address: 0x01275990, size: 4, fields: [{name: a, offset: 0, kind: u16, min: 3, max: 3, default: 3, edges: none}, {name: b, offset: 2, kind: u16, min: 3, max: 3, default: 3, edges: none}]}
+  - name: w_d
+    kind: global
+    address: 0x01271990
+    size: 0x20
+    fields:
+      - {name: weapon, offset: 0x00, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x3001, edges: none}
+      - {name: event, offset: 0x04, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x2C49ADC9, edges: none}
+      - {name: weapon2, offset: 0x10, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x3001, edges: none}
+      - {name: event2, offset: 0x14, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x603E7B14, edges: none}
+  # the rows 0x5857E0 answers with (0: none) and what the other stand-ins read
+  - name: rows
+    kind: global
+    address: 0x017CB010
+    size: 0x10
+    fields:
+      - {name: stim, offset: 0x0, kind: int, min: 0, max: 0x017CB100, default: 0x017CB100, edges: none}
+      - {name: faction, offset: 0x4, kind: int, min: 0, max: 0x017CB100, default: 0x017CB100, edges: none}
+      - {name: weapon, offset: 0x8, kind: int, min: 0, max: 0x017CB200, default: 0x017CB200, edges: none}
+      - {name: effects, offset: 0xC, kind: int, min: 0, max: 0x017CB300, default: 0x017CB300, edges: none}
+  - {name: row_stim, kind: global, address: 0x017CB100, size: 8, fields: [{name: seen, offset: 0, kind: f32, min: -2, max: 90, default: 12.5, edges: none}, {name: heard, offset: 4, kind: f32, min: -2, max: 90, default: 55.0, edges: none}]}
+  - name: row_weapon
+    kind: global
+    address: 0x017CB200
+    size: 0x34
+    fields:
+      - {name: owner, offset: 0x18, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x8001, edges: none}
+      - {name: flags, offset: 0x26, kind: u8, min: 0, max: 255, default: 0, edges: none}
+  - {name: row_effects, kind: global, address: 0x017CB300, size: 8, fields: [{name: template, offset: 4, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x9001, edges: none}]}
+  - {name: g_object, kind: global, address: 0x017CB020, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x017CB030, default: 0x017CB030, edges: none}]}
+  - name: g_box
+    kind: global
+    address: 0x017CB030
+    size: 0x18
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, min: -9, max: 0, default: -1.0, edges: none}
+      - {name: y0, offset: 0x04, kind: f32, min: -9, max: 0, default: -2.0, edges: none}
+      - {name: z0, offset: 0x08, kind: f32, min: -9, max: 0, default: -3.0, edges: none}
+      - {name: x1, offset: 0x0C, kind: f32, min: 0, max: 9, default: 1.5, edges: none}
+      - {name: y1, offset: 0x10, kind: f32, min: 0, max: 9, default: 2.5, edges: none}
+      - {name: z1, offset: 0x14, kind: f32, min: 0, max: 9, default: 3.5, edges: none}
+  - {name: g_owner, kind: global, address: 0x017CB054, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x7FFFFFFF, default: 0xA001, edges: none}]}
+  - name: g_tr
+    kind: global
+    address: 0x017C9000
+    size: 0x24
+    fields:
+      - {name: ok, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: px, offset: 4, kind: f32, min: -50, max: 50, default: 1.5, edges: none}
+      - {name: py, offset: 8, kind: f32, min: -50, max: 50, default: 2.5, edges: none}
+      - {name: pz, offset: 12, kind: f32, min: -50, max: 50, default: -3.5, edges: none}
+      - {name: stamp, offset: 16, kind: int, min: 0, max: 100, default: 7, edges: none}
+      - {name: qx, offset: 20, kind: f32, min: -1, max: 1, default: 0.25, edges: none}
+      - {name: qy, offset: 24, kind: f32, min: -1, max: 1, default: 0.5, edges: none}
+      - {name: qz, offset: 28, kind: f32, min: -1, max: 1, default: -0.5, edges: none}
+      - {name: qw, offset: 32, kind: f32, min: -1, max: 1, default: 0.75, edges: none}
+  - {name: g_pool, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9100, max: 0x017C9100, default: 0x017C9100, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x017C9100
+    size: 16
+    fields:
+      - {name: nexts, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}
+      - {name: base, offset: 4, kind: int, min: -4096, max: -4096, default: -4096, edges: none}
+      - {name: first, offset: 8, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: last, offset: 12, kind: int, min: 0xFFF, max: 0xFFF, default: 0xFFF, edges: none}
+  - {name: pnexts, kind: global, address: 0x017C9200, size: 32, fields: [{name: n0, offset: 0, kind: u16, min: 1, max: 1, default: 1, edges: none}, {name: n1, offset: 2, kind: u16, min: 2, max: 2, default: 2, edges: none}, {name: n2, offset: 4, kind: u16, min: 3, max: 3, default: 3, edges: none}, {name: n3, offset: 6, kind: u16, min: 4, max: 4, default: 4, edges: none}, {name: n4, offset: 8, kind: u16, min: 5, max: 5, default: 5, edges: none}, {name: n5, offset: 10, kind: u16, min: 6, max: 6, default: 6, edges: none}, {name: n6, offset: 12, kind: u16, min: 7, max: 7, default: 7, edges: none}, {name: n7, offset: 14, kind: u16, min: 8, max: 8, default: 8, edges: none}]}
+  - {name: g_records, kind: global, address: 0x01175E48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 100, default: 1, edges: none}]}
+  - {name: g_count, kind: global, address: 0x017B6FF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x3D0, default: 1, edges: none}]}
+capture: ["mem:0x0C000000:0x500", "mem:0x017C9400:0x98", "mem:0x017B6FF8:4", "mem:0x01175E48:4", "mem:0x01175E50:1", "mem:0x017CB000:0x10", "mem:0x017CB050:4", "mem:0x017C9100:0x10", "mem:0x0117D008:4", "mem:0x01228CB8:4", "mem:0x0122CF00:4", "mem:0x011BA1D0:4", "mem:0x011CA568:4", "mem:0x01271950:4", calls]
+cases:
+  - {}
+  # the gates
+  - {g_ready: {v: 0}, hit_n: {v: 1}, hit_w: {v: 1}}
+  - {g_client: {v: 1}, hit_n: {v: 1}, hit_w: {v: 1}}
+  - {g_run: {v: 0}, hit_n: {v: 1}, hit_w: {v: 1}}
+  # the hit ring
+  - {hit_n: {v: 1}, hit_w: {v: 1}}
+  - {hit_n: {v: 2}, hit_w: {v: 2}}
+  - {drain: 1, hit_n: {v: 2}, hit_w: {v: 2}}
+  - {hit_n: {v: 1}, hit_w: {v: 1}, hit_d: {px: "0x7F800001", dx: "nan", dy: "0x7F800001"}}
+  - {hit_n: {v: 1}, hit_w: {v: 1}, g_count: {v: 0x3CF}}
+  - {hit_n: {v: 2}, hit_w: {v: 2}, g_count: {v: 0x3CE}}
+  # the sounds
+  - {s1_n: {v: 1}, s1_w: {v: 1}}
+  - {s2_n: {v: 1}, s2_w: {v: 1}}
+  - {s1_n: {v: 2}, s1_w: {v: 2}, s2_n: {v: 2}, s2_w: {v: 2}}
+  - {drain: 1, s1_n: {v: 2}, s1_w: {v: 2}, s2_n: {v: 2}, s2_w: {v: 2}}
+  - {s1_n: {v: 1}, s1_w: {v: 1}, s1_d: {order: 1}}
+  - {s2_n: {v: 1}, s2_w: {v: 1}, s2_d: {order: 2}}
+  - {s1_n: {v: 1}, s1_w: {v: 1}, s1_d: {object: 0x2002}}
+  - {s1_n: {v: 1}, s1_w: {v: 1}, s1_d: {object: 0}}
+  - {s1_n: {v: 1}, s1_w: {v: 1}, held: {heard: 15.0}}
+  - {s1_n: {v: 1}, s1_w: {v: 1}, held: {heard: 22.0}}
+  - {s2_n: {v: 1}, s2_w: {v: 1}, held: {heard: "nan"}}
+  # the deaths
+  - {d_n: {v: 1}, d_w: {v: 1}}
+  - {d_n: {v: 2}, d_w: {v: 2}}
+  - {drain: 1, d_n: {v: 2}, d_w: {v: 2}}
+  - {d_n: {v: 1}, d_w: {v: 1}, row_stim: {seen: 0.0, heard: 0.0}}
+  - {d_n: {v: 1}, d_w: {v: 1}, row_stim: {heard: 3.0}}
+  - {d_n: {v: 1}, d_w: {v: 1}, row_stim: {heard: "nan"}}
+  - {d_n: {v: 1}, d_w: {v: 1}, rows: {stim: 0}}
+  - {d_n: {v: 1}, d_w: {v: 1}, rows: {stim: 0}, g_object: {v: 0}}
+  - {d_n: {v: 1}, d_w: {v: 1}, rows: {stim: 0, faction: 0}}
+  - {d_n: {v: 1}, d_w: {v: 1}, rows: {stim: 0}, g_box: {x0: 0.0, y0: 0.0, z0: 0.0, x1: 0.0, y1: 0.0, z1: 0.0}}
+  - {d_n: {v: 1}, d_w: {v: 1}, rows: {stim: 0}, g_box: {x0: -0.3, y0: -1.7, z0: -2.9, x1: 4.1, y1: 5.3, z1: 0.7}}
+  - {d_n: {v: 1}, d_w: {v: 1}, g_tr: {ok: 0}}
+  # the link events
+  - {l_n: {v: 1}, l_w: {v: 1}}
+  - {l_n: {v: 2}, l_w: {v: 2}}
+  - {drain: 1, l_n: {v: 2}, l_w: {v: 2}}
+  - {l_n: {v: 2}, l_w: {v: 2}, l_d: {kind: 2, kind2: 0}}
+  - {l_n: {v: 1}, l_w: {v: 1}, rows: {stim: 0}}
+  - {l_n: {v: 1}, l_w: {v: 1}, g_owner: {v: 0}, g_tr: {py: -1.0, stamp: 0}}
+  - {l_n: {v: 1}, l_w: {v: 1}, g_tr: {py: "nan"}}
+  # the weapon events
+  - {w_n: {v: 1}, w_w: {v: 1}}
+  - {w_n: {v: 2}, w_w: {v: 2}}
+  - {drain: 1, w_n: {v: 2}, w_w: {v: 2}}
+  - {w_n: {v: 1}, w_w: {v: 1}, w_d: {event: 0x2C49ADC8}}
+  - {w_n: {v: 1}, w_w: {v: 1}, rows: {weapon: 0}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_weapon: {flags: 1}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_weapon: {flags: 2}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_weapon: {flags: 4}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_weapon: {flags: 8}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_weapon: {flags: 12}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_weapon: {flags: 0xF0}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_weapon: {owner: 0}}
+  - {w_n: {v: 1}, w_w: {v: 1}, g_tr: {ok: 0}}
+  - {w_n: {v: 1}, w_w: {v: 1}, rows: {effects: 0}}
+  - {w_n: {v: 1}, w_w: {v: 1}, rows: {stim: 0}}
+  - {w_n: {v: 1}, w_w: {v: 1}, row_stim: {seen: "nan", heard: "0x7F800001"}}
+  - {w_n: {v: 1}, w_w: {v: 1}, k_weapon: {v: 0x69D39B0C}, v_weapon: {v: 0x017C9400}}
+  - {w_n: {v: 1}, w_w: {v: 1}, k_weapon: {v: 0x69D39B0C}, v_weapon: {v: 0x017C9400}, held: {stamp: 50}}
+  - {w_n: {v: 1}, w_w: {v: 1}, g_count: {v: 0x3CF}}
+  # everything at once
+  - {hit_n: {v: 2}, hit_w: {v: 2}, s1_n: {v: 2}, s1_w: {v: 2}, s2_n: {v: 2}, s2_w: {v: 2}, d_n: {v: 2}, d_w: {v: 2}, l_n: {v: 2}, l_w: {v: 2}, w_n: {v: 2}, w_w: {v: 2}}
+  - {drain: 1, hit_n: {v: 2}, hit_w: {v: 2}, s1_n: {v: 2}, s1_w: {v: 2}, s2_n: {v: 2}, s2_w: {v: 2}, d_n: {v: 2}, d_w: {v: 2}, l_n: {v: 2}, l_w: {v: 2}, w_n: {v: 2}, w_w: {v: 2}}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
