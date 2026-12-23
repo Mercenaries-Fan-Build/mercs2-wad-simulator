@@ -506,7 +506,10 @@ fn stroke_outline(pen: &Pen, mut points: Vec<[f32; 2]>, closed: bool, out: &mut 
     let twists: Vec<bool> = (0..segments)
         .map(|i| {
             let j = (i + 1) % count;
-            let after = lengths[j] + lengths[(j + 1) % count];
+            // Past the end of an open run the exe makes up a point as far on as the segment before the last one is
+            // long (`0x815ACE`..`0x815B61`), and tests the last cross-section against that.
+            let beyond = if !closed && j == count - 1 { count - 2 } else { (j + 1) % count };
+            let after = lengths[j] + lengths[beyond];
             corners[i].as_ref().is_some_and(|c| c.doubles_back) || twisted(section(i, normals[i]), section(j, normals[i]), after)
         })
         .collect();
