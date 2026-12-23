@@ -1,0 +1,36 @@
+name: "0x8E5960: hkpHingeConstraintData setInBodySpace(pivotA, pivotB, axisA, axisB)"
+# thiscall, `ret 0x10` (0x008E5D76). Writes +0x20..+0x9F of the object. The root is `_CIsqrt` (the thunk 0x009EE730),
+# run as the game ran it.
+# The perpendicular's branches, by axisA: |x|>|y| with |z| above |y| (case 0), with |z| under |y| (1); |x|<|y| with |z|
+# above |x| (2), under it (3); ties (4, 5); the zero axis (6: factor 0); NaNs (7).
+function: 0x008e5960
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - {name: this, kind: this, size: 0xB0}
+  - name: pa
+    kind: in
+    size: 16
+    fields: &v
+      - {name: x, offset: 0, kind: f32, min: -10, max: 10}
+      - {name: y, offset: 4, kind: f32, min: -10, max: 10}
+      - {name: z, offset: 8, kind: f32, min: -10, max: 10}
+      - {name: w, offset: 12, kind: f32, min: -1, max: 1, edges: none}
+  - {name: pb, kind: in, size: 16, fields: *v}
+  - {name: aa, kind: in, size: 16, fields: *v}
+  - {name: ab, kind: in, size: 16, fields: *v}
+capture: [this]
+cases:
+  - {aa: {x: 3, y: 1, z: 2}, ab: {x: 0, y: 1, z: 0}}
+  - {aa: {x: 3, y: 2, z: 1}, ab: {x: 1, y: 0, z: 0}}
+  - {aa: {x: 1, y: 3, z: 2}, ab: {x: 0, y: 0, z: 1}}
+  - {aa: {x: 2, y: 3, z: 1}, ab: {x: -1, y: -1, z: -1}}
+  - {aa: {x: 1, y: 1, z: 1}, ab: {x: 1, y: -1, z: 0}}
+  - {aa: {x: 2, y: 1, z: 1}, ab: {x: 1, y: 2, z: 1}}
+  - {aa: {x: 0, y: 0, z: 0}, ab: {x: 0, y: 0, z: 0}}
+  - {aa: {x: "nan", y: 1, z: 2}, ab: {x: 1, y: "nan", z: "nan"}}
+generate: {seed: 9, count: 100, edges: true}
