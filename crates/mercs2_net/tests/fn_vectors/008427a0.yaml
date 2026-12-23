@@ -1,0 +1,32 @@
+# 0x008427A0: Endpoint::take_pending. ecx = the endpoint, stack: the slot index; ret 4; eax = the node or 0. When slot +0x71 is
+# set it calls 0x008408B0 on the slot's queue +0x24; with a node, slot +0xC += 1 and slot +0x20 = 0.0.
+# The endpoint: slot i at +0x10 + 0x74*i (queue +0x24: head, tail, count; +0x70 taken, +0x71 open). Pool globals as in 00840690.yaml.
+# Branches: slot closed (cases open 0); open with an empty queue; open with one and two nodes.
+function: 0x008427A0
+name: fn_008427a0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x745C, fields: [
+      {name: s0open, offset: 0x81, kind: u8, default: 0},
+      {name: s0ack, offset: 0x1C, kind: int, default: 5}, {name: s0sil, offset: 0x30, kind: int, default: 0x3F800000},
+      {name: s0ph, offset: 0x34, kind: int, default: 0}, {name: s0pt, offset: 0x38, kind: int, default: 1}, {name: s0pc, offset: 0x3C, kind: int, default: 2},
+      {name: s1open, offset: 0xF5, kind: u8, default: 1},
+      {name: s1ack, offset: 0x90, kind: int, default: -1}, {name: s1sil, offset: 0xA4, kind: int, default: 0x40000000},
+      {name: s1ph, offset: 0xA8, kind: int, default: 2}, {name: s1pt, offset: 0xAC, kind: int, default: 3}, {name: s1pc, offset: 0xB0, kind: int, default: 2},
+      {name: count, offset: 0x7410, kind: int, default: 2}]}
+  - {name: index, kind: int, min: 0, max: 1, edges: none, default: 1}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x5A, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: 1}, {name: n0prev, offset: 0x04, kind: int, default: -1},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: 0},
+      {name: n2next, offset: 0x48, kind: int, default: 3}, {name: n2prev, offset: 0x4C, kind: int, default: -1},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: 2}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+capture: [eax, "mem:0x0E000110:0xE8", "out:nodes"]
+cases:
+  - {index: 0}
+  - {index: 0, self: {s0open: 1}}
+  - {index: 1}
+  - {index: 1, self: {s1pc: 0}}
+  - {index: 1, self: {s1pc: 1, s1pt: 2}, nodes: {n2next: -1}}
+  - {index: 1, self: {s1ph: -1}}
