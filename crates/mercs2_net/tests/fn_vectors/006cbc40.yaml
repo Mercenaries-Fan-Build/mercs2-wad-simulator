@@ -1,0 +1,81 @@
+name: network manager leaderboard row, 0x6CBC40 (Session::add_leaderboard_row)
+function: 0x006cbc40
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x18 (this: +0x150 = manager +0x168, +0x158 = +0x170, +0x15C = +0x174, +0x1A0 = +0x1B8,
+#   +0x1A4 = +0x1BC, +0xDA4D = +0xDA65), the stack word (row: index, rank at +4, a float at +8, the name at +0xC),
+#   [0x1175FB0], the movie's +0x1E8, [0xB9B690] = 0.0 and [0xBEAA2C] = -0.0 of the image.
+# Runs in the exe: 0x401860 (the array constructor over 0x6CEA50), 0x9EE7B6 (__ftol2), strncpy and memset (import models).
+# Callees: 0x609940 (stub, answers the movie 0x014D8000), 0x96D1D0 and 0x96D200 (recording stubs), 0x61C550 (stub; it
+#   reads the list's 0x50 bytes).
+# 0x96D3A0 is code that answers edx:eax from two words: mov eax,[0x17C0E20] ; mov edx,[0x17C0E24] ; ret
+# 0x636B60 is code that keeps its two time words and writes "DAY" at its buffer:
+#   mov eax,[esp+0xC] ; mov dword ptr [eax],0x00594144 ; mov ecx,[esp+4] ; mov [0x17C0E28],ecx ; mov ecx,[esp+8] ;
+#   mov [0x17C0E2C],ecx ; ret
+# The strncpy import model refuses a write into an image global, so the call at 0x6CBCD0 goes to strncpy written at
+# 0x96D400: push esi ; push edi ; mov edi,dst ; mov esi,src ; mov ecx,n ; L: mov al,[esi] ; mov [edi],al ; inc edi ;
+# cmp al,0 ; je S ; inc esi ; S: dec ecx ; jnz L ; pop edi ; pop esi ; ret
+imports: auto
+poke:
+  - {address: 0x006CBCD0, bytes: "E82B172A0090"}
+  - {address: 0x0096D400, bytes: "56578B7C240C8B7424108B4C24148A068807473C007401464975F35F5EC3"}
+  - {address: 0x0096D3A0, bytes: "A1200E7C018B15240E7C01C3"}
+  - {address: 0x00636B60, bytes: "8B44240CC700444159008B4C2404890D280E7C018B4C2408890D2C0E7C01C3"}
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: ctor, convention: thiscall, args: [{name: o, reg: ecx}], returns: 0, at: 0x0096D1D0}
+  - {name: set, convention: thiscall, args: [{name: o, reg: ecx}, {name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}], returns: 0, at: 0x0096D200}
+  - {name: invoke, convention: stdcall, args: [{name: list, bytes: 0x50}, {name: n}, {name: z}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: prow, kind: int, edges: bounded, min: 0x017C1100, max: 0x017C1100, default: 0x017C1100}
+  - {name: row, kind: global, address: 0x017C1100, size: 0x60, fill: 0,fields: [{name: idx, offset: 0, kind: int, default: 0}, {name: rank, offset: 4, kind: int, default: 9}, {name: f, offset: 8, kind: int, default: 0x42F6E979}, {name: s0, offset: 0xC, kind: int, default: 0x626F42}, {name: s1, offset: 0x10, kind: int, default: 0}]}
+  # the manager at its own address: +0x168..+0x1C8, and +0xDA65's names with the 0x40 bytes before them
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: g_a, kind: global, address: 0x014CF390, size: 0x60, fill: 0, fields: [{name: f168, offset: 0, kind: int, default: 9}, {name: k, offset: 8, kind: int, default: 0}, {name: f174, offset: 0xC, kind: int, default: 9}, {name: top, offset: 0x50, kind: int, default: 4}, {name: busy, offset: 0x54, kind: u8, default: 0}]}
+  - {name: g_arr, kind: global, address: 0x014DCC4D, size: 0x16C0, fill: 0, fields: [{name: e2, offset: 0xC0, kind: int, default: 0x6C6C69}, {name: e89, offset: 0x1680, kind: int, default: 0x7361}]}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5151}]}
+  - {name: movie, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 3}]}
+  - {name: g_time, kind: global, address: 0x017C0E20, size: 8, fields: [{name: lo, offset: 0, kind: int, default: 0x485EE000}, {name: hi, offset: 4, kind: int, default: 0}]}
+  - {name: g_w, kind: global, address: 0x017C0E28, size: 8, fill: 0xAA}
+capture: ["mem:0x014CF390:0x60", "mem:0x014DCC4D:0x16C0", "mem:0x017C0E28:8", calls]
+# Entry 2 of the array holds "ill" at its start (e1) and the last entry "as" (e89). The rows: the name new, listed (first,
+# a middle and the last entry), a prefix and an extension of a listed one, empty, long; the index at the array's ends,
+# past it and negative multiples; the rank below, equal and above +0x1B8 and negative; each +0x170 with the rank matching,
+# not and +0x1BC set; the float positive, negative, zero, -0.0, huge, infinite, a NaN; a time that carries into the high
+# dword; no movie state.
+cases:
+  - {}
+  - {row: {s0: 0x6C6C69}}
+  - {row: {s0: 0x7361}}
+  - {row: {s0: 0x6C69}}
+  - {row: {s0: 0x6C6C6C69}}
+  - {row: {s0: 0}}
+  - {row: {s0: 0x64636261, s1: 0x68676665}}
+  - {row: {idx: 89}}
+  - {row: {idx: 90}}
+  - {row: {idx: 181}}
+  - {row: {idx: -90}}
+  - {row: {rank: 4}}
+  - {row: {rank: 3}}
+  - {row: {rank: 5}}
+  - {row: {rank: -1}}
+  - {row: {idx: -1}}
+  - {g_a: {busy: 1}}
+  - {g_a: {f174: 8}}
+  - {g_a: {k: 2}}
+  - {g_a: {k: 2, f168: 8}}
+  - {g_a: {k: 2, busy: 1}}
+  - {g_a: {k: 1}}
+  - {g_a: {k: 3}}
+  - {row: {f: 0xC2F6E979}}
+  - {row: {f: 0}}
+  - {row: {f: -2147483648}}
+  - {row: {f: 0x7F7FFFFF}}
+  - {row: {f: 0x7F800000}}
+  - {row: {f: -8388608}}
+  - {row: {f: 0x7FC00001}}
+  - {row: {f: 0x5F000000}}
+  - {row: {f: 0x3F7FFFFF}}
+  - {g_time: {lo: -1}}
+  - {movie: {v: 2}}
