@@ -786,7 +786,7 @@ pub trait PumpHost {
     /// `0x6BB730` (`eax` = `channel`; the peer and the message): whether it answered non-zero.
     fn transmit(&mut self, channel: u32, peer: u32, message: &PumpMessage) -> bool;
     /// `0x6C7740`, a jump through the SecuROM slot `[0x24598AC]` that no memory dump resolves (`eax` = the queued word,
-    /// `esi` = the table).
+    /// `esi` = the table). The inputs are INFERRED from the callers: the body is a SecuROM stub in every dump.
     fn delivered(&mut self, word: u32, table: &mut NetStateTable);
 }
 
