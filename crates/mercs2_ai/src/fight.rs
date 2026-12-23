@@ -294,6 +294,54 @@ pub struct Skill {
     pub unfair: f32,
 }
 
+/// The radius of the sphere `0x558F90` searches about the enemy (`0xB9C174`), and the square of how far the enemy may go
+/// from where he was searched about before what was found is dropped (`0xBEADE4`).
+const BESIDE_RADIUS: f32 = 10.0;
+const BESIDE_MOVED_SQUARED: f32 = 64.0;
+
+/// What a shooter keeps of the thing beside his enemy that he shoots at instead (`outer + 0x8FC`).
+///
+/// `0x559470` shoots at it, and makes no wandering point in that think, when all of these hold: the error of `0x559320` is
+/// over 0.5 (`0x5594B5`); the enemy's record has bit `0x40` of `+0x04` (`0x5594C1`); the weapon in his hands holds one round
+/// (`0x585FC0`: its `WeaponProjectileBase` is `Automatic` or `SemiAutomatic` with `iClipSize` 1); and [`Beside::about`] finds
+/// one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Beside {
+    /// `+0x00`: the thing's place.
+    pub point: Vec3,
+    /// `+0x0C`: where the enemy was when it was last looked for.
+    pub searched_at: Vec3,
+    /// `+0x18`
+    pub found: bool,
+}
+
+impl Beside {
+    /// `0x558F90`: the place of the thing with a `Target` component (`0x17BD3A8`) that is nearest to the enemy, and whether
+    /// there is one. One already found is kept while the enemy is within 8 m of where he was then. `targets` answers the
+    /// places of those things in the sphere of the given radius about a point, in the order the sphere query `0x4046E0` lists
+    /// their owners (layers `0x6228651E`; a thing without a place is left out, `0x559092`).
+    pub fn about(&mut self, enemy: Vec3, targets: &mut dyn FnMut(Vec3, f32) -> Vec<Vec3>) -> (Vec3, bool) {
+        let square = |a: Vec3, b: Vec3| {
+            let (x, y, z) = (a.x - b.x, a.y - b.y, a.z - b.z);
+            (z * z + y * y) + x * x
+        };
+        let (x, y, z) = (self.searched_at.x - enemy.x, self.searched_at.y - enemy.y, self.searched_at.z - enemy.z);
+        if (y * y + z * z) + x * x >= BESIDE_MOVED_SQUARED {
+            self.found = false;
+        }
+        if !self.found {
+            self.searched_at = enemy;
+            for at in targets(enemy, BESIDE_RADIUS) {
+                // `COMISS`, `JNC`: kept only when the new one is not nearer (a NaN takes it)
+                if !(self.found && square(at, enemy) >= square(self.point, enemy)) {
+                    (self.point, self.found) = (at, true);
+                }
+            }
+        }
+        (self.point, self.found)
+    }
+}
+
 /// The point he aims at moves about his enemy (`0x559470`, `0x559570`): it is drawn to a place beside him, swings past it, and
 /// then to the next one. Everybody who fights has one (`inner + 0x8D8`); it goes on from one fight to the next. Someone on foot
 /// has his weapon turned back to the enemy himself in the same think while he aims (`0x54CEEE`): the original's `RuntimeWeapon`
@@ -414,9 +462,12 @@ impl Wander {
     /// wandering point about `base`, where `target` is (`rec + 0x24`): [`Wander::point`] with the record's lift added to its
     /// height (`0x563BF6`).
     pub fn aim_at(&mut self, own: &Own, target: &Known, base: Vec3, dt: f32, world: &mut dyn MindWorld) -> Vec3 {
-        // `0x56338D`..`0x563401`; it stays as it was for one who does not stand
+        // `0x56338D`..`0x563401`; it stays as it was for one who does not stand, but for a shooter whose weapon is of the
+        // equipment class `Rocket` (`0x5434C7ED`), who aims 0.5 low (`0x5633F9`, `0xDFDCA4`)
         if target.upright {
             self.lift = STANDING_LIFT;
+        } else {
+            world.unported("the lift of -0.5 of a rocket launcher at one who does not stand", 0x56_33F9);
         }
         let p = self.point(own, target, base, dt, world);
         Vec3::new(p.x, self.lift + p.y, p.z)
