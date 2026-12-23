@@ -3046,9 +3046,13 @@ mod fn_vectors_settype_a {
             // The constraints are added while the body moves (a constraint between two fixed bodies is left out), and
             // the body made fixed by hand afterwards: the record on its master list is one where it is body A.
             let e = body(&mut w, 4);
-            for (count, is_master) in [(nm, true), (ns, false)] {
+            // Each constraint's partner with the exe's instance: the first of the master records (input 12), of the
+            // slave list (input 13).
+            let mut constrained = Vec::new();
+            for (count, is_master, instance) in [(nm, true, word(&c.inputs[12], 0)), (ns, false, word(&c.inputs[13], 0))] {
                 for _ in 0..count {
                     let other = body(&mut w, 4);
+                    constrained.push((other, instance));
                     let (a, b) = if is_master { (e, other) } else { (other, e) };
                     let joint = w.entities.create_joint(a, b, JointData::RagdollLimits(RagdollLimits::new()), 1);
                     assert!(w.add_joint(joint, &mut NoListener));
@@ -3074,6 +3078,17 @@ mod fn_vectors_settype_a {
             let added = calls.iter().filter(|x| x.stub == "add").count();
             assert_eq!(added, nm + ns, "case {}: 0x8E1030", c.index);
             assert_eq!(w.entities.bodies[e].constraints_master.len() + w.entities.bodies[e].constraints_slave.len(), added, "case {}: the constraints are back", c.index);
+            // Under the lock each re-add queues the merge with its partner, which gives the order of the re-adds.
+            let exe_added: Vec<u32> = calls.iter().filter(|x| x.stub == "add").map(|x| x.args[1].word).collect();
+            let port_added: Vec<u32> = w
+                .operations
+                .iter()
+                .filter_map(|op| match op {
+                    Operation::MergeIslands { a, b } => constrained.iter().find(|(h, _)| (h == a && *b == e) || (h == b && *a == e)).map(|(_, instance)| *instance),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(port_added, exe_added, "case {}: the order of the re-adds", c.index);
             let exe: Vec<u32> = calls.iter().filter(|x| x.stub == "join").map(|x| x.args[2].word).collect();
             let port: Vec<u32> = w
                 .operations
@@ -3135,6 +3150,31 @@ mod fn_vectors_settype_a {
             kept_by_the_byte += usize::from(!wanted && index != NO_INDEX && others == 0);
         }
         assert!(deleted >= 3 && kept_by_the_byte >= 1, "{deleted} deleted, {kept_by_the_byte} kept by +0xB8");
+    }
+
+    /// `0x6AF9A0` with `+0xB8` clear: the body joins `active[0]`, whose `+0x24` takes the low byte of its uid, whatever
+    /// the activation. Inputs: [1] the entity, [2] the activation; outputs: [0] the entity, [1] the island.
+    #[test]
+    fn fn_006af9a0_noislands_joins_the_first_island() {
+        let v = load(include_str!("../../tests/fn_vectors/006af9a0_noislands.vec"), "0x006af9a0");
+        for c in &v.cases {
+            let (entity, island_out) = (&c.inputs[1], &c.outputs[1]);
+            let mut w = HavokWorld::default();
+            let first = a_mover(&mut w);
+            let island = w.island_of(first);
+            w.want_simulation_islands = false;
+            let motion = Motion { motion_type: entity[0xD8], ..Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2) };
+            let e = w.create_entity(a_body(motion), None, 0, 3);
+            w.entities.bodies[e].uid = word(entity, 0xC0);
+            w.add_entity_to_island(e, c.input_u32(2));
+            let calls = v.calls(c.index as usize, 2).expect("calls decode");
+            assert_eq!(calls.len(), 1, "case {}: one add", c.index);
+            assert_eq!(calls[0].stub, "add", "case {}", c.index);
+            assert_eq!((w.entities.bodies[e].island, w.active.len()), (Some(island), 1), "case {}: the island", c.index);
+            assert_eq!(w.islands[island].split_counter, island_out[0x24], "case {}: +0x24", c.index);
+            assert!(w.entities.bodies[e].in_world && word(&c.outputs[0], 8) != 0, "case {}: the world", c.index);
+        }
+        assert!(v.cases.len() > 10);
     }
 
     /// `0x6B1A00`: the constraints listed and taken off in the exe's order. Inputs: [1] the entity, [3] the master
