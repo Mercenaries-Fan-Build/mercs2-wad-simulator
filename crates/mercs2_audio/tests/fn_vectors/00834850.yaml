@@ -1,0 +1,44 @@
+# 0x00834850: make the region node pool (RegionReads::create_pool).
+#
+# Registers: ESI = the allocator. Plain `ret`; AL = 1 when the pool was made.
+# Reads: +0x12C (the block), u16 +0x106 (nodes), the ring at +0x7C; [0x00CF1320] the block allocator (size, line, file),
+# [0x00CF1318] the node allocator (size, line, file), both stubbed. The four nodes the node stub hands out are globals at
+# fixed addresses; one of the four answers is null.
+# Writes: +0x128 = 0, +0x12C = the block; per node 0x833210, a push on the ring, u16 +0x130 += 1, the slice +0x10000.
+# Branches: block already there (0x83486E) = block not 0; no nodes (0x8348BC) = count 0; node allocation null (0x8348DA) =
+# the second node. A null block is in 00834850_nomem.yaml.
+function: 0x00834850
+name: stream region node pool create
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x00CF1320, bytes: "0000200d"}
+  - {address: 0x00CF1318, bytes: "1000200d"}
+stubs:
+  - {name: alloc_block, convention: cdecl, args: [{name: size}, {name: line}, {name: file}], returns: 0x10000000}
+  - {name: alloc_node, convention: cdecl, args: [{name: size}, {name: line}, {name: file}], returns: [0x00FC4000, 0, 0x00FC4100, 0x00FC4200]}
+args:
+  - {name: alloc, kind: inout, reg: esi, size: 0x150, fields: [
+      {name: nodes, offset: 0x106, kind: u16, min: 0, max: 4, edges: bounded, default: 4},
+      {name: count, offset: 0x7C, kind: int, min: 0, max: 4, edges: bounded},
+      {name: cap, offset: 0x80, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 0, edges: bounded},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: data, offset: 0x90, kind: ptr, to: slots},
+      {name: pooling, offset: 0x128, kind: u8, default: 1},
+      {name: block, offset: 0x12C, kind: int, min: 0, max: 1, edges: bounded, default: 0},
+      {name: alive, offset: 0x130, kind: u16}]}
+  - {name: slots, kind: heap, size: 0x20}
+  - {name: n0, kind: global, address: 0x00FC4000, size: 0xA0}
+  - {name: n1, kind: global, address: 0x00FC4100, size: 0xA0}
+  - {name: n2, kind: global, address: 0x00FC4200, size: 0xA0}
+capture: [eax, "out:alloc", "out:slots", "out:n0", "out:n1", "out:n2", calls]
+cases:
+  - {alloc: {nodes: 4}}
+  - {alloc: {nodes: 4, cap: 1}}
+  - {alloc: {nodes: 0}}
+  - {alloc: {nodes: 1, block: 1}}
+  - {alloc: {nodes: 3, alive: 65535, cap: 2}}
+generate: {seed: 83485, count: 30}
