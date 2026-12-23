@@ -1,0 +1,42 @@
+# 0x00840690: NodeQueue::clear. esi = the queue (0x1C bytes: +0 head, +4 tail, +8 count, +0xC, +0x10, +0x14, +0x18 byte).
+# Globals: [0x01176414] node array (0x24 bytes a node: +0 next, +4 prev, +8 u16 cursor, +0xA u16 capacity, +0xC, +0x10, +0x14 byte,
+# +0x18, +0x1C data pointer, +0x20 error byte), [0x0117641C] node count, [0x01176418] the free queue. plain ret.
+# Calls 0x008408B0 (pop front) and 0x008407C0 (push front of the free queue), which jumps through the SecuROM slot 0x0244F548: in the
+# memory dumps it holds 0x004B2876, a native body that loads ebx = [0x01176414] through [0x0245ACD0] rotated by the low byte of
+# [0x008468F7] (dump value of [0x0245ACD0]: 0xA008BB20, rotated left by 0x25 & 31 = 5 gives 0x01176414), then goes to 0x008407C9.
+# Stale stack word: after `and esp,-8; sub esp,0x10; push ebx; push edi` the word at [esp+0xc] (0x0F0EFFEC with the harness's
+# stack) is read by `and` before anything wrote it; the global `stale` puts the case's value there.
+# Branches: count 0 -> nothing written (case count 0); first pop gives no node (head -1) -> header reset only (case head -1);
+# loop over one, two and four nodes; the free queue empty (first push sets its tail) and non-empty; free head -1.
+function: 0x00840690
+name: fn_00840690
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245ACD0, bytes: "20BB08A0"}]
+args:
+  - {name: q, kind: inout, reg: esi, size: 0x1C, fill: 0x5A, fields: [
+      {name: head, offset: 0, kind: int, default: 0}, {name: tail, offset: 4, kind: int, default: 1}, {name: count, offset: 8, kind: int, min: 0, max: 4, edges: bounded, default: 2},
+      {name: f0c, offset: 0xC, kind: int, default: 0x11111111}, {name: f10, offset: 0x10, kind: int, default: 0x22222222}, {name: f14, offset: 0x14, kind: int, default: 0x33333333}, {name: flag, offset: 0x18, kind: u8, default: 0}]}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x5A, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: 1}, {name: n0prev, offset: 0x04, kind: int, default: -1}, {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: 0}, {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, default: 3}, {name: n2prev, offset: 0x4C, kind: int, default: -1}, {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: 2}, {name: n3data, offset: 0x88, kind: ptr, to: blk, at: 24}]}
+  - {name: blk, kind: heap, size: 32}
+  - {name: free, kind: heap, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, default: 2}, {name: tail, offset: 4, kind: int, default: 3}, {name: count, offset: 8, kind: int, default: 2}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: stale, kind: global, address: 0x0F0EFFEC, size: 4, fields: [{name: w, offset: 0, kind: int, default: 0}]}
+capture: ["out:q", "out:nodes", "out:free"]
+cases:
+  - {stale: {w: -1}}
+  - {stale: {w: 0x00020000}}
+  - {stale: {w: 0x1234FFFF}, q: {count: 1, tail: 0}, nodes: {n0next: -1}}
+  - {q: {count: 0}}
+  - {q: {count: 2, head: -1}}
+  - {stale: {w: 0x7FFF0000}, free: {head: -1, tail: -1, count: 0}}
+  - {free: {head: -1, count: 2}}
+  - {stale: {w: 0xABCD1234}, q: {count: 4, head: 0, tail: 3}, nodes: {n1next: 2, n2next: 3, n2prev: 1}, free: {head: -1, tail: -1, count: 0}}
