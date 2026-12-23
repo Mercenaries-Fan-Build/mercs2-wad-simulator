@@ -1,0 +1,46 @@
+# FUN_005C74B0 with an empty string where argument 7, an integer, is read (see 005c74b0.yaml;
+# mrxtaskobjectivedeliver.lua:439 passes ""): the read fails and the reader after it takes argument 8.
+function: 0x005c74b0
+name: fn_005c74b0
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+slots: auto
+stubs:
+  - name: add_marker
+    convention: stdcall
+    args: [{name: hash, reg: ecx}, {name: flag, reg: eax}, {name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}, {name: a9}, {name: a10}, {name: a11}, {name: a12}]
+    returns: 0
+    at: 0x006c85c0
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - {name: ring, kind: global, address: 0x0117616c, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x01234560, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x80}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x180}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x190
+    fields:
+      - {name: v1, offset: 0x00, kind: int, default: 0x00120034, edges: none}
+      - {name: t1, offset: 0x04, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 0x08, kind: int, default: 0x00560078, edges: none}
+      - {name: t2, offset: 0x0C, kind: int, default: 2, edges: none}
+      - {name: v7, offset: 0x30, kind: ptr, to: s}
+      - {name: t7, offset: 0x34, kind: int, default: 4, edges: none}
+      - {name: v8, offset: 0x38, kind: f32, default: 8.5}
+      - {name: t8, offset: 0x3C, kind: int, default: 3, edges: none}
+  # an empty string object: length 0 at +0xC, no characters at +0x10
+  - {name: s, kind: heap, size: 0x40}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
