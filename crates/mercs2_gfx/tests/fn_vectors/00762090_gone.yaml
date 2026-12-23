@@ -1,0 +1,28 @@
+# ToPrimitive, 0x762090, of a character that has left the stage: a handle made for the case whose character pointer
+# (+4) is null and whose path (+0xC) is a string node that names nothing in the running movie, in the environment
+# 0x1EADC6A0 (see 00762090_live.yaml). 0x1EAC1A70 ("toString") and 0x1EAC1A40 ("valueOf") stand for the path.
+# Branches reached: 0x761370 with a null pointer looks the path up (0x771140), finds nothing and answers NULL; no member
+# is asked for (0x7620D6) and the answer is the handle's path (0x762162..0x76217A).
+function: 0x00762090
+name: fn_00762090_gone
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+stubs:
+  - {name: gm_no, convention: thiscall, args: [{name: sc}, {name: name}, {name: out}], returns: 0}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  - {name: strings, kind: dump, address: 0x294AA000, size: 0x3000}
+  - {name: handle, kind: heap, size: 0x20, fields: [{name: c, offset: 4, kind: int, default: 0, edges: none}, {name: path, offset: 0xC, kind: int, default: 0x1EAC1A70, edges: none}]}
+  - {name: v, kind: heap, size: 0x10, fields: [{name: t, offset: 0, kind: u8, default: 6, min: 6, max: 6, edges: none}, {name: h, offset: 4, kind: ptr, to: handle}]}
+  - {name: pv, kind: ptr, to: v, reg: eax}
+  - {name: result, kind: out, size: 0x10, fill: 0xCD}
+  - {name: env, kind: int, default: 0x1EADC6A0, edges: none}
+capture: ["out:result", calls]
+cases:
+  - {}
+  - {handle: {path: 0x1EAC1A40}}
