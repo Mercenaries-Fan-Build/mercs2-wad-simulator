@@ -995,6 +995,10 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
         self.stream.borrow_mut().action_clip(ecs, entity, guid, handle, rng)
     }
 
+    fn asset_clip(&mut self, guid: u32, clip: u32) -> Result<Option<mercs2_engine::spawn::ActionClip>, String> {
+        self.stream.borrow_mut().asset_clip(guid, clip)
+    }
+
     fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String> {
         self.stream.borrow().human_physics(guid)
     }
