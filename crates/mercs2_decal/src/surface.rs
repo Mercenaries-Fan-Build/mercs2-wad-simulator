@@ -6,7 +6,11 @@
 //! Frame: the model's own (object-local); the caller moves the hit point and normal into it and the kept corners out.
 //! A kept triangle is copied whole, nothing is clipped.
 
+use mercs2_core::d3dx::{matrix_rotation_quaternion, quaternion_normalize, vec3_transform_normal, IDENTITY};
 use mercs2_core::glam::Vec3;
+use mercs2_core::math::floor;
+use mercs2_core::sine;
+use mercs2_core::x86::cvttsd2si;
 
 /// The box the search takes for a bullet (`DAT_00B9854C`), the half extent of the cut around the hit point.
 pub const BULLET_BOX: f32 = 0.2;
@@ -185,6 +189,167 @@ pub fn search(parts: &[SurfacePart], c: Vec3, n: Vec3, size: f32, uv_half: f32, 
         }
     }
     Vec::new()
+}
+
+/// The spokes [`FitProbe::cast`] casts round its point (`0x407FE9`: `cmp ecx,8`).
+pub const FIT_SPOKES: usize = 8;
+/// `[0xBA904C]`: the turn between spokes, as a fraction of 2π.
+const FIT_SPOKE_TURN: f32 = 0.125;
+/// `[0xB92B58]`: how far off the centre hit's plane a spoke's hit may lie (`0x408144`).
+const FIT_PLANE_BAND: f32 = 0.1;
+/// `[0xBB3E44]`: the least dot product of the normals [`FitProbe::sample`] blends between (`0x40867E`, `0x4086C5`).
+const FIT_NORMAL_DOT: f32 = 0.9;
+
+/// One hit of the fit probe, the `0x2C`-byte record the object ray `0x432C70` writes (`0x41C960`): the fields
+/// `0x407D60` and `0x408590` read, and the ones `0x407D60`'s constructor `0x407D50` clears.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FitRecord {
+    /// `+0x00`: the surface normal at the hit.
+    pub normal: Vec3,
+    /// `+0x0C`: the hit point.
+    pub point: Vec3,
+    /// `+0x20`: the word of the struck link (`+0x34`). The cast writes 0 on a miss (`0x41CCDA`); a record with 0 here is
+    /// no hit to the plane test and to [`FitProbe::sample`].
+    pub word: u32,
+    /// `+0x24`..`+0x29`: the struck shape's key, written by the cast on a hit.
+    pub key: [u8; 6],
+}
+
+/// The circle `0x407D60` probes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FitCircle {
+    /// The point the spokes leave from (`[ebp+8]`).
+    pub point: Vec3,
+    /// The first spoke's direction (`[ebp+0xC]`); the others are it turned about [`Self::axis`].
+    pub spoke: Vec3,
+    /// How far out along its spoke each ray starts (`[ebp+0x10]`).
+    pub radius: f32,
+    /// The direction the rays run (`[ebp+0x14]`).
+    pub axis: Vec3,
+    /// How far along [`Self::axis`] a ray reaches (`[ebp+0x18]`).
+    pub depth: f32,
+}
+
+/// What `0x407D60` leaves: the hits round the circle and under its middle, which [`Self::sample`] blends.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FitProbe {
+    /// `+0x000`: one record a spoke.
+    pub spokes: [FitRecord; FIT_SPOKES],
+    /// `+0x160`: the hit under the mean of the spokes' hit points.
+    pub centre: FitRecord,
+    /// `+0x18C`: the circle's radius.
+    pub radius: f32,
+    /// `+0x190`: the centre ray did not strike.
+    pub failed: bool,
+}
+
+impl FitProbe {
+    /// `0x407D60`: cast a ray along `circle.axis` from each of the eight spoke ends, then one through the mean of the points
+    /// struck (from `depth` short of it to `depth` past it), and drop the spoke hits further than 0.1 from the centre
+    /// hit's plane. `ray(from, to, record)` is the exe's cast against the struck object's bodies (`0x432C70`, the object
+    /// in EDI): it answers whether it struck, and writes the record's normal, point, word and key on a hit and word 0 on a
+    /// miss. The turned spoke is the exe's: the sine table's quaternion about the axis, `D3DXQuaternionNormalize`,
+    /// `D3DXMatrixRotationQuaternion` and `D3DXVec3TransformNormal`.
+    pub fn cast<E>(&mut self, circle: &FitCircle, mut ray: impl FnMut(Vec3, Vec3, &mut FitRecord) -> Result<bool, E>) -> Result<(), E> {
+        // `0x401860` runs the constructor `0x407D50` on the eight spoke records; `0x407D99`..`0x407DA7` clear the centre's.
+        for r in self.spokes.iter_mut().chain(std::iter::once(&mut self.centre)) {
+            r.key[..5].fill(0);
+        }
+        self.failed = true;
+        let (p, n, d) = (circle.point, circle.axis, circle.depth);
+        let reach = Vec3::new(n.x * d, d * n.y, d * n.z);
+        let step = std::f32::consts::TAU * FIT_SPOKE_TURN;
+        let mut sum = Vec3::ZERO;
+        let mut struck = 0i32;
+        for (i, record) in self.spokes.iter_mut().enumerate() {
+            let q = quaternion_normalize(sine::axis_angle(n.to_array(), i as f32 * step));
+            let r = matrix_rotation_quaternion(q);
+            let mut m = IDENTITY;
+            for row in 0..3 {
+                m[4 * row..4 * row + 3].copy_from_slice(&r[row]);
+            }
+            let out = Vec3::from_array(vec3_transform_normal(circle.spoke.to_array(), &m)) * circle.radius;
+            let from = p + out;
+            if ray(from, from + reach, record)? {
+                sum = record.point + sum;
+                struck += 1;
+            }
+        }
+        if struck > 0 {
+            let inv = 1.0 / struck as f32;
+            let mean = Vec3::new(inv * sum.x, sum.y * inv, sum.z * inv);
+            if ray(mean - reach, mean + reach, &mut self.centre)? {
+                self.failed = false;
+                let (cn, cp) = (self.centre.normal, self.centre.point);
+                for record in &mut self.spokes {
+                    if record.word == 0 {
+                        continue;
+                    }
+                    let q = record.point;
+                    let plane = -0.0 - ((cp.z * cn.z + cp.y * cn.y) + cp.x * cn.x);
+                    let off = ((plane + cn.y * q.y) + cn.z * q.z) + cn.x * q.x;
+                    if off.abs() > FIT_PLANE_BAND {
+                        record.word = 0;
+                    }
+                }
+            }
+        }
+        self.radius = circle.radius;
+        Ok(())
+    }
+
+    /// `0x408590`: the point and normal `rho` out from the centre hit towards `angle` radians round the circle. Between the
+    /// two spokes either side of the angle the hits are blended linearly, then that blend with the centre hit by
+    /// `rho / radius`; the normal is not normalised. `None` (the exe's false) for a probe that failed, a missing hit on
+    /// either spoke, spoke normals 0.9 or less apart, or the first spoke's normal 0.9 or less with the centre's. The
+    /// caller's angle is in [0, 2π); an angle whose spoke index falls outside the nine records answers `None` here, where
+    /// the exe reads outside its probe.
+    pub fn sample(&self, angle: f32, rho: f32) -> Option<(Vec3, Vec3)> {
+        if self.failed {
+            return None;
+        }
+        let at = (angle / std::f32::consts::TAU) * FIT_SPOKES as f32;
+        let mut lo = cvttsd2si(floor(f64::from(at)));
+        let mut hi = cvttsd2si(-floor(f64::from(-0.0 - at)));
+        if lo >= FIT_SPOKES as i32 {
+            lo -= FIT_SPOKES as i32;
+        }
+        if hi >= FIT_SPOKES as i32 {
+            hi -= FIT_SPOKES as i32;
+        }
+        let record = |i: i32| match usize::try_from(i) {
+            Ok(FIT_SPOKES) => Some(&self.centre),
+            Ok(i) => self.spokes.get(i),
+            Err(_) => None,
+        };
+        let (a, b) = (record(lo)?, record(hi)?);
+        if a.word == 0 || b.word == 0 {
+            return None;
+        }
+        let (c, na, nb) = (self.centre, a.normal, b.normal);
+        // `COMISS; JBE`: a dot product that is not a number fails both tests.
+        let agree = (na.x * nb.x + na.y * nb.y) + na.z * nb.z;
+        let level = (c.normal.y * na.y + c.normal.z * na.z) + c.normal.x * na.x;
+        if !(agree > FIT_NORMAL_DOT && level > FIT_NORMAL_DOT) {
+            return None;
+        }
+        let t = at - lo as f32;
+        let u = rho / self.radius;
+        let (s, v) = (1.0 - t, 1.0 - u);
+        let rim_point = Vec3::new(a.point.x * s + b.point.x * t, a.point.y * s + b.point.y * t, a.point.z * s + b.point.z * t);
+        let rim_normal = Vec3::new(na.x * s + nb.x * t, na.y * s + nb.y * t, na.z * s + nb.z * t);
+        let point = Vec3::new(
+            v * c.point.x + rim_point.x * u,
+            c.point.y * v + rim_point.y * u,
+            c.point.z * v + rim_point.z * u,
+        );
+        let normal = Vec3::new(
+            v * c.normal.x + rim_normal.x * u,
+            c.normal.y * v + rim_normal.y * u,
+            c.normal.z * v + rim_normal.z * u,
+        );
+        Some((point, normal))
+    }
 }
 
 #[cfg(test)]
