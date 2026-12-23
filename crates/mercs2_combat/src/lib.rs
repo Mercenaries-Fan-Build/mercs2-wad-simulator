@@ -8,8 +8,8 @@
 //!
 //! # What is decoded-faithful vs. confirm-live (the exe is the oracle)
 //! - **Faithful ports** (read first-hand in the code map): the weapon-system tick order
-//!   (`FUN_0051cff0`, [`WeaponSystem::tick`]); the **homing/lock-on FSM** — lock `FUN_0052dce0`
-//!   ([`homing::homing_lock_system`]); the rounds in flight — schedule `FUN_005329E0`, step
+//!   (`FUN_0051cff0`, [`WeaponSystem::tick`]); the **homing/lock-on FSM** — lock pass `FUN_0052e730`
+//!   ([`homing::lock_pass`]), its state machine `FUN_0052dce0` ([`homing::run_lock_machine`]); the rounds in flight — schedule `FUN_005329E0`, step
 //!   `FUN_005310C0`, integrator `FUN_0052F450` ([`projectile::projectile_pass`]); the firing pipeline
 //!   (`RateOfFire`/`iClipSize`/reload,
 //!   [`firing::weapon_firing_system`]); the weapon and ammo template records
