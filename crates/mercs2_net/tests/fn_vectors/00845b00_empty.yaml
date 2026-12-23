@@ -1,0 +1,41 @@
+name: "0x845B00: an empty friends list: refused with code 0xC"
+function: 0x00845b00
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s44_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: s74_0E00, convention: thiscall, args: [{name: this}], returns: 0x017D1200}
+  - {name: s30_1200, convention: thiscall, args: [{name: this}, {name: k}, {name: d}], returns: 2}
+  - {name: s48_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D1400}
+  - {name: s14_1400, convention: thiscall, args: [{name: this}], returns: 0x017D1500}
+  - {name: s10_1500, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: s60_0E00, convention: thiscall, args: [{name: this}, {name: peer}, {name: ok}, {name: code}], returns: 0}
+args:
+  - {name: name, kind: int}
+  - {name: u2, kind: int, edges: none}
+  - {name: u3, kind: int, edges: none}
+  - {name: peer, kind: int}
+  - {name: u5, kind: int, edges: none}
+  - {name: u6, kind: int, edges: none}
+  - {name: u7, kind: int, edges: none}
+  - {name: u8, kind: int, edges: none}
+  - {name: u9, kind: int, edges: none}
+  - {name: mine, kind: global, address: 0x017D6300, size: 8}
+  - {name: theirs, kind: global, address: 0x017D6400, size: 8}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}, {name: g, offset: 0x48, kind: stub, to: s48_0C00}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x44, kind: stub, to: s44_0D00}]}
+  - {name: obj_q, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_q, kind: global, address: 0x017D2200, size: 0x80, fields: [{name: f, offset: 0x74, kind: stub, to: s74_0E00}, {name: g, offset: 0x60, kind: stub, to: s60_0E00}]}
+  - {name: obj_o, kind: global, address: 0x017D1200, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2700, max: 0x017D2700, edges: bounded, default: 0x017D2700}]}
+  - {name: vt_o, kind: global, address: 0x017D2700, size: 0x40, fields: [{name: f, offset: 0x30, kind: stub, to: s30_1200}]}
+  - {name: obj_d, kind: global, address: 0x017D1400, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2B00, max: 0x017D2B00, edges: bounded, default: 0x017D2B00}]}
+  - {name: vt_d, kind: global, address: 0x017D2B00, size: 0x20, fields: [{name: f, offset: 0x14, kind: stub, to: s14_1400}]}
+  - {name: obj_l, kind: global, address: 0x017D1500, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2C00, max: 0x017D2C00, edges: bounded, default: 0x017D2C00}]}
+  - {name: vt_l, kind: global, address: 0x017D2C00, size: 0x20, fields: [{name: f, offset: 0x10, kind: stub, to: s10_1500}]}
+capture: [calls]
+cases:
+  - {peer: 0x26}
