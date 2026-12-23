@@ -1,0 +1,31 @@
+# 0x5940E0: `behaviours::previous_point`. ECX = the path record (points at +0, the cursor i32 at +0x344), EAX = the out
+# vector; plain `ret`. A cursor above 0 copies point[cursor - 1] (LEA/MOVQ); at or below 0 it writes
+# point[0] - (point[1] - point[0]). Cases 1..4 reach both arms, with 0 and a negative cursor on the second.
+function: 0x005940E0
+name: fn_005940e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: rec
+    kind: in
+    size: 0x348
+    fields:
+      - {name: ax, offset: 0x00, kind: f32, min: -10, max: 10, default: 1}
+      - {name: ay, offset: 0x04, kind: f32, min: -10, max: 10, default: 2}
+      - {name: az, offset: 0x08, kind: f32, min: -10, max: 10, default: 3}
+      - {name: bx, offset: 0x0C, kind: f32, min: -10, max: 10, default: 4}
+      - {name: by, offset: 0x10, kind: f32, min: -10, max: 10, default: 6}
+      - {name: bz, offset: 0x14, kind: f32, min: -10, max: 10, default: 8}
+      - {name: cx, offset: 0x18, kind: f32, min: -10, max: 10, default: 9}
+      - {name: cy, offset: 0x1C, kind: f32, min: -10, max: 10, default: 10}
+      - {name: cz, offset: 0x20, kind: f32, min: -10, max: 10, default: 11}
+      - {name: cursor, offset: 0x344, kind: int, edges: none, min: -2, max: 3, default: 1}
+  - {name: out, kind: out, size: 12, reg: eax}
+capture: ["out:out"]
+cases:
+  - {rec: {cursor: 1}}
+  - {rec: {cursor: 2}}
+  - {rec: {cursor: 0}}
+  - {rec: {cursor: -1}}
+generate: {seed: 81, count: 60, edges: true}
