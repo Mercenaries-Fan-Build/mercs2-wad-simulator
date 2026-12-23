@@ -1,0 +1,127 @@
+# 0x573E70 mind::walk: the think's walk. eax = outer, stack (dt, byte), ret 8. Writes +0x818 = [[0x1175E2C]+0x41014],
+#   +0x81C = 0; asks 0x574170 about each of the seven entries at +0x144C whose +0xE8 has not bit 6 (record: table 0x17B8450, key
+#   +0x40 * 0x9E3779B9) and, for what 0x588B20 finds behind it, about the entry of the table at +0xA28 (record: 0x58C5D0), sets
+#   bit 6 where the answer is not 0, runs 0x574030 for each of the four timers at +0xC48 past its period, then clears the bit.
+# 0x588B20 ([0x245F600] -> 0x5855C0, with [0x24600A8] = 1), 0x58C5D0 ([0x24597CC]) and 0x8242B0 run as the exe has them.
+# Replaced by code (poke): 0x574170 (as in 00574030.yaml, answering [0x17CB200 + 4 n]); stubbed: 0x574030.
+# Records of ids 0x101, 0x102, 0x105 are at table indices 365, 1238, 1253.
+# Cases: no entry; one, two, seven; an entry already asked; no record; each answer; behind it a known man, an unknown one, one
+#   already asked, without a record, a flag pattern that has none; the four timers at, under and past their periods and NaN.
+name: fn_00573e70_walk
+function: 0x00573e70
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+max_steps: 20000
+poke:
+  - {address: 0x00574170, bytes: "33d285c074038b50408b0df0b07c016bc90c899100b17c018b4424088b4040898104b17c018b44240c25ff000000898108b17c018b0df0b07c01ff05f0b07c018b048d00b27c01c20c00"}
+  - {address: 0x024605F4, bytes: "FC6F7B01"}
+  - {address: 0x024600A8, bytes: "01000000"}
+  - {address: 0x0245F600, bytes: "C0555800"}
+  - {address: 0x017B8A04, bytes: "01010000"}
+  - {address: 0x017B97A8, bytes: "02010000"}
+  - {address: 0x017B97E4, bytes: "05010000"}
+  # the keys are the ids times 0x9E3779B9
+  - {address: 0x017B8A04, bytes: "b932b1d5"}
+  - {address: 0x017B97A8, bytes: "72ace873"}
+  - {address: 0x017B97E4, bytes: "9d198f4e"}
+  # the sense manager, placed so that its +0x41014 is the word at 0x17CB300
+  - {address: 0x01175E2C, bytes: "eca27801"}
+stubs:
+  - {name: lists, convention: stdcall, args: [{name: byte}, {name: list, reg: eax}], returns: 0, at: 0x00574030}
+args:
+  - name: agent
+    kind: inout
+    size: 0x1800
+    reg: eax
+    fields:
+      - {name: first, offset: 0x818, kind: int, default: 0x77}
+      - {name: found, offset: 0x81C, kind: int, default: 0x77}
+      - {name: at5, offset: 0x83C, kind: ptr, to: k2}
+      - {name: key5, offset: 0xA3C, kind: int, default: 0x105}
+      - {name: t0, offset: 0xC48, kind: f32, default: 0}
+      - {name: t1, offset: 0xC4C, kind: f32, default: 0}
+      - {name: t2, offset: 0xC50, kind: f32, default: 0}
+      - {name: t3, offset: 0xC54, kind: f32, default: 0}
+      - {name: s0, offset: 0x144C, kind: ptr, to: k0}
+      - {name: s1, offset: 0x1450, kind: ptr, to: k1}
+      - {name: s6, offset: 0x1464, kind: ptr, to: k3}
+  - {name: dt, kind: f32, min: 0, max: 1, default: 0.05}
+  - {name: byte, kind: int, default: 1}
+  - name: k0
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0}
+      - {name: guid, offset: 0x40, kind: int, default: 0x101}
+      - {name: source, offset: 0x48, kind: int, default: 0x105}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: k1
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 1}
+      - {name: guid, offset: 0x40, kind: int, default: 0x102}
+      - {name: source, offset: 0x48, kind: int, default: 0}
+      - {name: e8, offset: 0xE8, kind: int, default: 0x100}
+  - name: k3
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 1}
+      - {name: guid, offset: 0x40, kind: int, default: 0x103}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: k2
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: guid, offset: 0x40, kind: int, default: 0x105}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - {name: r0, kind: heap, size: 0x98, fields: [{name: id, offset: 0x40, kind: int, default: 0x101}]}
+  - {name: r1, kind: heap, size: 0x98, fields: [{name: id, offset: 0x40, kind: int, default: 0x102}]}
+  - {name: r2, kind: heap, size: 0x98, fields: [{name: id, offset: 0x40, kind: int, default: 0x105}]}
+  - {name: v0, kind: global, address: 0x017B75B4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: r0}]}
+  - {name: v1, kind: global, address: 0x017B8358, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: r1}]}
+  - {name: v2, kind: global, address: 0x017B8394, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: r2}]}
+  - {name: senses, kind: global, address: 0x017CB300, size: 4, fields: [{name: made, offset: 0, kind: int, default: 0x123}]}
+  - name: answers
+    kind: global
+    address: 0x017CB200
+    size: 32
+    fields:
+      - {name: a0, offset: 0, kind: int, default: 1}
+      - {name: a1, offset: 4, kind: int, default: 1}
+      - {name: a2, offset: 8, kind: int, default: 1}
+      - {name: a3, offset: 12, kind: int, default: 1}
+capture: [calls, "mem:0x017CB100:0x60", "mem:0x017CB0F0:4", "out:agent", "out:k0", "out:k1", "out:k2", "out:k3"]
+cases:
+  - {}
+  - {byte: 0}
+  - {answers: {a0: 0}}
+  - {answers: {a1: 0}}
+  - {answers: {a2: 0}}
+  - {answers: {a0: 0x100}}
+  - {k0: {e8: 0x40}}
+  - {k0: {e8: 0x41}}
+  - {k0: {guid: 0x104}}
+  - {k0: {source: 0}}
+  - {k0: {source: 0x104}}
+  - {k0: {source: 0x101}}
+  - {k0: {source: 0x101}, answers: {a0: 0}}
+  - {k0: {source: 0x102}}
+  - {k0: {flags: 1}}
+  - {k0: {flags: 4}}
+  - {k0: {flags: 0xC}}
+  - {k0: {flags: 2}}
+  - {k2: {e8: 0x40}}
+  - {k2: {guid: 0x104}, agent: {key5: 0x105}}
+  - {agent: {key5: 0}}
+  - {r2: {id: 0x999}}
+  - {agent: {t0: 0, t1: 0.09, t2: 1.8, t3: 8}, dt: 0}
+  - {agent: {t0: 0, t1: 0.1, t2: 1.9, t3: 8.5}, dt: 0}
+  - {agent: {t0: -0.05, t1: 0.04, t2: 1.75, t3: 7.95}}
+  - {agent: {t0: -1, t1: 0.05, t2: 1.76, t3: 7.96}}
+  - {agent: {t0: "nan", t1: "nan", t2: "inf", t3: "-inf"}}
+  - {dt: 10}
+  - {dt: -1}
+  - {senses: {made: 0xFFFFFFFF}}
