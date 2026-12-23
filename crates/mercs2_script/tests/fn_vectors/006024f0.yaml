@@ -2,7 +2,7 @@
 # the guid; `ret 4`. Array form (flag bit 2 clear at +0x22): the count is +0x1E & 0x1F, the guids at [+0], the include
 # bits at +4. A hit moves the last entry and its bit into the hole. The test builds the port's set from the case's
 # inputs, removes, and compares the order and the include bits with the exe's arrays.
-# The inline form (flag bit 2 set) is 006024f0_inline.yaml.
+# The inline form (flag bit 2 set, one guid in the struct itself) has no case.
 function: 0x006024f0
 name: fn_006024f0
 convention: cdecl
