@@ -482,7 +482,7 @@ fn marked(w: &HavokWorld, e: usize) -> bool {
 }
 
 #[test]
-fn fn_00410870_wakes_both_bodies_and_never_lets_body_b_sleep() {
+fn fn_00410870_wakes_both_bodies_and_never_lets_either_sleep() {
     let v = load(include_str!("fn_vectors/00410870.vec"), "0x00410870");
     for c in &v.cases {
         // The exe's calls on the bodies, in order: (stub, body's tag, argument). Body A's tag is 10, B's 11; 7 is the
@@ -502,20 +502,21 @@ fn fn_00410870_wakes_both_bodies_and_never_lets_body_b_sleep() {
 
         let (mut w, [a, b]) = two_bodies();
         assert!(!marked(&w, a) && !marked(&w, b), "both start asleep");
-        assert_ne!(w.entities.bodies[b].motion.deactivation_integrate_counter, 0xFF, "body B can sleep before");
+        for e in [a, b] {
+            assert_ne!(w.entities.bodies[e].motion.deactivation_integrate_counter, 0xFF, "both can sleep before");
+        }
         wake_gate(&mut w, a, b);
         assert!(marked(&w, a) && marked(&w, b), "case {}: both woken", c.index);
-        assert_eq!(w.entities.bodies[b].motion.deactivation_integrate_counter, 0xFF, "case {}: body B's deactivator is Never (1)", c.index);
+        for e in [a, b] {
+            assert_eq!(w.entities.bodies[e].motion.deactivation_integrate_counter, 0xFF, "case {}: Never (1)", c.index);
+        }
     }
 }
 
-// OPEN 0x00410870: body A's setDeactivator is missing from the port.
-// The exe (`0x246F9B5`) calls `0x8D52D0` on body A too, between the two activations (the rows above). Its argument
-// comes from a protected call and the harness cannot give it; the dump gives the effect: both live gates' frame bodies
-// (`0x1E427A00`, `0x1D2AEA00`) hold `+0xD9` = 0xFF (Never), while the other fixed bodies beside them (`0x1DF9A600`,
-// `0x1E607000`, `0x1E200400`) hold 0x0F, what spatial deactivation leaves. INFERRED from that: the argument is 1.
-// `wake_gate` leaves body A's deactivator as it was. Body A is fixed in every shipped gate record read, and a fixed
-// body is never put to sleep, so no play effect is known.
+// Body A's argument (`0x246F9B5`) comes from a protected call and the harness cannot give it (the rows' 7 is the stub's
+// marker). The dump gives the effect: both live gates' frame bodies (`0x1E427A00`, `0x1D2AEA00`) hold `+0xD9` = 0xFF
+// (Never), while the other fixed bodies beside them (`0x1DF9A600`, `0x1E607000`, `0x1E200400`) hold 0x0F, what spatial
+// deactivation leaves. That the argument is 1 is INFERRED from that.
 
 #[test]
 fn fn_00410360_drops_the_row_references() {
@@ -623,7 +624,7 @@ mod retail {
                 }
             }
             self.gates.make_prop_joints(&mut self.world, &self.model, &args, &bodies, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
-            self.gates.create_rows(&mut self.world, entity, &self.model, &bodies);
+            self.gates.create_rows(&mut self.world, entity, true, &self.model, &bodies);
             bodies
         }
 
@@ -632,7 +633,7 @@ mod retail {
             let mut events = Vec::new();
             for _ in 0..steps {
                 self.world.step(1.0 / 60.0, &mut NoListener, &mut |_, _, _| {});
-                self.gates.update(&self.world, &mut events);
+                self.gates.update(&self.world, |_| true, &mut events);
                 if events.contains(&GateEvent { entity, kind: until }) {
                     break;
                 }
