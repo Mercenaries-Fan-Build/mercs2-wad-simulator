@@ -13,6 +13,7 @@ use mercs2_formats::human_physics::HumanPhysics;
 use super::body::next_system_group;
 use super::broadphase::BroadphaseHandle;
 use super::entity::RigidBody;
+use super::ground_collector::GroundCollector;
 use super::havok_world::{EntityListener, HavokWorld, NoListener};
 use super::input::AgentConfig;
 use super::motion::{Motion, MOTION_FIXED, MOTION_KEYFRAMED};
@@ -444,6 +445,11 @@ pub struct HumanPhysicsActor {
     /// the supported bytes `+0x3E8`/`+0x3E9` and the normal `+0x404`..`+0x40C`; the field holds the
     /// activation value until that is ported.
     pub surface_velocity: Vec3,
+    /// `+0x430` and `+0x610`: the two ground collectors the activation builds (`0x424E00`, `0x42596E` and
+    /// `0x42597B`): the first owned by the actor (its id is the proxy's [`CharacterController::listener_id`]),
+    /// the second by nobody. `0x42CFC0` feeds the first the cast's hits and the second its start points. Nothing
+    /// in the port's step feeds them yet.
+    pub ground_collectors: [GroundCollector; 2],
     /// `+0x254`: the record's gravity word 22 (`+0x58`), a positive magnitude copied unchanged
     /// (`fld [ecx+0x58]` / `fstp [edi+0x254]`, `0x4261FF`); the step job takes it to `+0x408`
     /// and `0x42D7FE` negates it where it is used.
@@ -543,7 +549,8 @@ impl HumanPhysicsActor {
             max_linear_velocity: CONTEXT_20,
             gain: ONE,
         };
-        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false, heading: Vec3::ZERO, surface_velocity: Vec3::ZERO, gravity: physics.gravity }
+        let ground_collectors = [GroundCollector::new(proxy.listener_id()), GroundCollector::new(0)];
+        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false, heading: Vec3::ZERO, surface_velocity: Vec3::ZERO, ground_collectors, gravity: physics.gravity }
     }
 
     /// `+0x2B4`: the phantom (the proxy's `+0x30`).
