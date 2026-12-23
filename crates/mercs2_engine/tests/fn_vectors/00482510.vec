@@ -1,0 +1,21 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00482510
+# spec_sha256: b72b00012c8be5af07812e7fe41603f69b091278daecd308ac9ce609997ad761
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:inout128
+# captures: out:self,calls
+# cases: 1
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 find at=0x00873140 args=pool:word,key:8
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 find checked ret=4 at=0x00873140
+# via: 0 | EnterCriticalSectionx1
+# via: 0 | LeaveCriticalSectionx1
+# via: 0 | stub findx1
+0	returned	-	00000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd	00000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdd18d124b00007001cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd,01000000000000003f25480000000000f4ff0e0fd18d124b7a1511f0
