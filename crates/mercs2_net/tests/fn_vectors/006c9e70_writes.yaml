@@ -1,0 +1,37 @@
+name: network manager quick match, 0x6C9E70, with the callee 0x6C9640 writing the inner object (Session::quick_match)
+function: 0x006c9e70
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 006c9e70_ask0.yaml with the callee 0x6C9640 replaced, not by a recording stub, but by code that writes the two fields the
+# exe tests after it, from two words the case gives:
+#   mov ecx,[eax+0x144] ; mov ecx,[ecx+0x3c] ; mov dl,[0x017C0E20] ; mov [ecx+8],dl ; mov edx,[0x017C0E24] ;
+#   mov [ecx+0x24],edx ; ret
+# So a row whose guard held fails the second test (0x6C9F31, 0x6C9F37) when g_rdy is 0 or g_state is not 2, and passes it
+# from an inner object that was not ready before when g_rdy is not 0.
+poke:
+  - {address: 0x006C9640, bytes: "8B88440100008B493C8A15200E7C018851088B15240E7C01895124C3"}
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}], returns: 0, at: 0x00615680}
+  - {name: fwd, convention: cdecl, args: [{name: i, reg: eax}], returns: 0, at: 0x00844F60}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, default: 1}, {name: ph, offset: 0x1C, kind: int, default: 3}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, default: 1}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+  - {name: g_w, kind: global, address: 0x017C0E20, size: 8, fields: [{name: r, offset: 0, kind: u8, default: 1}, {name: s, offset: 4, kind: int, default: 2}]}
+capture: ["mem:0x014CF380:0x60", "mem:0x01175FE4:4", "out:trn", "out:stt", calls]
+cases:
+  - {}
+  - {g_w: {r: 0}}
+  - {g_w: {s: 3}}
+  - {g_w: {s: 0}}
+  - {g_w: {r: 0, s: 0}}
+  - {stt: {rdy: 0}}
+  - {stt: {rdy: 0}, g_w: {r: 2}}
