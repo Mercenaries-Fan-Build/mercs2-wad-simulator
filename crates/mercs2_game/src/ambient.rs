@@ -10,7 +10,12 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use mercs2_core::random::Lcg;
+use mercs2_engine::ai::behaviours::{self, Bystander};
+use mercs2_engine::ai::mind::Command;
+use mercs2_engine::ai::post::Message;
+use mercs2_engine::ai::reactor::{CrowdEvent, Post, Reactor, ReactorQueues, ReactorWorld, Records};
 use mercs2_engine::game_world::{AmbientRoads, StreamRoads, StreamingWorld};
+use mercs2_engine::link_tree::LinkFrame;
 use mercs2_engine::population::density::{LIST_SLOTS, MAX_PLAYERS};
 use mercs2_engine::population::{
     ambient_driver, density_update, despawn_tick, fill_route, sparse_flag, spawn, AheadQuery, AmbientSpawn, AmbientSpawner, Anchors, CellGrid, ComponentMap, GridTunables, TenHz,
@@ -81,6 +86,11 @@ pub struct Ambient {
     pub grid: CellGrid,
     /// The 10 Hz counter `0x4DF000` (`[0x11766E4]`..).
     pub clock: TenHz,
+    /// The AI stimulus reactor, whose frame `0x59AE40` moves the bystanders ([`Ambient::react`]).
+    pub reactor: Reactor,
+    /// The people the creator made whom the AI manager takes into the reactor (`0x59AC20`) before its next frame: the
+    /// creator only asks for their kind (`0x58F200`, a queued change).
+    pub arrivals: Vec<u32>,
 }
 
 impl Ambient {
@@ -107,7 +117,19 @@ impl Ambient {
             desired_vehicles: [0; MAX_PLAYERS],
             grid,
             clock: TenHz::default(),
+            reactor: Reactor::default(),
+            arrivals: Vec::new(),
         }
+    }
+
+    /// The reactor's frame (`0x502591` → `0x59AE40(dt)`): first the people waiting to be taken in, each run once
+    /// (`0x59AC20`), then [`Reactor::frame`]. INFERRED: the exe applies the creator's queued change of kind before this
+    /// frame's place. The orders it gives are left in `street`.
+    pub fn react(&mut self, dt: f32, rng: &mut Lcg, street: &mut Street) {
+        for key in std::mem::take(&mut self.arrivals) {
+            self.reactor.enter(key, rng, |reactor, who, rng| behaviours::run(reactor, who, 0.0, rng, street));
+        }
+        self.reactor.frame(dt, rng, street);
     }
 
     /// The delete listener `FUN_00501ED0` (the table `0x00DCEB80`'s fourth entry, which the delete queue's consumer
@@ -130,7 +152,14 @@ impl Ambient {
         sw.restore_ambient_roads(roads);
         done?;
         report_membership(reports, &out);
-        reports.once(0x0058_F0F0, || format!("0x501ED0 -> 0x58F0F0([0x1175E54], key) ([0x245F7D4], AI stream) is not ported (first: 0x{key:08X})"));
+        // The person leaves the reactor (`0x5906A0` → `0x59AD20`; INFERRED that the exe's delete reaches it). The
+        // message a leaving object of class 1 posts through `0x42BEF0` carries a word the engine does not hold.
+        self.arrivals.retain(|&k| k != key);
+        if self.reactor.find(key).is_some() {
+            reports.once(0x0042_BEF0, || format!("the post of a leaving person's message is not ported (first: 0x{key:08X})"));
+        }
+        self.reactor.leave(key, &|_| None);
+        reports.once(0x0058_F0F0,|| format!("0x501ED0 -> 0x58F0F0([0x1175E54], key) ([0x245F7D4], AI stream) is not ported (first: 0x{key:08X})"));
         Ok(())
     }
 
@@ -253,6 +282,126 @@ impl DriverSource for GameDriver<'_> {
     }
 }
 
+/// The game as the reactor and its behaviours ask it ([`ReactorWorld`], [`Bystander`]). Of the four queues only the
+/// damage queue has a subscriber for the reactor; what the engine cannot answer is reported once and left out.
+pub struct Street<'a> {
+    pub guids: &'a RefCell<mercs2_core::GuidMap>,
+    pub links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
+    /// The players' characters, in the player pool's order.
+    pub players: Vec<u32>,
+    pub sw: &'a StreamingWorld,
+    /// The velocity of an object's body (a vehicle's); `None` for one the engine gives no velocity.
+    pub velocities: &'a dyn Fn(u32) -> Option<[f32; 3]>,
+    /// `RuntimeHealth +4`.
+    pub healths: &'a dyn Fn(u32) -> Option<f32>,
+    /// The damage queue's bit 1 handle and the slots its reader took this frame.
+    pub damage_handle: u32,
+    pub damage: Vec<[u8; 0x40]>,
+    pub delete_queue: &'a RefCell<mercs2_core::delete_queue::DeleteQueue>,
+    pub reports: &'a Reports,
+    /// The orders given to bodies, for `order_bodies`.
+    pub orders: Vec<(u32, Vec<Command>)>,
+}
+
+/// The reactor's queues by number ([`ReactorQueues`]): the hit ring, the weapon events, the damage queue, the destroy
+/// queue.
+const DAMAGE_QUEUE: usize = 2;
+
+impl Street<'_> {
+    /// `0x665AF0`.
+    fn frame_of(&self, guid: u32) -> Option<LinkFrame> {
+        let guids = self.guids.borrow();
+        let row = guids.scene_rotation(guid).and_then(|rot| guids.scene(guid).map(|row| (row.pos, rot)));
+        LinkFrame::get_transform(guids.runtime_scene(guid), row)
+    }
+}
+
+impl ReactorQueues for Street<'_> {
+    fn subscribe(&mut self, queue: usize) -> u32 {
+        match queue {
+            DAMAGE_QUEUE => return self.damage_handle,
+            0 => self.reports.once(0x004B_6C50, || "the reactor's subscription to the hit ring is not wired: it does not hear a round's hit near a person".into()),
+            1 => self.reports.once(0x004F_4190, || "the reactor's subscription to the weapon events is not wired: it does not hear gunfire".into()),
+            _ => self.reports.once(0x004B_27D0, || "the destroy queue is not ported: the reactor does not hear of a destroyed object".into()),
+        }
+        0
+    }
+    fn unsubscribe(&mut self, _queue: usize, _handle: u32) {
+        // The damage queue's handle is the game's for the whole run; a client's frame takes nothing off it.
+    }
+}
+
+impl ReactorWorld for Street<'_> {
+    fn players(&self) -> Vec<u32> {
+        self.players.clone()
+    }
+    fn drain(&mut self, _handles: &[u32; 4]) -> Records {
+        Records { damage: std::mem::take(&mut self.damage), ..Records::default() }
+    }
+    fn position(&self, guid: u32) -> Option<[f32; 3]> {
+        self.frame_of(guid).map(|f| f.pos)
+    }
+    fn velocity(&self, guid: u32) -> Option<[f32; 3]> {
+        (self.velocities)(guid)
+    }
+    fn link_owner(&self, guid: u32) -> Option<u32> {
+        self.links.borrow().owner_of(guid)
+    }
+    fn projectile_74(&self, _guid: u32) -> Option<u32> {
+        None
+    }
+    fn weapon_18(&self, _guid: u32) -> Option<u32> {
+        None
+    }
+    fn health(&self, guid: u32) -> Option<f32> {
+        (self.healths)(guid)
+    }
+    fn post(&mut self, _post: Post) {
+        self.reports.once(0x004F_10D0, || "the post of a reaction to the players' chatter is not ported".into());
+    }
+    fn crowd(&mut self, _event: CrowdEvent) {
+        self.reports.once(0x0044_6340, || "the push of a crowd event is not ported".into());
+    }
+}
+
+impl Bystander for Street<'_> {
+    fn position(&self, guid: u32) -> Option<[f32; 3]> {
+        self.frame_of(guid).map(|f| f.pos)
+    }
+    fn rotation(&self, guid: u32) -> Option<[f32; 4]> {
+        self.frame_of(guid).map(|f| f.quat)
+    }
+    fn velocity(&self, guid: u32) -> Option<[f32; 3]> {
+        (self.velocities)(guid)
+    }
+    fn radius(&self, guid: u32) -> Option<f32> {
+        self.sw.human_physics(guid).ok().map(|h| h.proxy_capsule_radius)
+    }
+    fn nearby(&self, _list: usize) -> Vec<u32> {
+        self.reports.once(0x0040_2AE0, || "the three lists 0x402AE0 / 0x43CB80 / 0x435D40 are not ported: a walker gives way to nobody".into());
+        Vec::new()
+    }
+    fn post_message(&mut self, _message: Message) {
+        self.reports.once(0x004F_10D0, || "the post of a reaction to the players' chatter is not ported".into());
+    }
+    fn health(&self, guid: u32) -> Option<f32> {
+        (self.healths)(guid)
+    }
+    fn bars_cower(&self, _guid: u32) -> bool {
+        self.reports.once(0x0059_3FB0, || "0x593FB0 (who may not cower) is not ported: nobody is barred".into());
+        false
+    }
+    fn delete(&mut self, guid: u32) {
+        match self.delete_queue.try_borrow_mut() {
+            Ok(mut q) => q.push(mercs2_core::delete_queue::DeleteRecord { guid, bytes: [0; 4] }),
+            Err(_) => println!("[population] 0x4F30D0 (0x{guid:08X}): the delete queue 0x016E9778 is borrowed"),
+        }
+    }
+    fn command(&mut self, guid: u32, command: Command) {
+        self.orders.push((guid, vec![command]));
+    }
+}
+
 /// The junction build's rows outside the population: the `RoadIntersectionHint` relation `0xDF8490` is not ported (no
 /// rows, reported); the link children are the `RuntimePhysicalLink` relation's.
 struct GameLinks<'a> {
@@ -291,6 +440,8 @@ struct GameSpawnSource<'a, 'b> {
     sw: &'a mut StreamingWorld,
     catalog: &'a mut UnitCatalog,
     spawned: &'a mut SpawnedUnits,
+    /// [`Ambient::arrivals`].
+    arrivals: &'a mut Vec<u32>,
     /// The cell grid `0x4E0650` reads.
     grid: &'a CellGrid,
     /// The road members' chassis velocities `0x551C60` reads.
@@ -410,7 +561,12 @@ fn create(c: &mut GameSpawnSource, s: &AmbientSpawn) -> Result<u32, String> {
     report_membership(c.reports, &out);
     c.reports.once(0x0050_1580, || format!("0x501580 (the component 0x17BFA30 insert through [0x244FDF0], population stream) is not ported (first: 0x{key:08X})"));
     if s.bytes[3] != 0 {
-        c.reports.once(0x0050_ADA1, || format!("the people rows 0x17BE168 / 0x17BC868 / 0x17BD1C8 (0x58F200, 0x58F960; population stream) are not ported (first: 0x{key:08X} unit 0x{:08X})", s.w64));
+        // `0x50ADA0..0x50ADBE`: a person without a `MeleeCombatant` row is asked to be of kind 3 (`0x58F200`), the
+        // reactor's kind.
+        if c.sw.melee_combatant(key).is_none() {
+            c.arrivals.push(key);
+        }
+        c.reports.once(0x0050_ADA1, || format!("the people rows 0x17BC868 / 0x17BD1C8 and 0x58F960 (population stream) are not ported (first: 0x{key:08X} unit 0x{:08X})", s.w64));
     }
     if c.net_enabled {
         c.reports.once(0x006B_2E60, || format!("the net registration 0x6B2E60 (online stream) is not ported (first: 0x{key:08X})"));
@@ -589,6 +745,7 @@ impl Ambient {
             sw: &mut *f.sw,
             catalog: &mut *f.catalog,
             spawned: &mut self.spawned,
+            arrivals: &mut self.arrivals,
             grid: &self.grid,
             member_velocities: f.member_velocities,
             reports,
