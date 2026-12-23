@@ -646,6 +646,10 @@ pub const REPORT_ENDED: u32 = 1;
 /// The line's voice started (`0x603CD9`).
 pub const REPORT_STARTED: u32 = 2;
 
+/// A [`Playing::row`] that names no line: the exe's null pointer at record `+0x14` (tested at `0x4F0B97`).
+/// [`Chatter::say_row`] never stores it.
+pub const NO_LINE: u32 = u32::MAX;
+
 /// The seconds a line has once its voice started (`[0xB9851C]`).
 pub const STARTED_SECONDS: f32 = 120.0;
 
@@ -940,7 +944,9 @@ impl Chatter {
             }
             match report.kind {
                 REPORT_FAILED => {
-                    engine.drop_line(line.voice, (line.row >> 16) as usize, (line.row & 0xFFFF) as usize);
+                    if line.row != NO_LINE {
+                        engine.drop_line(line.voice, (line.row >> 16) as usize, (line.row & 0xFFFF) as usize);
+                    }
                     self.stop_speaker(report.speaker, report.cue, engine);
                 }
                 REPORT_ENDED => {
@@ -970,8 +976,8 @@ impl Chatter {
         mut said: impl FnMut(&mut Chatter, &mut E, u32, &Message),
     ) {
         for &guid in speakers {
-            // The exe compares the word as it is: no test for a guid above 0, unlike `0x4F15E0`.
-            if let Some(index) = self.speaking.iter().position(|&r| self.playing[r].speaker == guid) {
+            // `0x4F080D`: only a guid above 0 as a signed word is looked for; the remark is tried for any.
+            if let Some(index) = self.speaking_index(guid) {
                 let line = &mut self.playing[self.speaking[index]];
                 line.seconds = 0.0;
                 engine.stop_line(line.speaker, line.line);
