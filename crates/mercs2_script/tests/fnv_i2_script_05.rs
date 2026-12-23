@@ -35,6 +35,7 @@ mod support {
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use mercs2_script::mercs2_luac::rt::{LightUserData, Value};
 use mercs2_script::{EngineHost, ScriptHost, SharedHost};
 
 /// The host the bindings run over: only the required methods of the trait, the rest keep the trait's defaults.
@@ -119,7 +120,11 @@ fn bare_host_over(world: Rc<RefCell<mercs2_player::PlayerWorld>>) -> ScriptHost 
 /// no value. The port holds a stamp as the table `Sys.MainTimeStamp` returns and its counter as the script clock
 /// (`drive_clock`): a row with a stamp drives the clock to the exe's counter word, takes the stamp at the exe's ticks word
 /// and compares the pushed float. A row whose argument is no stamp passes the port a value of the exe's tag that is no
-/// stamp. The exe's null counter pointer (answers 0.0) is a stamp whose counter equals its ticks.
+/// stamp; a light userdata holding NULL (`jz` 0x5E5874) is passed as a NULL light userdata.
+///
+/// NOT compared with the port: the rows whose stamp has a NULL counter pointer (`jz` 0x5E587B, the exe pushes 0.0). The
+/// port's stamp names one of its two clock counters and holds no pointer, so it has no such state; on those rows only the
+/// exe's answer is asserted.
 #[test]
 fn fn_005e5830_time_stamp_get_elapsed() {
     let text = include_str!("fn_vectors/005e5830.vec");
@@ -128,9 +133,11 @@ fn fn_005e5830_time_stamp_get_elapsed() {
     assert_eq!(other, 0, "every case must return");
     assert!(!ok.is_empty(), "the vectors file has cases");
     let sh = bare_host();
-    let (mut pushed, mut none) = (0, 0);
+    let null = Value::LightUserData(LightUserData(std::ptr::null_mut()));
+    sh.lua().globals().set("NULL_STAMP", null).expect("set the NULL light userdata");
+    let (mut pushed, mut none, mut null_pointer, mut null_counter) = (0, 0, 0, 0);
     for c in ok {
-        // inputs: L, stk, ud, cnt; outputs: eax, L, stk.
+        // inputs: L, stk, ud, cnt; outputs: eax, L, stk. A NULL `ud` or `cnt` buffer is empty.
         let (stk_in, ud, cnt) = (&c.inputs[1], &c.inputs[2], &c.inputs[3]);
         let tag = support::word_at(stk_in, 0x44);
         let val = support::word_at(stk_in, 0x40);
@@ -142,7 +149,13 @@ fn fn_005e5830_time_stamp_get_elapsed() {
             let off = if tag == 7 { 0x18 } else { 0 };
             let ticks = support::word_at(ud, off);
             let counter_ptr = support::word_at(ud, off + 4);
-            let counter = if counter_ptr == 0 { ticks } else { support::word_at(cnt, 0) };
+            if counter_ptr == 0 {
+                assert_ne!(ticks, 0, "the case's ticks tell this branch from `counter - ticks` = 0, case {}", c.index);
+                assert_eq!(support::word_at(&c.outputs[2], 0x48), 0, "the exe pushes 0.0, case {}", c.index);
+                null_counter += 1;
+                continue;
+            }
+            let counter = support::word_at(cnt, 0);
             sh.drive_clock(ticks, 0);
             sh.exec("STAMP = Sys.MainTimeStamp()", "stamp").expect("stamp");
             sh.drive_clock(counter, 0);
@@ -160,7 +173,10 @@ fn fn_005e5830_time_stamp_get_elapsed() {
                 3 => "5",
                 4 => "'x'",
                 6 => "print",
-                _ if val == 0 => "nil",
+                2 if val == 0 => {
+                    null_pointer += 1;
+                    "NULL_STAMP"
+                }
                 _ => "{}",
             };
             let n: f64 = sh.eval(&format!("return select('#', Sys.TimeStampGetElapsed({arg}))")).expect("eval");
@@ -169,6 +185,27 @@ fn fn_005e5830_time_stamp_get_elapsed() {
         }
     }
     assert!(pushed > 0 && none > 0, "both exits are covered: {pushed} pushed, {none} none");
+    assert_eq!((null_pointer, null_counter), (1, 2), "the rows of the two NULL branches");
+}
+
+/// `0x005E5830` with no argument (`jnc` 0x5E5842: the nil constant, tag 0): no value, and the stack is left as it was,
+/// though its base slot holds a stamp. The port's binding answers no value either.
+#[test]
+fn fn_005e5830_noarg_time_stamp_get_elapsed() {
+    let text = include_str!("fn_vectors/005e5830_noarg.vec");
+    let v = support::load(text, "0x005e5830");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0, "every case must return");
+    assert!(!ok.is_empty(), "the vectors file has cases");
+    let sh = bare_host();
+    for c in ok {
+        // inputs: L, stk, ud, cnt; outputs: eax, L, stk.
+        assert_eq!(support::word_at(&c.outputs[0], 0), 0, "the exe returns 0 values, case {}", c.index);
+        assert_eq!(c.outputs[1], c.inputs[0], "the lua_State is not written, case {}", c.index);
+        assert_eq!(c.outputs[2], c.inputs[1], "nothing is pushed, case {}", c.index);
+        let n: f64 = sh.eval("return select('#', Sys.TimeStampGetElapsed())").expect("eval");
+        assert_eq!(n, 0.0, "the binding returns no value, case {}", c.index);
+    }
 }
 
 /// `0x005E41C0` (`FUN_005e41c0`, 55 bytes), `Sound.RestoreUserMusic`: calls the user-music singleton's vtable slot `+0x48`
