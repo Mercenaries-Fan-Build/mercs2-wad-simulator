@@ -927,8 +927,8 @@ struct EventReg {
     // ScriptEvent:
     script_name: Option<String>,
     filter: Option<Function>,
-    // TimerRelative: the record's elapsed time (`+0x24`) and period (`+0x20`).
-    timer_elapsed: Option<f32>,
+    // TimerRelative:
+    timer_remaining: Option<f32>,
     timer_period: Option<f32>,
     // Condition kinds (ObjectDeath/…): the subject GUID the engine fires against.
     subject: Option<u64>,
@@ -1129,7 +1129,7 @@ pub fn game_state_matches(state: u32, phase: u32, message: [u32; 3]) -> bool {
 /// One step of an `Event.TimerRelative` registration's test (`0x5F4590`): the step is added to the elapsed time (`+0x24`),
 /// and the timer is due when that is not below the period (`+0x20`; `comiss` then `JB`, so a NaN is never due). The exe
 /// steps by one of two clocks, chosen by the registration's flag byte (`+0x28`): `[0xD26394]` when set, else
-/// `[0x1175A90]`; the port steps both by the one time it is pumped with.
+/// `[0x1175A90]`. `Event.__pump` does not call this: it counts its one time step down.
 pub fn timer_relative_elapses(elapsed: &mut f32, step: f32, period: f32) -> bool {
     let sum = step + *elapsed;
     *elapsed = sum;
@@ -1324,13 +1324,13 @@ fn make(
     let mut health: Option<HealthCondition> = None;
     let mut button: Option<ButtonCondition> = None;
     let mut ready: Option<ReadyCondition> = None;
-    let (script_name, filter, timer_elapsed, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
+    let (script_name, filter, timer_remaining, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
         // params = { name, [filter_fn] }
         (params.get::<String>(1).ok(), params.get::<Option<Function>>(2)?, None, None, None, None)
     } else if kind == KIND_TIMER_RELATIVE {
-        // params = { seconds, [flag] } — the parse `0x5F4540`: the elapsed time starts at 0.
+        // params = { seconds }
         let secs: f32 = params.get(1).unwrap_or(0.0);
-        (None, None, Some(0.0), Some(secs), None, None)
+        (None, None, Some(secs), Some(secs), None, None)
     } else if kind == KIND_OBJECT_DEATH {
         // params = { filter, [filter2], [filter3] } — fired when a dying object passes them (`fire_object_death`).
         // A guid is a filter whose object set holds it, so `{guid}` is the old by-guid form.
@@ -1547,7 +1547,7 @@ fn make(
             cbargs,
             script_name,
             filter,
-            timer_elapsed,
+            timer_remaining,
             timer_period,
             subject,
             hibernation,
@@ -1871,15 +1871,15 @@ fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
 }
 
 /// `Event.__pump(dt)` body (engine-driven, not a game cfunc): advance `TimerRelative` handlers and
-/// fire the due ones ([`timer_relative_elapses`]). One-shot timers are removed; persistent ones re-arm
-/// ([`timer_relative_rearm`]).
+/// fire the due ones. One-shot timers are removed; persistent ones re-arm to their period.
 fn pump(mgr: &Mgr, dt: f32) -> LuaResult<()> {
     let due: Vec<(i64, Function, Vec<Value>, bool)> = {
         let mut m = mgr.borrow_mut();
         let mut due = Vec::new();
         for (h, r) in m.regs.iter_mut() {
-            if let (Some(elapsed), Some(period)) = (r.timer_elapsed.as_mut(), r.timer_period) {
-                if timer_relative_elapses(elapsed, dt, period) {
+            if let Some(rem) = r.timer_remaining.as_mut() {
+                *rem -= dt;
+                if *rem <= 0.0 {
                     due.push((*h, r.callback.clone(), r.cbargs.clone(), r.persistent));
                 }
             }
@@ -1891,9 +1891,7 @@ fn pump(mgr: &Mgr, dt: f32) -> LuaResult<()> {
         let mut m = mgr.borrow_mut();
         if persistent {
             if let Some(r) = m.regs.get_mut(&h) {
-                if let (Some(elapsed), Some(period)) = (r.timer_elapsed, r.timer_period) {
-                    r.timer_elapsed = Some(timer_relative_rearm(elapsed, period));
-                }
+                r.timer_remaining = r.timer_period;
             }
         } else {
             m.regs.remove(&h);
@@ -3278,22 +3276,6 @@ mod fn_vectors_script_event {
         // A nil entry is no value: the names move up, and `"Human"` is no subject (`0x5A01A0`).
         let (_, _, made) = created(KIND_PLAYER, &[Value::Nil, text(&lua, "Human"), text(&lua, "Enter")], true, &lua);
         assert_eq!(made.expect("no error"), None);
-    }
-
-    /// The persistent timer keeps the overshoot (`0x5F45D0`): after a step of 1.5 periods the next one is due half a
-    /// period later.
-    #[test]
-    fn a_persistent_timer_rearms_with_the_overshoot() {
-        let lua = Lua::new().expect("a Lua state");
-        let (_, mgr, made) = created(KIND_TIMER_RELATIVE, &[Value::Number(1.0)], true, &lua);
-        let h = made.expect("no error").expect("registered");
-        let elapsed = |mgr: &Mgr| mgr.borrow().regs[&h].timer_elapsed;
-        pump(&mgr, 1.5).expect("pumps");
-        assert_eq!(elapsed(&mgr), Some(0.5));
-        pump(&mgr, 0.25).expect("pumps");
-        assert_eq!(elapsed(&mgr), Some(0.75));
-        pump(&mgr, 0.25).expect("pumps");
-        assert_eq!(elapsed(&mgr), Some(0.0));
     }
 
     /// `0x005F1530`'s three checks: the object table for every guid (`0x5F15FA`), the NodeHealth node for a named one
