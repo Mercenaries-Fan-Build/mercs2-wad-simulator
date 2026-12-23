@@ -1,0 +1,38 @@
+name: "0x8482F0, the login request"
+function: 0x008482F0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: edi = a NUL-terminated name (read at 0x848380), [esp+4] = the object the callback is a method of; ret 4, AL = 1. Copies the
+#   name, NUL included, to 0xF7F1D0.
+# Calls: as 0x847E90 (00847e90.yaml), with builder.+0x18(buffer, name, product, platform, 0x1176460, 0x1176480, 0) in place of +0x14,
+#   the callback 0x847FE0 and 0x2710 ms. product is 32 bytes on the stack ("GAME-MERCENARIES2-WIF" from 0xBE3174, then zeros), platform
+#   8 bytes ("PC" from 0xBBC764, then zeros).
+stubs:
+  - {name: buffer_new, convention: thiscall, args: [{name: this}, {name: storage}, {name: size}], returns: 0, at: 0x00975650}
+  - {name: buffer_drop, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009756B0}
+  - {name: core, convention: cdecl, args: [], returns: 0x01300000, at: 0x0096DAC0}
+  - {name: core4, convention: thiscall, args: [{name: this}], returns: [0x01300400, 0x01300800], at: 0x0D200010}
+  - {name: build, convention: thiscall, args: [{name: this}, {name: buffer}, {name: name, bytes: 64}, {name: product, bytes: 32}, {name: platform, bytes: 8}, {name: account}, {name: password}, {name: zero}], returns: 0, at: 0x0D210060}
+  - {name: sdk4, convention: thiscall, args: [{name: this}], returns: 0x01300C00, at: 0x0D220010}
+  - {name: send, convention: thiscall, args: [{name: this}, {name: buffer}, {name: callback, bytes: 24}, {name: zero}, {name: ms}], returns: 0, at: 0x0D230020}
+poke:
+  - {address: 0x01300000, bytes: "00103001"}
+  - {address: 0x01300400, bytes: "00203001"}
+  - {address: 0x01300800, bytes: "00303001"}
+  - {address: 0x01300C00, bytes: "00403001"}
+  - {address: 0x01301004, bytes: "1000200d"}
+  - {address: 0x01302018, bytes: "6000210d"}
+  - {address: 0x01303004, bytes: "1000220d"}
+  - {address: 0x01304008, bytes: "2000230d"}
+args:
+  - {name: owner, kind: int}
+  - {name: name, kind: in, size: 0x40, reg: edi}
+  - {name: saved, kind: global, address: 0x00F7F1D0, size: 0x40, fill: 0x5A, fields: [{name: x, offset: 0x3F, kind: u8, default: 0x5A}]}
+capture: [eax, "mem:0x00F7F1D0:64", calls]
+cases:
+  # "jsmith", "", 63 bytes, bytes after a NUL
+  - {owner: 0x01310000, name: "6a736d69746800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {owner: 0, name: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {owner: -1, name: "41414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414100"}
+  - {owner: 7, name: "61626300646566000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
