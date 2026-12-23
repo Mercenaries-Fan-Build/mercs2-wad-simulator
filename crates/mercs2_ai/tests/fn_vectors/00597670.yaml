@@ -1,0 +1,10 @@
+# 0x597670: `behaviours::run_in_dir_leave`, the +0x24 of "RunInDir". ECX = the node: byte +0x70 = 0.
+function: 0x00597670
+name: fn_00597670
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x80, fields: [{name: trigger, offset: 0x70, kind: int, default: 1}]}
+capture: ["out:self"]
+generate: {seed: 59, count: 10, edges: true}
