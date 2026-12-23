@@ -1,0 +1,38 @@
+# FUN_0086D2A0 (pc-v10): `luaX_next` (llex.c). The list row 0x86D2AC is its tail: the function starts at 0x86D2A0 (`push ecx; mov eax,[esi+4];
+# mov [esi+8],eax; jmp 0x493631`), the jump lands on `mov eax,0x11f; jmp 0x86D2AC` (a SecuROM splice: the first half sits in the image and runs here),
+# and 0x86D2AC is the compare with the look-ahead token. The row is tested through this entry. Convention: ESI = ls, no stack argument, `pop ecx; ret`
+# pops 0 (the entry's `push ecx` is the balanced pad). Reads ls: linenumber (+4), lookahead.token (+0x14), lookahead.seminfo (+0x18).
+# Writes ls: lastline (+8) = linenumber; if lookahead.token != 0x11f (TK_EOS): t.token (+0xC) = lookahead.token, t.seminfo (+0x10) = lookahead.seminfo,
+# lookahead.token = 0x11f; else t.token = llex(ls, &ls->t.seminfo) (call 0x86C9B0, ls in EAX, one stack argument, `add esp,4`; stubbed here: it answers
+# 0x2b '+' and writes no seminfo, like the lexer on the text "+").
+# Cases (by number, lookahead.token): 0 TK_EOS (the llex call); 1 TK_NUMBER 0x11c; 2 TK_NAME 0x11d; 3 '+'; 4 zero; 5 TK_EOS with linenumber INT_MAX;
+# 6 -1; 7 TK_STRING 0x11e.
+function: 0x0086d2a0
+name: fn_0086d2a0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: llex, convention: cdecl, args: [{name: ls, reg: eax}, {name: seminfo}], returns: 0x2b, at: 0x0086c9b0}
+args:
+  - name: ls
+    kind: inout
+    size: 0x40
+    reg: esi
+    fields:
+      - {name: cur, offset: 0, kind: int, default: 0x2b, edges: none}
+      - {name: line, offset: 4, kind: int, default: 5, edges: none}
+      - {name: last, offset: 8, kind: int, default: 1, edges: none}
+      - {name: tok, offset: 0xc, kind: int, default: 0x11d, edges: none}
+      - {name: tsem, offset: 0x10, kind: int, default: "0x0E100000", edges: none}
+      - {name: lat, offset: 0x14, kind: int, default: 0x11f, edges: none}
+      - {name: lsem, offset: 0x18, kind: int, default: "0x40490fdb", edges: none}
+capture: [eax, "out:ls", calls]
+cases:
+  - {ls: {lat: 0x11f}}
+  - {ls: {lat: 0x11c, lsem: "0x40490fdb"}}
+  - {ls: {lat: 0x11d, lsem: "0x0E100040"}}
+  - {ls: {lat: 0x2b, lsem: "0x00000007"}}
+  - {ls: {lat: 0, lsem: "0x00000009"}}
+  - {ls: {lat: 0x11f, line: 2147483647, last: 3}}
+  - {ls: {lat: 4294967295, lsem: "0x0000000b"}}
+  - {ls: {lat: 0x11e, lsem: "0x0E100080"}}
