@@ -1,0 +1,29 @@
+name: transform cache update received with the real words of the update, 0x6C6910 (TransformCache::receive_update)
+function: 0x006c6910
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+# As 006c6910.yaml for an untagged update with 0x6F90E0 run as it is (no row, so it calls nothing): it writes five words,
+#   four of them not zero. 0x6C6BF0's five words (`want`) equal those in the first case and differ in one word in each of
+#   the next five.
+stubs:
+  - {name: object, convention: cdecl, args: [{name: i}], returns: 0x014A3100, at: 0x006CDAF0}
+  - {name: expired, convention: stdcall, args: [{name: update, bytes: 28}], returns: 0, at: 0x006F9260}
+  - {name: expected, convention: cdecl, args: [{name: payload, reg: edi, bytes: 20}], returns: 0x014A3200, at: 0x006C6BF0}
+args:
+  - {name: update, kind: ptr, to: body}
+  - {name: body, kind: heap, size: 28, fields: [{name: id, offset: 0, kind: int, default: 0x1234}, {name: a, offset: 8, kind: int, default: 0xA1}, {name: b, offset: 12, kind: int, default: 0xB1}, {name: d, offset: 16, kind: int, default: 0x400000D1}, {name: e, offset: 20, kind: int, default: 0xE1}]}
+  - {name: cache, kind: in, size: 0x3C, reg: eax, fields: [{name: index, offset: 0x14, kind: ptr, to: idx}]}
+  - {name: rec, kind: global, address: 0x014A3000, size: 0x28, fields: [{name: key, offset: 0, kind: int, default: 0x1234}, {name: w1, offset: 4, kind: int, default: 0x51}, {name: flag, offset: 0x24, kind: u8, default: 0}]}
+  - {name: idx, kind: heap, size: 0x1008, fields: [{name: absent, offset: 4, kind: int, default: 0}, {name: v34, offset: 0xD8, kind: int, default: 0x014A3000}, {name: k34, offset: 0x8D8, kind: int, default: 0x1234}]}
+  - {name: want, kind: global, address: 0x014A3200, size: 0x14, fields: [{name: w0, offset: 0, kind: int, default: -2147483487}, {name: w1, offset: 4, kind: int, default: -2147483471}, {name: w2, offset: 8, kind: int, default: 0}, {name: w3, offset: 12, kind: int, default: -2147483423}, {name: w4, offset: 0x10, kind: int, default: 0}]}
+  - {name: tbl, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0}]}
+  - {name: rows, kind: global, address: 0x00DF9154, size: 0x24, fields: [{name: on, offset: 0x0C, kind: int, default: 0}]}
+capture: ["mem:0x014A3000:0x28", calls]
+cases:
+  - {}
+  - {want: {w0: 0xA1}}
+  - {want: {w1: 0xB1}}
+  - {want: {w2: -2147483439}}
+  - {want: {w3: 0xE1}}
+  - {want: {w4: 1}}
