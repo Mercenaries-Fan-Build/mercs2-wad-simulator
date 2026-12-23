@@ -1,0 +1,41 @@
+# 0x59AA10: `Actor::new`. `eax` = the guid, `esi` = the 0x98 bytes the caller allocated; answers `eax` = `esi`; plain `ret`.
+# It builds the actor node and, under it, seventeen behaviour nodes, each from the allocator (0x84AC20, `size` the first
+# stack word, `add esp,8` by the caller) through the constructor `0x592490` (which steps the generator [0xDFCBAC] twice
+# per node; "PathFollower" `0x594920` twice more) and copies each name with the C runtime's strncpy. The nodes are zeroed
+# blocks of the bump allocator, laid out in the order they are made from 0x0C000000, so a word no constructor writes
+# (for instance "FakeDead" +0x70, which its setup 0x597E60 writes later) is 0 here; the game leaves what the heap held.
+# `0x593B90` (the table) is never called here: the actor's +0x68 is 0 during construction.
+# Captures: the returned pointer, the actor's record, the generator word and the heap the nodes live in.
+function: 0x0059AA10
+name: fn_0059aa10
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: guid, kind: int, reg: eax, default: 7}
+  - name: self
+    kind: inout
+    size: 0x98
+    reg: esi
+    fields: [{name: z, offset: 0x94, kind: int, edges: none, min: 0, max: 0, default: 0}]
+  - name: clock
+    kind: global
+    address: 0x01175E6C
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 5000, edges: none, default: 100.0}]
+  - name: seed
+    kind: global
+    address: 0x00DFCBAC
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, default: 0x94153A94}]
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+capture: [eax, "out:self", "mem:0x00DFCBAC:4", "mem:0x0C000000:0x1300"]
+cases:
+  - {guid: 7}
+  - {guid: 0x4004B098, clock: {v: 1612.658}, seed: {v: 0}}
+  - {guid: 0, seed: {v: 1}}
+generate: {seed: 41, count: 20, edges: true}
