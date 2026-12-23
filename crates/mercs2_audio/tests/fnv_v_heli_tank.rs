@@ -227,7 +227,7 @@ fn put_tank(b: &mut [u8], m: &TankEngine) {
 
 #[test]
 fn fn_005fc4f0_tank_update() {
-    let rows = load(include_str!("fn_vectors/005fc4f0.vec"), "0x005fc4f0", 149);
+    let rows = load(include_str!("fn_vectors/005fc4f0.vec"), "0x005fc4f0", 153);
     let (mut unread, mut idle, mut heard, mut silenced) = (0, 0, std::collections::BTreeSet::new(), 0);
     assert!(rows.cases.iter().any(|c| rows.input(c, "action").is_empty()), "a row with no action");
     for c in &rows.cases {
