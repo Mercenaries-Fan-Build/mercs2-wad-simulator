@@ -10,7 +10,7 @@ function: 0x0058ca40
 convention: stdcall
 fpu_cw: 0x027F
 args:
-  - {name: key, kind: int, default: 0x5510, edges: none}
+  - {name: key, kind: int, min: 0x5510, max: 0x551F, default: 0x5510, edges: none}
   - {name: value, kind: in, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x77, edges: all}]}
   - name: kmid
     kind: global
@@ -59,7 +59,7 @@ args:
   - {name: vhigh, kind: global, address: 0x017BA080, size: 0x20, fields: [{name: sfe, offset: 20, kind: int, default: 6, edges: none}, {name: sff, offset: 28, kind: int, default: 7, edges: none}]}
   - {name: vlow, kind: global, address: 0x017B98A0, size: 0x20, fields: [{name: s0, offset: 4, kind: int, default: 8, edges: none}]}
   - {name: clock, kind: global, address: 0x017BA4A0, size: 8, fields: [{name: v, offset: 0, kind: int, default: 0xA000, edges: all}, {name: n, offset: 4, kind: int, default: 12, edges: all}]}
-capture: ["mem:0x017BA0A0:0x10", "mem:0x017BA0E0:0x40", "mem:0x017BA490:0x10", "mem:0x017B98A0:0x20", "mem:0x017B9920:0x80", "mem:0x017BA080:0x20", "mem:0x017BA4A0:8"]
+capture: ["mem:0x017BA0A0:0x400", "mem:0x017B98A0:0x800", "mem:0x017BA4A0:8"]
 cases:
   - {}
   - {key: 0x5530}
