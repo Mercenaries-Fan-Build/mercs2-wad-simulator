@@ -247,8 +247,9 @@ fn cinematic_rows(text: &str, resolves: bool) {
         let exe_calls = calls(&c.outputs[3], &[2, 5]);
         let engine = exe_calls.iter().find(|(stub, _)| *stub == 1).map(|(_, a)| a[0] as u8 != 0);
         let (sh, world) = host();
-        // Start where the engine call would change the state.
-        let start = engine == Some(false);
+        // With the engine call, start with no mode: it then exists exactly when the flag is true (from the mode existing,
+        // both flags release it). Without the call, start with one: a call with either flag would release it.
+        let start = engine.is_none();
         world.borrow_mut().roster.by_guid_mut(KEY).expect("the player").cinematic_depth = i32::from(start);
         same_answer(&sh, "SetCinematicMode", &args, pushed(c), c.index);
         let after = world.borrow().roster.by_guid(KEY).expect("the player").cinematic_depth;
