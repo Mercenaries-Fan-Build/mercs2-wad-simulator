@@ -1,0 +1,36 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00848d50
+# name: 0x848D50 with a negative persona count
+# spec_sha256: c3592634fc4bbf209aa7602dd71b727f036e45ac045f5db159c0e82e19896e15
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: list:int,region:global71@0x0117645b
+# captures: mem:0x0117645B:71,calls
+# cases: 1
+# stub: 0 count at=0x0d210010 args=this:word
+# stub: 1 entry at=0x0d210020 args=this:word,index:word
+# stub: 2 service at=0x0096dad0 args=
+# stub: 3 s4c at=0x0d200130 args=this:word,a:word
+# stub: 4 s48 at=0x0d200120 args=this:word,a:word
+# stub: 5 persona at=0x00989e60 args=this:word,name:word,a:word,b:word,c:word
+# stub: 6 persona_drop at=0x00989ea0 args=this:word
+# stub: 7 invoke at=0x0061c550 args=esi:word,edi:word,arr:4,count:word,flag:word
+# stub_args: 0 count unchecked no function of the image stands at 0x0d210010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 1 entry unchecked no function of the image stands at 0x0d210020 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 2 service unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dad0 does not say how many arguments its callers push
+# stub_args: 3 s4c unchecked no function of the image stands at 0x0d200130 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 4 s48 unchecked no function of the image stands at 0x0d200120 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 5 persona checked ret=16 at=0x00989e60
+# stub_args: 6 persona_drop checked ret=0 at=0x00989ea0
+# stub_args: 7 invoke unchecked the exe's code at 0x0061c550 does not settle it: an indirect jump at 0x0061c550: where it goes is not in the code
+# via: 0 | stub countx1
+# via: 0 | stub persona_dropx1
+# via: 0 | stub personax1
+# via: 0 | stub s48x1
+# via: 0 | stub servicex1
+0	returned	-	00023001,5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a	015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a,0500000000000000688d84000002300105000000d08d8400d4ff0e0f6064170100000000000000000000000002000000d58d840004000000e38d840000013001d4ff0e0f06000000ec8d8400d4ff0e0f
