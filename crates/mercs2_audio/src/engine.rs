@@ -542,6 +542,32 @@ impl std::error::Error for ResolveError {}
 /// Library version reported by `Sound._GetLibVersion` (`FUN_005e4300` → `DAT_00dfdb4c` = 12.0).
 pub const SOUND_LIB_VERSION: f32 = 12.0;
 
+/// What the engine holds for its sounds at one moment ([`AudioEngine::held`]). Everything but
+/// `free_stream_nodes` is zero once every cue has ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// Started cues.
+    pub cues: usize,
+    /// Their sound instances.
+    pub instances: usize,
+    /// Voice slots in use.
+    pub voices: usize,
+    /// Waves held.
+    pub waves: usize,
+    /// The mixer's sources.
+    pub sources: usize,
+    /// The mixer's emitters.
+    pub emitters: usize,
+    /// Emitter holders.
+    pub holders: usize,
+    /// Object emitter records.
+    pub objects: usize,
+    /// Stream reads queued or in flight.
+    pub queued_reads: usize,
+    /// Stream region nodes free, of [`crate::stream::REGION_NODES`].
+    pub free_stream_nodes: usize,
+}
+
 /// The audio engine facade.
 pub struct AudioEngine {
     /// The parsed cue/wave catalog (`sounddb`, `FUN_00835b80`).
@@ -2307,6 +2333,24 @@ impl AudioEngine {
     }
 
     // ---- frame + mix -----------------------------------------------------------------------------
+
+    /// What the engine holds now.
+    pub fn held(&self) -> Held {
+        let instances = |p: &Playback| usize::from(p.single.is_some()) + p.tracks.iter().map(|t| t.sounds.instances.len()).sum::<usize>();
+        let streams = self.streams.worker().lock().expect("the worker's lock is never held across a panic");
+        Held {
+            cues: self.playbacks.len(),
+            instances: self.playbacks.iter().map(instances).sum(),
+            voices: self.pool.active_count(),
+            waves: self.pool.waves_in_use(),
+            sources: self.mixer.active_sources(),
+            emitters: self.mixer.emitter_count(),
+            holders: self.holders.len(),
+            objects: self.objects.len(),
+            queued_reads: streams.queued(),
+            free_stream_nodes: streams.free_nodes(),
+        }
+    }
 
     /// The Pg update umbrella (`FUN_005fa950` + `FUN_006073c0`) once per sim tick: advance category
     /// fades, the bank load machine, and the voice FSMs. Sample mixing runs on
