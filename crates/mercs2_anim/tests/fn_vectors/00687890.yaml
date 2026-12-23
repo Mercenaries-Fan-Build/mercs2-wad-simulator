@@ -1,0 +1,115 @@
+name: "Face component message handler, 0x687890 (port FaceComponent::message)"
+function: 0x00687890
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# thiscall(ecx = component, message*), ret 4; the id at message+4. 0xE2EC63DD: 0x7295B0 (stub) with esi = component+0x28, the
+# player. Else +0x84 = 0; the actor at +0x20; its groups searched as default (+0x48: +4 name, +8 anims, +0x10 count), the array
+# (+0x5C data, +0x64 count, stride 0x14, same fields), then the added list (+0x68 sentinel pointer, +0x6C size; node: +4, +8,
+# +0x10 as a group, +0x14 next; begin() 0x687B50 is a SecuROM slot, run from the dump). Anims: stride 0x58, +4 name. A name is a
+# handle -> record {+4 references, +8 data, +0xC capacity, +0x10 length}; the hash is over the data with sign-extended bytes,
+# 0 for an empty string. On a match 0x729320 (stub) takes (component+0x28, &anim name, &group name); the stub records the handle
+# behind each pointer. The handle copy 0x728160 and release 0x728230 run as they are (the null name and the string table
+# pointer 0xF79518 are poked 0, so no release frees).
+# Each name buffer below is handle -> {record pointer (itself + 4), record, string}.
+# Cases: stop; a name in the default group, in an array group, in the added list only; a name in two groups (the earlier search
+# wins); a high byte; an empty name with id 0; other case; an unknown id; no actor.
+imports: auto
+slots: auto
+poke:
+  - {address: 0x017CF0E0, bytes: "00000000"}
+  - {address: 0x00F79518, bytes: "00000000"}
+stubs:
+  - {name: stop, at: 0x007295B0, convention: cdecl, args: [{name: player, reg: esi}], returns: 0}
+  - {name: start, at: 0x00729320, convention: stdcall, args: [{name: player}, {name: anim, bytes: 4}, {name: group, bytes: 4}], returns: 1}
+args:
+  - name: self
+    kind: this
+    size: 0x8C
+    fields:
+      - {name: actor, offset: 0x20, kind: ptr, to: actor}
+      - {name: time, offset: 0x84, kind: f32, default: 2.5, edges: none}
+  - name: msg
+    kind: in
+    size: 12
+    fields:
+      - {name: entity, offset: 0, kind: int, default: 7, edges: none, min: 1, max: 9}
+      - {name: id, offset: 4, kind: int, default: 0, edges: none, min: 0, max: 0}
+  - name: actor
+    kind: heap
+    size: 0x74
+    fields:
+      - {name: dname, offset: 0x4C, kind: ptr, to: gd}
+      - {name: danims, offset: 0x50, kind: ptr, to: dan}
+      - {name: dcount, offset: 0x58, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: array, offset: 0x5C, kind: ptr, to: arr}
+      - {name: acount, offset: 0x64, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: sentinel, offset: 0x68, kind: ptr, to: sent}
+      - {name: lcount, offset: 0x6C, kind: int, min: 0, max: 2, default: 2, edges: none}
+  - name: arr
+    kind: heap
+    size: 40
+    fields:
+      - {name: n0, offset: 4, kind: ptr, to: ga0}
+      - {name: a0, offset: 8, kind: ptr, to: aan0}
+      - {name: c0, offset: 16, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: n1, offset: 24, kind: ptr, to: ga1}
+      - {name: a1, offset: 28, kind: ptr, to: aan1}
+      - {name: c1, offset: 36, kind: int, min: 2, max: 2, default: 2, edges: none}
+  - name: sent
+    kind: heap
+    size: 24
+    fields:
+      - {name: first, offset: 0x14, kind: ptr, to: l0}
+  - name: l0
+    kind: heap
+    size: 24
+    fields:
+      - {name: name, offset: 4, kind: ptr, to: gl0}
+      - {name: anims, offset: 8, kind: ptr, to: lan0}
+      - {name: count, offset: 16, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: next, offset: 20, kind: ptr, to: l1}
+  - name: l1
+    kind: heap
+    size: 24
+    fields:
+      - {name: name, offset: 4, kind: ptr, to: gl1}
+      - {name: anims, offset: 8, kind: ptr, to: lan1}
+      - {name: count, offset: 16, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: next, offset: 20, kind: ptr, to: sent}
+  - {name: dan, kind: heap, size: 176, fields: [{name: p0, offset: 4, kind: ptr, to: d0}, {name: p1, offset: 92, kind: ptr, to: d1}]}
+  - {name: aan0, kind: heap, size: 176, fields: [{name: p0, offset: 4, kind: ptr, to: a0}, {name: p1, offset: 92, kind: ptr, to: a1}]}
+  - {name: aan1, kind: heap, size: 176, fields: [{name: p0, offset: 4, kind: ptr, to: a2}, {name: p1, offset: 92, kind: ptr, to: a3}]}
+  - {name: lan0, kind: heap, size: 88, fields: [{name: p0, offset: 4, kind: ptr, to: e0}]}
+  - {name: lan1, kind: heap, size: 88, fields: [{name: p0, offset: 4, kind: ptr, to: e1}]}
+  # group names "gd", "g0", "g1", "l0", "l1"
+  - {name: gd, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: gd, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: gd, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 2, edges: none, min: 2, max: 2}, {name: s0, offset: 24, kind: u8, default: 0x67, min: 0x67, max: 0x67, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x64, min: 0x64, max: 0x64, edges: none}]}
+  - {name: ga0, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: ga0, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: ga0, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 2, edges: none, min: 2, max: 2}, {name: s0, offset: 24, kind: u8, default: 0x67, min: 0x67, max: 0x67, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x30, min: 0x30, max: 0x30, edges: none}]}
+  - {name: ga1, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: ga1, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: ga1, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 2, edges: none, min: 2, max: 2}, {name: s0, offset: 24, kind: u8, default: 0x67, min: 0x67, max: 0x67, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x31, min: 0x31, max: 0x31, edges: none}]}
+  - {name: gl0, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: gl0, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: gl0, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 2, edges: none, min: 2, max: 2}, {name: s0, offset: 24, kind: u8, default: 0x6C, min: 0x6C, max: 0x6C, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x30, min: 0x30, max: 0x30, edges: none}]}
+  - {name: gl1, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: gl1, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: gl1, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 2, edges: none, min: 2, max: 2}, {name: s0, offset: 24, kind: u8, default: 0x6C, min: 0x6C, max: 0x6C, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x31, min: 0x31, max: 0x31, edges: none}]}
+  # anim names: d0 "alpha", d1 "beta", a0 "gamma", a1 "beta", a2 "caf\xE9", a3 "", e0 "delta", e1 "alpha"
+  - {name: d0, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: d0, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: d0, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 5, edges: none, min: 5, max: 5}, {name: s0, offset: 24, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x6C, min: 0x6C, max: 0x6C, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x70, min: 0x70, max: 0x70, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x68, min: 0x68, max: 0x68, edges: none}, {name: s4, offset: 28, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}]}
+  - {name: d1, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: d1, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: d1, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 4, edges: none, min: 4, max: 4}, {name: s0, offset: 24, kind: u8, default: 0x62, min: 0x62, max: 0x62, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x65, min: 0x65, max: 0x65, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x74, min: 0x74, max: 0x74, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}]}
+  - {name: a0, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: a0, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: a0, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 5, edges: none, min: 5, max: 5}, {name: s0, offset: 24, kind: u8, default: 0x67, min: 0x67, max: 0x67, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x6D, min: 0x6D, max: 0x6D, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x6D, min: 0x6D, max: 0x6D, edges: none}, {name: s4, offset: 28, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}]}
+  - {name: a1, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: a1, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: a1, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 4, edges: none, min: 4, max: 4}, {name: s0, offset: 24, kind: u8, default: 0x62, min: 0x62, max: 0x62, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x65, min: 0x65, max: 0x65, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x74, min: 0x74, max: 0x74, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}]}
+  - {name: a2, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: a2, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: a2, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 5, edges: none, min: 5, max: 5}, {name: s0, offset: 24, kind: u8, default: 0x63, min: 0x63, max: 0x63, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x66, min: 0x66, max: 0x66, edges: none}, {name: s3, offset: 27, kind: u8, default: 0xC3, min: 0xC3, max: 0xC3, edges: none}, {name: s4, offset: 28, kind: u8, default: 0xA9, min: 0xA9, max: 0xA9, edges: none}]}
+  - {name: a3, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: a3, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: a3, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}]}
+  - {name: e0, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: e0, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: e0, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 5, edges: none, min: 5, max: 5}, {name: s0, offset: 24, kind: u8, default: 0x64, min: 0x64, max: 0x64, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x65, min: 0x65, max: 0x65, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x6C, min: 0x6C, max: 0x6C, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x74, min: 0x74, max: 0x74, edges: none}, {name: s4, offset: 28, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}]}
+  - {name: e1, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: e1, at: 4}, {name: refs, offset: 8, kind: int, default: 9, edges: none, min: 9, max: 9}, {name: data, offset: 12, kind: ptr, to: e1, at: 24}, {name: cap, offset: 16, kind: int, default: 8, edges: none, min: 8, max: 8}, {name: len, offset: 20, kind: int, default: 5, edges: none, min: 5, max: 5}, {name: s0, offset: 24, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x6C, min: 0x6C, max: 0x6C, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x70, min: 0x70, max: 0x70, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x68, min: 0x68, max: 0x68, edges: none}, {name: s4, offset: 28, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}]}
+capture: ["out:self", calls]
+cases:
+  - {msg: {id: "0xE2EC63DD"}}
+  - {msg: {id: "0xC37D6213"}}
+  - {msg: {id: "0x367B6117"}}
+  - {msg: {id: "0xD0AAAE60"}}
+  - {msg: {id: "0xE37AE079"}}
+  - {msg: {id: "0x7E564551"}}
+  - {msg: {id: 0}}
+  - {msg: {id: "0xA4581D26"}}
+  - {msg: {id: "0xD0AAAE60"}, actor: {acount: 0, lcount: 0}}
+  - {msg: {id: "0x7E564551"}, actor: {acount: 0}}
+  - {msg: {id: "0x7E564551"}, actor: {lcount: 0}}
+  - {msg: {id: "0xE37AE079"}, actor: {acount: 1}}
+  - {msg: {id: "0xC37D6213"}, actor: null}
+  - {msg: {id: "0xE2EC63DD"}, actor: null, self: {time: "nan"}}
