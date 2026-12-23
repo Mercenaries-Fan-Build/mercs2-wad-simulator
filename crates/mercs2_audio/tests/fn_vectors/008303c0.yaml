@@ -1,0 +1,25 @@
+name: a set level on a record with a volume slot, 0x8303C0 (FUN_008303c0, categories::CategoryTable::set_slot_level)
+function: 0x008303C0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: eax = the slot, xmm0 = the level. Plain `ret`. Caller: 0x82F280 (tail jump). Calls 0x836940 (the exe's own code) when the
+#   linked record has a parent. The slot links record 1, whose parent is record 0 unless the case clears it.
+# Record 1's parent is an `int` field so a case can clear it: 0x0E000230 is this spec's pool address of `recs` (record 0).
+# Branches (cases that reach each): record (times ancestors) not above the level: case 0. above, state 1: case 1; state 3: case 2;
+#   state 0 with the target above the level: case 3; state 0 with the target not above: case 4; state 2: case 5; no parent: case 6.
+# Control word 0x027F (INFERRED main thread: the ancestor product is x87).
+args:
+  - {name: slot, kind: inout, size: 0x2C, reg: eax, fields: [{name: link, offset: 0, kind: ptr, to: recs, at: 0x10}, {name: sv, offset: 4, kind: f32, min: -2, max: 2}, {name: state, offset: 0xC, kind: int, min: 0, max: 4, edges: bounded}, {name: kind, offset: 0x10, kind: int, min: 0, max: 1, edges: bounded}, {name: refs, offset: 0x14, kind: int, min: -2, max: 3}, {name: target, offset: 0x1C, kind: f32, min: -2, max: 2}]}
+  - {name: level, kind: f32, reg: xmm0, min: -2, max: 2}
+  - {name: recs, kind: heap, size: 0x40, fields: [{name: v0, offset: 0x04, kind: f32, min: -2, max: 2}, {name: p1, offset: 0x10, kind: int, min: 0x0E000230, max: 0x0E000230, edges: none}, {name: v1, offset: 0x14, kind: f32, min: -2, max: 2}]}
+capture: ["out:slot", "out:recs"]
+cases:
+  - {slot: {state: 3}, level: 0.9, recs: {v0: 0.5, v1: 0.5}}
+  - {slot: {state: 1}, level: 0.1, recs: {v0: 0.5, v1: 0.5}}
+  - {slot: {state: 3}, level: 0.1, recs: {v0: 0.5, v1: 0.5}}
+  - {slot: {state: 0, target: 0.5}, level: 0.1, recs: {v0: 0.5, v1: 0.5}}
+  - {slot: {state: 0, target: 0.05}, level: 0.1, recs: {v0: 0.5, v1: 0.5}}
+  - {slot: {state: 2}, level: 0.1, recs: {v0: 0.5, v1: 0.5}}
+  - {slot: {state: 3}, level: 0.4, recs: {v0: 0.5, p1: "0x00000000", v1: 0.5}}
+generate: {seed: 8303, count: 300, edges: true}
