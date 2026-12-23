@@ -17,7 +17,9 @@ args:
   - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
   - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
   - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
-capture: [calls]
+  # the block +0xD9C8 (0x14DCBF0), filled so that a write by a guarded row would show
+  - {name: g_block, kind: global, address: 0x014DCBF0, size: 0x98, fill: 0xAA, fields: [{name: v, offset: 0, kind: u8, default: 0xAA}]}
+capture: ["mem:0x014DCBF0:0x98", calls]
 cases:
   - {g_mode: {v: 0}}
   - {g_net: {v: 0}}
