@@ -128,7 +128,7 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::{Case, Vectors};
-use mercs2_net::event_queue::PAYLOAD_BYTES;
+use mercs2_net::event_queue::{EventEntry, PAYLOAD_BYTES};
 use mercs2_net::layer_sync::*;
 use mercs2_net::net_state::{ChannelHost, ChannelSlot, NetStateTable, PlayerWords, SlotMessage, InventoryHost};
 use support::*;
@@ -488,39 +488,39 @@ impl ReplicaHost for Host {
 }
 
 fn slot_of(b: &[u8]) -> ChannelSlot {
-    ChannelSlot { key: word(b, 4), id: half(b, 8), flags: half(b, 0xA), flags_12: half(b, 0x12), flags_14: b[0x14] }
+    ChannelSlot {
+        key: word(b, 4),
+        id: half(b, 8),
+        flags: half(b, 0xA),
+        incoming_key: word(b, 0xC),
+        incoming_id: half(b, 0x10),
+        flags_12: half(b, 0x12),
+        flags_14: b[0x14],
+    }
 }
 
 fn slot_into(b: &mut [u8], s: &ChannelSlot) {
     put(b, 4, s.key);
     put_half(b, 8, s.id);
     put_half(b, 0xA, s.flags);
+    put(b, 0xC, s.incoming_key);
+    put_half(b, 0x10, s.incoming_id);
     put_half(b, 0x12, s.flags_12);
     b[0x14] = s.flags_14;
 }
 
-fn layer_of(b: &[u8]) -> LayerRecord {
-    LayerRecord { slot: slot_of(b), incoming_key: word(b, 0xC), incoming_id: half(b, 0x10) }
-}
-
-fn layer_into(b: &mut [u8], r: &LayerRecord) {
-    slot_into(b, &r.slot);
-    put(b, 0xC, r.incoming_key);
-    put_half(b, 0x10, r.incoming_id);
-}
-
-fn replica_of(b: &[u8]) -> Replica64 {
-    let mut r = Replica64::default();
-    r.entry.payload.copy_from_slice(&b[4..0x44]);
+fn replica_of(b: &[u8]) -> EventEntry {
+    let mut r = EventEntry::default();
+    r.payload.copy_from_slice(&b[4..0x44]);
     r.set_incoming(&std::array::from_fn(|k| b[0x44 + k]));
-    r.entry.flags_84 = b[0x84];
+    r.flags_84 = b[0x84];
     r
 }
 
-fn replica_into(b: &mut [u8], r: &Replica64) {
-    b[4..0x44].copy_from_slice(&r.entry.payload);
+fn replica_into(b: &mut [u8], r: &EventEntry) {
+    b[4..0x44].copy_from_slice(&r.payload);
     b[0x44..0x84].copy_from_slice(&r.incoming());
-    b[0x84] = r.entry.flags_84;
+    b[0x84] = r.flags_84;
 }
 
 fn records_of(b: &[u8]) -> FactionRecords {
@@ -624,11 +624,11 @@ fn fn_006f9d50_reset() {
     let v = load(include_str!("fn_vectors/006f9d50.vec"), "0x006f9d50", 12);
     for c in &v.cases {
         let before = input(&v, c, "rec");
-        let mut rec = layer_of(before);
+        let mut rec = slot_of(before);
         let mut cursor = half(input(&v, c, "cursor"), 0);
         rec.reset(&mut cursor);
         let mut after = before.to_vec();
-        layer_into(&mut after, &rec);
+        slot_into(&mut after, &rec);
         assert_eq!(after, c.outputs[0], "case {}", c.index);
         let mut word_after = input(&v, c, "cursor").to_vec();
         put_half(&mut word_after, 0, cursor);
@@ -815,7 +815,7 @@ fn fn_006f9d70_send() {
         let v = load(text, "0x006f9d70", rows);
         for c in &v.cases {
             let before = input(&v, c, "rec");
-            let mut rec = layer_of(before);
+            let mut rec = slot_of(before);
             let mut host = Host { answers: Answers { player_count: vec![count], ..Answers::default() }, ..Host::default() };
             let mut sent = Vec::new();
             let result = rec.send(&mut host, &mut |message, edi| {
@@ -825,7 +825,7 @@ fn fn_006f9d70_send() {
             host.log.extend(sent);
             assert_eq!(u8::from(result), c.outputs[0][0], "case {}", c.index);
             let mut after = before.to_vec();
-            layer_into(&mut after, &rec);
+            slot_into(&mut after, &rec);
             assert_eq!(after, c.outputs[1], "case {}", c.index);
             assert_eq!(host.log, exe_calls(&v, &c.outputs[2]), "case {}", c.index);
         }
@@ -1130,7 +1130,7 @@ fn fn_006f9df0_apply_layer_record() {
     let v = load(include_str!("fn_vectors/006f9df0.vec"), "0x006f9df0", 28);
     for c in &v.cases {
         let before = input(&v, c, "rec");
-        let mut rec = layer_of(before);
+        let mut rec = slot_of(before);
         let mut table = NetStateTable::default();
         let (slot900, slot901) = (input(&v, c, "slot900"), input(&v, c, "slot901"));
         table.slots[900] = slot_of(slot900);
@@ -1160,7 +1160,7 @@ fn fn_006f9df0_apply_layer_record() {
         };
         rec.apply(value(&v, c, "server") != 0, &mut group, &mut script);
         let mut after = before.to_vec();
-        layer_into(&mut after, &rec);
+        slot_into(&mut after, &rec);
         assert_eq!(after, c.outputs[0], "case {}", c.index);
         assert_eq!(script.stack, c.outputs[1], "case {}", c.index);
         assert_eq!(vec![script.entry.flags_18], c.outputs[2], "case {}", c.index);
