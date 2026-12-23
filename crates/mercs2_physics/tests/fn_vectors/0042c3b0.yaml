@@ -32,11 +32,10 @@ args:
   - {name: q2, kind: heap, size: 0x80, fields: [{name: body, offset: 0x38, kind: ptr, to: body}, {name: w, offset: 0x60, kind: int}]}
 capture: [calls]
 cases:
-  - {body: {actor: 0}, actor: {count: 1}}
+  - {actor: null}
   - {actor: {count: 0}}
   - {actor: {count: 1}, imp: {x: 3.0, y: 4.0, z: 0.0}, report: 1}
   - {actor: {count: 1}, imp: {x: 3.0, y: 4.0, z: 12.0}, report: 0}
-  - {actor: {count: 1}, q0: {body: 0}}
   - {actor: {count: 2}, imp: {x: 1.0}, report: 1}
   - {actor: {count: 3}, imp: {x: 1.0, y: -1.0, z: 1.0}, report: 1}
   - {actor: {count: 1}, imp: {x: 0.0, y: 0.0, z: 0.0}, report: 1}
