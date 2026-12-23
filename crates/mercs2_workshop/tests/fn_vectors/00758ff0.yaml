@@ -1,0 +1,27 @@
+# 0x00758FF0, thiscall, ret 4: the +0xC of the first resource whose +0x14 is the object, else 0xFFFFFFFF.
+# Cases: empty (0), first (1), second (2), none (3), two with one object (4), a null object (5).
+function: 0x00758ff0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: int, default: 0x019F8000}
+  - {name: obj, kind: int}
+  - name: mgr
+    kind: global
+    address: 0x019F8000
+    size: 0x1c
+    fields: [{name: head, offset: 0x18, kind: int}]
+  - name: a
+    kind: global
+    address: 0x019F8100
+    size: 0x18
+    fields: &res [{name: next, offset: 4, kind: int}, {name: id, offset: 0xc, kind: int}, {name: obj, offset: 0x14, kind: int}]
+  - {name: b, kind: global, address: 0x019F8200, size: 0x18, fields: *res}
+capture: [eax]
+cases:
+  - {obj: 0x019F5000, mgr: {head: 0}}
+  - {obj: 0x019F5000, mgr: {head: 0x019F8100}, a: {next: 0x019F8200, id: 5, obj: 0x019F5000}, b: {id: 6, obj: 0x019F5004}}
+  - {obj: 0x019F5004, mgr: {head: 0x019F8100}, a: {next: 0x019F8200, id: 5, obj: 0x019F5000}, b: {id: 6, obj: 0x019F5004}}
+  - {obj: 0x019F5008, mgr: {head: 0x019F8100}, a: {next: 0x019F8200, id: 5, obj: 0x019F5000}, b: {id: 6, obj: 0x019F5004}}
+  - {obj: 0x019F5000, mgr: {head: 0x019F8100}, a: {next: 0x019F8200, id: 5, obj: 0x019F5000}, b: {id: 6, obj: 0x019F5000}}
+  - {obj: 0, mgr: {head: 0x019F8100}, a: {next: 0, id: 5, obj: 0}}
