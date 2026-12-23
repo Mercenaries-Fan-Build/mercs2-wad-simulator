@@ -1,0 +1,55 @@
+# 0x593F50: `run_actor`. `eax` = the actor, stack: dt f32; `ret 4`. When the actor's byte +0x79 is 0: with +0x68 == 0 it calls
+# 0x593B90 (EDI = the actor, the table build), then the actor's vtable +0x14 and, through 0x592780, the +0x14 of every node
+# under it (the node, then its children, then its siblings), and sets +0x79. Then the actor's vtable +0xC(dt) and +0x10(dt).
+# The nodes: actor -> (c1 -> (c1a), c2). 0x593B90 and the three vtable slots are recording stubs; the actor's and the
+# nodes' vtables are the one `vt`.
+function: 0x00593F50
+name: fn_00593f50
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: actor
+    kind: inout
+    size: 0x98
+    reg: eax
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: child, offset: 0x64, kind: ptr, to: c1}
+      - {name: reg, offset: 0x68, kind: int, edges: bounded, min: 0, max: 1, default: 1}
+      - {name: done, offset: 0x79, kind: u8, edges: bounded, min: 0, max: 1, default: 0}
+  - {name: dt, kind: f32, min: -1, max: 1, default: 0.033}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: sel, offset: 0xC, kind: stub, to: select}
+      - {name: upd, offset: 0x10, kind: stub, to: update}
+      - {name: set, offset: 0x14, kind: stub, to: setup}
+  - name: c1
+    kind: heap
+    size: 0x70
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: next, offset: 0x60, kind: ptr, to: c2}
+      - {name: child, offset: 0x64, kind: ptr, to: c1a}
+  - name: c1a
+    kind: heap
+    size: 0x70
+    fields: [{name: vt, offset: 0, kind: ptr, to: vt}]
+  - name: c2
+    kind: heap
+    size: 0x70
+    fields: [{name: vt, offset: 0, kind: ptr, to: vt}]
+stubs:
+  - {name: table, at: 0x00593B90, convention: cdecl, args: [{name: actor, reg: edi}], returns: 0}
+  - {name: setup, convention: thiscall, args: [{name: node}], returns: 0}
+  - {name: select, convention: thiscall, args: [{name: node}, {name: dt}], returns: 0}
+  - {name: update, convention: thiscall, args: [{name: node}, {name: dt}], returns: 0}
+capture: ["out:actor", calls]
+cases:
+  - {actor: {done: 0, reg: 0}}
+  - {actor: {done: 0, reg: 1}}
+  - {actor: {done: 1, reg: 0}}
+  - {actor: {done: 1, reg: 1}, dt: 0.0}
+generate: {seed: 5, count: 20, edges: true}
