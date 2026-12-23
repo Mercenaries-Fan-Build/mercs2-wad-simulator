@@ -450,6 +450,66 @@ fn a_helicopter_somebody_else_flies_holds_three_voices() {
     assert_eq!((rig.cues(), rig.voices()), (any, 3));
 }
 
+/// Ground for the Havok world: a fixed box whose top is at height `top`, 600 m square about [`POS`].
+fn put_floor(rig: &mut Rig, top: f32) {
+    use mercs2_core::glam::{Quat, Vec3};
+    use mercs2_engine::physics::hkp::body::WorldBody;
+    use mercs2_engine::physics::hkp::entity::RESPONSE_SIMPLE_CONTACT;
+    use mercs2_engine::physics::hkp::shape::{Convex, ConvexVerticesShape, RootShape};
+    use mercs2_engine::physics::hkp::{Material, Motion, RigidBody};
+    let (lo, hi) = (Vec3::new(POS[0] - 300.0, top - 4.0, POS[2] - 300.0), Vec3::new(POS[0] + 300.0, top, POS[2] + 300.0));
+    // The box shrunk by its convex radius: eight vertices in two blocks of four.
+    let radius = 0.05;
+    let (a, b) = (lo + Vec3::splat(radius), hi - Vec3::splat(radius));
+    let v: Vec<Vec3> = (0..8).map(|i| Vec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z })).collect();
+    let block = |k: usize| [0, 1, 2].map(|c| [0, 1, 2, 3].map(|l| v[4 * k + l][c]));
+    let (he, c) = ((b - a) * 0.5, (a + b) * 0.5);
+    let shape = RootShape::Convex(Convex::Vertices(ConvexVerticesShape { radius, aabb_half_extents: [he.x, he.y, he.z, 0.0], aabb_center: [c.x, c.y, c.z, 0.0], rotated_vertices: vec![block(0), block(1)], num_vertices: 8, plane_equations: Vec::new() }));
+    let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
+    let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 0xFFFF_FFFF, 0xFFFF);
+    // The static owner class, `0xBA9368`.
+    let owner = havok::link_owner(0x0070_0000, 0x00BA_9368, false).unwrap_or_else(|e| panic!("{e}"));
+    let bodies = vec![WorldBody { body, shape, collision_filter_info: 0, quality_type: 1 }];
+    rig.game.insert_unit(&mut rig.havok, 0x70_0000, owner, bodies, (Vec3::ZERO, Quat::IDENTITY)).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// A helicopter left 4 m over the ground comes down by itself, its rotor runs down and its engine stops: nothing sends it a
+/// message. Control: in the air, a second after the pilot is gone, it is still heard at full rotor.
+#[test]
+fn a_helicopter_left_over_the_ground_lands_and_goes_silent() {
+    let mut rig = Rig::new(HELI, true);
+    let any = rig.cues_for(HELI_SET, &ENGINE_ANY);
+    rig.enter("uOther");
+    rig.hold(360, true);
+    put_floor(&mut rig, POS[1] - 4.0);
+    rig.havok.world.gravity = [0.0, -9.81, 0.0, 0.0];
+    // What the game posts for a player who leaves (`0x6994E0`): every input released.
+    let release = mercs2_engine::vehicle::CommandRecord::new(rig.vehicle, 0x6C5F_1491, 1.0);
+    rig.game.heli_command(&mut rig.havok, &release);
+    rig.lua.exec("assert(Vehicle.Exit(uOther))", "@exit").unwrap_or_else(|e| panic!("{e}"));
+    let audio = rig.host.borrow().audio();
+    // The frames without [`Rig::pin`]: the step moves the helicopter.
+    for frame in 0..600 {
+        let (ecs, guids) = (rig.ecs.clone(), rig.host.borrow().guids());
+        mercs2_engine::riding::drain_seat_changes(&rig.host, &ecs, &guids, &mut rig.game, &mut rig.havok).unwrap_or_else(|e| panic!("{e}"));
+        let hero = u32::try_from(rig.host.borrow().hero_key()).expect("a 32-bit key");
+        rig.clock += DT;
+        rig.game.car_inputs = frame_inputs(&rig.stream, hero, rig.clock);
+        havok::step(&mut rig.havok, &mut rig.game, &mut ecs.borrow_mut(), &Dry, DT, &mut |_, _, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
+        mercs2_engine::riding::scene_follows_vehicles(&ecs.borrow(), &mut guids.borrow_mut());
+        rig.host.borrow_mut().serve_sound_banks().unwrap_or_else(|e| panic!("{e}"));
+        rig.host.borrow_mut().update_sound_events(&mut rig.game, &rig.havok, DT).unwrap_or_else(|e| panic!("{e}"));
+        rig.host.borrow().update_sound_emitters(DT);
+        audio.borrow_mut().tick(DT);
+        audio.borrow_mut().render(1600);
+        if frame == 30 {
+            assert_eq!((rig.rotor(), rig.cues()), (1.0, any.clone()), "still in the air");
+        }
+    }
+    assert!(rig.rotor() < 0.05, "{}", rig.rotor());
+    assert_eq!((rig.cues(), rig.voices()), (Vec::new(), 0));
+}
+
 /// A car whose body is turned a quarter against its entity and goes along the entity's forward: the share of the top speed
 /// is the whole velocity's (slot `0x430950` takes the entity's axis), where the body's axis would give none.
 #[test]
