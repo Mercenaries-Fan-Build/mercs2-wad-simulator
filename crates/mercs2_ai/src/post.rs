@@ -1398,7 +1398,7 @@ pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u3
             }
             // [0xBBC7EC] = 0.25
             let x = world.relation_5880d0(speaker, subject);
-            yes(x >= 0.0 && 0.25 > x)
+            yes((0.0..0.25).contains(&x))
         }
         0xCE27_C791 => yes(class() == 2),
         0xD260_1C86 | 0xD429_52D1 => yes(soldier_with(0xDCC8_B14D)),
@@ -1539,7 +1539,7 @@ pub struct Words<'a>(pub &'a [u8]);
 
 impl Words<'_> {
     /// The next word, none past the end.
-    pub fn next(&mut self) -> Option<u32> {
+    pub fn take_word(&mut self) -> Option<u32> {
         let (word, rest) = self.0.split_first_chunk::<4>()?;
         self.0 = rest;
         Some(u32::from_le_bytes(*word))
@@ -1562,7 +1562,7 @@ impl ChatterRow {
         let mut row = ChatterRow::default();
         let tables: [&[Condition]; 5] = [&CONDITIONS_A, &CONDITIONS_B, &CONDITIONS_C, &CONDITIONS_D, &CONDITIONS_E];
         for i in 0..6 {
-            let name = words.next()?;
+            let name = words.take_word()?;
             let index = if i == 0 {
                 row.kind = name;
                 KINDS.iter().position(|&k| k == name)
@@ -1571,22 +1571,22 @@ impl ChatterRow {
             };
             row.conditions[i] = index.map_or(0xFF, |n| n as u8);
         }
-        let count = words.next()? as i32;
+        let count = words.take_word()? as i32;
         for _ in 0..count.max(0) {
-            let sound = words.next()?;
-            let weight = f32::from_bits(words.next()?);
+            let sound = words.take_word()?;
+            let weight = f32::from_bits(words.take_word()?);
             let mut missions = [0xFF; 3];
             let mut named = false;
             for m in &mut missions {
-                let name = words.next()?;
+                let name = words.take_word()?;
                 if name != 0 {
                     *m = mission(name);
                     named = true;
                 }
             }
-            let flags = words.next()? as u8 | if named { 0x20 } else { 0 };
+            let flags = words.take_word()? as u8 | if named { 0x20 } else { 0 };
             // [0xB92870] = 100.0
-            let second = if version > 2 { f32::from_bits(words.next()?) } else { 100.0 };
+            let second = if version > 2 { f32::from_bits(words.take_word()?) } else { 100.0 };
             row.lines.push(ChatterLine {
                 sound,
                 at_4: round_up(-0.0 - second),
@@ -1605,8 +1605,8 @@ impl ChatterAsset {
     /// [`ChatterRow::read`] takes it. None when the data is shorter than it says.
     pub fn read(data: &[u8], mission: &mut impl FnMut(u32) -> u8) -> Option<ChatterAsset> {
         let mut words = Words(data);
-        let version = words.next()?;
-        let count = words.next()?;
+        let version = words.take_word()?;
+        let count = words.take_word()?;
         let mut asset = ChatterAsset::default();
         for _ in 0..count {
             asset.rows.push(ChatterRow::read(&mut words, version, mission)?);
@@ -1888,16 +1888,15 @@ impl Chatter {
         false
     }
 
-    /// `0x4F1490(message)` (slot body `0x2479C50`): the rows of the message's chatter asset that weigh above 0 for it,
-    /// said with [`Chatter::say_row`]. Nothing for a voice whose asset is not loaded and ready.
-    pub fn say_message(
-        &mut self,
+    /// What `0x4F1490(message)` (slot body `0x2479C50`) hands `0x4F1230`: whether the line is played here
+    /// ([`LineOut::plays_here`]) and the rows of the message's chatter asset that weigh above 0 for it. None for a
+    /// voice whose asset is not loaded and ready, and without the byte.
+    pub fn rows_to_say(
         message: &Message,
         flag_d0094a: bool,
-        seed: &mut u32,
         world: &(impl ConditionWorld + ?Sized),
         game: &mut impl LineOut,
-    ) {
+    ) -> Option<(bool, Vec<usize>)> {
         let ctx = RemarkContext {
             speaker: message.sender,
             kind: message.kind,
@@ -1906,13 +1905,25 @@ impl Chatter {
             a10: message.a10,
         };
         let Some((2 | 4, asset)) = game.chatter_asset(message.voice) else {
-            return;
+            return None;
         };
         let rows = rows_for(asset, &ctx, flag_d0094a, world);
-        // The borrow of the asset ends here; the game is asked for the byte and then for the asset again.
-        let Some(here) = game.plays_here(message) else {
+        Some((game.plays_here(message)?, rows))
+    }
+
+    /// `0x4F1490(message)`: [`Chatter::rows_to_say`], said with [`Chatter::say_row`].
+    pub fn say_message(
+        &mut self,
+        message: &Message,
+        flag_d0094a: bool,
+        seed: &mut u32,
+        world: &(impl ConditionWorld + ?Sized),
+        game: &mut impl LineOut,
+    ) {
+        let Some((here, rows)) = Self::rows_to_say(message, flag_d0094a, world, game) else {
             return;
         };
+        // The asset is borrowed from the game, which the say also calls.
         let Some(asset) = game.chatter_asset(message.voice).map(|(_, asset)| asset.clone()) else {
             return;
         };
