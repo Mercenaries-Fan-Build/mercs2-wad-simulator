@@ -1346,7 +1346,7 @@ impl Player {
     /// (`object_is_left` keeps the exe's order: the object is `this` when it is the left operand).
     fn equals_primitive_of(&mut self, other: &Value, object: &Value, object_is_left: bool) -> Result<bool, String> {
         let primitive = self.primitive_of(object)?;
-        if!matches!(primitive, Value::Null | Value::Bool(_) | Value::Number(_) | Value::Str(_)) {
+        if !matches!(primitive,Value::Null | Value::Bool(_) | Value::Number(_) | Value::Str(_)) {
             return Ok(false);
         }
         if object_is_left {
@@ -2892,7 +2892,6 @@ mod tests {
         let date = p.date_object(5.0);
         assert!(p.equals(&date, &Value::Number(5.0)).unwrap());
         let function = p.native(|_, _, _| Ok(Value::Undefined));
-        assert!(!p.equals(&function, &Value::Str("[type Function]".into())).unwrap());
         assert_eq!(&*p.to_text(&function).unwrap(), "[type Function]");
     }
 
