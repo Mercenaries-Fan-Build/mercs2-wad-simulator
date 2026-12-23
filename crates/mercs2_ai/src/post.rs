@@ -1280,6 +1280,18 @@ pub trait ConditionWorld {
     fn side_6654b0(&self, a: u32) -> u32;
     /// `0x672F60(b)`.
     fn vehicle_of_672f60(&self, b: u32) -> u32;
+    /// `0x4F1790(eax = a, edi = b)`: [`weight_4f1790`] over the two callees above.
+    fn weight_4f1790(&self, a: u32, b: u32) -> f32 {
+        weight_4f1790(a, b, |a| self.side_6654b0(a), |b| self.vehicle_of_672f60(b))
+    }
+    /// `0x4F18B0`: [`condition_4f18b0`].
+    fn judge_4f18b0(&self, condition: u32, subject: u32, speaker: u32, position: u32) -> f32 {
+        condition_4f18b0(condition, subject, speaker, position, self)
+    }
+    /// `0x4EFAC0(eax = guid)` with `label` in `edi`: [`score_4efac0`], whose `0x4F17E0` tests that label.
+    fn score_4efac0(&self, guid: u32, label: u32) -> f32 {
+        score_4efac0(guid, &Labelled { world: self, label })
+    }
 }
 
 /// [`score_4efac0`]'s callees for a caller that has left `label` in `edi`, which `0x4F17E0` tests.
@@ -1308,7 +1320,8 @@ fn yes(is: bool) -> f32 {
 }
 
 /// `0x4F18B0(eax = condition, ecx = subject; speaker, position)`: how the named condition judges `subject` at a row's
-/// `position` (0..4): 1 yes, -1 no, 0 for a name it does not know.
+/// `position` (0..4): 1 yes, -1 no, 0 for a name it does not know. [`ConditionWorld::judge_4f18b0`] is how
+/// [`row_weight`] reaches it.
 pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u32, world: &(impl ConditionWorld + ?Sized)) -> f32 {
     if position == 3 {
         let x = world.attitude_588730(speaker, subject);
@@ -1322,7 +1335,7 @@ pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u3
     let labelled = |label: u32| world.has_label(subject, label);
     let soldier_with = |label: u32| world.soldier_4f1ed0(subject) && labelled(label);
     let class = || world.vehicle_class_4f20d0(subject);
-    let scored = |label: u32| score_4efac0(subject, &Labelled { world, label });
+    let scored = |label: u32| world.score_4efac0(subject, label);
     match condition {
         0 | 0x27DE_7135 => 1.0,
         0x26EC_3650 => yes(soldier_with(0x4135_9CCE)),
@@ -1419,13 +1432,13 @@ pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, worl
     if !flag_d0094a && ctx.kind == 0xF443_4ADE && ctx.a08 == ctx.speaker {
         return -1.0;
     }
-    let pair = |a: u32, b: u32| weight_4f1790(a, b, |a| world.side_6654b0(a), |b| world.vehicle_of_672f60(b));
+    let pair = |a: u32, b: u32| world.weight_4f1790(a, b);
     // A signed byte below 0 is past the table's end in the exe's unsigned compare.
     let named = |table: &'static [Condition], i: usize| table.get(usize::from(row.conditions[i])).copied();
     let judged = |(name, how, arg): Condition, subject: u32, position: u32| match how {
         2 => Some(pair(subject, arg)),
         3 => Some(yes(world.has_label(subject, arg))),
-        4 => Some(condition_4f18b0(name, subject, ctx.speaker, position, world)),
+        4 => Some(world.judge_4f18b0(name, subject, ctx.speaker, position)),
         _ => None,
     };
     let mut weight = 1.0;
@@ -1463,7 +1476,7 @@ pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, worl
         match how {
             0 => return 0.0,
             2 => weight = pair(ctx.a10, arg),
-            4 => weight = condition_4f18b0(name, ctx.a08, ctx.speaker, 3, world),
+            4 => weight = world.judge_4f18b0(name, ctx.a08, ctx.speaker, 3),
             _ => {}
         }
     }
