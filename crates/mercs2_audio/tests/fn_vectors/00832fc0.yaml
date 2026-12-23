@@ -1,0 +1,147 @@
+name: the effect GUID lookup (FUN_00832FC0, called by 0x832710 and 0x832A80)
+function: 0x00832fc0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: eax = the audio system object (MOV ESI,EAX at 0x832FCA), [esp+4] = the out buffer, [esp+8] = the key GUID. ret 8.
+# Reads: the key, [obj+0x388] the property set (vtable slots 0xC Get, 0x10 Set), per slot n in 0..4 the effect GUID at
+#   [obj+0x3BC+0x20*n] and the taken key at [obj+0x3CC+0x20*n], the null GUID at 0xB6A800 and the length 0x10 at [0x245D838]
+#   (0x82A9C0) and [0x245D804] (0x830510).
+# Writes: [obj+0x3CC+0x20*n] (the key, at 0x83314C / 0x833159) for the slot taken, the 16 bytes at the out buffer. Returns the
+#   out pointer (not captured).
+# Calls: Get (slot 0xC, stdcall: this, guid, prop, inst, instlen, data, len, retlen), Set (slot 0x10), 0x831F60 (hr check,
+#   ESI = obj). 0x82A9C0, 0x830470 and 0x830510 run as the exe has them.
+# The Get poked at 0x019FAC00 answers from the case's `script` global: a call counter, then for call k an entry of 20 bytes,
+# a byte count n and 16 bytes, of which the first n are copied into the caller's buffer (n = 0 writes nothing, so the buffer
+# keeps what the function put there: 0xFFFFFFFF for property 0x10004, the null GUID for 0x10002). It writes no length (the
+# function does not read it) and jumps to the recording stub.
+# Branches: key null; a slot passed over for a null effect GUID and for a taken key; state 1 with the GUID read equal to the
+#   key, different, and not written; state 0 (the Set); other states, among them the untouched 0xFFFFFFFF; a later slot
+#   taken; no slot taken. The failing checks are 00832fc0_fail.yaml and 00832fc0_mix.yaml.
+poke:
+  - {address: 0x019FAC00, bytes: "565751a100ad9f01ff0500ad9f016bc0148db004ad9f018b0e83c6048b7c2424f3a4595f5ee9e653800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 16}, {name: len}]
+    returns: [1, 2, 3, 4]
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: [257, 258, 259, 260, 261, 262, 263, 264]
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: 1
+args:
+  - name: self
+    kind: inout
+    reg: eax
+    size: 0x440
+    fields:
+      # The first dword of each slot's effect GUID (s) and of its taken key (l), and the last dword of slot 0's two.
+      - {name: s0, offset: 0x3BC, kind: int, edges: none, default: 0}
+      - {name: s0d, offset: 0x3C8, kind: int, edges: none, default: 0}
+      - {name: l0, offset: 0x3CC, kind: int, edges: none, default: 0}
+      - {name: l0d, offset: 0x3D8, kind: int, edges: none, default: 0}
+      - {name: s1, offset: 0x3DC, kind: int, edges: none, default: 0}
+      - {name: l1, offset: 0x3EC, kind: int, edges: none, default: 0}
+      - {name: s2, offset: 0x3FC, kind: int, edges: none, default: 0}
+      - {name: l2, offset: 0x40C, kind: int, edges: none, default: 0}
+      - {name: s3, offset: 0x41C, kind: int, edges: none, default: 0}
+      - {name: l3, offset: 0x42C, kind: int, edges: none, default: 0}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - name: key
+    kind: in
+    size: 16
+    fields:
+      - {name: a, offset: 0, kind: int, edges: none, default: 0x44332211}
+      - {name: b, offset: 4, kind: int, edges: none, default: 0x08776655}
+      - {name: c, offset: 8, kind: int, edges: none, default: 0x0CBBAA99}
+      - {name: d, offset: 12, kind: int, edges: none, default: 0x00FFEEDD}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: script
+    kind: global
+    address: 0x019FAD00
+    size: 0xA4
+    fields:
+      - {name: calls, offset: 0x00, kind: int, edges: none, default: 0}
+      - {name: n0, offset: 0x04, kind: int, edges: none, default: 0}
+      - {name: a0, offset: 0x08, kind: int, edges: none, default: 0}
+      - {name: b0, offset: 0x0C, kind: int, edges: none, default: 0}
+      - {name: c0, offset: 0x10, kind: int, edges: none, default: 0}
+      - {name: d0, offset: 0x14, kind: int, edges: none, default: 0}
+      - {name: n1, offset: 0x18, kind: int, edges: none, default: 0}
+      - {name: a1, offset: 0x1C, kind: int, edges: none, default: 0}
+      - {name: b1, offset: 0x20, kind: int, edges: none, default: 0}
+      - {name: c1, offset: 0x24, kind: int, edges: none, default: 0}
+      - {name: d1, offset: 0x28, kind: int, edges: none, default: 0}
+      - {name: n2, offset: 0x2C, kind: int, edges: none, default: 0}
+      - {name: a2, offset: 0x30, kind: int, edges: none, default: 0}
+      - {name: b2, offset: 0x34, kind: int, edges: none, default: 0}
+      - {name: c2, offset: 0x38, kind: int, edges: none, default: 0}
+      - {name: d2, offset: 0x3C, kind: int, edges: none, default: 0}
+      - {name: n3, offset: 0x40, kind: int, edges: none, default: 0}
+      - {name: a3, offset: 0x44, kind: int, edges: none, default: 0}
+      - {name: b3, offset: 0x48, kind: int, edges: none, default: 0}
+      - {name: c3, offset: 0x4C, kind: int, edges: none, default: 0}
+      - {name: d3, offset: 0x50, kind: int, edges: none, default: 0}
+      - {name: n4, offset: 0x54, kind: int, edges: none, default: 0}
+      - {name: a4, offset: 0x58, kind: int, edges: none, default: 0}
+      - {name: b4, offset: 0x5C, kind: int, edges: none, default: 0}
+      - {name: c4, offset: 0x60, kind: int, edges: none, default: 0}
+      - {name: d4, offset: 0x64, kind: int, edges: none, default: 0}
+      - {name: n5, offset: 0x68, kind: int, edges: none, default: 0}
+      - {name: a5, offset: 0x6C, kind: int, edges: none, default: 0}
+      - {name: b5, offset: 0x70, kind: int, edges: none, default: 0}
+      - {name: c5, offset: 0x74, kind: int, edges: none, default: 0}
+      - {name: d5, offset: 0x78, kind: int, edges: none, default: 0}
+      - {name: n6, offset: 0x7C, kind: int, edges: none, default: 0}
+      - {name: a6, offset: 0x80, kind: int, edges: none, default: 0}
+      - {name: b6, offset: 0x84, kind: int, edges: none, default: 0}
+      - {name: c6, offset: 0x88, kind: int, edges: none, default: 0}
+      - {name: d6, offset: 0x8C, kind: int, edges: none, default: 0}
+      - {name: n7, offset: 0x90, kind: int, edges: none, default: 0}
+      - {name: a7, offset: 0x94, kind: int, edges: none, default: 0}
+      - {name: b7, offset: 0x98, kind: int, edges: none, default: 0}
+      - {name: c7, offset: 0x9C, kind: int, edges: none, default: 0}
+      - {name: d7, offset: 0xA0, kind: int, edges: none, default: 0}
+capture: ["out:self", "out:out", calls]
+cases:
+  # the null key; no slot with an effect GUID; the only one taken (first dword, then last dword of the taken key)
+  - {key: {a: 0, b: 0, c: 0, d: 0}, self: {s0: 0x51}}
+  - {}
+  - {self: {s0: 0x51, l0: 7}}
+  - {self: {s0: 0x51, l0d: 7}}
+  # an effect GUID that differs from null in its last dword only is a slot: state 1, the key read back
+  - {self: {s0d: 0x51}, script: {n0: 4, a0: 1, n1: 16, a1: 0x44332211, b1: 0x08776655, c1: 0x0CBBAA99, d1: 0x00FFEEDD}}
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 1, n1: 16, a1: 0x44332211, b1: 0x08776655, c1: 0x0CBBAA99, d1: 0x00FFEEDD}}
+  # state 1: the last byte differs; the first byte is smaller; nothing written (the buffer stays null)
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 1, n1: 16, a1: 0x44332211, b1: 0x08776655, c1: 0x0CBBAA99, d1: 0x01FFEEDD}}
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 1, n1: 16, a1: 0x44332210, b1: 0x08776655, c1: 0x0CBBAA99, d1: 0x00FFEEDD}}
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 1}}
+  # state 0: the Set; state 2 and 0x101: taken whatever was read; state 0x100: the whole dword is compared with 0
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 0}}
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 2}}
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 0x101, n1: 16, a1: 9}}
+  - {self: {s0: 0x51}, script: {n0: 4, a0: 0x100}}
+  # the state not written (0xFFFFFFFF); one byte of it written (0xFFFFFF00, 0xFFFFFF01: both neither 0 nor 1)
+  - {self: {s0: 0x51}}
+  - {self: {s0: 0x51}, script: {n0: 1, a0: 0}}
+  - {self: {s0: 0x51}, script: {n0: 1, a0: 1}}
+  # 4 bytes of the GUID written over the null buffer give a key whose other dwords are zero
+  - {self: {s0: 0x51}, key: {b: 0, c: 0, d: 0}, script: {n0: 4, a0: 1, n1: 4, a1: 0x44332211}}
+  # four slots, state 1: the first three hold another effect and the fourth the key; all four hold another
+  - {self: {s0: 0x51, s1: 0x52, s2: 0x53, s3: 0x54}, script: {n0: 4, a0: 1, n2: 4, a2: 1, n4: 4, a4: 1, n6: 4, a6: 1, n7: 16, a7: 0x44332211, b7: 0x08776655, c7: 0x0CBBAA99, d7: 0x00FFEEDD}}
+  - {self: {s0: 0x51, s1: 0x52, s2: 0x53, s3: 0x54}, script: {n0: 4, a0: 1, n2: 4, a2: 1, n4: 4, a4: 1, n6: 4, a6: 1}}
+  # slot 0 taken, slot 1 without an effect GUID, slot 2 holds the key
+  - {self: {s0: 0x51, l0: 7, s2: 0x53}, script: {n0: 4, a0: 1, n1: 16, a1: 0x44332211, b1: 0x08776655, c1: 0x0CBBAA99, d1: 0x00FFEEDD}}
+generate: {seed: 83299, count: 0, edges: false}
