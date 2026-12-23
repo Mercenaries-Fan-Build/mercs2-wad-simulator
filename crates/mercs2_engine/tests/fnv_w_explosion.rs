@@ -68,7 +68,8 @@ mod support {
 }
 
 /// The calls a spec's stubs recorded (`capture: calls`): `u32 count`, then per call `u32 stub index, u32 return address`
-/// and one word per declared argument (`words[i]` is the argument count of stub `i`). Each call is `(stub, its words)`.
+/// and one word per declared argument (`words[i]` is the argument count of stub `i`; none of these records bytes behind a
+/// pointer). Each call is `(stub, its words)`.
 fn stub_calls(b: &[u8], words: &[usize]) -> Vec<(u32, Vec<u32>)> {
     let mut at = 4;
     let count = support::word(b, 0);
@@ -83,37 +84,88 @@ fn stub_calls(b: &[u8], words: &[usize]) -> Vec<(u32, Vec<u32>)> {
         .collect()
 }
 
-/// A [`PushVoice`] that records what the port asks of the sound manager; `found` is what the voice lookup answers.
+/// A [`WindSpheres`](mercs2_engine::explosion::WindSpheres) that records what the port asks of the sphere table; `found`
+/// is what the entry lookup answers, `handle` what an add answers.
+#[derive(Default)]
 struct Recorder {
     found: bool,
-    /// `(0, handle)` for a stop, `(1, handle)` for a volume request.
+    handle: i32,
+    /// `(0, handle)` for a removal, `(1, handle)` for a strength request.
     calls: Vec<(u32, i32)>,
-    volume: Option<f32>,
+    strength: Option<f32>,
+    /// The place, strength and radius of each sphere added.
+    added: Vec<[u32; 5]>,
 }
 
-impl mercs2_engine::explosion::PushVoice for Recorder {
-    fn stop(&mut self, handle: i32) {
+impl mercs2_engine::explosion::WindSpheres for Recorder {
+    fn add(&mut self, centre: [f32; 3], strength: f32, radius: f32) -> i32 {
+        self.added.push([centre[0], centre[1], centre[2], strength, radius].map(f32::to_bits));
+        self.handle
+    }
+
+    fn remove(&mut self, handle: i32) {
         self.calls.push((0, handle));
     }
 
-    fn set_volume(&mut self, handle: i32, volume: f32) -> bool {
+    fn set_strength(&mut self, handle: i32, strength: f32) -> bool {
         self.calls.push((1, handle));
         if self.found {
-            self.volume = Some(volume);
+            self.strength = Some(strength);
         }
         self.found
     }
 }
 
-/// `0x40BE70(edi = the push)`: the push's sound follows its age. Two vectors files (the voice lookup `0x4B0D00` answers a
-/// voice: `0040be70.vec`; answers 0: `0040be70_none.vec`), the lookup and the stop `0x4B0CC0` recorded as stubs. Every
-/// returned row compares the calls the exe made (which stub, with which handle, in order), the object after (every byte: the
-/// handle is the one word the function writes in it) and, in the first file, the word the exe stored at `voice + 0xC`.
+/// `0x40BD70(esi = the push)`: the push puts its wind sphere in the table. The add `0x4B0C10` is a recording stub that
+/// answers `0xB07` and records the 28 bytes of the entry it is handed. Every returned row compares whether the exe called it,
+/// with which table and flag byte (0), the entry (place, strength, radius bit for bit; handle -1 and flag 0 as made), and the
+/// object after (every byte: the handle is the one word the function writes in it).
 #[test]
-fn fn_0040be70_fade_voice() {
-    use mercs2_engine::explosion::fade_voice;
+fn fn_0040bd70_add_wind() {
+    use mercs2_engine::explosion::add_wind;
+    let v = load(include_str!("fn_vectors/0040bd70.vec"), "0x0040bd70");
+    let (ok, other) = returned(&v);
+    assert_eq!(other, 0);
+    assert!(ok.len() >= 120);
+    let (mut added, mut held, mut faded) = (0, 0, 0);
+    for c in ok {
+        let before = &c.inputs[0];
+        let float = |at| f32::from_bits(support::word(before, at));
+        let mut handle = support::word(before, 0x234) as i32;
+        let mut rec = Recorder { handle: 0xB07, ..Default::default() };
+        add_wind(&mut handle, float(8), float(0x23C), floats::<3>(&before[0x21C..0x228]), float(0x228), &mut rec);
+        // A call is the stub, the return address, the entry's address, its 28 bytes, the table and the flag.
+        let calls = &c.outputs[0];
+        assert_eq!(support::word(calls, 0) as usize, rec.added.len(), "case {}: calls", c.index);
+        if let Some(sphere) = rec.added.first() {
+            let entry = &calls[16..44];
+            assert_eq!(std::array::from_fn::<u32, 5, _>(|i| support::word(entry, 4 * i)), *sphere, "case {}: the entry", c.index);
+            assert_eq!((support::word(entry, 0x14), entry[0x18]), (u32::MAX, 0), "case {}: the entry's handle and flag", c.index);
+            assert_eq!((support::word(calls, 44), support::word(calls, 48) & 0xFF), (support::word(&c.inputs[3], 0x178), 0), "case {}: table and flag", c.index);
+        }
+        let mut after = before.clone();
+        after[0x234..0x238].copy_from_slice(&handle.to_le_bytes());
+        assert_eq!(c.outputs[1], after, "case {}: the object", c.index);
+        match (rec.added.len(), support::word(before, 0x234) as i32) {
+            (1, -1) => added += 1,
+            (0, -1) => faded += 1,
+            (0, _) => held += 1,
+            other => panic!("case {}: unexpected outcome {other:?}", c.index),
+        }
+    }
+    assert!(added > 0 && held > 0 && faded > 0, "every path reached: {added} added, {held} already held, {faded} too weak");
+}
+
+/// `0x40BE70(edi = the push)`: the push's wind sphere weakens with its age. Two vectors files (the entry lookup `0x4B0D00`
+/// answers an entry: `0040be70.vec`; answers 0: `0040be70_none.vec`), the lookup and the removal `0x4B0CC0` recorded as
+/// stubs. Every returned row compares the calls the exe made (which stub, with which handle, in order), the object after
+/// (every byte: the handle is the one word the function writes in it) and, in the first file, the word the exe stored at
+/// `entry + 0xC`.
+#[test]
+fn fn_0040be70_fade_wind() {
+    use mercs2_engine::explosion::fade_wind;
     const UNTOUCHED: u32 = 0x5A5A_5A5A;
-    let (mut stops, mut sets, mut forgets, mut early) = (0, 0, 0, 0);
+    let (mut removals, mut sets, mut forgets, mut early) = (0, 0, 0, 0);
     for (text, found) in [(include_str!("fn_vectors/0040be70.vec"), true), (include_str!("fn_vectors/0040be70_none.vec"), false)] {
         let v = load(text, "0x0040be70");
         let (ok, other) = returned(&v);
@@ -122,11 +174,11 @@ fn fn_0040be70_fade_voice() {
         for c in ok {
             let before = &c.inputs[0];
             let (age, mut handle, length) = (f32::from_bits(support::word(before, 8)), support::word(before, 0x234) as i32, f32::from_bits(support::word(before, 0x23C)));
-            let mut rec = Recorder { found, calls: Vec::new(), volume: None };
-            fade_voice(&mut handle, age, length, &mut rec);
-            // The exe's calls: the stop's handle is its first word, the lookup's its second.
+            let mut rec = Recorder { found, ..Default::default() };
+            fade_wind(&mut handle, age, length, &mut rec);
+            // The exe's calls: the removal's handle is its first word, the lookup's its second.
             let made = stub_calls(&c.outputs[0], &[2, 2]);
-            // Both callees take the voice table `[[[0x00E7ADFC]+0x104]+0x178]`: the word the spec put at `ctx + 0x178`.
+            // Both callees take the sphere table `[[[0x00E7ADFC]+0x104]+0x178]`: the word the spec put at `ctx + 0x178`.
             let table = support::word(&c.inputs[3], 0x178);
             assert!(made.iter().all(|(s, w)| w[1 - *s as usize] == table), "case {} (found {found}): the table", c.index);
             let exe: Vec<(u32, i32)> = made.into_iter().map(|(s, w)| (s, w[s as usize] as i32)).collect();
@@ -136,48 +188,48 @@ fn fn_0040be70_fade_voice() {
             assert_eq!(c.outputs[1], after, "case {} (found {found}): the object", c.index);
             if found {
                 let stored = support::word(&c.outputs[2], 0xC);
-                let want = rec.volume.map_or(UNTOUCHED, f32::to_bits);
-                assert!(same_with_invalid_nan(stored, want), "case {}: the volume stored at voice + 0xC: exe 0x{stored:08X}, port 0x{want:08X} (age {age}, length {length}, handle {handle}, calls {:?})", c.index, rec.calls);
-                // Nothing else of the answered voice's page is written: outside `+0xC` it is the same on every row (the
+                let want = rec.strength.map_or(UNTOUCHED, f32::to_bits);
+                assert!(same_with_invalid_nan(stored, want), "case {}: the strength stored at entry + 0xC: exe 0x{stored:08X}, port 0x{want:08X} (age {age}, length {length}, handle {handle}, calls {:?})", c.index, rec.calls);
+                // Nothing else of the answered entry's page is written: outside `+0xC` it is the same on every row (the
                 // page is the dump's, and the first row, with no handle, calls nothing).
                 let (first, page) = (&v.cases[0].outputs[2], &c.outputs[2]);
-                assert_eq!((&page[..0xC], &page[0x10..]), (&first[..0xC], &first[0x10..]), "case {}: the rest of the voice", c.index);
+                assert_eq!((&page[..0xC], &page[0x10..]), (&first[..0xC], &first[0x10..]), "case {}: the rest of the entry", c.index);
             }
             match (exe.first().map(|c| c.0), handle) {
                 (None, _) if support::word(before, 0x234) as i32 == -1 => early += 1,
-                (Some(0), -1) => stops += 1,
+                (Some(0), -1) => removals += 1,
                 (Some(1), -1) => forgets += 1,
                 (Some(1), _) => sets += 1,
                 other => panic!("case {}: unexpected outcome {other:?}", c.index),
             }
         }
     }
-    assert!(stops > 0 && sets > 0 && forgets > 0 && early > 0, "every path reached: {stops} stops, {sets} sets, {forgets} forgets, {early} early");
+    assert!(removals > 0 && sets > 0 && forgets > 0 && early > 0, "every path reached: {removals} removals, {sets} sets, {forgets} forgets, {early} early");
 }
 
-/// `0x40B860(ecx = the push, [esp+4] = the delete flags; ret 4)`: the destructor's voice half. Every returned row compares
-/// the calls the exe made (the stop `0x4B0CC0` with the handle, then the free `0x84ACD0` when bit 0 of the flags is set,
-/// which is what [`destroy_voice`](mercs2_engine::explosion::destroy_voice) answers) and the object after: the handle
+/// `0x40B860(ecx = the push, [esp+4] = the delete flags; ret 4)`: the destructor's wind-sphere half. Every returned row
+/// compares the calls the exe made (the removal `0x4B0CC0` with the handle, then the free `0x84ACD0` when bit 0 of the flags
+/// is set, which is what [`destroy_wind`](mercs2_engine::explosion::destroy_wind) answers) and the object after: the handle
 /// forgotten and the base class's table `0x00BA8918` in its first word (`0x40B89A`), every other byte as it was.
 #[test]
-fn fn_0040b860_destroy_voice() {
-    use mercs2_engine::explosion::destroy_voice;
+fn fn_0040b860_destroy_wind() {
+    use mercs2_engine::explosion::destroy_wind;
     let v = load(include_str!("fn_vectors/0040b860.vec"), "0x0040b860");
     let (ok, other) = returned(&v);
     assert_eq!(other, 0);
     assert!(ok.len() >= 60);
-    let (mut stopped, mut freed, mut quiet) = (0, 0, 0);
+    let (mut removed, mut freed, mut quiet) = (0, 0, 0);
     for c in ok {
         let before = &c.inputs[0];
         let mut handle = support::word(before, 0x234) as i32;
         let flags = support::word(&c.inputs[1], 0);
-        let mut rec = Recorder { found: false, calls: Vec::new(), volume: None };
-        let free = destroy_voice(&mut handle, flags, &mut rec);
+        let mut rec = Recorder::default();
+        let free = destroy_wind(&mut handle, flags, &mut rec);
         if free {
             rec.calls.push((2, 0));
         }
         let made = stub_calls(&c.outputs[1], &[2, 1]);
-        // The stop takes the voice table (the word at `ctx + 0x178`); the free takes the object, which is what `eax` holds.
+        // The removal takes the sphere table (the word at `ctx + 0x178`); the free takes the object, which is what `eax` holds.
         let (table, this) = (support::word(&c.inputs[4], 0x178), support::word(&c.outputs[0], 0));
         assert!(made.iter().all(|(s, w)| if *s == 0 { w[1] == table } else { w[0] == this }), "case {}: table and block", c.index);
         let exe: Vec<(u32, i32)> = made.into_iter().map(|(s, w)| (if s == 0 { 0 } else { 2 }, if s == 0 { w[0] as i32 } else { 0 })).collect();
@@ -186,11 +238,11 @@ fn fn_0040b860_destroy_voice() {
         after[0..4].copy_from_slice(&0x00BA_8918u32.to_le_bytes());
         after[0x234..0x238].copy_from_slice(&handle.to_le_bytes());
         assert_eq!(c.outputs[2], after, "case {}: the object", c.index);
-        stopped += usize::from(rec.calls.iter().any(|c| c.0 == 0));
+        removed += usize::from(rec.calls.iter().any(|c| c.0 == 0));
         freed += usize::from(free);
         quiet += usize::from(rec.calls.is_empty());
     }
-    assert!(stopped > 0 && freed > 0 && quiet > 0, "every path reached: {stopped} stopped, {freed} freed, {quiet} quiet");
+    assert!(removed > 0 && freed > 0 && quiet > 0, "every path reached: {removed} removed, {freed} freed, {quiet} quiet");
 }
 
 use support::{floats, load, returned, same_with_invalid_nan, st0_as_f32};
