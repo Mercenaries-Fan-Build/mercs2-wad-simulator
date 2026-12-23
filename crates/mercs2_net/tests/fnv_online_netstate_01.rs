@@ -1818,7 +1818,7 @@ impl PriorityHost for Standalone {
 /// `0x6C6640` with `0x424770` run as it is on a viewer: the score, not zero, is the answer as it stands. The host's score is
 /// what `0x424770` alone answers for the same viewer list and point.
 #[test]
-fn fn_006c6640_send_priority_score() {
+fn fn_00424770_score_is_send_priority_answer() {
     let v = load(include_str!("fn_vectors/006c6640_score.vec"), "0x006c6640");
     let score = load(include_str!("fn_vectors/00424770_score.vec"), "0x00424770");
     let (cases, alone) = (returned(&v), returned(&score));
