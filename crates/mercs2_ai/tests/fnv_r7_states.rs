@@ -97,9 +97,19 @@ fn record_of(b: &[u8]) -> RoadDriver {
         position: floats(b, 0x3C),
         stamp: word(b, 0x48),
         rotation: floats(b, 0x4C),
+        road_position: floats(b, 0x5C),
         road_rotation: floats(b, 0x6C),
         target_t: float(b, 0x7C),
-        words_80: [word(b, 0x80), word(b, 0x84)],
+        path: word(b, 0x80),
+        word_84: word(b, 0x84),
+        lane_point: floats(b, 0xC4),
+        to_lane_point: floats(b, 0xD0),
+        step: float(b, 0xDC),
+        path_ahead: floats(b, 0xE8),
+        path_behind: floats(b, 0xF4),
+        road_ahead: floats(b, 0x100),
+        road_behind: floats(b, 0x10C),
+        span: floats(b, 0x118),
         velocity: floats(b, 0x88),
         heading: floats(b, 0x94),
         point: floats(b, 0xA0),
@@ -162,8 +172,9 @@ fn written(b: &[u8], d: &RoadDriver) -> Vec<u8> {
         (0x34, d.way),
         (0x48, d.stamp),
         (0x7C, d.target_t.to_bits()),
-        (0x80, d.words_80[0]),
-        (0x84, d.words_80[1]),
+        (0x80, d.path),
+        (0x84, d.word_84),
+        (0xDC, d.step.to_bits()),
         (0xE0, d.t_ahead.to_bits()),
         (0xE4, d.t_behind.to_bits()),
         (0x154, d.member_t.to_bits()),
@@ -195,7 +206,15 @@ fn written(b: &[u8], d: &RoadDriver) -> Vec<u8> {
     for (at, w) in words {
         put(&mut out, at, w);
     }
-    let vectors: [(usize, &[f32]); 14] = [
+    let vectors: [(usize, &[f32]); 22] = [
+        (0x5C, &d.road_position),
+        (0xC4, &d.lane_point),
+        (0xD0, &d.to_lane_point),
+        (0xE8, &d.path_ahead),
+        (0xF4, &d.path_behind),
+        (0x100, &d.road_ahead),
+        (0x10C, &d.road_behind),
+        (0x118, &d.span),
         (0x3C, &d.position),
         (0x4C, &d.rotation),
         (0x6C, &d.road_rotation),
@@ -238,6 +257,7 @@ struct World {
     asked: Vec<AheadAsk>,
     joined: Vec<RoadJoin>,
     stored: Vec<(u32, [u32; 4])>,
+    length: f32,
 }
 
 impl World {
@@ -311,6 +331,16 @@ impl RoadWorld for World {
     fn store_next(&mut self, owner: u32, next: [u32; 4]) {
         self.stored.push((owner, next));
     }
+    fn path_length(&self, _path: u32) -> f32 {
+        self.length
+    }
+    fn path_at(&mut self, _path: u32, t: f32) -> ([f32; 3], [f32; 3]) {
+        let n = word(&self.log, 0) as usize;
+        assert!(n < 2, "two places on the path");
+        put(&mut self.log, 0x80 + 4 * n, t.to_bits());
+        self.count(0);
+        (floats(&self.log, 0x10 + 24 * n), floats(&self.log, 0x1C + 24 * n))
+    }
     fn members_near(&mut self, point: [f32; 3], lane: i32, forward: bool, road: u32) -> u32 {
         let n = word(&self.log, 0);
         assert!(n < 4, "at most one call a lane");
@@ -321,6 +351,42 @@ impl RoadWorld for World {
         }
         self.count(0);
         word(&self.log, 0x10 + 4 * (lane & 3) as usize)
+    }
+}
+
+#[test]
+fn fn_00553c80_the_road_around_the_vehicle() {
+    let v = load("00553c80.vec", 0x0055_3C80);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut d = record_of(before);
+        let mut world = World { log: input(&v, c, "log").to_vec(), length: float(input(&v, c, "path"), 0x38), ..World::default() };
+        let got = d.sample_road(&mut world);
+        assert_eq!(u32::from(got), word(output(&v, c, "eax"), 0) & 0xFF, "case {}", c.index);
+        agree(c, output(&v, c, "out:rec"), &written(before, &d), "rec");
+        agree(c, output(&v, c, "out:log"), &world.log, "log");
+    }
+}
+
+#[test]
+fn fn_00553ee0_the_lane_point() {
+    let v = load("00553ee0.vec", 0x0055_3EE0);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut d = record_of(before);
+        d.aim_at_lane();
+        agree(c, output(&v, c, "out:rec"), &written(before, &d), "rec");
+    }
+}
+
+#[test]
+fn fn_00554070_the_place_between_the_road_points() {
+    let v = load("00554070.vec", 0x0055_4070);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut d = record_of(before);
+        d.place_between();
+        agree(c, output(&v, c, "out:rec"), &written(before, &d), "rec");
     }
 }
 
