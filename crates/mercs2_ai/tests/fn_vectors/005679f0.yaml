@@ -1,0 +1,46 @@
+# 0x5679F0 mind::Known::felt: stack: the entry, ret 4; xmm0. 0x56E340 and 0x591950 run as the exe has them; the jump through
+#   [0x2455BE8] is the SecuROM slot body 0x521029, which puts the manager [0x1175E54] in esi.
+# Cases: does not count (0); a player flagged (+0xA4) or not (+0xE4); not a player; bit 9 of +0xE8 around -38; NaN.
+name: fn_005679f0_felt
+function: 0x005679f0
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+args:
+  - name: k
+    kind: in
+    size: 0xF0
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 2}
+      - {name: flags2, offset: 0x04, kind: int, default: 0x40}
+      - {name: id, offset: 0x40, kind: int, default: 0x201, edges: none}
+      - {name: source, offset: 0x48, kind: int, default: 0}
+      - {name: a4, offset: 0xA4, kind: f32, default: 7}
+      - {name: ac, offset: 0xAC, kind: f32, default: 1}
+      - {name: e4, offset: 0xE4, kind: f32, default: -50}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: mgr
+    kind: heap
+    size: 0x4C0
+    fields:
+      - {name: a0, offset: 0x414, kind: int, default: 0x201, edges: none}
+      - {name: af, offset: 0x464, kind: int, default: 0, edges: none}
+      - {name: n, offset: 0x4BC, kind: int, default: 1, min: 0, max: 1, edges: none}
+  - {name: slot, kind: global, address: 0x01175E54, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {mgr: {af: 1}}
+  - {k: {flags2: 0}}
+  - {k: {ac: 0}}
+  - {mgr: {af: 1}, k: {ac: 0}}
+  - {k: {ac: 0, source: 0x301}}
+  - {k: {flags2: 0, ac: 0}}
+  - {mgr: {af: 1}, k: {a4: "nan"}}
+  - {k: {e8: 0x200, e4: 50}}
+  - {k: {e8: 0x200, e4: -38}}
+  - {k: {e8: 0x200, e4: -39}}
+  - {k: {e8: 0x200, e4: "nan"}}
+  - {k: {e4: 50}}
+  - {mgr: {af: 1}, k: {e8: 0x200, e4: 50}}
+generate: {seed: 12, count: 60, edges: true}
