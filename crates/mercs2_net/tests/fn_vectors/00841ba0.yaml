@@ -1,0 +1,26 @@
+# 0x841BA0: vtable 0xBE2718 +0x38. ecx = the object +4, six words, ret 0x18. Nothing without a handler at object +0x34. Else,
+# with the low byte of word 3 set, +0x1C = 7 and the byte +0x7448 = 1, else 4 and 0; the handler's virtual +0x50 gets words
+# 1..4 and a pointer to {word 5, port word 6 with bit 16 cleared}. Bits 17..31 of the second word are a stale stack word.
+# Branches: flag byte set and clear; null handler.
+function: 0x00841BA0
+name: fn_00841ba0
+convention: thiscall
+pops: 24
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}, {name: c}, {name: d}, {name: addr, bytes: 8}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, at: 4, reg: ecx}
+  - {name: w1, kind: int, default: 1}
+  - {name: w2, kind: int, default: 2}
+  - {name: w3, kind: int, default: 3}
+  - {name: w4, kind: int, default: 4}
+  - {name: w5, kind: int, default: 0x0A0B0C0D}
+  - {name: w6, kind: int, default: 0x12345678}
+  - {name: obj, kind: heap, size: 0x7450, fill: 0x00, fields: [{name: phase, offset: 0x1C, kind: int, default: 9}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}, {name: flag, offset: 0x7448, kind: u8, default: 7}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x50, kind: stub, to: h}]}
+capture: ["mem:0x0E00011C:4", "mem:0x0E007548:1", calls]
+cases:
+  - {}
+  - {w3: 0x100, w6: 0xFFFFFFFF}
+  - {obj: {h: 0}}
