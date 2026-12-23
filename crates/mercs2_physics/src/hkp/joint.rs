@@ -2315,8 +2315,8 @@ mod fn_vectors_joint_diverge {
     }
 
     /// 0x8EDCF0, 0x00A1C940, 0x00A2F840, 0x00A3CE20 and 0x008EE2D0 in turn, 45 steps: the gate leaf of model
-    /// 0x6307D65B on its fixed holder. The motion block and the runtime agree word for word, and the exe's own leaf
-    /// leaves its pivot at yaw 0 and 90 (cases 0, 1, 2, 5) as far as it keeps it at yaw 135 and -45 (cases 3, 4).
+    /// 0x6307D65B on its fixed holder. The motion block and the runtime agree word for word; the leaf comes off its
+    /// pivot at yaw 0 and 90 (cases 0, 1, 2 and, with the motor on, 5) and stays on it at yaw 135 and -45 (3, 4).
     #[test]
     fn fn_00a1c940_hinge_loop_over_45_steps() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/00a1c940_hinge_loop.vec")).expect("vectors file parses");
