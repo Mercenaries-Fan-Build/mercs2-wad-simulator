@@ -157,3 +157,11 @@ cases:
   - {stroker: {join: 0, miter: 1.0, cap0: 1, cap1: 1}, rec: {n: 6}, xy: {x0: -12384.0, y0: 7861.0, x1: -12336.3125, y1: 7839.672, x2: -12294.75, y2: 7820.6875, x3: -12259.3125, y3: 7804.047, x4: -12230.0, y4: 7789.75, x5: -12206.8125, y5: 7777.797}}
   # short segments, shorter than the half width
   - {stroker: {join: 0, miter: 3.0}, rec: {n: 4}, xy: {x1: 100.0, x2: 110.0, y2: 8.0, x3: 108.0, y3: 90.0}}
+  # parallel segments with the turn flag set (`cross(q - v, v - p) > 0` by less than the parallel limit): straight on,
+  # then doubling back, under each join
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 600.0, y2: -0.001}}
+  - {stroker: {join: 3}, rec: {n: 3}, xy: {x1: 300.0, x2: 600.0, y2: -0.001}}
+  - {stroker: {join: 4}, rec: {n: 3}, xy: {x1: 300.0, x2: 600.0, y2: -0.001}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 100.0, y2: -0.001}}
+  - {stroker: {join: 3}, rec: {n: 3}, xy: {x1: 300.0, x2: 100.0, y2: -0.001}}
+  - {stroker: {join: 4}, rec: {n: 3}, xy: {x1: 300.0, x2: 100.0, y2: -0.001}}
