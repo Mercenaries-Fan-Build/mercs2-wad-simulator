@@ -11,11 +11,11 @@ fpu_cw: 0x027F
 poke:
   - {address: 0x00840AF0, bytes: "8B0D00464A018B11830500464A01048B4C240489118B0D04464A018B5424088911830504464A0104C20800"}
 stubs:
-  - {name: key, convention: stdcall, args: [{name: record}, {name: stream, reg: eax}], returns: 1, at: 0x006F4430}
-  - {name: handle, convention: cdecl, args: [{name: word, reg: eax}], returns: 1, at: 0x006B6620}
+  - {name: key, convention: stdcall, args: [{name: record, bytes: 4}, {name: stream, reg: eax}], returns: 1, at: 0x006F4430}
+  - {name: handle, convention: cdecl, args: [{name: word, reg: eax, bytes: 4}], returns: 1, at: 0x006B6620}
   - {name: write, convention: stdcall, args: [{name: value}, {name: bits}, {name: buffer, reg: edi}], returns: 0, at: 0x00840A80}
 args:
-  - {name: rec, kind: in, size: 0x1C, fields: [{name: k, offset: 0, kind: int, default: 0x55, edges: none}, {name: a, offset: 4, kind: u8, default: 0, edges: none}, {name: b, offset: 5, kind: u8, default: 0, edges: none}, {name: extra, offset: 0x18, kind: int, default: 0x11223344, edges: none}]}
+  - {name: rec, kind: in, size: 0x1C, fields: [{name: k, offset: 0, kind: int, default: 0x55, edges: none}, {name: a, offset: 4, kind: u8, default: 0, edges: none}, {name: b, offset: 5, kind: u8, default: 0, edges: none}, {name: h0, offset: 8, kind: int, default: 0x11, edges: none}, {name: h1, offset: 12, kind: int, default: 0x22, edges: none}, {name: h2, offset: 16, kind: int, default: 0x33, edges: none}, {name: h3, offset: 20, kind: int, default: 0x44, edges: none}, {name: extra, offset: 0x18, kind: int, default: 0x11223344, edges: none}]}
   - {name: stream, kind: in, size: 12, reg: eax, fields: [{name: mode, offset: 0, kind: int, default: 2, edges: none}, {name: buf, offset: 4, kind: int, default: 0x7000, edges: none}, {name: bits, offset: 8, kind: int, default: 100, edges: none}]}
   - {name: cursor, kind: global, address: 0x014A4600, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014A4610, edges: none}]}
   - {name: logp, kind: global, address: 0x014A4604, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014A4640, edges: none}]}
