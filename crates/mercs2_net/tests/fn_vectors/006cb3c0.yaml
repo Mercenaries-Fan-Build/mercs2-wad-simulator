@@ -1,0 +1,68 @@
+name: network manager server creation result, 0x6CB3C0 (Session::server_created)
+function: 0x006cb3c0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ecx = manager + 0x18, one stack word `res` = a pointer whose first byte is the result (ret 4). Manager bytes: +0x15A, +0x15B,
+# +0xF189. +0x15B == 1: +0x15B = 0, +0xF189 = res != 0, return.
+# res != 0: +0xF189 = 1; o = [[0x1176184]+0x24]; 0x6CCB00 (eax = o; stack: transport +0x144, 2) answering 0 returns. Else o's
+#   virtual +0x28 (ecx = o, one word: a buffer whose first byte is 0), ui = [0x1175FB0]: +0xD = 1, +0x10 = 5; players
+#   p = [0xDFC2F8] (word +0x2B90 = 3 here): bytes p+0xEBC+0xE80k = 0; [[0x117634C]+4] = [0x1175BFE]; 0x4B8A90 (eax and edx at
+#   an empty string, 2); +0x15A = 1; the id is 0x939E7E5D.
+# res == 0: +0xF189 = 0; the shell event OpenShell (node 0x84AC20, here 0x14D8000; 0x60D420; with ui+4: 0x60EB20(esi =
+#   ui+0x64) answering 0 queues it with 0x60D570; without: 0x60D530 and 0x84ACD0); ui +0xD, +0x10 = 0; player bytes = 1;
+#   [[0x117634C]+4] = [0x1175BFF]; the question box 0x615680 (0xBCFDF8, "serverCreationErrorPlayOffline"), [0x1175FE4] = 0x21
+#   on a non-zero answer; the id is 0xD3AED42A.
+# Then with [0xDFBD8A] set: _snprintf(buffer, 0x7F, "[0x%08x]" at 0xBB8734, id) (the C runtime's, run from the dump) and
+# 0x60A120 with the buffer. This file: 0x6CCB00 answers 1, 0x60EB20 answers 0, the box answers 1.
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: eax, reg: eax}, {name: ecx, reg: ecx}, {name: size}, {name: tag}], returns: 0x014D8000, at: 0x0084AC20}
+  - {name: fill, convention: stdcall, args: [{name: node}, {name: key}, {name: value}], returns: 0, at: 0x0060D420}
+  - {name: other, convention: cdecl, args: [{name: esi, reg: esi}], returns: 0, at: 0x0060EB20}
+  - {name: queue, convention: stdcall, args: [{name: node}, {name: list, reg: esi}], returns: 0, at: 0x0060D570}
+  - {name: empty, convention: stdcall, args: [{name: node}], returns: 0, at: 0x0060D530}
+  - {name: free, convention: cdecl, args: [{name: node, reg: esi}], returns: 0, at: 0x0084ACD0}
+  - {name: down, convention: stdcall, args: [{name: obj, reg: eax}, {name: tr}, {name: flag}], returns: 1, at: 0x006CCB00}
+  - {name: vfn, convention: stdcall, args: [{name: o, reg: ecx}, {name: buf, bytes: 1}], returns: 0}
+  - {name: host, convention: cdecl, args: [{name: s1, reg: eax, bytes: 0x10}, {name: s2, reg: edx, bytes: 0x10}, {name: k}], returns: 0, at: 0x004B8A90}
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
+  - {name: log, convention: cdecl, args: [{name: text, bytes: 16}], returns: 0, at: 0x0060A120}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: res, kind: in, size: 4, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: trn, kind: heap, size: 0x20}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 8, fill: 0, fields: [{name: a, offset: 2, kind: u8, default: 0}, {name: b, offset: 3, kind: u8, default: 0}]}
+  - {name: g_on, kind: global, address: 0x014DE3B1, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xAA}]}
+  - {name: list, kind: heap, size: 0x10}
+  - {name: ui, kind: heap, size: 0x80, fill: 0x11, fields: [{name: on, offset: 4, kind: u8, default: 1}, {name: list, offset: 0x5C, kind: ptr, to: list}, {name: other, offset: 0x64, kind: int, default: 0x6464}]}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ui}]}
+  - {name: obj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtb}]}
+  - {name: vtb, kind: heap, size: 0x40, fields: [{name: f, offset: 0x28, kind: stub, to: vfn}]}
+  - {name: holder, kind: heap, size: 0x30, fields: [{name: o, offset: 0x24, kind: ptr, to: obj}]}
+  - {name: g_holder, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+  - {name: players, kind: heap, size: 0x2BA0, fields: [{name: n, offset: 0x2B90, kind: u16, default: 3}]}
+  - {name: g_players, kind: global, address: 0x00DFC2F8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: players}]}
+  - {name: box, kind: heap, size: 8, fill: 0xAA}
+  - {name: g_box, kind: global, address: 0x0117634C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: box}]}
+  - {name: g_bfe, kind: global, address: 0x01175BFE, size: 2, fields: [{name: e, offset: 0, kind: u8, default: 0x5B}, {name: f, offset: 1, kind: u8, default: 0x5C}]}
+  - {name: g_log, kind: global, address: 0x00DFBD8A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+  # the runtime's locale data, which its per-thread block points at (the capture's own pages)
+  - {name: locale, kind: dump, address: 0x05891000, size: 0x1000}
+capture: ["mem:0x014CF380:8", "mem:0x014DE3B1:1", "out:ui", "out:players", "out:box", "mem:0x01175FE4:4", calls]
+cases:
+  - {}
+  - {res: {v: 1}}
+  - {res: {v: 0xFF}}
+  - {g_m: {b: 1}}
+  - {g_m: {b: 1}, res: {v: 2}}
+  - {g_m: {b: 2}}
+  - {ui: {on: 0}}
+  - {g_log: {v: 0}}
+  - {g_log: {v: 0}, res: {v: 1}}
+  - {trn: null, res: {v: 1}}
+  - {g_m: {a: 7}, res: {v: 1}}
