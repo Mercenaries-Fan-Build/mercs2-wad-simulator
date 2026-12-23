@@ -1,7 +1,7 @@
 //! What a soldier does about what he has noticed (`mind`): how he feels about an entry, against the exe's bytes. The specs
 //! beside the vectors files say what stands in for the callees the port does not have.
 
-use mercs2_ai::mind::{mind_at, player_flag, pushes_aside, report, tell_standing, Goal, Known, MindEvent, Minding, Minds, PlayerSlot, Report};
+use mercs2_ai::mind::{deed_code, deed_worth, held_by, mind_at, player_flag, pushes_aside, report, tell_standing, weigh_deed, Goal, Judges, Judging, Known, MindEvent, Minding, Minds, PlayerSlot, Report};
 use mercs2_core::glam::Vec3;
 use support::*;
 
@@ -225,6 +225,139 @@ fn fn_00573940_mind_at() {
             assert_eq!([o[0x34], o[0x35]], [u8::from(goal.running), u8::from(goal.marked)], "case {} goal marks", c.index);
             assert_eq!(call.args[2..].iter().map(|a| a.word).collect::<Vec<_>>(), [u32::from(aside), 0, u32::MAX, u32::MAX], "case {} push", c.index);
         }
+    }
+}
+
+/// The callees of `0x5770A0`, answering as the spec pokes them and keeping what they got.
+struct Bench {
+    entries: Vec<(u32, Known)>,
+    record: Option<(u32, u32)>,
+    factor: Option<f32>,
+    feels: f32,
+    side: u32,
+    players: Vec<PlayerSlot>,
+    quiet: bool,
+    rates: [(u32, f32); 8],
+    told: Vec<u32>,
+    counted: Vec<[u32; 3]>,
+}
+
+impl Judges for Bench {
+    fn known(&mut self, guid: u32) -> Option<&mut Known> {
+        self.entries.iter_mut().find(|e| e.0 == guid).map(|e| &mut e.1)
+    }
+    fn record(&mut self, _: u32) -> Option<(u32, u32)> {
+        self.record
+    }
+    fn factor(&mut self, _: u32) -> Option<f32> {
+        self.factor
+    }
+    fn feeling_for(&mut self, _: u32) -> f32 {
+        self.feels
+    }
+    fn side_of(&mut self, _: u32) -> u32 {
+        self.side
+    }
+    fn flagged(&mut self, guid: u32) -> bool {
+        player_flag(&self.players, guid)
+    }
+    fn quiet(&mut self) -> bool {
+        self.quiet
+    }
+    fn standing_changed(&mut self, who: u32) {
+        self.told.push(who);
+    }
+    fn rates(&mut self) -> [(u32, f32); 8] {
+        self.rates
+    }
+    fn count(&mut self, code: u32, side: u32, amount: f32) {
+        self.counted.push([side, amount.to_bits(), code]);
+    }
+}
+
+#[test]
+fn fn_00577060_deed_code() {
+    let v = load("00577060.vec", 0x0057_7060);
+    for c in &v.cases {
+        let got = deed_code(word(input(&v, c, "kind"), 0), input(&v, c, "person")[0] != 0);
+        assert_eq!(got, word(output(&v, c, "eax"), 0), "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_00588b90_held_by() {
+    let v = load("00588b90.vec", 0x0058_8B90);
+    for c in &v.cases {
+        let b = input(&v, c, "entry");
+        let got = held_by(word(b, 0), word(b, 0x48));
+        assert_eq!(got.unwrap_or(0), word(output(&v, c, "eax"), 0), "case {}", c.index);
+        assert_eq!(u8::from(got.is_some()), output(&v, c, "out:flag")[0], "case {} flag", c.index);
+    }
+}
+
+#[test]
+fn fn_00575b40_deed_worth() {
+    let v = load("00575b40.vec", 0x0057_5B40);
+    for c in &v.cases {
+        let table = input(&v, c, "rates");
+        let rates: [(u32, f32); 8] = std::array::from_fn(|i| (word(table, 8 * i), float(table, 8 * i + 4)));
+        let got = deed_worth(&rates, word(input(&v, c, "side"), 0), word(input(&v, c, "code"), 0), float(input(&v, c, "weight"), 0));
+        let mut got = got.to_le_bytes();
+        host_nan(output(&v, c, "xmm0_lo32"), &mut got);
+        assert_eq!(got[..], output(&v, c, "xmm0_lo32")[..], "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_005770a0_weigh_deed() {
+    let v = load("005770a0.vec", 0x0057_70A0);
+    for c in &v.cases {
+        let get = |name: &str| input(&v, c, name);
+        let (agent, doer, victim, rec, answers) = (get("agent"), get("doer"), get("victim"), get("rec"), get("answers"));
+        let (by, whom) = (word(get("by"), 0), word(get("whom"), 0));
+        let me = Judging { own: word(agent, 8), second: word(agent, 0xFF4), side: word(agent, 0x17E0), at_c6c: agent[0xC6C], bits_17dc: word(agent, 0x17DC) };
+        let entry = |b: &[u8]| Known { side: word(b, 0xA8), at_b0: word(b, 0xB0), ..entry_of(b) };
+        let mut entries = Vec::new();
+        if word(agent, 0x824) != 0 {
+            entries.push((by, entry(doer)));
+        }
+        if word(answers, 4) != 0 {
+            entries.push((whom, entry(victim)));
+        }
+        let table = get("rates");
+        let mut bench = Bench {
+            entries,
+            record: (word(answers, 8) != 0).then(|| (word(rec, 0), word(rec, 0x48))),
+            factor: (word(answers, 0) != 0).then(|| float(get("row"), 0)),
+            feels: float(answers, 12),
+            side: word(answers, 16),
+            players: players_of(get("mgr"), c.index),
+            quiet: get("quiet")[0] != 0,
+            rates: std::array::from_fn(|i| (word(table, 8 * i), float(table, 8 * i + 4))),
+            told: Vec::new(),
+            counted: Vec::new(),
+        };
+        let got = weigh_deed(&me, &mut bench, by, whom, word(get("kind"), 0), float(get("weight"), 0));
+        assert_eq!(got, output(&v, c, "eax")[0] != 0, "case {}", c.index);
+        assert_eq!(bench.told, told(&v, c.index), "case {} told", c.index);
+        for (name, guid, before) in [("out:doer", by, doer), ("out:victim", whom, victim)] {
+            let mut want = before.to_vec();
+            if let Some((_, k)) = bench.entries.iter().find(|e| e.0 == guid) {
+                put(&mut want, 0xB0, k.at_b0);
+                put(&mut want, 0xE4, k.at_e4.to_bits());
+            }
+            host_nan(output(&v, c, name), &mut want);
+            assert_eq!(output(&v, c, name), want, "case {} {name}", c.index);
+        }
+        let mut want = [0; 0x10];
+        for (i, count) in bench.counted.iter().enumerate() {
+            for (j, w) in count.iter().enumerate() {
+                put(&mut want, 4 * j, *w);
+            }
+            put(&mut want, 0xC, i as u32 + 1);
+        }
+        host_nan(output(&v, c, "mem:0x017CB000:0x10"), &mut want);
+        assert_eq!(output(&v, c, "mem:0x017CB000:0x10"), want, "case {} counted", c.index);
     }
 }
 
