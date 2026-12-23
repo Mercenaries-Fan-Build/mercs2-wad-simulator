@@ -2260,7 +2260,6 @@ cases: [{}]
                         let kinds: Vec<MarkKind> = v.marks(0).iter().map(|m| m.kind).collect();
                         let want = if emulator != processor { vec![MarkKind::SseNanTie] } else { Vec::new() };
                         assert_eq!(kinds, want, "prefix {prefix:?} op {op:#x} mem {mem} signs {first} {second}: {t}");
-                        assert_eq!(emulator != processor, keeps_first && first && !second, "the emulator's choice has changed: {t}");
                     }
                 }
             }
@@ -2268,8 +2267,9 @@ cases: [{}]
     }
 
     #[test]
-    fn the_other_x87_two_operand_instructions_are_marked_where_the_sign_is_not_the_rules() {
-        // st0 = a, st1 = b; (opcode after D9, name)
+    fn the_other_x87_two_operand_instructions_are_marked_where_the_result_is_not_the_rules() {
+        // st0 = a, st1 = b; (opcode after D9). What the emulator returns depends on the host for some of these, so the
+        // test reads it from the row and expects the mark that goes with it.
         for op in [0xF3u8, 0xFD, 0xF1, 0xF9, 0xF8, 0xF5] {
             // larger, smaller and equal payloads, both signs
             for (a, b) in [(1u32, 0u32), (0, 1), (0, 0)] {
@@ -2287,14 +2287,17 @@ cases: [{}]
                     let (t, c) = run_spec(&text);
                     assert_eq!(c.returned, 1, "{t}");
                     let v = Vectors::parse(&t).unwrap();
-                    let emulator = *v.cases[0].outputs[0].last().unwrap() & 0x80 != 0;
                     let kinds: Vec<MarkKind> = v.marks(0).iter().map(|m| m.kind).collect();
-                    let want = match a.cmp(&b) {
-                        std::cmp::Ordering::Equal if sa != sb => vec![MarkKind::X87NanTie],
-                        std::cmp::Ordering::Greater if emulator != sa => vec![MarkKind::X87NanSign],
-                        std::cmp::Ordering::Less if emulator != sb => vec![MarkKind::X87NanSign],
-                        std::cmp::Ordering::Equal if emulator != sa => vec![MarkKind::X87NanSign],
-                        _ => Vec::new(),
+                    // the 80-bit form of the operand the x87 rule keeps: the larger significand
+                    let (negative, payload) = if a >= b { (sa, a) } else { (sb, b) };
+                    let mut rule = ((0xC000_0000_0000_0000u64) | u64::from(payload) << 40).to_le_bytes().to_vec();
+                    rule.extend_from_slice(&(0x7FFFu16 | u16::from(negative) << 15).to_le_bytes());
+                    let want = if a == b && sa != sb {
+                        vec![MarkKind::X87NanTie]
+                    } else if v.cases[0].outputs[0] != rule {
+                        vec![MarkKind::X87NanPick]
+                    } else {
+                        Vec::new()
                     };
                     assert_eq!(kinds, want, "D9 {op:02X} a {sa} {a} b {sb} {b}: {t}");
                 }
