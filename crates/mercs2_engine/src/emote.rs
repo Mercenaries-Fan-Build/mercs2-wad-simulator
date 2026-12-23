@@ -216,7 +216,7 @@ mod tests {
         let (p, action) = idle.row(None);
         assert_eq!(action, ACTION_EMOTE_FULL_BODY);
         assert_eq!((p.handle, p.looping, p.by_lookup, p.restart, p.fade, p.driven), (7, true, false, true, 0.5, false));
-        // `mrxbriefing`'s gesture: (guid, name, false, false, -1, true, true): a negative time with +0x21 clear is 0
+        // `mrxbriefing`'s cinematic frame: (guid, name, false, false, -1, true, true): a negative time with +0x21 clear is 0
         let gesture = EmoteCall { keep_blend: false, driven: true, ..EmoteCall::raw_animation(8) };
         let earlier = AnimationParams { action_direction: 3, damage_direction: 4, ..Default::default() };
         let (p, _) = gesture.row(Some(earlier));
