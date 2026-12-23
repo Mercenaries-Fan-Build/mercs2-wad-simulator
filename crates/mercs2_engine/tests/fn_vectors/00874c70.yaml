@@ -9,7 +9,9 @@ fpu_cw: 0x027F
 #   (SETZ at 0x874C99 reads the flags of the CMP at 0x874C8C); CALL [[reader]+4](key) (slot 1); eax == 1 -> (BL ? CALL [[reader]+0x18](key,
 #   count, extra) (slot 6, 0x875530) and return its eax : AL = 0, bits 8-31 of eax = the lookup's answer); eax != 1 -> BL ? AL = 0 and return : next reader.
 #   No reader left: AL = 0, EAX keeps the last lookup's answer in bits 8-31 (the caller's EAX when the walk never started).
-# Reader k's (id, lookup answer): r0 = (7, 0), r1 = (5, 0), r2 = (9, 1), r3 = (5, 2), r4 = (7, 0); slot 6 of reader k answers 0x300+k.
+# Reader k's (id, lookup answer): r0 = (7, -2), r1 = (5, 0), r2 = (9, 1), r3 = (5, 2), r4 = (7, 0); slot 6 of reader k answers 0x300+k.
+# r0's -2 does not end this walk (only 1 and the id end it); where r0 is the last reader asked and nothing matches (count 1 or 2, id 3),
+# the answer keeps bits 8-31 of -2: 0xFFFFFF00.
 # Reached: lookup 1 with id matching (r2, id 9, count >= 3); lookup 1 with id mismatching (r2, id != 9); lookup != 1 with id matching (r3 with id 5, r4 with id 7, r1 with id 5, r0 with id 7);
 #   neither (continue), exhausted (count 2, id 3 or 9).
 # The readers' real slots: 0x8753B0 `ret`, 0x874E20 `ret 4`, 0x875530 ret 0xC (key, count, extra).
@@ -19,7 +21,7 @@ stubs:
   - {name: id2, convention: thiscall, args: [{name: this}], returns: 9}
   - {name: id3, convention: thiscall, args: [{name: this}], returns: 5}
   - {name: id4, convention: thiscall, args: [{name: this}], returns: 7}
-  - {name: lookup0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
+  - {name: lookup0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0xFFFFFFFE}
   - {name: lookup1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
   - {name: lookup2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 1}
   - {name: lookup3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 2}
