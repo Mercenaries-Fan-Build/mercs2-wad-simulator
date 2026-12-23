@@ -1,0 +1,15 @@
+# 0x50D5C0: the queue's compactor. Cases: no slots; all kept (no move); all empty; holes (slots move down).
+function: 0x0050D5C0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: state, kind: global, address: 0x01236A80, size: 4, fields: [{name: count, offset: 0, kind: int, min: -1, max: 24, edges: bounded}]}
+  - {name: slots, kind: global, address: 0x01236AA8, size: 0x180}
+  - {name: flags, kind: global, address: 0x0123AAA8, size: 24}
+capture: ["mem:0x01236A80:4", "mem:0x01236AA8:0x180", "mem:0x0123AAA8:24"]
+cases:
+  - {state: {count: 0}}
+  - {state: {count: 24}, flags: "010101010101010101010101010101010101010101010101"}
+  - {state: {count: 24}, flags: "000000000000000000000000000000000000000000000000"}
+  - {state: {count: 24}, flags: "000100020000030405000000060000000000000000000007"}
+generate: {seed: 6, count: 40, edges: true}
