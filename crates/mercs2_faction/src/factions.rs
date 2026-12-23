@@ -39,6 +39,50 @@ pub fn faction_guid(template: &str) -> u32 {
 /// The self-relation every faction holds toward itself (`:73` etc.) — `+100`.
 pub const SELF_RELATION: i32 = 100;
 
+/// The nine factions of the co-op relation table, by the index `FUN_006FC3A0` turns into a name (jump table `0x006FC47C`,
+/// strings `0x00BB1390`..`0x00BB13B8` and `0x00BD1A84`..`0x00BD1A8C`). The eight of [`FACTION_TEMPLATES`] with `Police`
+/// ahead of `VZ`.
+pub const RELATION_TABLE_FACTIONS: [&str; 9] = ["Allied", "China", "Civ", "Guerilla", "OC", "Pirate", "PMC", "Police", "VZ"];
+
+/// The relations of the table: each faction toward the eight others.
+pub const RELATION_TABLE_LEN: usize = 9 * 8;
+
+/// The Lua module and function a client calls once the table is applied (`0x006F8B8D`..`0x006F8B9D`: the module hash
+/// `0xB2CEC5F5`, the name at `0x00BD187C`).
+pub const CACHED_RELATIONS_MODULE: &str = "MrxFactionManager";
+pub const CACHED_RELATIONS_CALL: &str = "NetInitializeClientFactionRelations";
+
+/// The value as `fld m32` / `fstp m32` hand it on (`0x006F8B04`, `0x006F8B0E`): a signalling NaN comes out quiet.
+fn fld_fstp(v: f32) -> f32 {
+    if v.is_nan() {
+        f32::from_bits(v.to_bits() | 0x0040_0000)
+    } else {
+        v
+    }
+}
+
+/// `FUN_006F8AE0`, the worker of `Net.ApplyCachedFactionRelations`: on a client (`[0x00DFBD77] != 0`), sets every relation
+/// of the table the host sent (`0x00F77EE8`, row per faction, the faction's own column left out) through `set(from, to,
+/// value)` (`0x00588270`), in row order, then has `call(module, function)` run [`CACHED_RELATIONS_CALL`] (`0x005A0CC0`,
+/// one `nil` argument). Off a client it does nothing.
+pub fn apply_cached_relations(
+    client: bool,
+    table: &[f32; RELATION_TABLE_LEN],
+    mut set: impl FnMut(&'static str, &'static str, f32),
+    call: impl FnOnce(&'static str, &'static str),
+) {
+    if !client {
+        return;
+    }
+    let pairs = RELATION_TABLE_FACTIONS
+        .iter()
+        .flat_map(|&from| RELATION_TABLE_FACTIONS.iter().filter(move |&&to| to != from).map(move |&to| (from, to)));
+    for ((from, to), &value) in pairs.zip(table) {
+        set(from, to, fld_fstp(value));
+    }
+    call(CACHED_RELATIONS_MODULE, CACHED_RELATIONS_CALL);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
