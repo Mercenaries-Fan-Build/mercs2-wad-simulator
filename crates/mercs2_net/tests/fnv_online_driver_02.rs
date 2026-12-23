@@ -65,7 +65,10 @@ mod support {
     }
 }
 
-use mercs2_net::game_session::{pose_from_handle, ActorState, PoseActorHost, PoseHost, PoseRecord, PoseSource};
+use mercs2_net::game_session::{
+    pack_fraction_byte, pose_for_handle, pose_from_handle, ActorMotion, ActorState, PoseActorHost, PoseHost, PoseRecord,
+    PoseSeatHost, PoseSource, SeatRow,
+};
 use mercs2_net::roster::{
     receive_support_message, release_bit16, send_support_message, Bit16Host, Block, EventEntry, ListenerMessage, PlayerFlags,
     PlayerPositions, Roster, RosterHost, ScriptTable, SupportHost, SupportMessage, SupportPlayer, SupportRequest,
@@ -83,6 +86,7 @@ enum Ev {
     Table(u32),
     SetBool(u32, bool),
     Post(u32, u32, u32),
+    /// The table's registry reference handed to the release.
     Release(i32),
     Target(u32),
     Value(u32),
@@ -201,13 +205,13 @@ impl SupportHost for SupportAnswers {
     }
     fn table_new_514f10(&mut self, count: u32) -> ScriptTable {
         self.ev.push(Ev::Table(count));
-        ScriptTable { ok: self.table.0, count: self.table.1 }
+        ScriptTable { ok: self.table.0, reference: self.table.1 }
     }
     fn table_set_bool_59f300(&mut self, _table: &ScriptTable, key_address: u32, value: bool) {
         self.ev.push(Ev::SetBool(key_address, value));
     }
     fn table_release_59dbe0(&mut self, table: &ScriptTable) {
-        self.ev.push(Ev::Release(table.count));
+        self.ev.push(Ev::Release(table.reference));
     }
     fn post_event_5a0cc0(&mut self, hash: u32, table: u32, count: u32) {
         self.ev.push(Ev::Post(hash, table, count));
@@ -236,7 +240,7 @@ fn global(c: &mercs2_formats::fn_vectors::Case, index: usize) -> u32 {
 fn fn_006ce410_send_support_message() {
     let v = load(include_str!("fn_vectors/006ce410.vec"), "0x006ce410");
     let (mut seated, mut unseated, mut zero_refs, mut no_player) = (0, 0, 0, 0);
-    for c in rows(&v, 21) {
+    for c in rows(&v, 22) {
         let plr = &c.inputs[24];
         let mut host = SupportAnswers {
             links: [(global(c, 11), global(c, 12)), (global(c, 13), global(c, 14))],
@@ -360,7 +364,10 @@ fn fn_006ce690_receive_support_message() {
         let mut want: Vec<Ev> = calls(&c.outputs[1], layout)
             .iter()
             .map(|k| match k.stub {
-                0 => Ev::Table(k.words[3]),
+                0 => {
+                    assert_eq!(k.words[1], 4, "case {}: eax of the table call", c.index);
+                    Ev::Table(k.words[3])
+                }
                 1 => Ev::Begin,
                 2 => Ev::SetBool(k.words[1], k.words[2] & 0xFF != 0),
                 3 => {
@@ -500,6 +507,9 @@ impl PoseActorHost for Actor {
     fn actor_velocity(&mut self, _actor: u32) -> [f32; 3] {
         self.velocity
     }
+    fn actor_motion(&mut self, _actor: u32) -> ActorMotion {
+        unreachable!("0x6D1070 reads no motion");
+    }
     fn is_player_character_6cd880(&mut self, handle: u32) -> bool {
         self.logs[2] = handle;
         self.is_character
@@ -564,6 +574,211 @@ fn fn_006d1070_pose_from_handle() {
         flagged += usize::from(record.bytes[0xC] & 1 != 0);
     }
     assert!(refused > 0 && velocity > 0 && named > 0 && flagged > 0, "{refused} {velocity} {named} {flagged}");
+}
+
+/// The answers a case gives `0x6D1CB0`'s callees and the words the replaced ones log, at the offsets (in words) of the
+/// spec's block: 0..2 the three pool keys, 3 the character test, 4 the transform, 5 the name table, 6 `0x4E0BD0`, 7
+/// `0x58FCC0`, 8 and 9 `0x649440`, 10 `0x42BF80`, 11 `0x527500`, 12 `0x538E40`, 13 and 14 `0x6D2CF0`, 15 and 16 `0x6886A0`,
+/// 17 `0x6D26E0`.
+struct Seat {
+    actor: Actor,
+    motion: ActorMotion,
+    row_flag: Option<bool>,
+    first: u32,
+    second: u32,
+    row649: Option<(u32, u32)>,
+    looked_up: u32,
+    of_527500: u32,
+    of_538e40: u32,
+    index: i32,
+    seat_row: Option<SeatRow>,
+    translation: Option<[f32; 3]>,
+    check: bool,
+    logs: [u32; 18],
+}
+
+impl PoseHost for Seat {
+    fn pack_position(&mut self, delta: [f32; 3], dest: &mut [u8]) {
+        self.actor.pack_position(delta, dest);
+    }
+    fn pack_velocity(&mut self, v: [f32; 3], dest: &mut [u8]) {
+        self.actor.pack_velocity(v, dest);
+    }
+}
+
+impl PoseActorHost for Seat {
+    fn row_17bf9c8(&mut self, handle: u32) -> Option<u16> {
+        self.logs[0] = handle;
+        self.actor.row9c8
+    }
+    fn row_17bf888(&mut self, handle: u32) -> Option<u32> {
+        self.logs[1] = handle;
+        self.actor.row888
+    }
+    fn actor_kind(&mut self, _actor: u32) -> i32 {
+        self.actor.kind
+    }
+    fn actor_state(&mut self, _actor: u32) -> ActorState {
+        self.actor.state
+    }
+    fn actor_position(&mut self, _actor: u32) -> [f32; 3] {
+        self.actor.position
+    }
+    fn actor_velocity(&mut self, _actor: u32) -> [f32; 3] {
+        self.actor.velocity
+    }
+    fn actor_motion(&mut self, _actor: u32) -> ActorMotion {
+        self.motion
+    }
+    fn is_player_character_6cd880(&mut self, handle: u32) -> bool {
+        self.logs[3] = handle;
+        self.actor.is_character
+    }
+    fn position_665af0(&mut self, handle: u32) -> Option<[f32; 3]> {
+        self.logs[4] = handle;
+        self.actor.transform
+    }
+    fn name_hash_423dc0(&mut self, handle: u32) -> Option<u32> {
+        self.logs[5] = handle;
+        self.actor.name
+    }
+}
+
+impl PoseSeatHost for Seat {
+    fn row_flag_423dc0(&mut self, handle: u32) -> Option<bool> {
+        self.logs[5] = handle;
+        self.row_flag
+    }
+    fn call_4e0bd0(&mut self, handle: u32) -> u32 {
+        self.logs[6] = handle;
+        self.first
+    }
+    fn call_58fcc0(&mut self, handle: u32) -> u32 {
+        self.logs[7] = handle;
+        self.second
+    }
+    fn row_649440(&mut self, first: u32, second: u32) -> Option<(u32, u32)> {
+        (self.logs[8], self.logs[9]) = (first, second);
+        self.row649
+    }
+    fn call_42bf80(&mut self, word: u32) -> u32 {
+        self.logs[10] = word;
+        self.looked_up
+    }
+    fn call_527500(&mut self, handle: u32) -> u32 {
+        self.logs[11] = handle;
+        self.of_527500
+    }
+    fn call_538e40(&mut self, word: u32) -> u32 {
+        self.logs[12] = word;
+        self.of_538e40
+    }
+    fn index_6d2cf0(&mut self, first: u32, second: u32) -> i32 {
+        (self.logs[13], self.logs[14]) = (first, second);
+        self.index
+    }
+    fn row_17bec08(&mut self, handle: u32) -> Option<SeatRow> {
+        self.logs[2] = handle;
+        self.seat_row
+    }
+    fn translation_6886a0(&mut self, handle: u32, hash: u32) -> Option<[f32; 3]> {
+        (self.logs[15], self.logs[16]) = (handle, hash);
+        self.translation
+    }
+    fn call_6d26e0(&mut self, handle: u32, _record: &mut PoseRecord) -> bool {
+        self.logs[17] = handle;
+        self.check
+    }
+}
+
+/// `0x6D1CB0`: the whole record of a player, through `0x6D1620`, `0x6D1070`, `0x6D09E0` and `0x6D3800`.
+#[test]
+fn fn_006d1cb0_pose_for_handle() {
+    let v = load(include_str!("fn_vectors/006d1cb0.vec"), "0x006d1cb0");
+    let (mut server_rows, mut refused, mut seat_rows, mut angles) = (0, 0, 0, 0);
+    for c in rows(&v, 51) {
+        let float = |i: usize| f32::from_bits(global(c, i));
+        let three = |i: usize| [i, i + 1, i + 2].map(float);
+        let body = &c.inputs[9];
+        let at = |o: usize| f32::from_bits(word(body, o));
+        let index = global(c, 1) as usize;
+        assert!(index < 2, "case {}: the spec's table has two rows", c.index);
+        let named = &c.inputs[25];
+        let row3 = &c.inputs[41];
+        let mut host = Seat {
+            actor: Actor {
+                row9c8: (global(c, 5) != 0).then(|| word(&c.inputs[7], 0x3C) as u16),
+                row888: (global(c, 6) != 0).then(|| global(c, 8)),
+                kind: global(c, 10) as i32,
+                state: ActorState {
+                    word1e0: word(body, 0x1E0),
+                    byte224: body[0x224],
+                    byte2f4: body[0x2F4],
+                    float17c: at(0x17C),
+                },
+                position: three(16),
+                velocity: three(19),
+                is_character: global(c, 11) & 0xFF != 0,
+                transform: (global(c, 12) & 0xFF != 0).then(|| three(13)),
+                name: (global(c, 24) != 0).then(|| word(named, 4)),
+                packed: Vec::new(),
+                logs: [0; 5],
+            },
+            motion: ActorMotion { float140: at(0x140), float148: at(0x148), float14c: at(0x14C), float154: at(0x154) },
+            row_flag: (global(c, 24) != 0).then(|| word(named, 0x1C) != 0 && c.inputs[26][0x1C] != 0),
+            first: global(c, 27),
+            second: global(c, 28),
+            row649: (global(c, 29) != 0).then(|| (word(&c.inputs[40], 0), word(&c.inputs[40], 4))),
+            looked_up: global(c, 30),
+            of_527500: global(c, 31),
+            of_538e40: global(c, 32),
+            index: global(c, 33) as i32,
+            seat_row: (global(c, 36) != 0).then(|| SeatRow {
+                position: [0, 4, 8].map(|o| f32::from_bits(word(row3, o))),
+                byte26: row3[0x26],
+            }),
+            translation: (global(c, 34) != 0).then(|| three(37)),
+            check: global(c, 35) & 0xFF != 0,
+            logs: [0; 18],
+        };
+        let server = c.inputs[4][0] != 0;
+        let anchor = [0, 4, 8].map(|o| f32::from_bits(word(&c.inputs[22], 12 * index + o)));
+        let source = PoseSource { byte4: c.inputs[3][4], word84: word(&c.inputs[3], 0x84) };
+        let mut record = PoseRecord { bytes: [0; 0x1E] };
+        record.bytes.copy_from_slice(&c.inputs[0]);
+        let answer = pose_for_handle(&mut host, &mut record, server, &anchor, global(c, 2), source);
+
+        assert_eq!(u32::from(answer), word(&c.outputs[0], 0) & 0xFF, "case {}: al", c.index);
+        assert_eq!(record.bytes.to_vec(), c.outputs[1], "case {}: the record", c.index);
+        let exe: Vec<(u32, [u32; 3], Vec<u8>)> = calls(&c.outputs[2], &[&[12, 8], &[12, 8]])
+            .iter()
+            .map(|k| (k.stub, [0, 4, 8].map(|o| word(&k.bytes[0], o)), k.bytes[1].clone()))
+            .collect();
+        assert_eq!(host.actor.packed, exe, "case {}: the packer calls", c.index);
+        let exe_logs: Vec<u32> = (0..18).map(|i| word(&c.outputs[3], 4 * i)).collect();
+        assert_eq!(host.logs.to_vec(), exe_logs, "case {}: the callees' arguments", c.index);
+
+        server_rows += usize::from(server);
+        refused += usize::from(!answer);
+        seat_rows += usize::from(host.logs[6] != 0);
+        angles += usize::from(!server && record.bytes[0x19] != 0x7F);
+    }
+    assert!(server_rows > 0 && refused > 0 && seat_rows > 0 && angles > 0, "{server_rows} {refused} {seat_rows} {angles}");
+}
+
+/// `0x6D3800`: a value's place in a range as one byte.
+#[test]
+fn fn_006d3800_pack_fraction_byte() {
+    let v = load(include_str!("fn_vectors/006d3800.vec"), "0x006d3800");
+    for c in rows(&v, 76) {
+        let got = pack_fraction_byte(
+            f32::from_bits(global(c, 0)),
+            f32::from_bits(global(c, 1)),
+            f32::from_bits(global(c, 2)),
+        );
+        assert_eq!(got, c.outputs[0][0], "case {}: the byte", c.index);
+        assert_eq!(&c.outputs[0][1..], &[0xCD; 3], "case {}: one byte is written", c.index);
+    }
 }
 
 /// What the roster's teardown and leave ask, for the two vectors files of this job.
