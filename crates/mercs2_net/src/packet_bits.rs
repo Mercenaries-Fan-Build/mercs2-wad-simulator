@@ -144,7 +144,8 @@ impl NodeQueue {
     /// node when there is none, pads a started word with zero bits, and copies into the current buffer what fits. A
     /// buffer that takes less than the rest gets its error byte set and its capacity trimmed to its cursor, and the
     /// copy goes on in a new node. It does not test `+0x18` on entry. The exe faults when the padding finds no node;
-    /// here the call ends.
+    /// here the call ends. A buffer cursor above its capacity makes the exe step back and read in front of `src`; here
+    /// nothing is copied from there.
     pub fn write_bytes(&mut self, pool: &mut NodePool, reclaim: &mut Reclaim<'_>, src: &[u8]) {
         if self.current().is_none() && !self.open_node(pool, reclaim) {
             return;
@@ -184,7 +185,8 @@ impl NodeQueue {
     /// `0x840CA0` (stack: the stream, where the bytes go, their length; `ret 0xC`): takes `out.len()` whole bytes. A
     /// started word is dropped (position 32, word 0). A buffer that gives less than the rest gets its error byte set and
     /// its cursor rewound to 0, and the copy goes on in its next node, rewound and with the error byte clear. Past the
-    /// last node the current one is none, `+0x18` is cleared and the rest of `out` is left as it was.
+    /// last node the current one is none, `+0x18` is cleared and the rest of `out` is left as it was. A buffer cursor
+    /// above its capacity makes the exe step back and write in front of `out`; here nothing is written there.
     pub fn read_bytes(&mut self, pool: &mut NodePool, out: &mut [u8]) {
         if self.f10 as i32 > 0 {
             self.f10 = 32;
