@@ -1,0 +1,29 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00762090
+# name: fn_00762090_live
+# spec_sha256: c826236ee4bfbb14b17dec7bf9387cf6140f91c248c41df8bce8e7e63480e12a
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: heap:dump100663296@0x1c000000,v:heap16,pv:ptr->v+0x0,result:out16,env:int
+# captures: out:result
+# cases: 10
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model msvcr80.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: heap address=0x1c000000 size=0x6000000 sha256=f045db17ee11e731ac647ae0906bb0ef5c9213dd72a5dcf9e24ceb88d36a6974 pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+0	returned	-	,00000000000000000000000000000000,0001000e,,a0c6ad1e	00cdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+1	returned	-	,01000000000000000000000000000000,0001000e,,a0c6ad1e	01cdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+2	returned	-	,02000000000000000000000000000000,0001000e,,a0c6ad1e	02cdcdcd00cdcdcdcdcdcdcdcdcdcdcd
+3	returned	-	,02000000010000000000000000000000,0001000e,,a0c6ad1e	02cdcdcd01cdcdcdcdcdcdcdcdcdcdcd
+4	returned	-	,0300000000000000000000000000f83f,0001000e,,a0c6ad1e	03cdcdcdcdcdcdcd000000000000f83f
+5	returned	-	,0300000000000000000000000000f87f,0001000e,,a0c6ad1e	03cdcdcdcdcdcdcd000000000000f87f
+6	returned	-	,03000000000000000000000000000080,0001000e,,a0c6ad1e	03cdcdcdcdcdcdcd0000000000000080
+7	returned	-	,04000000a01aac1e0000000000000000,0001000e,,a0c6ad1e	04cdcdcda01aac1ecdcdcdcdcdcdcdcd
+8	returned	-	,05000000403e291f0000000000000000,0001000e,,a0c6ad1e	05cdcdcd403e291fcdcdcdcdcdcdcdcd
+9	returned	-	,05000000c0e2c31e0000000000000000,0001000e,,a0c6ad1e	05cdcdcdc0e2c31ecdcdcdcdcdcdcdcd
