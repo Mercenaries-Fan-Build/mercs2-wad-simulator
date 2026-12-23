@@ -20,14 +20,16 @@ slots: auto
 #     name at [0x1100020] and answers [0x1100010].
 #   0x42BE60 (esi = 16-byte kill record): copies it to 0x1100040 and counts at [0x1100024].
 #   0x5E0580 (eax = key, [esp+4] = container, `ret 4`): records both at 0x110002C and counts at [0x1100028].
+# The `asked` words at 0x1100050: a call sequence number; its value at the kill (+4) and at the release (+8); the keys
+# given to 0x5857E0 for 0x17BF6A8 (+0xC), 0x17BF748 (+0x10), 0x17C02D8 (+0x14) and to 0x6496B0 (+0x18).
 poke:
-  - {address: 0x005857E0, bytes: "81F9A8F67B017506A100001001C381F948F77B017506A104001001C381F9D8027C017506A108001001C3CC"}
-  - {address: 0x006496B0, bytes: "A10C001001C20400"}
+  - {address: 0x005857E0, bytes: "81F9A8F67B01750BA35C001001A100001001C381F948F77B01750BA360001001A104001001C381F9D8027C01750BA364001001A108001001C3CC"}
+  - {address: 0x006496B0, bytes: "8B442404A368001001A10C001001C20400"}
   - {address: 0x00434F10, bytes: "5657518BFE8BF1B908000000F3A5595F5EC3"}
   - {address: 0x00688770, bytes: "8B4C24048B1514001001895130" }
   - {address: 0x0068877D, bytes: "8B15180010018951348B151C001001895138A320001001A110001001C3"}
-  - {address: 0x0042BE60, bytes: "575156BF40001001B904000000F3A55E595FFF0524001001C3"}
-  - {address: 0x005E0580, bytes: "A32C0010018B4C2404890D30001001FF0528001001C20400"}
+  - {address: 0x0042BE60, bytes: "575156BF40001001B904000000F3A55E595FFF0524001001FF055000100150A150001001A35400100158C3"}
+  - {address: 0x005E0580, bytes: "A32C0010018B4C2404890D30001001FF0528001001FF0550001001A150001001A358001001C20400"}
 # Reaching the branches (explicit cases, in order): 1 heading = the line to the point; 2 the turn clamped;
 # 3 a quarter turn; 4 released off the angle; 5 wire guided; 6 wire guided released (the weapon's +0x34);
 # 7 wire guided with no weapon row; 8, 9 before and after the arm delay; 10 killed inside the radius and steered;
@@ -56,7 +58,8 @@ args:
       - {name: aim_z, offset: 0x40, kind: f32, min: -80, max: 80, default: 13.0}
       - {name: age, offset: 0x4C, kind: f32, min: 0, max: 2, default: 0.5}
       - {name: flags, offset: 0x54, kind: u8, min: 1, max: 1}
-  - {name: key, kind: int, min: 0x4001, max: 0x4001}
+  # not the row's round word, so that the kill and the release show which of the two the exe passes
+  - {name: key, kind: int, min: 0x4002, max: 0x4002}
   - {name: dt, kind: f32, min: 0.001, max: 0.1, default: 0.1}
   - name: lockp
     kind: global
@@ -181,6 +184,18 @@ args:
     fields:
       - {name: killed, offset: 0, kind: int, min: 0, max: 0}
       - {name: released, offset: 4, kind: int, min: 0, max: 0}
+  - name: asked
+    kind: global
+    address: 0x01100050
+    size: 0x1C
+    fields:
+      - {name: seq, offset: 0x00, kind: int, min: 0, max: 0}
+      - {name: kill_at, offset: 0x04, kind: int, min: 0, max: 0}
+      - {name: release_at, offset: 0x08, kind: int, min: 0, max: 0}
+      - {name: weapon_key, offset: 0x0C, kind: int, min: 0, max: 0}
+      - {name: cache_key, offset: 0x10, kind: int, min: 0, max: 0}
+      - {name: record_key, offset: 0x14, kind: int, min: 0, max: 0}
+      - {name: probe_key, offset: 0x18, kind: int, min: 0, max: 0}
   # The 0xDF9C90 pool's tables, read when the probe answers 0: one row, at the model row.
   - {name: stride, kind: global, address: 0x00DF9CB0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 1}]}
   - {name: shift, kind: global, address: 0x00DF9CB4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0}]}
@@ -201,6 +216,7 @@ capture:
   - "mem:0x01100040:16"
   - "mem:0x0110002C:8"
   - "mem:0x01100020:4"
+  - "mem:0x01100050:28"
 cases:
   - {}
   - {row: {turn: 0.01}, tframe: {px: 5.0}}
@@ -238,4 +254,8 @@ cases:
   - {row: {turn: 0.05}, round_rec: {qx: 0.3, qy: -0.5, qz: 0.2, qw: 0.6}, tframe: {px: -40.0, py: 25.0}}
   - {row: {turn: 0.0}, tframe: {px: 30.0}}
   - {row: {turn: -1.0}, tframe: {px: 30.0}}
+  # killed and released in one step; wire guided without the no-delay flag, after and before the arm delay
+  - {row: {radius: 200.0, lose: 0.5}, tframe: {px: 100.0, pz: 0.0}}
+  - {row: {flags: 2}}
+  - {row: {flags: 2, age: 0.0}, dt: 0.05}
 generate: {seed: 29, count: 120, edges: false}
