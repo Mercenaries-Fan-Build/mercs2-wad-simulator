@@ -1,0 +1,50 @@
+name: "0x7CAD70 GFxMovieRoot::Display on the live minimap root 0x1ECF0AA0 of the mid-mission dump; SetMatrix bytes recorded"
+function: 0x007cad70
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll, d3dx9_36.dll]
+thread: {fls: {6: block}}
+# The renderer is the dump's own (vtable 0xBAD188); its methods 0x00..0x74 are recording stubs (r1c = SetMatrix, a1 -> the
+# matrix). 0x6D5640 is a split thunk the dump holds as `xor eax,eax; ret`. Root +0x6C = 187/256 (viewport 187 px,
+# movie 256 px).
+stubs:
+  - {name: r00, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004ae2e0}
+  - {name: r04, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004aefb0}
+  - {name: r08, convention: thiscall, args: [], returns: 0, at: 0x004aef70}
+  - {name: r0c, convention: thiscall, args: [], returns: 0, at: 0x004ae440}
+  - {name: r10, convention: thiscall, args: [], returns: 0, at: 0x004ae610}
+  - {name: r14, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}], returns: 0, at: 0x004aefe0}
+  - {name: r18, convention: thiscall, args: [], returns: 0, at: 0x004af490}
+  - {name: r1c, convention: thiscall, args: [{name: a0}, {name: a1, bytes: 24}], returns: 0, at: 0x004af5a0}
+  - {name: r20, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004af5e0}
+  - {name: r24, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004af620}
+  - {name: r28, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004af6e0}
+  - {name: r2c, convention: thiscall, args: [], returns: 0, at: 0x004af730}
+  - {name: r30, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}], returns: 0, at: 0x004afb40}
+  - {name: r34, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}], returns: 0, at: 0x004afbe0}
+  - {name: r38, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}], returns: 0, at: 0x004afc60}
+  - {name: r3c, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}], returns: 0, at: 0x004afc80}
+  - {name: r40, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}], returns: 0, at: 0x004afd20}
+  - {name: r44, convention: thiscall, args: [], returns: 0, at: 0x004ae760}
+  - {name: r48, convention: thiscall, args: [], returns: 0, at: 0x004ae780}
+  - {name: r4c, convention: thiscall, args: [], returns: 0, at: 0x004afa60}
+  - {name: r50, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004afab0}
+  - {name: r54, convention: thiscall, args: [], returns: 0, at: 0x004afa50}
+  - {name: r58, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004afa70}
+  - {name: r5c, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004afaf0}
+  - {name: r60, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}], returns: 0, at: 0x004afb10}
+  - {name: r64, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}], returns: 0, at: 0x004afdb0}
+  - {name: r68, convention: thiscall, args: [{name: a0}, {name: a1}], returns: 0, at: 0x004b00d0}
+  - {name: r6c, convention: thiscall, args: [], returns: 0, at: 0x004b0310}
+  - {name: r70, convention: thiscall, args: [], returns: 0, at: 0x004b0430}
+  - {name: r74, convention: thiscall, args: [{name: a0}, {name: a1}, {name: a2}], returns: 0, at: 0x004b04f0}
+  - {name: slot6d5640, convention: thiscall, args: [{name: this}], returns: 0, at: 0x006D5640}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  - {name: root, kind: ptr, to: heap, at: 0x2CF0AA0}
+capture: [calls]
+cases:
+  - {}
