@@ -1,0 +1,62 @@
+# 0x4F1180 Chatter::age_playing (post.rs). One stack word dt (ret 4). Takes dt off +4 of each record in the list of lines
+# being said; one at 0 or below sends its cue through 0x58FB10 (thiscall, the record on the stack; edi = [0x1175E54]) when
+# its +0x18 is not 0, and is released by 0x4F1670 (eax = 0x14BAF08, ecx = index; slot [0x244F410] as in 004f1670.yaml).
+# 0x58FB10 is a recording stub. Branches: not finished, finished with and without a follow, NaN, several in one pass.
+name: fn_004f1180
+function: 0x004f1180
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0244F410, bytes: "26F15600"}
+stubs:
+  - {name: cue, convention: stdcall, args: [{name: cue, bytes: 24}], returns: 0, at: 0x0058FB10}
+args:
+  - {name: dt, kind: f32, min: -1, max: 2, default: 0.5}
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB8
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x014C6B6C, max: 0x014C6B6C, default: 0x014C6B6C, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x014C6B90, max: 0x014C6B90, default: 0x014C6B90, edges: none}
+      - {name: a2, offset: 0x08, kind: int, min: 0x014C6BB4, max: 0x014C6BB4, default: 0x014C6BB4, edges: none}
+      - {name: a3, offset: 0x0C, kind: int, min: 0x014C6BD8, max: 0x014C6BD8, default: 0x014C6BD8, edges: none}
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 16, default: 0, edges: none}
+      - {name: fcap, offset: 0xB4, kind: int, min: 20, max: 20, default: 20, edges: none}
+  - name: records
+    kind: global
+    address: 0x014C6B6C
+    size: 0x90
+    fields:
+      - {name: g0, offset: 0x00, kind: int, default: 0x11, edges: none}
+      - {name: t0, offset: 0x04, kind: f32, min: -1, max: 3, default: 1.0, edges: none}
+      - {name: f0, offset: 0x18, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: s0, offset: 0x1C, kind: int, default: 0x21, edges: none}
+      - {name: k0, offset: 0x20, kind: int, default: 0x31, edges: none}
+      - {name: g1, offset: 0x24, kind: int, default: 0x12, edges: none}
+      - {name: t1, offset: 0x28, kind: f32, min: -1, max: 3, default: 0.5, edges: none}
+      - {name: f1, offset: 0x3C, kind: int, min: 0, max: 2, default: 0x41, edges: none}
+      - {name: s1, offset: 0x40, kind: int, default: 0x22, edges: none}
+      - {name: k1, offset: 0x44, kind: int, default: 0x32, edges: none}
+      - {name: g2, offset: 0x48, kind: int, default: 0x13, edges: none}
+      - {name: t2, offset: 0x4C, kind: f32, min: -1, max: 3, default: 0.25, edges: none}
+      - {name: f2, offset: 0x60, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: g3, offset: 0x6C, kind: int, default: 0x14, edges: none}
+      - {name: t3, offset: 0x70, kind: f32, min: -1, max: 3, default: 2.0, edges: none}
+      - {name: f3, offset: 0x84, kind: int, min: 0, max: 2, default: 1, edges: none}
+      - {name: s3, offset: 0x88, kind: int, default: 0x24, edges: none}
+      - {name: k3, offset: 0x8C, kind: int, default: 0x34, edges: none}
+capture: [calls, "mem:0x014C6AB4:0xB8", "mem:0x014C6B6C:0x90"]
+cases:
+  - {}
+  - {dt: 0.0}
+  - {dt: 1.0}
+  - {dt: 5.0}
+  - {dt: "nan"}
+  - {records: {t0: "nan"}}
+  - {records: {t0: "inf"}, dt: "inf"}
+  - {lists: {count: 0}}
+generate: {seed: 109, count: 60, edges: false}
