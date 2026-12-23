@@ -549,6 +549,8 @@ pub struct Known {
     pub at_9c: f32,
     /// `+0xA0`
     pub relation: f32,
+    /// `+0xA8`: the side of whom it is about (INFERRED: `0x5770A0` compares it with the agent's own, `outer + 0x17E0`).
+    pub side: u32,
     /// `+0xA4`, `+0xAC`: written 0 by `0x56E050`.
     pub at_a4: f32,
     pub at_ac: f32,
@@ -750,14 +752,7 @@ impl Known {
         }
         let sum = self.at_e4 + delta;
         // a NaN passes both limits
-        let held = if FEELING_LEAST > sum {
-            FEELING_LEAST
-        } else if sum > FEELING_MOST {
-            FEELING_MOST
-        } else {
-            sum
-        };
-        self.set_feeling(held, who, quiet, post);
+        self.set_feeling(sum.clamp(FEELING_LEAST, FEELING_MOST), who, quiet, post);
     }
 }
 
@@ -1135,10 +1130,8 @@ pub trait Reacts {
     fn post(&mut self, _event: MindEvent) {
         log_once!("[unported] 0x004F10D0 takes the call of an agent who noticed a noise");
     }
-    /// `0x5770A0(outer, by, whom, kind, weight)`: how the sides feel about what was done.
-    fn sides(&mut self, _by: u32, _whom: u32, _kind: u32, _weight: f32) {
-        log_once!("[unported] 0x005770A0 tells how the sides feel about a hit or a death");
-    }
+    /// `0x5770A0(outer, by, whom, kind, weight)`: how the sides feel about what was done ([`weigh_deed`]).
+    fn sides(&mut self, by: u32, whom: u32, kind: u32, weight: f32);
 }
 
 /// The hash of the event `0x56AF60` is given for a noise (`0x57749D`, `0x5775B7`).
@@ -1376,13 +1369,7 @@ pub fn mind_at(me: &mut Minding, world: &mut dyn Minds, mark: Option<&mut Known>
 
 /// `0x573CB2`, `0xB92870`: the alert counter held between 0 and 100; a NaN stays.
 fn held_alert(x: f32) -> f32 {
-    if 0.0 > x {
-        0.0
-    } else if x > SHOT_ALERT_MOST {
-        SHOT_ALERT_MOST
-    } else {
-        x
-    }
+    x.clamp(0.0, SHOT_ALERT_MOST)
 }
 
 /// The event `0x573940` posts (`0x573AD8`) and how far it carries (`[0xB984A8]`).
@@ -1398,6 +1385,192 @@ const HOSTILE_ALERT: f32 = 2.0;
 /// `[0xBD2154]`, `[0xB92874]`
 const REPORT_SPREAD: f32 = 25.0;
 const REPORT_WAIT: f32 = 2.0;
+
+/// `0x577060(ecx = kind, al = set)`, the table at `0x577088`: which kind of infraction
+/// ([`crate::agent::Infractions`]) a deed of a kind from 0 to 4 is. `set` is what `0x5441A0` answers for the one it was
+/// done to ([`Record::is_own_call`]), or for his own that `+0xC6C` is 0.
+pub fn deed_code(kind: u32, set: bool) -> u32 {
+    match kind {
+        0 => u32::from(!set),
+        1 => {
+            if set {
+                2
+            } else {
+                3
+            }
+        }
+        2 | 3 => 4,
+        _ => 5,
+    }
+}
+
+/// `0x588B90(entry, flag)` (`ret 8`): for a thing that can hold someone (bit 0 of the flags clear, `flags & 0x1E` 4 or
+/// 0xC; the mask of bit 0 is `[0x2460450]` = 1) what is behind it, its `+0x48`, which may be nobody; `None` for any other.
+pub fn held_by(flags: u32, source: u32) -> Option<u32> {
+    (flags & 1 == 0 && matches!(flags & 0x1E, 0x4 | 0xC)).then_some(source)
+}
+
+/// `0x575B40(ecx = side, edx = code; weight)`: what a deed of a code is worth to a side. `rates` are the eight pairs at
+/// `0x17A4898` (a side and its factor); a side not among them, and side 0, has factor 1.
+pub fn deed_worth(rates: &[(u32, f32); 8], side: u32, code: u32, weight: f32) -> f32 {
+    let factor = rates.iter().find(|r| side != 0 && r.0 == side).map_or(1.0, |r| r.1);
+    // the table at `0x575BB4`
+    let worth = match code {
+        0 | 3 => DEED_WORTH,
+        1 | 6 => weight * DEED_WORTH,
+        2 => DEED_WORTH_DEATH,
+        4 => DEED_WORTH_LEAST,
+        _ => 0.0,
+    };
+    worth * factor
+}
+
+/// `[0xB9B714]`, `[0xB9B71C]`, `[0xB9B724]`
+const DEED_WORTH: f32 = 80.0;
+const DEED_WORTH_DEATH: f32 = 160.0;
+const DEED_WORTH_LEAST: f32 = 40.0;
+/// `[0xBB3B64]`: what `0x5770A0` makes of the worth of a deed against his own.
+const AGAINST_OWN: f32 = -1.5;
+
+/// `-0.0 - x` as `SUBSS` does it (`0x577321`, `[0xBEAA2C]`): a NaN keeps its sign.
+fn neg_zero_minus(x: f32) -> f32 {
+    if x.is_nan() {
+        x
+    } else {
+        -x
+    }
+}
+
+/// What `0x5770A0` reads of the agent himself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Judging {
+    /// `outer + 8`
+    pub own: u32,
+    /// `outer + 0xFF4`: a second guid whose deaths and hits count as his own.
+    pub second: u32,
+    /// `outer + 0x17E0`: his side.
+    pub side: u32,
+    /// `outer + 0xC6C`
+    pub at_c6c: u8,
+    /// `outer + 0x17DC`: with bit 7 nobody's feeling changes.
+    pub bits_17dc: u32,
+}
+
+/// What `0x5770A0` calls and reads.
+pub trait Judges {
+    /// The entry he has for `guid` (`0x8242B0` on the table at `outer + 0xA28`, `0x56EDE0`).
+    fn known(&mut self, guid: u32) -> Option<&mut Known>;
+    /// `0x58C5D0(guid)`: the flags and `+0x48` of the record of someone he has no entry for.
+    fn record(&mut self, guid: u32) -> Option<(u32, u32)>;
+    /// The factor `guid` has in the pool at `0x17BD7B8` (`0x5857E0`).
+    fn factor(&mut self, guid: u32) -> Option<f32>;
+    /// `0x5880D0(own, guid)`: how he feels about him.
+    fn feeling_for(&mut self, guid: u32) -> f32;
+    /// `0x588350(guid)`: his side.
+    fn side_of(&mut self, guid: u32) -> u32;
+    /// `0x591950`
+    fn flagged(&mut self, guid: u32) -> bool;
+    /// `[0xDFBD77]`, and `0x56DDF0(who)`: [`tell_standing`].
+    fn quiet(&mut self) -> bool;
+    fn standing_changed(&mut self, who: u32);
+    /// The pairs at `0x17A4898`.
+    fn rates(&mut self) -> [(u32, f32); 8];
+    /// `0x56A540(outer + 0x1624, code; esi = side, xmm0 = amount)`
+    fn count(&mut self, code: u32, side: u32, amount: f32);
+}
+
+/// `0x5770A0(outer, by, whom, kind, weight)` (`ret 0x14`): what he makes, for the side of the one who did it, of a deed
+/// `by` did to `whom`. Nothing is weighed where either is nobody (true). He has to know `by` (false), and for kind 2 not to
+/// like him (flag 8 of the band: true). Against himself or his second, by someone of another side, `by` loses his liking
+/// by one and a half times the deed's worth and the deed is counted. Otherwise, unless `by` and `whom` are of one side
+/// (false), a deed against someone friendly costs the deed's worth, one against anyone at flag 4 earns a tenth of it, and
+/// one against his own side is counted. True when the deed was weighed.
+pub fn weigh_deed(me: &Judging, world: &mut dyn Judges, by: u32, whom: u32, kind: u32, weight: f32) -> bool {
+    if by == 0 || whom == 0 {
+        return true;
+    }
+    let Some(doer) = world.known(by).map(|k| *k) else { return false };
+    if kind == 2 && relation_flags(doer.feeling()) & 8 != 0 {
+        return true;
+    }
+    // `0x57712B`: a NaN stays
+    let least = if DEED_LEAST > weight { DEED_LEAST } else { weight };
+    let factor = world.factor(whom);
+    let mut weight = factor.map_or(least, |f| f * least);
+    if (whom == me.own || whom == me.second) && doer.side != me.side {
+        let code = if kind <= 4 { deed_code(kind, me.at_c6c == 0) } else { DEED_OTHER };
+        if me.bits_17dc & 0x80 == 0 {
+            let rates = world.rates();
+            let delta = deed_worth(&rates, me.side, code, weight) * AGAINST_OWN;
+            change_liking(me, world, by, delta);
+        }
+        world.count(code, doer.side, weight);
+        return true;
+    }
+    let (record, felt, side) = match world.known(whom) {
+        Some(k) => {
+            k.at_b0 = by;
+            (Some((k.flags, k.source)), k.feeling(), k.side)
+        }
+        None => (world.record(whom), world.feeling_for(whom), world.side_of(whom)),
+    };
+    if doer.side == side {
+        return false;
+    }
+    if factor.is_none() && record.and_then(|(flags, source)| held_by(flags, source)) == Some(0) {
+        if kind != 1 {
+            return false;
+        }
+        weight *= DEED_EMPTY;
+    }
+    // `0x5772A4`: above 0; a NaN is not
+    if weight.is_nan() || weight <= 0.0 {
+        return false;
+    }
+    let own_call = record.is_some_and(|(flags, _)| Record::is_own_call(flags));
+    let code = if kind <= 4 { deed_code(kind, own_call) } else { DEED_OTHER };
+    if me.bits_17dc & 0x80 == 0 {
+        let flags = relation_flags(felt);
+        if flags & 0x10 != 0 {
+            let rates = world.rates();
+            let delta = neg_zero_minus(deed_worth(&rates, me.side, code, weight));
+            change_liking(me, world, by, delta);
+        } else if flags & 4 != 0 {
+            let rates = world.rates();
+            let delta = deed_worth(&rates, me.side, code, weight) * DEED_LEAST;
+            change_liking(me, world, by, delta);
+        }
+    }
+    if side == me.side && weight > DEED_COUNTED {
+        let doers = world.known(by).map_or(doer.side, |k| k.side);
+        world.count(code, doers, weight);
+    }
+    true
+}
+
+/// `0x56E260(entry of by, own, delta)` on the entry he has for `by`.
+fn change_liking(me: &Judging, world: &mut dyn Judges, by: u32, delta: f32) {
+    let Some(mut entry) = world.known(by).map(|k| *k) else { return };
+    let flagged = world.flagged(entry.guid);
+    let quiet = world.quiet();
+    let mut told = None;
+    entry.change_feeling(delta, me.own, |_| flagged, quiet, |who| told = Some(who));
+    if let Some(who) = told {
+        world.standing_changed(who);
+    }
+    if let Some(k) = world.known(by) {
+        *k = entry;
+    }
+}
+
+/// `[0xB92B58]`: the least a deed weighs, and the share of its worth that is earned.
+const DEED_LEAST: f32 = 0.1;
+/// `[0xB9854C]`: the share of a hit on a thing nobody holds.
+const DEED_EMPTY: f32 = 0.2;
+/// `[0xB97EEC]`
+const DEED_COUNTED: f32 = 0.01;
+/// The code of a kind above 4.
+const DEED_OTHER: u32 = 6;
 
 /// An entry is forgotten after this long without being sensed (`0xB977D0`).
 const FORGET: f32 = 30.0;
