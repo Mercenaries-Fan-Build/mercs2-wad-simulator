@@ -1,0 +1,33 @@
+name: "0x4103E0: tell one gate row to open"
+# ESI = the row. Nothing for a row whose +8 (data) is 0. Sets +0x24, clears +0x26 and +0x28 and writes +0x1C to the
+# data: +0xAC for kind 4, +0xA8 for kind 7. The moved tail 0x2490C75 counts rows opened in the byte
+# [0x117504C]+0x23BC and at 30 stores a word at +0x23B4; the count stays below 29 here, so that branch (read as an
+# anti-tamper check, not ported) is never reached. +8 is a pointer in every case: the null arm is the port's
+# skip of a released row, which has no case here.
+function: 0x004103E0
+convention: cdecl
+fpu_cw: 0x027F
+# The world pointer set to 0x00DFE000 and its opened count, at 0x00E003BC, to 0.
+poke:
+  - {address: 0x0117504C, bytes: "00E0DF00"}
+  - {address: 0x00E003BC, bytes: "00"}
+args:
+  - name: row
+    kind: this
+    size: 0x30
+    fill: 0
+    reg: esi
+    fields:
+      - {name: data, offset: 8, kind: ptr, to: data}
+      - {name: kind, offset: 0x18, kind: int, min: 3, max: 8, edges: bounded}
+      - {name: open_target, offset: 0x1C, kind: f32, min: -10, max: 10}
+      - {name: closed_target, offset: 0x20, kind: f32, min: -10, max: 10}
+      - {name: open, offset: 0x24, kind: u8}
+      - {name: moving, offset: 0x25, kind: u8}
+      - {name: done, offset: 0x26, kind: u8}
+      - {name: stuck, offset: 0x27, kind: u8}
+      - {name: rest, offset: 0x28, kind: u8}
+      - {name: stuck_at, offset: 0x2C, kind: f32, min: -10, max: 10}
+  - {name: data, kind: heap, size: 0xE0, fill: 0}
+capture: [this, "out:data"]
+generate: {seed: 4103, count: 120, edges: true}
