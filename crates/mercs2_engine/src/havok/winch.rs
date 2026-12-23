@@ -91,7 +91,7 @@ impl CableWorld<'_> {
     /// (`0x8D52D0(1)`), the owner's `+0xA8`, and its physics on at once (`0x41D5D0`).
     fn add_link_body(&mut self, b: BuiltBody) -> Result<(), String> {
         let shape = b.shape.clone().ok_or("0x8D5570: a cable link without its shape")?;
-        let WorldBody { mut body, shape: root, collision_filter_info, quality_type } = b.into_world_body()?.ok_or("0x8D5570: a cable link without a shape")?;
+        let WorldBody { mut body, shape: root, collision_filter_info, quality_type } = b.into_world_body()?;
         body.set_deactivator(Deactivator::Never, None);
         let e = self.world.create_entity(body, root, collision_filter_info, quality_type);
         self.game.links.insert_body(e, Link { owner: self.owner(), actions: Vec::new(), wake_on_add: false, physics_on: false });
@@ -127,7 +127,7 @@ impl CableWorld<'_> {
         let (min, max) = ([b[0], b[1], b[2]], [b[3], b[4], b[5]]);
         let h = max[1] - min[1];
         let (cx, cy, cz) = ((max[0] + min[0]) * 0.5, (max[1] + min[1]) * 0.5, (max[2] + min[2]) * 0.5);
-        let shape = &self.world.narrowphase.body(body).shape;
+        let shape = self.world.narrowphase.body(body).shape.as_ref().ok_or_else(|| format!("0x4450B0: the cargo's body {body} has no shape to cast on"))?;
         let (p, q) = self.world.motion(body).transform();
         let mut best: Option<(f32, [f32; 3], f32)> = None;
         for (from_y, to_y, up) in [(cy + h, cy - h, 1.0), (cy - h, cy + h, -1.0)] {
@@ -219,7 +219,7 @@ impl WinchCable for CableWorld<'_> {
         let mut added = Vec::new();
         for b in built {
             let Some(shape) = b.shape.clone() else { continue };
-            let WorldBody { body, shape: root, collision_filter_info, quality_type } = b.into_world_body()?.ok_or("0x41B0D0: the hook's body has no shape")?;
+            let WorldBody { body, shape: root, collision_filter_info, quality_type } = b.into_world_body()?;
             let e = self.world.create_entity(body, root, collision_filter_info, quality_type);
             self.game.links.insert_body(e, Link { owner: self.owner(), actions: Vec::new(), wake_on_add: false, physics_on: false });
             self.game.physics_on(self.world, e);
@@ -608,14 +608,14 @@ impl HavokGame {
             BroadphaseHandle::Entity(b) => Some(b),
             BroadphaseHandle::Phantom(_) => None,
         });
-        let load = first.map(|b| {
-            let aabb = world.narrowphase.body(b).shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
-            crate::ai::heli::Load {
+        let load = first.and_then(|b| {
+            let aabb = world.narrowphase.body(b).shape.as_ref()?.get_aabb(&IDENTITY_TRANSFORM, 0.0);
+            Some(crate::ai::heli::Load {
                 pos: world.motion(b).transform().0,
                 velocity: world.motion(b).linear_velocity(),
                 mass: world.motion(b).mass(),
                 size: Vec3::new(aabb.max[0] - aabb.min[0], aabb.max[1] - aabb.min[1], aabb.max[2] - aabb.min[2]),
-            }
+            })
         });
         Some(crate::ai::heli::WinchFacts { state: winch.state, length: winch.record.length, point: Vec3::from(winch.at), hook: hook_pos, hook_velocity, cargo: winch.cargo, load })
     }
