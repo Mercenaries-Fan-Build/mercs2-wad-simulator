@@ -89,7 +89,7 @@ pub trait TransportHost: LobbySdk {
     fn create_game(&mut self, lobby: u32, words: [u32; 8]);
     /// `0x844DF0` (`edi` = `accept_type`, stack: `words`): sets the game's attributes.
     fn set_game_attributes(&mut self, accept_type: u32, words: [u32; 8]);
-    /// `0x8457D0` (stack: `arg`).
+    /// `0x8457D0` (stack: `arg`; its body is virtualised, so whether it also reads `eax` or `ecx` is not known).
     fn leave_game(&mut self, arg: u32);
     /// `0x846D00` (stack: `first`, `second`).
     fn accept_invite(&mut self, first: u32, second: u32);
