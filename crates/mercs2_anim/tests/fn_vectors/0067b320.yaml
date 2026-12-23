@@ -1,0 +1,103 @@
+name: "0x67B320 (AnimationController: start a clip)"
+function: 0x0067b320
+convention: stdcall
+pops: 28
+fpu_cw: 0x027F
+# Stack: controller, object, anim hash, hold, token, blend, start flag. 0x649F00 (object in eax, the object's model) and
+# 0x43D200 (hash in eax, the clip asset) are stubs that answer with the globals `model` and `entry`; with no model and
+# with no asset are the specs 0067b320_nomodel and 0067b320_noclip. The model's first word is the skeleton struct:
+# +0x04 the hkaSkeleton, +0x14 / +0x20 / +0x1C / +0x24 the bone table (slots, hashes, values, the value of a miss) that
+# 0x8242B0 (the image's own code) probes. 0x67B0F0 jumps through its slot. The pool node in the thread's memory
+# manager (+0x50) becomes the binding. The bump heap starts at 0x0C000000. [0x1175A90] is the start time.
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+poke: [{address: 0x00DFE750, bytes: "01000000"}]
+thread: {tls_slots: {1: mem}}
+stubs:
+  - name: model
+    at: 0x00649f00
+    convention: cdecl
+    args: [{name: object, reg: eax}]
+    returns: 0x0198E500
+  - name: asset
+    at: 0x0043d200
+    convention: cdecl
+    args: [{name: hash, reg: eax}]
+    returns: 0x0198E600
+args:
+  - {name: controller, kind: ptr, to: ctl}
+  - {name: object, kind: int, min: 1, max: 100000, default: 77}
+  - {name: hash, kind: int, min: 1, max: 100000, default: 88}
+  - {name: hold, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - {name: token, kind: int, min: 0, max: 3, default: 0, edges: none}
+  - {name: blend, kind: f32, min: -1, max: 2, default: 0.0}
+  - {name: start, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - {name: ctl, kind: heap, size: 0x18, fields: [{name: skeleton, offset: 0x14, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: mem, kind: heap, size: 0x60, fields: [{name: free, offset: 0x50, kind: ptr, to: node}]}
+  - {name: node, kind: heap, size: 0x18}
+  - {name: model_obj, kind: global, address: 0x0198E500, size: 8, fields: [{name: skel, offset: 0, kind: ptr, to: skel}]}
+  - {name: skel, kind: heap, size: 0x28, fields: [
+      {name: hk, offset: 0x04, kind: ptr, to: hk},
+      {name: slots, offset: 0x14, kind: int, min: 8, max: 8, default: 8, edges: none},
+      {name: values, offset: 0x1C, kind: ptr, to: values},
+      {name: hashes, offset: 0x20, kind: ptr, to: hashes},
+      {name: missing, offset: 0x24, kind: int, min: -1, max: -1, default: "0xFFFFFFFF", edges: none}]}
+  - {name: hk, kind: heap, size: 0x28, fields: [
+      {name: bones, offset: 0x10, kind: int, min: 3, max: 3, default: 3, edges: none}]}
+  - {name: hashes, kind: heap, size: 32, fields: [
+      {name: h0, offset: 0, kind: int, min: 8, max: 8, default: 8, edges: none},
+      {name: h1, offset: 4, kind: int, min: 17, max: 17, default: 17, edges: none},
+      {name: h2, offset: 8, kind: int, min: 26, max: 26, default: 26, edges: none}]}
+  - {name: values, kind: heap, size: 32, fields: [
+      {name: v0, offset: 0, kind: int, min: 0, max: 70000, default: 0},
+      {name: v1, offset: 4, kind: int, min: 0, max: 70000, default: 1},
+      {name: v2, offset: 8, kind: int, min: 0, max: 70000, default: 2}]}
+  - {name: entry, kind: global, address: 0x0198E600, size: 0x30, fields: [
+      {name: type, offset: 0x14, kind: u16, min: 2, max: 2, default: 2, edges: none},
+      {name: tracks, offset: 0x18, kind: ptr, to: tracks},
+      {name: anim, offset: 0x1C, kind: ptr, to: anim}]}
+  - {name: tracks, kind: heap, size: 16, fields: [
+      {name: t0, offset: 0, kind: int, min: 0, max: 30, default: 26},
+      {name: t1, offset: 4, kind: int, min: 0, max: 30, default: 99},
+      {name: t2, offset: 8, kind: int, min: 0, max: 30, default: 8},
+      {name: t3, offset: 12, kind: int, min: 0, max: 30, default: 17}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [
+      {name: duration, offset: 0x0C, kind: f32, min: 2, max: 2, default: 2.0},
+      {name: transforms, offset: 0x10, kind: int, min: 0, max: 4, default: 3, edges: bounded},
+      {name: floats, offset: 0x14, kind: int, min: 0, max: 2, default: 0, edges: bounded}]}
+  - {name: start_time, kind: global, address: 0x01175A90, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 1, default: 0.033}]}
+capture: [eax, "out:ctl", "out:node", "mem:0x0C000000:0x280"]
+cases:
+  - {}
+  - {anim: {transforms: 0}}
+  - {anim: {transforms: 4, floats: 2}}
+  - {hold: 1}
+  - {token: 3}
+  - {blend: 0.5}
+  - {blend: -0.5}
+  - {blend: "-0"}
+  - {blend: "nan"}
+  - {blend: "0x34000000"}
+  - {blend: "0x33FFFFFF"}
+  - {blend: "0x34000001"}
+  - {blend: "0x38D1B716"}
+  - {blend: "0x38D1B717"}
+  - {blend: "0x38D1B718"}
+  - {blend: "inf"}
+  - {blend: "-inf"}
+  - {start: 1}
+  - {start: 1, start_time: {v: "nan"}}
+  - {values: {v0: 65535, v1: 65536, v2: 70000}}
+  - {tracks: {t0: 8, t1: 8, t2: 0}}
+  - {entry: {type: 4}}
+  - {entry: {type: 3}}
+  - {entry: {type: 0}}
+  - {hold: 1, token: 2, blend: 1.0, start: 1}
+generate: {seed: 17, count: 30, edges: false}
