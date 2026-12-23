@@ -3632,6 +3632,8 @@ pub struct StreamingWorld {
     unbuilt_boats: std::collections::HashMap<u32, String>,
     /// The entities whose door pass failed, said once each ([`Self::animate`]).
     door_pass_failed: std::cell::RefCell<std::collections::BTreeSet<u32>>,
+    /// What the entities' `AnimationController`s read ([`crate::object_anim`]).
+    object_anims: crate::object_anim::ObjectAnimations,
     // --- the population regions (`mercs2_population::regions`) ---
     /// The loaded entities' `PopulationDensity` records (the pool `0x17BDAD8` the activate `0x66B3A0`
     /// looks the entity up in), set or overwritten by each layer load, dropped when the entity is
@@ -3995,6 +3997,7 @@ impl StreamingWorld {
             havok_props: 0,
             unbuilt_boats: std::collections::HashMap::new(),
             door_pass_failed: Default::default(),
+            object_anims: Default::default(),
             density_records: std::collections::HashMap::new(),
             line_records: std::collections::HashMap::new(),
             sphere_records: std::collections::HashMap::new(),
@@ -10782,31 +10785,51 @@ impl StreamingWorld {
         out
     }
 
+    /// The frame's `Object` animation calls, in call order, on the entities' `AnimationController`s
+    /// ([`crate::object_anim`]). `sim_dt` is the frame's sim time step, as [`Self::animate`] is given.
+    pub fn object_animations(&mut self, world: &mut mercs2_core::World, calls: &[mercs2_script::bindings::ObjectAnimation], sim_dt: f32) {
+        use mercs2_script::bindings::ObjectAnimation as Call;
+        for call in calls {
+            let (Call::Play { object, .. } | Call::Stop { object, .. } | Call::StopChannel { object, .. } | Call::StopAll { object }) = *call;
+            let Ok(key) = u32::try_from(object) else { continue };
+            let entity = self.guids.borrow().entity_of(key);
+            self.object_anims.call(&mut self.wad, world, entity, key, call, sim_dt);
+        }
+    }
+
     /// The animation pass: every entity with a [`crate::prop_runtime::PropRuntime`]
     /// is posed (`FUN_00695D10`: reference pose, the controllers' layers in priority order, model space)
     /// into its `SkinPalette` and `NodeMatrices`, then advances its controllers and clip controls by
     /// `sim_dt`.
     /// Then each entity that plays an [`mercs2_core::AnimState`] clip advances it and poses it in place; a human whose
     /// controller poses it is skipped, its palette being its controller's pose.
-    pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
+    ///
+    /// The entities' `AnimationController`s ([`crate::object_anim`]) step first, then their clips are laid over each
+    /// entity's pose. Answers the clip events the step passed over, for the game's queue `0x1211B70`.
+    pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<Vec<mercs2_anim::graph::QueuedClipEvent>, String> {
+        use crate::object_anim::ObjectAnimationController as Clips;
         use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
+        let clip_events = self.object_anims.step(world, sim_dt);
         // A car's wheels, the one pose of a car no other controller poses.
         self.posed_roots.borrow_mut().clear();
-        for (entity, (wheels, turrets, palette, mref)) in world
-            .query::<(mercs2_core::Entity, (&crate::havok::ShownWheels, Option<&crate::pose::ShownTurrets>, &mut SkinPalette, &ModelRef))>()
+        for (entity, (wheels, turrets, palette, mref, clips)) in world
+            .query::<(mercs2_core::Entity, (&crate::havok::ShownWheels, Option<&crate::pose::ShownTurrets>, &mut SkinPalette, &ModelRef, Option<&mut Clips>))>()
             .without::<&crate::prop_runtime::PropRuntime>()
             .iter()
         {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a car's model is not in the animation store", mref.model))?;
-            let posed = crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0, turrets.map_or(&[], |t| t.0.as_slice()));
+            let mut posed = crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0, turrets.map_or(&[], |t| t.0.as_slice()));
+            if let Some(c) = clips {
+                posed = self.object_anims.overlay(c, &ma.rig, posed);
+            }
             palette.mats = posed.palette;
             let key = self.guids.borrow().key_of(entity);
             if let Some(key) = key {
                 self.write_pose_records(key, mref.model, &ma.rig, &posed.model);
             }
         }
-        for (rt, palette, nodes, mref, destructible, wheels, turrets) in world
-            .query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>, Option<&crate::havok::ShownWheels>, Option<&crate::pose::ShownTurrets>)>()
+        for (rt, palette, nodes, mref, destructible, wheels, turrets, clips) in world
+            .query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>, Option<&crate::havok::ShownWheels>, Option<&crate::pose::ShownTurrets>, Option<&mut Clips>)>()
             .iter()
         {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a posed entity's model is not in the animation store", mref.model))?;
@@ -10822,7 +10845,10 @@ impl StreamingWorld {
                 (Some(w), t) => rt.layers(ma).map(|l| crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::layered_locals(&ma.rig, &l), &w.0, t.map_or(&[], |t| t.0.as_slice()))),
                 (None, _) => rt.pose(ma),
             };
-            let advanced = posed.and_then(|posed| {
+            let advanced = posed.and_then(|mut posed| {
+                if let Some(c) = clips {
+                    posed = self.object_anims.overlay(c, &ma.rig, posed);
+                }
                 palette.mats = posed.palette;
                 nodes.mats = posed.nodes;
                 self.write_pose_records(entity, mref.model, &ma.rig, &posed.model);
@@ -10861,7 +10887,18 @@ impl StreamingWorld {
                 ca.num_transform_tracks,
             );
         }
-        Ok(())
+        // Entities no other pass poses, which a script's clips move.
+        for (entity, model, posed) in self.object_anims.standing(world) {
+            let Some(rig) = self.object_anims.rig(model) else { continue };
+            if let Some(key) = self.guids.borrow().key_of(entity) {
+                self.write_pose_records(key, model, rig, &posed.model);
+            }
+            if let Ok(mut palette) = world.get::<&mut SkinPalette>(entity) {
+                palette.mats = posed.palette;
+            }
+            world.insert_one(entity, NodeMatrices { mats: posed.nodes }).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        }
+        Ok(clip_events)
     }
 }
 
@@ -11126,6 +11163,7 @@ where
         // Animation pass on the frame's sim dt: woken rigged props, via StreamingWorld::animate.
         if let Some(sw) = self.stream.as_ref() {
             let mut w = ctx.world.borrow_mut();
+            // The free-fly boot runs no scripts, so no clip raises an event.
             sw.animate(&mut w, ctx.time.dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
         }
     }
