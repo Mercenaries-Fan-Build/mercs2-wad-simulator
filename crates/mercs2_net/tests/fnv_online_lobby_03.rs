@@ -54,6 +54,14 @@ mod support {
         pub wide: Vec<(u32, u64)>,
         /// What a callee writes through its pointer argument, by callee address.
         pub fills: Vec<(u32, Vec<(usize, u32)>)>,
+        /// The memory the SDK gives: `(address, bytes)`.
+        pub memory: Vec<(u32, Vec<u8>)>,
+    }
+
+    impl Host {
+        fn read(&self, address: u32) -> Option<&[u8]> {
+            self.memory.iter().find(|(at, b)| address >= *at && address < *at + b.len() as u32).map(|(at, b)| &b[(address - at) as usize..])
+        }
     }
 
     impl Host {
@@ -109,6 +117,14 @@ mod support {
 
         fn ext64(&mut self, _address: u32, args: &[u32]) -> Option<u64> {
             self.wide.iter().find(|w| w.0 == args[0]).map(|w| w.1)
+        }
+
+        fn word(&mut self, address: u32) -> Option<u32> {
+            self.read(address).filter(|b| b.len() >= 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        }
+
+        fn text(&mut self, address: u32) -> Option<Vec<u8>> {
+            self.read(address).map(|b| b.iter().copied().take_while(|c| *c != 0).collect())
         }
     }
 
@@ -223,7 +239,7 @@ mod support {
                     (s.callee, r.1.clone(), r.2, 0)
                 })
                 .collect();
-            Host { made: Vec::new(), answers, poked: Vec::new(), wide: Vec::new(), fills: Vec::new() }
+            Host { made: Vec::new(), answers, poked: Vec::new(), wide: Vec::new(), fills: Vec::new(), memory: Vec::new() }
         }
 
         /// The first word (`ecx`, the object) of the exe's first call of `address` in this case: where the exe's function
@@ -298,7 +314,7 @@ mod support {
 
 use mercs2_formats::fn_vectors::Case;
 use mercs2_net::lobby::{
-    connection_failure_8474a0, request_846440, request_846590, request_846760, request_846990, request_846a50, CreateGame, Lobby, LobbyRecord, SocketGlobals, UpdateGame,
+    answer_join_845b00, connection_failure_8474a0, delete_96c700, request_846440, request_846590, request_846760, request_846990, request_846a50, CreateGame, Lobby, LobbyRecord, SocketGlobals, UpdateGame,
     FAILURE_BLOCK_SIZE, LOBBY_RECORD_SIZE,
 };
 use support::{Callee, Rig, LOBBY_AT};
@@ -316,6 +332,95 @@ fn record(r: &Rig, c: &Case) -> LobbyRecord {
     let mut record = LobbyRecord { addr: RECORD_AT, bytes: [0; LOBBY_RECORD_SIZE] };
     record.bytes.copy_from_slice(r.input(c, "record"));
     record
+}
+
+/// `0x8449F0` (`esi` = the lobby): a record present, a record built, and the allocator answering null.
+#[test]
+fn fn_008449f0_create_record() {
+    for r in [rig!("008449f0", "0x008449f0", 2), rig!("008449f0_nomem", "0x008449f0", 1)] {
+        for c in &r.v.cases {
+            let (mut lob, mut host) = (r.lobby(c), r.host());
+            lob.create_record(&mut host);
+            r.assert_lobby(c, &lob);
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x844A60` (`eax` = the lobby): the three answers of the alternate core, no core, and no record.
+#[test]
+fn fn_00844a60_shut_down() {
+    for r in [
+        rig!("00844a60_five", "0x00844a60", 2),
+        rig!("00844a60_two", "0x00844a60", 1),
+        rig!("00844a60_stay", "0x00844a60", 1),
+        rig!("00844a60_nocore", "0x00844a60", 1),
+        rig!("00844a60_bare", "0x00844a60", 1),
+    ] {
+        for c in &r.v.cases {
+            let (mut lob, mut host, mut g) = (r.lobby(c), r.host(), socket_globals(&r, c));
+            let mut instance = r.input_word(c, "instance");
+            lob.shut_down(&mut host, &mut g, &mut instance);
+            r.assert_lobby(c, &lob);
+            assert_socket_globals(&r, c, &g);
+            assert_eq!(&instance.to_le_bytes()[..], r.output(c, "mem:0x0117645C:4"), "case {}: the singleton", c.index);
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x8455C0` (`ecx` = the object, stack: flags). The free (`0x84ACD0`) is the one call the port reports instead.
+#[test]
+fn fn_008455c0_delete() {
+    let r = rig!("008455c0", "0x008455c0", 3);
+    for c in &r.v.cases {
+        let mut host = r.host();
+        let free = delete_96c700(&mut host, r.input_word(c, "self"), r.input_word(c, "flags"));
+        let exe_frees = r.assert_calls_without(c, &host, 0x0084_ACD0);
+        assert_eq!(usize::from(free), exe_frees, "case {}: the free", c.index);
+    }
+}
+
+/// `0x8455E0` (`ecx` = the lobby): status 0 with and without the game's block, -602, -601 and their neighbours.
+#[test]
+fn fn_008455e0_joined() {
+    for r in [rig!("008455e0", "0x008455e0", 6), rig!("008455e0_noinfo", "0x008455e0", 1), rig!("008455e0_nosession", "0x008455e0", 1)] {
+        for c in &r.v.cases {
+            let (mut lob, mut host) = (r.lobby(c), r.host());
+            host.memory.push((0x017D_6200, r.input(c, "info").to_vec()));
+            let local = r.exe_object(c, 0x0096_BF70).unwrap_or(0);
+            lob.joined(&mut host, r.input_word(c, "listener"), r.input_word(c, "status"), local);
+            r.assert_lobby(c, &lob);
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x845B00`: the name found, not found (a prefix, another, the empty text), an empty list, null entries, an accept type
+/// other than 2, and each missing object. `ok` is compared in its low byte: the exe pushes the word holding that byte.
+#[test]
+fn fn_00845b00_answer_join() {
+    for r in [
+        rig!("00845b00", "0x00845b00", 4),
+        rig!("00845b00_null", "0x00845b00", 1),
+        rig!("00845b00_empty", "0x00845b00", 1),
+        rig!("00845b00_open", "0x00845b00", 1),
+        rig!("00845b00_nofriends", "0x00845b00", 1),
+        rig!("00845b00_noobject", "0x00845b00", 1),
+        rig!("00845b00_nosession", "0x00845b00", 1),
+    ] {
+        for c in &r.v.cases {
+            let mut host = r.host();
+            host.memory.push((0x017D_6300, r.input(c, "mine").to_vec()));
+            host.memory.push((0x017D_6400, r.input(c, "theirs").to_vec()));
+            answer_join_845b00(&mut host, r.input_word(c, "name"), r.input_word(c, "peer"));
+            r.assert_calls_with(c, &host, |_, got, want| {
+                if let Callee::Slot(_, 0x60) = got.callee {
+                    want.args[1] &= 0xFF;
+                }
+            });
+        }
+    }
 }
 
 /// `0x844B60` (`eax` = the lobby, stack: the name), with and without the core's slot `0x40` object. The spec replaces the
