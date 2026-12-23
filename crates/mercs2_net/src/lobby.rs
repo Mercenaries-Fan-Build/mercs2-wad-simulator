@@ -44,6 +44,75 @@ pub trait LobbySdk {
     fn ext64(&mut self, _address: u32, _args: &[u32]) -> Option<u64> {
         None
     }
+    /// The word at `address` of memory the SDK owns. `None`: this SDK does not give it.
+    fn word(&mut self, _address: u32) -> Option<u32> {
+        None
+    }
+    /// The bytes of the NUL-terminated text at `address`, without the NUL. `None`: this SDK does not give it.
+    fn text(&mut self, _address: u32) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// The byte count `0x8449F0` asks the game's allocator (`0x84AC20`) for, for the record at `+0x128`.
+pub const LOBBY_RECORD_ALLOC: u32 = 0x314;
+
+/// `0x8455C0` (`ecx` = the object, stack: flags): the scalar deleting destructor of the object `0x96C700` destroys;
+/// reports whether `flags & 1` asked for it to be freed (`0x84ACD0`).
+pub fn delete_96c700(sdk: &mut dyn LobbySdk, object: Handle, flags: u32) -> bool {
+    sdk.ext(0x0096_C700, &[object]);
+    flags & 1 != 0
+}
+
+/// `0x845B00` (nine stack words; reads the first, `name`, and the fourth, `peer`): answers a join through the current
+/// game's slot `0x60` with `(peer, ok, code)`. With a current game whose slot `0x74` object's `"AcceptType"` (slot
+/// `0x30`, default -1) is 2, `ok` is 1 only when `name` equals the slot `0x34` text of the slot `0x18` object of one of
+/// the entries of the core's slot `0x48` object's slot `0x14` list (a count at slot `0x10`, an entry at slot `0x18`),
+/// else `code` is `0xC`. Every other case answers `(peer, 1, 0)`. An SDK that does not give [`LobbySdk::text`] answers
+/// nothing.
+pub fn answer_join_845b00(sdk: &mut dyn LobbySdk, name: u32, peer: u32) {
+    let (mut ok, mut code) = (1u32, 0u32);
+    let core = sdk.ext(SDK_CORE, &[]);
+    let accept = sdk.vcall(core, 0x40, &[]) != 0 && current_game(sdk) != 0 && {
+        let game = current_game(sdk);
+        let o = sdk.vcall(game, 0x74, &[]);
+        o != 0 && sdk.vcall(o, 0x30, &[ATTRIBUTE_KEYS[3], 0xFFFF_FFFF]) == 2
+    };
+    if accept {
+        let core = sdk.ext(SDK_CORE, &[]);
+        let friends = sdk.vcall(core, 0x48, &[]);
+        if friends != 0 {
+            let mut found = false;
+            let list = sdk.vcall(friends, 0x14, &[]);
+            if sdk.vcall(list, 0x10, &[]) as i32 > 0 {
+                let mut i = 0i32;
+                loop {
+                    let list = sdk.vcall(friends, 0x14, &[]);
+                    let entry = sdk.vcall(list, 0x18, &[i as u32]);
+                    if entry != 0 && sdk.vcall(entry, 0x18, &[]) != 0 {
+                        let user = sdk.vcall(entry, 0x18, &[]);
+                        let text = sdk.vcall(user, 0x34, &[]);
+                        let (Some(wanted), Some(had)) = (sdk.text(name), sdk.text(text)) else {
+                            println!("[unported] 0x00845B00 the two names it compares");
+                            return;
+                        };
+                        found |= wanted == had;
+                    }
+                    i += 1;
+                    let list = sdk.vcall(friends, 0x14, &[]);
+                    if i >= sdk.vcall(list, 0x10, &[]) as i32 {
+                        break;
+                    }
+                }
+            }
+            if !found {
+                ok = 0;
+                code = 0xC;
+            }
+        }
+    }
+    let game = current_game(sdk);
+    sdk.vcall(game, 0x60, &[peer, ok, code]);
 }
 
 /// The byte count of the text buffer a request object is given: `0x975650(request, request + 0x40, 0x100)`.
@@ -878,6 +947,112 @@ impl Lobby {
             value |= 0x0040_0000;
         }
         sdk.vcall_buf(listener, 0x58, &[word(0x144), value, 0], 2, &entry);
+    }
+
+    /// `0x8449F0` (`esi` = this): calls slot 4 of the core's slot `0x40` object with this, `0x843640(this+0xB4,
+    /// this+0x12C)`, and, when `+0x128` is null, allocates [`LOBBY_RECORD_ALLOC`] bytes (`0x84AC20`) and builds the record
+    /// there (`0x98F320`), storing it (or 0) at `+0x128`.
+    pub fn create_record(&mut self, sdk: &mut dyn LobbySdk) {
+        let core = sdk.ext(SDK_CORE, &[]);
+        let a = sdk.vcall(core, 0x40, &[]);
+        sdk.vcall(a, 4, &[self.addr]);
+        sdk.ext(0x0084_3640, &[self.addr.wrapping_add(0xB4), self.addr.wrapping_add(0x12C)]);
+        if self.u32_at(0x128) != 0 {
+            return;
+        }
+        let memory = sdk.ext(0x0084_AC20, &[LOBBY_RECORD_ALLOC, 1]);
+        let record = if memory != 0 { sdk.ext(0x0098_F320, &[memory]) } else { 0 };
+        self.set_u32(0x128, record);
+    }
+
+    /// `0x844A60` (`eax` = this): clears the singleton `[0x117645C]` (`instance`), closes the socket when it is open, calls
+    /// the alternate core's slot `0x0C` when there is a core, and when that answers 5 or its slot `0x10` answers 2 calls
+    /// `0x8457D0(0)` and slot 8 of the core's slot `0x40` object with this; deletes the record at `+0x128` (slot 0 with 1)
+    /// and, when the core has a slot `0x3C` object, calls that object's slot 8 with `this+0xB4`.
+    pub fn shut_down(&mut self, sdk: &mut dyn LobbySdk, g: &mut SocketGlobals, instance: &mut u32) {
+        *instance = 0;
+        close_socket_if_open(sdk, g);
+        sdk.ext(SDK_CORE, &[]);
+        if sdk.ext(SDK_CORE, &[]) != 0 {
+            let alt = sdk.ext(SDK_CORE_ALT, &[]);
+            sdk.vcall(alt, 0x0C, &[]);
+        }
+        if sdk.ext(SDK_CORE, &[]) != 0 {
+            let alt = sdk.ext(SDK_CORE_ALT, &[]);
+            let leave = sdk.vcall(alt, 0x0C, &[]) == 5 || {
+                let alt = sdk.ext(SDK_CORE_ALT, &[]);
+                sdk.vcall(alt, 0x10, &[]) == 2
+            };
+            if leave {
+                sdk.ext(0x0084_57D0, &[0]);
+                let core = sdk.ext(SDK_CORE, &[]);
+                let a = sdk.vcall(core, 0x40, &[]);
+                sdk.vcall(a, 8, &[self.addr]);
+            }
+        }
+        let record = self.u32_at(0x128);
+        if record != 0 {
+            sdk.vcall(record, 0, &[1]);
+            self.set_u32(0x128, 0);
+        }
+        if sdk.ext(SDK_CORE, &[]) != 0 {
+            let core = sdk.ext(SDK_CORE, &[]);
+            if sdk.vcall(core, 0x3C, &[]) != 0 {
+                let core = sdk.ext(SDK_CORE, &[]);
+                let o = sdk.vcall(core, 0x3C, &[]);
+                sdk.vcall(o, 8, &[self.addr.wrapping_add(0xB4)]);
+            }
+        }
+    }
+
+    /// `0x8455E0` (`ecx` = this, stack: `listener`, `status`; `local` is the `0x96BF70` object it keeps on its stack): the
+    /// completion of a join. Clears `+0xB0`. On status 0 sets `+0x11C = 2`, reads the joined game (the core's
+    /// `0x40`/`0x40` object's slot `0x34`): its slot `0x14` answer and, when its slot `0x38` object exists, the word at
+    /// `+4` and the half word at `+8` of that object's slot `0x28` block; calls slot `0x38` of the object at `[+0x120]`
+    /// with `(0xBA8B09, answer, 1, 0, word, half)` and slot `0xA4` of `listener`. On any other status sets `+0x11C = 3`,
+    /// after calling slot `0x0C` of the core's slot `0x40` object for -602 and -601. An SDK that does not give
+    /// [`LobbySdk::word`] leaves the slot `0x38` call out.
+    pub fn joined(&mut self, sdk: &mut dyn LobbySdk, listener: u32, status: u32, local: Handle) {
+        self.bytes[0xB0] = 0;
+        sdk.ext(0x0096_BF70, &[local, 0, 0]);
+        if status == 0 {
+            self.set_u32(0x11C, 2);
+            let core = sdk.ext(SDK_CORE, &[]);
+            let a = sdk.vcall(core, 0x40, &[]);
+            let b = sdk.vcall(a, 0x40, &[]);
+            let game = sdk.vcall(b, 0x34, &[]);
+            let answer = sdk.vcall(game, 0x14, &[]);
+            let mut info = Some((0, 0));
+            if sdk.vcall(game, 0x38, &[]) != 0 {
+                let o = sdk.vcall(game, 0x38, &[]);
+                let block = sdk.vcall(o, 0x28, &[]);
+                let word = sdk.word(block.wrapping_add(4));
+                let o = sdk.vcall(game, 0x38, &[]);
+                let block = sdk.vcall(o, 0x28, &[]);
+                info = word.zip(sdk.word(block.wrapping_add(8)).map(|w| w & 0xFFFF));
+            }
+            match info {
+                Some((word, half)) => {
+                    sdk.vcall(self.u32_at(0x120), 0x38, &[0x00BA_8B09, answer, 1, 0, word, half]);
+                }
+                None => println!("[unported] 0x008455E0 the two words of the joined game's block"),
+            }
+            sdk.vcall(listener, 0xA4, &[]);
+        } else {
+            // -602 and -601.
+            if status == 0xFFFF_FDA6 || status == 0xFFFF_FDA7 {
+                if sdk.ext(SDK_CORE, &[]) != 0 {
+                    let core = sdk.ext(SDK_CORE, &[]);
+                    if sdk.vcall(core, 0x40, &[]) != 0 {
+                        let core = sdk.ext(SDK_CORE, &[]);
+                        let a = sdk.vcall(core, 0x40, &[]);
+                        sdk.vcall(a, 0x0C, &[]);
+                    }
+                }
+            }
+            self.set_u32(0x11C, 3);
+        }
+        sdk.ext(0x0096_C700, &[local]);
     }
 
     /// `0x844770` (`esi` = this): gets the lobby SDK's sub-object from the service manager `[+0]` (slot `0x2C`), stores it
