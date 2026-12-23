@@ -2,7 +2,9 @@
 
 use mercs2_combat::components::{RuntimeHomingProjectile, WeaponFrame};
 use mercs2_combat::homing::{aim_source, step_missile, AimSourceHost, HomingHost, HomingTargetCache};
+use mercs2_combat::projectile::point_in_play;
 use mercs2_combat::round_spawn::KillRecord;
+use mercs2_core::hibernation::{Viewer, MAX_VIEWERS};
 use mercs2_combat::stats::{HomingStats, HomingTarget};
 
 mod support {
@@ -236,6 +238,21 @@ fn fn_0065da40_turn_speed_and_detonation_distance_defaults() {
         }
     }
     assert!(checked > 0);
+}
+
+#[test]
+fn fn_0052f320_point_in_play() {
+    let v = load(include_str!("fn_vectors/0052f320.vec"), "0x0052f320");
+    for c in &v.cases {
+        let get = |name: &str| input(&v, c, name);
+        let p: [f32; 3] = floats(get("p"), 0);
+        let (table, joined) = (get("viewers"), get("joined"));
+        let viewers: [Option<Viewer>; MAX_VIEWERS] = std::array::from_fn(|i| {
+            (joined[i] != 0).then(|| Viewer { position: floats(table, 12 * i), local: true })
+        });
+        // The exe's answer is al.
+        assert_eq!(c.outputs[0][0] != 0, point_in_play(p, f32_at(get("radius"), 0), &viewers), "case {}", c.index);
+    }
 }
 
 #[test]
