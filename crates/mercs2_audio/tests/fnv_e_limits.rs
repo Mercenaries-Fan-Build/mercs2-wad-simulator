@@ -251,8 +251,17 @@ fn a_stopped_sound_of_a_paused_cue_forgets_its_voice() {
     assert_eq!(eng.pool.active_count(), 0);
 }
 
+// OPEN 0x00837741: a LOOPING sound whose wave cannot be made is tried again in the exe and ended by the port.
+// Inputs: the cue `quiet_loop` (group loop byte 0xFF), its wave streamed from a file the full six-entry stream table
+// cannot open; after two updates one table entry is freed; ten more updates run.
+// Exe: the failed open leaves through 0x00837B36, 0x00837D50 clears instance +0x30 (0x00837D65), and FUN_00836c70,
+// finding no wave (0x0083706C), writes state 0 for loop byte 0xFF (0x00837759), so the next update creates the wave
+// and the sound plays.
+// Port: the voice is over after the first failed open (`attach_wave`): the cue has no voice and is not playing.
+
+/// A sound that does not loop keeps the state 2 `0x0083786A` wrote.
 #[test]
-fn a_sound_whose_stream_does_not_open_is_not_tried_again() {
+fn a_sound_that_does_not_loop_ends_when_its_stream_does_not_open() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("fnv_e_limits");
     std::fs::create_dir_all(dir.join("Data")).expect("a game folder");
     let names = ["s0", "s1", "s2", "s3", "s4", "s5", "full"];
@@ -268,7 +277,7 @@ fn a_sound_whose_stream_does_not_open_is_not_tried_again() {
     let clip = DecodedClip { clip_hash: 1, channels: 1, sample_rate: 22050, samples: Vec::new(), stream: Some(range) };
     eng.register_wavebank(Wavebank { self_hash: m2(BANK), stream_name: Some("full".into()), clips: vec![clip] });
 
-    let h = cue(&mut eng, "quiet_loop", None);
+    let h = cue(&mut eng, "quiet", None);
     frames(&mut eng, 2);
     assert!(eng.close_stream_file("s0"), "a table entry is free again");
     frames(&mut eng, 10);
