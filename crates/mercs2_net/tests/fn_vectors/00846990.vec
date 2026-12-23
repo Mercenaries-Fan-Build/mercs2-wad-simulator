@@ -1,0 +1,36 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00846990
+# name: 0x846990 (stack: lobby, value): the entitlement request through the core's slot 0x10 object
+# spec_sha256: 072037f3e407cf65d6efebbf1f1bfcff9a4a0f8db2aa0c44b277bd2967f7dfdb
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: user:int,value:int,obj_c:global4@0x017d0c00,vt_c:global96@0x017d2000,obj_o:global4@0x017d1200,vt_o:global32@0x017d2700,obj_s:global4@0x017d1100,vt_s:global32@0x017d2600
+# captures: calls
+# cases: 1
+# stub: 0 x975650 at=0x00975650 args=this:word,buf:word,n:word
+# stub: 1 x9756b0 at=0x009756b0 args=this:word
+# stub: 2 dac0 at=0x0096dac0 args=
+# stub: 3 s10_0C00 at=0x0d200030 args=this:word
+# stub: 4 s18_1200 at=0x0d200040 args=this:word,req:word,s:word,value:word,a:word,b:word,c:word
+# stub: 5 s04_1200 at=0x0d200050 args=this:word
+# stub: 6 s08_1100 at=0x0d200060 args=this:word,req:word,block:24,z:word,t:word
+# stub_args: 0 x975650 checked ret=8 at=0x00975650
+# stub_args: 1 x9756b0 checked ret=0 at=0x009756b0
+# stub_args: 2 dac0 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dac0 does not say how many arguments its callers push
+# stub_args: 3 s10_0C00 unchecked no function of the image stands at 0x0d200030 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 4 s18_1200 unchecked no function of the image stands at 0x0d200040 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 5 s04_1200 unchecked no function of the image stands at 0x0d200050 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 6 s08_1100 unchecked no function of the image stands at 0x0d200060 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0 | stub dac0x1
+# via: 0 | stub s04_1200x1
+# via: 0 | stub s08_1100x1
+# via: 0 | stub s10_0C00x1
+# via: 0 | stub s18_1200x1
+# via: 0 | stub x975650x1
+# via: 0 | stub x9756b0x1
+0	returned	-	00007d01,11000000,00207d01,000000000000000000000000000000003000200d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00277d01,000000005000200d000000000000000000000000000000004000200d00000000,00267d01,00000000000000006000200d0000000000000000000000000000000000000000	0700000002000000a369840003000000ac698400000c7d0100000000c9698400b8fe0e0ff8fe0e0f0001000004000000e669840000127d01b8fe0e0fa827b9001100000000000000000000000000000005000000f469840000127d0106000000316a840000117d01b8fe0e0fa0fe0e0f20379c0000007d01306c84000000000000000000000000000000000010270000010000003a6a8400b8fe0e0f
