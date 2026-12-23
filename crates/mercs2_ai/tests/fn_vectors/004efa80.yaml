@@ -1,0 +1,13 @@
+# 0x4EFA80 Queue::new (post.rs): constructor of one player's queue. ecx = the queue. Runs the array constructor 0x401860
+# over 500 messages (0x45B340 each), then memset(self, 0, 0x5DC8) and +0 = 0, so the whole block is 0 whatever it held.
+# One straight path. Two rows, each on a block of random bytes.
+name: fn_004efa80
+function: 0x004efa80
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+max_steps: 200000
+args:
+  - {name: self, kind: this, size: 0x5DC8}
+capture: [this]
+generate: {seed: 67, count: 2, edges: false}
