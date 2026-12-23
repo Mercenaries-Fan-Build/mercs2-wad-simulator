@@ -1,0 +1,26 @@
+name: network manager publish session, 0x6CAB90, each guard failing (Session::publish_session)
+function: 0x006cab90
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# As 006cab90.yaml with the manager's words as image globals (this = 0x14CF23C): no row gets past the guards, so nothing is
+# written. The transport's byte +0x7448 and the inner state are set; mode, net flag, +0x158, the pointer and the up flag fail
+# one at a time.
+stubs:
+  - {name: publish, convention: stdcall, args: [{name: blk}, {name: nm}, {name: d80}, {name: b88}, {name: b89}, {name: d8c}, {name: d90}, {name: d94}], returns: 0, at: 0x008413C0}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: a0, kind: in, size: 0x10}
+  - {name: trn, kind: heap, size: 0x7450, fields: [{name: up, offset: 9, kind: u8, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}, {name: f7448, offset: 0x7448, kind: u8, default: 1}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+capture: [calls]
+cases:
+  - {g_mode: {v: 0}}
+  - {g_net: {v: 0}}
+  - {g_en: {v: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
