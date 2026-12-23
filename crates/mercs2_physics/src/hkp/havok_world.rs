@@ -1882,15 +1882,19 @@ impl HavokWorld {
     }
 
     /// `0x6AFE70(world, entity, list)`: each of the entity's actions, in list order, taken off the entity's island
-    /// when every entity listed so far is fixed or is this one. The entity list (`vtbl[+0x10]` appends to it) is
-    /// not cleared between actions (`0x6AFE9B` sets its count once), so after an action with a moving partner no
-    /// later one is taken.
+    /// when every entity in the list is then fixed or is this one. One list serves every action (`0x6AFE9B` sets
+    /// its count once) and each action's `vtbl[+0x10]` writes to it: a unary action appends its entity
+    /// (`0x8E8410`), a chain's copies its entities over the list (`0x8FC3E0`). So after an appending action with a
+    /// moving partner no later appending one is taken.
     fn take_lone_actions(&mut self, e: usize) -> Vec<usize> {
         let island = self.island_of(e);
         let mut listed = Vec::new();
         let mut taken = Vec::new();
         for k in 0..self.entities.bodies[e].actions.len() {
             let action = self.entities.bodies[e].actions[k];
+            if self.is_chain_action(action) {
+                listed.clear();
+            }
             listed.extend_from_slice(&self.actions[action].entities);
             if listed.iter().all(|&other| other == e || self.fixed(other)) {
                 taken.push(action);
@@ -2770,8 +2774,10 @@ mod fn_vectors_settype_a {
     //! callees it called.
 
     use super::*;
+    use crate::hkp::chain::BallSocketChain;
     use crate::hkp::entity::fn_vectors_world_ops::motion_at;
-    use crate::hkp::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+    use crate::hkp::entity::{Material, MotionTypeChange, RigidBody, RESPONSE_SIMPLE_CONTACT};
+    use crate::hkp::joint::{JointData, RagdollLimits};
     use crate::hkp::motion::Motion;
     use crate::hkp::shape::{CapsuleShape, ChildShape, Convex, ListChild, ListShape};
     use mercs2_formats::fn_vectors::{End, Vectors};
@@ -2840,6 +2846,350 @@ mod fn_vectors_settype_a {
             restored += usize::from(!old_dyn && t == 4);
         }
         assert!(collapsed > 30 && remade > 30 && restored >= 1, "{collapsed} collapsed, {remade} re-made, {restored} restored");
+    }
+
+    /// A dynamic body with a box motion, added to the world.
+    fn a_mover(w: &mut HavokWorld) -> usize {
+        let e = w.create_entity(a_body(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2)), None, 0, 3);
+        assert!(w.add_entity(e, ACTIVATE, &mut NoListener));
+        e
+    }
+
+    /// A body outside the world's arrays, on island `island`, of motion type 7 or 6 (or the box type it is made with).
+    fn a_loose(w: &mut HavokWorld, island: Option<usize>, motion_type: u8) -> usize {
+        let e = w.create_entity(a_body(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2)), a_list(), 0, 3);
+        w.entities.bodies[e].motion.motion_type = motion_type;
+        w.entities.bodies[e].island = island;
+        e
+    }
+
+    /// An action of `entities` on island `island`, in the world, with `references`.
+    fn an_action(w: &mut HavokWorld, entities: Vec<usize>, island: usize, references: u16) -> usize {
+        let a = w.create_action(entities);
+        w.actions[a].in_world = true;
+        w.actions[a].island = Some(island);
+        w.actions[a].references = references;
+        a
+    }
+
+    /// `0x8D50D0`: with the world locked, the record the exe queued is the port's queued operation; else both apply the
+    /// change. Inputs: [1] the type, [2] the activation, [3] the mode, [4] the world.
+    #[test]
+    fn fn_008d50d0_queues_the_change_under_the_lock() {
+        let v = load(include_str!("../../tests/fn_vectors/008d50d0.vec"), "0x008d50d0");
+        let (mut queued, mut applied) = (0, 0);
+        for c in &v.cases {
+            let lock = word(&c.inputs[4], 0x84) as i32;
+            let (t, activation, mode) = (c.input_u32(1), c.input_u32(2), c.input_u32(3));
+            assert!((0..=2).contains(&lock) && (4..=7).contains(&t), "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let e = a_mover(&mut w);
+            w.lock_count = lock;
+            let answer = w.set_motion_type(e, t as u8, activation, mode == 0, &mut NoListener);
+            let calls = v.calls(c.index as usize, 0).expect("calls decode");
+            assert_eq!(calls.len(), 1, "case {}", c.index);
+            if lock != 0 {
+                let record = &calls[0].args[1].bytes;
+                assert_eq!((calls[0].stub.as_str(), record[0], answer), ("queue", 4, MotionTypeChange::Queued), "case {}", c.index);
+                let op = Operation::SetMotionType { entity: e, motion_type: record[8], activation: u32::from(record[9]), full_check: record[0xA] == 0 };
+                assert_eq!(w.operations, vec![op], "case {}: the record's bytes", c.index);
+                queued += 1;
+            } else {
+                assert_eq!(calls[0].stub, "apply", "case {}", c.index);
+                assert!(answer != MotionTypeChange::Queued && w.operations.is_empty(), "case {}", c.index);
+                if t >= 6 {
+                    assert_eq!(w.motion(e).motion_type, t as u8, "case {}", c.index);
+                }
+                applied += 1;
+            }
+        }
+        assert!(queued > 5 && applied > 5, "{queued} queued, {applied} applied");
+    }
+
+    /// `0x6AFD40`: the entity out of the world, and its island deleted exactly when the exe called `0x6B0140` and the
+    /// island's destructor. Inputs: [0] the world, [2] the island.
+    #[test]
+    fn fn_006afd40_removes_from_the_island() {
+        let v = load(include_str!("../../tests/fn_vectors/006afd40.vec"), "0x006afd40");
+        let (mut deleted, mut kept_by_the_byte) = (0, 0);
+        for c in &v.cases {
+            let wanted = c.inputs[0][0xB8] != 0;
+            let (index, others) = (half(&c.inputs[2], 0x20), word(&c.inputs[2], 0x4C) as usize);
+            assert!(others <= 2, "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let e = if index == NO_INDEX {
+                let add = |w: &mut HavokWorld| {
+                    let e = w.create_entity(a_body(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1)), None, 0, 1);
+                    assert!(w.add_entity(e, DO_NOT_ACTIVATE, &mut NoListener));
+                    e
+                };
+                let e = add(&mut w);
+                for _ in 0..others {
+                    add(&mut w);
+                }
+                e
+            } else {
+                let e = a_mover(&mut w);
+                for _ in 0..others {
+                    let other = a_mover(&mut w);
+                    let (x, y) = (w.island_of(e), w.island_of(other));
+                    w.merge_islands(x, y, &mut NoListener);
+                }
+                e
+            };
+            let island = w.island_of(e);
+            w.want_simulation_islands = wanted;
+            w.remove_from_island(e);
+            let calls = v.calls(c.index as usize, 1).expect("calls decode");
+            let names: Vec<&str> = calls.iter().map(|x| x.stub.as_str()).collect();
+            let exe_deletes = names.contains(&"delete");
+            assert_eq!(names, if exe_deletes { vec!["remove", "unlist", "delete"] } else { vec!["remove"] }, "case {}", c.index);
+            assert_eq!(w.islands.get(island).is_none(), exe_deletes, "case {}: the island", c.index);
+            assert_eq!((w.entities.bodies[e].in_world, word(&c.outputs[0], 8)), (false, 0), "case {}", c.index);
+            deleted += usize::from(exe_deletes);
+            kept_by_the_byte += usize::from(!wanted && index != NO_INDEX && others == 0);
+        }
+        assert!(deleted >= 3 && kept_by_the_byte >= 1, "{deleted} deleted, {kept_by_the_byte} kept by +0xB8");
+    }
+
+    /// `0x6B1A00`: the constraints listed and taken off in the exe's order. Inputs: [1] the entity, [3] the master
+    /// records, [4] the slave list; outputs: [1] the list's elements, then the calls of `0x8E0BF0`.
+    #[test]
+    fn fn_006b1a00_takes_the_constraints() {
+        let v = load(include_str!("../../tests/fn_vectors/006b1a00.vec"), "0x006b1a00");
+        let mut both = 0;
+        for c in &v.cases {
+            let (entity, masters, slaves) = (&c.inputs[1], &c.inputs[3], &c.inputs[4]);
+            let (nm, ns) = (usize::from(half(entity, 0x9C)), usize::from(half(entity, 0xA4)));
+            assert!(nm <= 3 && ns <= 3, "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let e = a_mover(&mut w);
+            let mut named = Vec::new();
+            for (k, address) in (0..nm).map(|k| (k, word(masters, 0x30 * k))).chain((0..ns).map(|k| (nm + k, word(slaves, 4 * k)))) {
+                let other = a_mover(&mut w);
+                let (a, b) = if k < nm { (e, other) } else { (other, e) };
+                let joint = w.entities.create_joint(a, b, JointData::RagdollLimits(RagdollLimits::new()), 1);
+                assert!(w.add_joint(joint, &mut NoListener));
+                named.push((ConstraintRef::Joint(joint), address));
+            }
+            assert_eq!((w.entities.bodies[e].constraints_master.len(), w.entities.bodies[e].constraints_slave.len()), (nm, ns), "case {}", c.index);
+            let island = w.island_of(e);
+            w.islands[island].flags25 = 0;
+            let taken: Vec<u32> = w.take_constraints(e).iter().map(|x| named.iter().find(|(c, _)| c == x).expect("a row's constraint").1).collect();
+            let count = word(&c.outputs[0], 4) as usize;
+            assert!(count <= 6, "case {}", c.index);
+            let exe: Vec<u32> = (0..count).map(|k| word(&c.outputs[1], 4 * k)).collect();
+            assert_eq!(taken, exe, "case {}: the list", c.index);
+            let removed: Vec<u32> = v.calls(c.index as usize, 4).expect("calls decode").iter().map(|x| x.args[0].word).collect();
+            assert_eq!(removed, exe, "case {}: 0x8E0BF0's order", c.index);
+            assert_eq!(w.islands[island].split_requested(), !exe.is_empty(), "case {}: the split request", c.index);
+            assert!(w.entities.bodies[e].constraints_master.is_empty() && w.entities.bodies[e].constraints_slave.is_empty(), "case {}", c.index);
+            both += usize::from(nm > 1 && ns > 1);
+        }
+        assert!(both >= 2, "{both} rows with several of each");
+    }
+
+    /// The world of an action row: its three actions and the island holding them all.
+    struct Actions {
+        w: HavokWorld,
+        island: usize,
+        handles: [usize; 3],
+    }
+
+    /// The island flags, dirty index and list, the dirty array's count, the list of taken actions and each action's
+    /// words, against `0x6AFD90`'s and `0x6AFE70`'s outputs: [0] the world, [1] the island, [2] its action list, [3] the
+    /// taken list, [4] its elements, [6..9] the actions.
+    fn check_taken(s: &Actions, c: &mercs2_formats::fn_vectors::Case, taken: &[usize], addresses: [u32; 3], inputs: [usize; 3]) {
+        let (out_w, out_isl, out_list_array) = (&c.outputs[0], &c.outputs[1], &c.outputs[2]);
+        let count = word(&c.outputs[3], 4) as usize;
+        assert!(count <= 3, "case {}", c.index);
+        let exe: Vec<u32> = (0..count).map(|k| word(&c.outputs[4], 4 * k)).collect();
+        let port: Vec<u32> = taken.iter().map(|a| addresses[s.handles.iter().position(|h| h == a).expect("a row's action")]).collect();
+        assert_eq!(port, exe, "case {}: the taken list", c.index);
+        let isl = &s.w.islands[s.island];
+        assert_eq!(isl.flags25, out_isl[0x25], "case {}: the island's +0x25", c.index);
+        assert_eq!(isl.dirty_index, half(out_isl, 0x22), "case {}: its dirty slot", c.index);
+        assert_eq!(s.w.dirty.len(), word(out_w, 0x44) as usize, "case {}: the dirty count", c.index);
+        for k in 0..3 {
+            assert_eq!(isl.actions[k].is_none(), word(out_list_array, 4 * k) == 0, "case {}: list slot {k}", c.index);
+            let (before, after) = (&c.inputs[inputs[k]], &c.outputs[6 + k]);
+            let action = &s.w.actions[s.handles[k]];
+            assert_eq!(action.island.is_none(), word(after, 0xC) == 0, "case {}: action {k}'s island", c.index);
+            // An object whose +4 is 0 is not counted by the exe; every object of the port is.
+            if half(before, 4) != 0 {
+                assert_eq!(action.references, half(after, 6), "case {}: action {k}'s references", c.index);
+            }
+        }
+    }
+
+    fn set_dirty(w: &mut HavokWorld, island: usize, index: u16, count: u32, case: u32) {
+        assert!(count <= 2, "case {case}");
+        w.dirty = vec![None; count as usize];
+        w.islands[island].dirty_index = index;
+    }
+
+    /// `0x6AFE70` over a unary action on a partner, a chain's on two and a unary one on the entity. Inputs: [0] the
+    /// world, [1] the entity, [5] the island, [6] the entity's actions, [8..11] the actions, [11] the chain's list,
+    /// [13..16] the partners.
+    #[test]
+    fn fn_006afe70_takes_the_actions_without_a_moving_partner() {
+        let v = load(include_str!("../../tests/fn_vectors/006afe70.vec"), "0x006afe70");
+        let (mut all, mut after_the_chain, mut none) = (0, 0, 0);
+        for c in &v.cases {
+            let (entity, island_in) = (&c.inputs[1], &c.inputs[5]);
+            let n = usize::from(half(entity, 0x1FC));
+            let listed = word(&c.inputs[11], 0x30) as usize;
+            assert!(n <= 3 && (1..=2).contains(&listed), "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let e = a_mover(&mut w);
+            let island = w.island_of(e);
+            let types = [13, 14, 15].map(|i| c.inputs[i][0xD8]);
+            let [p0, p1, p3] = types.map(|t| a_loose(&mut w, None, t));
+            let mut chained = vec![p1, p3];
+            chained.truncate(listed);
+            let inputs = [8, 9, 10];
+            let refs = inputs.map(|i| half(&c.inputs[i], 6));
+            let handles = [
+                an_action(&mut w, vec![p0], island, refs[0]),
+                an_action(&mut w, chained.clone(), island, refs[1]),
+                an_action(&mut w, vec![e], island, refs[2]),
+            ];
+            let chain = w.entities.create_chain(vec![p1, p3], BallSocketChain::new(), 1);
+            w.entities.chains[chain].action = Some(handles[1]);
+            w.entities.bodies[e].actions = handles[..n].to_vec();
+            w.islands[island].actions = handles.map(Some).to_vec();
+            w.islands[island].flags25 = island_in[0x25];
+            set_dirty(&mut w, island, half(island_in, 0x22), word(&c.inputs[0], 0x44), c.index);
+            let taken = w.take_lone_actions(e);
+            let addresses = [0, 4, 8].map(|k| word(&c.inputs[6], k));
+            let chain_and_after = [handles[1], handles[2]];
+            after_the_chain += usize::from(n == 3 && types[0] == 6 && taken == chain_and_after);
+            check_taken(&Actions { w, island, handles }, c, &taken, addresses, inputs);
+            all += usize::from(n == 3 && taken.len() == 3);
+            none += usize::from(n > 0 && taken.is_empty());
+        }
+        assert!(all >= 2 && after_the_chain >= 1 && none >= 2, "{all} all, {after_the_chain} after the chain, {none} none");
+    }
+
+    /// `0x6AFD90` over three actions, the second on another island. Inputs: [0] the entity, [2] the world, [5] the
+    /// fixed island, [7] the entity's actions, [9..12] the actions.
+    #[test]
+    fn fn_006afd90_takes_the_fixed_island_actions() {
+        let v = load(include_str!("../../tests/fn_vectors/006afd90.vec"), "0x006afd90");
+        let mut taken_rows = 0;
+        for c in &v.cases {
+            let (entity, island_in) = (&c.inputs[0], &c.inputs[5]);
+            let n = usize::from(half(entity, 0x1FC));
+            assert!(n <= 3, "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let e = a_mover(&mut w);
+            let other = w.island_of(e);
+            let island = w.fixed_island;
+            let inputs = [9, 10, 11];
+            let refs = inputs.map(|i| half(&c.inputs[i], 6));
+            let handles = [
+                an_action(&mut w, vec![e], island, refs[0]),
+                an_action(&mut w, vec![e], other, refs[1]),
+                an_action(&mut w, vec![e], island, refs[2]),
+            ];
+            w.entities.bodies[e].actions = handles[..n].to_vec();
+            // The exe's list of the fixed island holds all three; the port's likewise.
+            w.islands[island].actions = handles.map(Some).to_vec();
+            w.islands[island].flags25 = island_in[0x25];
+            set_dirty(&mut w, island, half(island_in, 0x22), word(&c.inputs[2], 0x44), c.index);
+            let taken = w.take_fixed_island_actions(e);
+            let addresses = [0, 4, 8].map(|k| word(&c.inputs[7], k));
+            check_taken(&Actions { w, island, handles }, c, &taken, addresses, inputs);
+            taken_rows += usize::from(taken.len() == 2);
+        }
+        assert!(taken_rows >= 3, "{taken_rows}");
+    }
+
+    /// `0x6AFFE0`: the actions onto the entity's island and the merges it asks for, the latter seen as the port's
+    /// queued merges under the lock. Inputs: [0] the entity, [2] the list, [4] a0, [7] the chain's entities, [8], [9]
+    /// the partners.
+    #[test]
+    fn fn_006affe0_adds_the_actions_back() {
+        let v = load(include_str!("../../tests/fn_vectors/006affe0.vec"), "0x006affe0");
+        let (mut joined, mut on_fixed) = (0, 0);
+        for c in &v.cases {
+            let (entity, list, a0, cents, p0, p1) = (&c.inputs[0], &c.inputs[2], &c.inputs[4], &c.inputs[7], &c.inputs[8], &c.inputs[9]);
+            let count = word(list, 4) as usize;
+            assert!(count <= 2, "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let islands = [w.islands.insert(Island::new()), w.fixed_island, w.islands.insert(Island::new())];
+            let island_of = |w: u32| islands[(w - 0x1000) as usize];
+            let e = a_loose(&mut w, Some(island_of(word(entity, 0xB8))), entity[0xD8]);
+            let others = [p0, p1].map(|p| a_loose(&mut w, Some(island_of(word(p, 0xB8))), p[0xD8]));
+            let addresses = [word(a0, 0x18), word(cents, 0), word(cents, 4)];
+            let handle = |address: u32| [others[0], others[1], e][addresses.iter().position(|&a| a == address).expect("a row's entity")];
+            let refs = [half(&c.inputs[4], 6), half(&c.inputs[5], 6)];
+            let actions = [an_action(&mut w, vec![others[0]], islands[0], refs[0]), an_action(&mut w, vec![others[1], e], islands[0], refs[1])];
+            w.lock_count = 1;
+            w.readd_actions(e, &actions[..count], &mut NoListener);
+            let calls = v.calls(c.index as usize, 2).expect("calls decode");
+            let onto: Vec<u32> = calls.iter().filter(|x| x.stub == "onto").map(|x| x.args[0].word).collect();
+            assert_eq!(onto.len(), count, "case {}", c.index);
+            for (k, &word_of_island) in onto.iter().enumerate() {
+                assert_eq!(w.actions[actions[k]].island, Some(island_of(word_of_island)), "case {}: action {k}'s island", c.index);
+                assert!(w.islands[island_of(word_of_island)].actions.contains(&Some(actions[k])), "case {}", c.index);
+            }
+            for k in 0..2 {
+                assert_eq!(w.actions[actions[k]].references, half(&c.outputs[k], 6), "case {}: action {k}'s references", c.index);
+            }
+            let exe: Vec<Operation> = calls.iter().filter(|x| x.stub == "join").map(|x| Operation::MergeIslands { a: handle(x.args[1].word), b: handle(x.args[2].word) }).collect();
+            assert_eq!(w.operations, exe, "case {}: the merges", c.index);
+            joined += exe.len();
+            on_fixed += usize::from(count > 0 && word(entity, 0xB8) == 0x1001);
+        }
+        assert!(joined >= 3 && on_fixed >= 1, "{joined} merges, {on_fixed} on the fixed island");
+    }
+
+    /// `0x6B1BA0`: which agent entries leave the entity's track, and for where. Inputs: [1] the entity, [3] the type,
+    /// [5..8] the partners; output: the calls. The holder the exe is told each time decides which track the port's
+    /// entry starts on.
+    #[test]
+    fn fn_006b1ba0_moves_the_agent_entries() {
+        let v = load(include_str!("../../tests/fn_vectors/006b1ba0.vec"), "0x006b1ba0");
+        let (mut listed, mut given, mut left) = (0, 0, 0);
+        for c in &v.cases {
+            let (entity, t) = (&c.inputs[1], c.input_u32(3) as u8);
+            let n = word(entity, 0x60) as usize;
+            assert!(n <= 3, "case {}", c.index);
+            let types = [5, 6, 7].map(|i| c.inputs[i][0xD8]);
+            let calls = v.calls(c.index as usize, 0).expect("calls decode");
+            let mut w = HavokWorld::default();
+            let e = a_loose(&mut w, None, 4);
+            let (mine, theirs) = (w.islands.insert(Island::new()), w.islands.insert(Island::new()));
+            w.entities.bodies[e].island = Some(mine);
+            let mut answers = [0x1000u32, 0x2000, 0x1000].into_iter();
+            let mut ids = Vec::new();
+            for &partner_type in types.iter().take(n) {
+                let p = a_loose(&mut w, Some(theirs), partner_type);
+                let holder = if partner_type != 7 && t == 7 { answers.next().expect("three answers") } else { 0x1000 };
+                let track = if holder == 0x1000 { mine } else { theirs };
+                let HavokWorld { narrowphase, entities, islands, .. } = &mut w;
+                let place = narrowphase.create_entry(entities, &mut islands[track].track, e, p);
+                ids.push(islands[track].track[place].id);
+            }
+            // The exe's entry words are 0xE0 + the entry's place in the entity's list.
+            let id_of = |entry: u32| ids[(entry - 0xE0) as usize];
+            let put = |to: u32| -> Vec<u64> { calls.iter().filter(|x| x.stub == "put" && x.args[0].word == to).map(|x| id_of(x.args[1].word)).collect() };
+            let (to_list, to_partner) = (put(0x6000), put(0x2000 + 0x58));
+            let before: Vec<u64> = w.islands[theirs].track.iter().map(|x| x.id).collect();
+            let taken: Vec<u64> = w.take_tracks(e, t).iter().map(|x| x.id).collect();
+            assert_eq!(taken, to_list, "case {}: the entries on the returned track", c.index);
+            let after: Vec<u64> = w.islands[theirs].track.iter().map(|x| x.id).collect();
+            assert_eq!(after, [before, to_partner.clone()].concat(), "case {}: the partner's track", c.index);
+            let gone: Vec<u64> = calls.iter().filter(|x| x.stub == "take").map(|x| id_of(x.args[1].word)).collect();
+            for &id in &gone {
+                assert!(!w.islands[mine].track.iter().any(|x| x.id == id), "case {}: entry off the entity's track", c.index);
+            }
+            listed += to_list.len();
+            given += to_partner.len();
+            left += n - gone.len();
+        }
+        assert!(listed > 5 && given > 2 && left > 2, "{listed} listed, {given} given, {left} left");
     }
 }
 
