@@ -1070,8 +1070,25 @@ mod fn_vectors_proxy1 {
     /// branch (count equal to the capacity word's low 30 bits, `0x88CF20`) is not in the rows.
     #[test]
     fn fn_008f9e00_add_phantom_listener() {
+        add_rows(include_str!("../../tests/fn_vectors/008f9e00.vec"), "0x008f9e00");
+    }
+
+    /// `0x42CDF0` (slot `0x245DA4C`, native body `0x409350`), the character proxy's phantom add: the same append with
+    /// the phantom in `eax`.
+    #[test]
+    fn fn_0042cdf0_add_phantom_listener() {
+        add_rows(include_str!("../../tests/fn_vectors/0042cdf0.vec"), "0x0042cdf0");
+    }
+
+    /// `0x42CE30`, the character proxy's phantom remove: the phantom in `eax`, the listener in `edi`, on the `+0x8C` array.
+    #[test]
+    fn fn_0042ce30_remove_phantom_listener() {
+        remove_rows(include_str!("../../tests/fn_vectors/0042ce30.vec"), "0x0042ce30", 0x90, CachingShapePhantom::remove_phantom_listener, |p| &mut p.phantom_listeners);
+    }
+
+    fn add_rows(text: &'static str, function: &str) {
         let (mut flagged, mut last) = (0, 0);
-        for c in load(include_str!("../../tests/fn_vectors/008f9e00.vec"), "0x008f9e00") {
+        for c in load(text, function) {
             // inputs: [0] = the phantom block (0xA0), [1] = the listener, [2] = the array buffer (64); outputs: [0], [2] as inputs
             let (this, arr) = (&c.inputs[0], &c.inputs[2]);
             let count = word(this, 0x90) as usize;
