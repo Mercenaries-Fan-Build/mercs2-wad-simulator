@@ -79,6 +79,150 @@ fn set_transform_args(lua: &Lua, args: &[Value]) -> LuaResult<Option<SetTransfor
     Ok(Some(SetTransformArgs { object, target_name, target, hardpoint }))
 }
 
+/// One of the four `Object` animation calls, as the exe reads its arguments. It reaches the host as a
+/// command of the four names (`EngineHost::script_cmd`), with [`ObjectAnimation::args`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectAnimation {
+    /// `Object.PlayAnimation` `0x5D0BD0`: the clip name, stop on its last frame, the token name (empty for none),
+    /// the blend seconds and whether the clip starts at the frame's sim time step.
+    Play { object: u64, clip: String, hold: bool, token: String, blend: f32, from_time: bool },
+    /// `Object.StopAnimation` `0x5D0DF0`.
+    Stop { object: u64, clip: String },
+    /// `Object.StopAnimationChannel` `0x5D0EE0`.
+    StopChannel { object: u64, token: String },
+    /// `Object.StopAllAnimation` `0x5D0FD0`.
+    StopAll { object: u64 },
+}
+
+impl ObjectAnimation {
+    /// The command's name.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            ObjectAnimation::Play { .. } => "Object.PlayAnimation",
+            ObjectAnimation::Stop { .. } => "Object.StopAnimation",
+            ObjectAnimation::StopChannel { .. } => "Object.StopAnimationChannel",
+            ObjectAnimation::StopAll { .. } => "Object.StopAllAnimation",
+        }
+    }
+
+    /// The command's arguments: the object first, then the fields in order.
+    pub fn args(&self) -> Vec<String> {
+        match self {
+            ObjectAnimation::Play { object, clip, hold, token, blend, from_time } => {
+                vec![object.to_string(), clip.clone(), hold.to_string(), token.clone(), blend.to_string(), from_time.to_string()]
+            }
+            ObjectAnimation::Stop { object, clip } => vec![object.to_string(), clip.clone()],
+            ObjectAnimation::StopChannel { object, token } => vec![object.to_string(), token.clone()],
+            ObjectAnimation::StopAll { object } => vec![object.to_string()],
+        }
+    }
+
+    /// The call a command of the four names carries; `None` for any other name, an error for arguments that are
+    /// not [`Self::args`]'s.
+    pub fn parse(verb: &str, args: &[String]) -> Option<Result<ObjectAnimation, String>> {
+        if !matches!(verb, "Object.PlayAnimation" | "Object.StopAnimation" | "Object.StopAnimationChannel" | "Object.StopAllAnimation") {
+            return None;
+        }
+        fn field<T: std::str::FromStr>(s: &str) -> Result<T, String> {
+            s.parse().map_err(|_| format!("{s:?}"))
+        }
+        let read = || -> Result<ObjectAnimation, String> {
+            Ok(match (verb, args) {
+                ("Object.PlayAnimation", [object, clip, hold, token, blend, from_time]) => ObjectAnimation::Play {
+                    object: field(object)?,
+                    clip: clip.clone(),
+                    hold: field(hold)?,
+                    token: token.clone(),
+                    blend: field(blend)?,
+                    from_time: field(from_time)?,
+                },
+                ("Object.StopAnimation", [object, clip]) => ObjectAnimation::Stop { object: field(object)?, clip: clip.clone() },
+                ("Object.StopAnimationChannel", [object, token]) => ObjectAnimation::StopChannel { object: field(object)?, token: token.clone() },
+                ("Object.StopAllAnimation", [object]) => ObjectAnimation::StopAll { object: field(object)? },
+                _ => return Err(format!("{} arguments", args.len())),
+            })
+        };
+        Some(read().map_err(|e| format!("{verb}: {e}")))
+    }
+}
+
+/// A name argument as `0x59FA40` / `0x59F990` read one: a string, or a number as its text; else none.
+fn clip_name_arg(lua: &Lua, v: Option<&Value>) -> LuaResult<Option<String>> {
+    Ok(match v {
+        Some(v @ (Value::String(_) | Value::Number(_))) => lua.coerce_string(v.clone())?.map(|s| s.to_string_lossy().to_string()),
+        _ => None,
+    })
+}
+
+/// A bool argument as `0x59F6D0` reads one: a boolean or `nil` (false) is consumed; anything else, or an argument
+/// past the last, is not.
+fn bool_arg(v: Option<&Value>) -> Option<bool> {
+    match v {
+        Some(Value::Boolean(b)) => Some(*b),
+        Some(Value::Nil) => Some(false),
+        _ => None,
+    }
+}
+
+/// `Object.PlayAnimation`'s arguments (`0x5D0BD0`): the object and the clip name, then, each read only if the one
+/// at its place is of its kind: hold as `loop` false (loop defaults true), the token (a name whose hash is not 0,
+/// `0x59FB00`), the blend (a number or numeric string, `0x59F780`) and the start flag. An argument a reader does
+/// not take, `nil` for the token and the blend included, is read again by the next one. `None` where the binding
+/// pushes `nil`.
+fn play_call(lua: &Lua, a: &[Value]) -> LuaResult<Option<ObjectAnimation>> {
+    use mercs2_luac::rt::FromLua;
+    let Some(object) = object_arg(a.first()) else { return Ok(None) };
+    let Some(clip) = clip_name_arg(lua, a.get(1))? else { return Ok(None) };
+    let mut at = 2;
+    let looped = bool_arg(a.get(at));
+    at += usize::from(looped.is_some());
+    let token = clip_name_arg(lua, a.get(at))?.filter(|t| mercs2_formats::hash::pandemic_hash_m2(t) != 0);
+    at += usize::from(token.is_some());
+    let blend = match a.get(at) {
+        Some(v @ (Value::Number(_) | Value::String(_))) => f32::from_lua(v.clone(), lua).ok(),
+        _ => None,
+    };
+    at += usize::from(blend.is_some());
+    Ok(Some(ObjectAnimation::Play {
+        object,
+        clip,
+        hold: !looped.unwrap_or(true),
+        token: token.unwrap_or_default(),
+        blend: blend.unwrap_or(0.0),
+        from_time: bool_arg(a.get(at)).unwrap_or(false),
+    }))
+}
+
+/// The three stops' arguments (`0x5D0DF0`, `0x5D0EE0`, `0x5D0FD0`): the object, then for the first two a name.
+fn stop_call(lua: &Lua, name: &str, a: &[Value]) -> LuaResult<Option<ObjectAnimation>> {
+    let Some(object) = object_arg(a.first()) else { return Ok(None) };
+    Ok(match name {
+        "StopAnimation" => clip_name_arg(lua, a.get(1))?.map(|clip| ObjectAnimation::Stop { object, clip }),
+        "StopAnimationChannel" => clip_name_arg(lua, a.get(1))?.map(|token| ObjectAnimation::StopChannel { object, token }),
+        _ => Some(ObjectAnimation::StopAll { object }),
+    })
+}
+
+/// `PlayAnimation` answers `true` after a good read, the three stops nothing; all four one `nil` after a bad one.
+fn animation_calls(b: &mut NsBuilder, lua: &Lua, host: &SharedHost) -> LuaResult<()> {
+    for (name, cfunc) in [("PlayAnimation", 0x005D0BD0), ("StopAnimation", 0x005D0DF0), ("StopAnimationChannel", 0x005D0EE0), ("StopAllAnimation", 0x005D0FD0)] {
+        let h = host.clone();
+        let unported = super::UnportedVerb::new(&format!("Object.{name}"), cfunc);
+        b.real(
+            name,
+            lua.create_function(move |lua, args: MultiValue| {
+                let a: Vec<Value> = args.into_iter().collect();
+                let call = if name == "PlayAnimation" { play_call(lua, &a)? } else { stop_call(lua, name, &a)? };
+                let Some(call) = call else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+                let acted = h.borrow_mut().script_cmd(call.verb(), call.args());
+                unported.note(acted);
+                Ok(MultiValue::from_vec(if name == "PlayAnimation" { vec![Value::Boolean(true)] } else { Vec::new() }))
+            })?,
+        )?;
+    }
+    Ok(())
+}
+
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
 pub const NAMESPACE: &str = "Object";
 /// The Lua global table this namespace installs as.
@@ -562,14 +706,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("DisablePhysics", lua.create_function(move |_, guid: Guid| Ok(h.borrow_mut().object_set_physics_enabled(guid.raw(), false).then_some(true)))?)?;
 
-    // --- animation / gate / impulse / disposer / accel actions → recorded object commands; no
+    animation_calls(&mut b, lua, host)?;
+
+    // --- material animation / gate / impulse / disposer / accel actions → recorded object commands; no
     // runtime reads them. ---
     super::record_all(&mut b, lua, host, "Object", &[
         ("SetPositionToObject", 0x005CCFF0),
-        ("PlayAnimation", 0x005D0BD0),
-        ("StopAnimation", 0x005D0DF0),
-        ("StopAnimationChannel", 0x005D0EE0),
-        ("StopAllAnimation", 0x005D0FD0),
         ("PlayMaterialAnimation", 0x005D1660),
         ("StopMaterialAnimation", 0x005D17F0),
         ("OpenGate", 0x005D18E0),
@@ -755,5 +897,81 @@ mod fn_vectors_sys3_move {
     #[test]
     fn fn_005cd1f0_edges() {
         check(&load(include_str!("../../tests/fn_vectors/005cd1f0_edges.vec")));
+    }
+}
+
+#[cfg(test)]
+mod animation_argument_tests {
+    use super::*;
+    use mercs2_luac::rt::LightUserData;
+
+    fn object() -> Value {
+        Value::LightUserData(LightUserData(7 as *mut _))
+    }
+
+    /// The Lua values `list` lists (trailing `nil`s are arguments too), with `obj` the object.
+    fn call(lua: &Lua, list: &str) -> Vec<Value> {
+        lua.globals().set("obj", object()).unwrap();
+        let args: std::rc::Rc<std::cell::RefCell<Vec<Value>>> = Default::default();
+        let got = args.clone();
+        let sink = lua.create_function(move |_, a: MultiValue| {
+            *got.borrow_mut() = a.into_iter().collect();
+            Ok(())
+        });
+        lua.globals().set("sink", sink.unwrap()).unwrap();
+        lua.load(format!("sink({list})")).exec().unwrap();
+        args.take()
+    }
+
+    fn play(lua: &Lua, list: &str) -> Option<(String, bool, String, f32, bool)> {
+        play_call(lua, &call(lua, list)).unwrap().map(|c| match c {
+            ObjectAnimation::Play { object: 7, clip, hold, token, blend, from_time } => (clip, hold, token, blend, from_time),
+            other => panic!("{other:?}"),
+        })
+    }
+
+    #[test]
+    fn play_animation_reads_its_arguments_as_the_exe_does() {
+        let lua = Lua::new().unwrap();
+        let some =|hold, token: &str, blend, from_time| Some(("c".to_string(), hold, token.to_string(), blend, from_time));
+        // `mrxactionhijack.lua:464`.
+        assert_eq!(play(&lua, r#"obj, "c", false, "hijack", 0.2, true"#), some(true, "hijack", 0.2, true));
+        // `mrxbriefing.lua:1668`: the nil token is not consumed, so the blend reader meets it and takes nothing, the
+        // start flag reader meets it and takes false.
+        assert_eq!(play(&lua, r#"obj, "c", false, nil, 0, true"#), some(true, "", 0.0, false));
+        assert_eq!(play(&lua, r#"obj, "c""#), some(false, "", 0.0, false));
+        // A nil loop is consumed as false.
+        assert_eq!(play(&lua, r#"obj, "c", nil, "t", "0.5""#), some(true, "t", 0.5, false));
+        // No loop argument: the name is read as the token.
+        assert_eq!(play(&lua, r#"obj, "c", "hijack", 0.2, true"#), some(false, "hijack", 0.2, true));
+        assert_eq!(play(&lua, r#"nil, "c""#), None);
+        assert_eq!(play(&lua, "obj, nil, true"), None);
+        assert_eq!(play(&lua, "obj"), None);
+        assert_eq!(play(&lua, ""), None);
+    }
+
+    #[test]
+    fn the_stops_read_an_object_and_a_name() {
+        let lua = Lua::new().unwrap();
+        let stop =|name: &str, list: &str| stop_call(&lua, name, &call(&lua, list)).unwrap();
+        assert_eq!(stop("StopAnimationChannel", r#"obj, "hijack""#), Some(ObjectAnimation::StopChannel { object: 7, token: "hijack".into() }));
+        assert_eq!(stop("StopAnimation", r#"obj, "c""#), Some(ObjectAnimation::Stop { object: 7, clip: "c".into() }));
+        assert_eq!(stop("StopAllAnimation", "obj"), Some(ObjectAnimation::StopAll { object: 7 }));
+        assert_eq!(stop("StopAnimationChannel", "obj"), None);
+        assert_eq!(stop("StopAllAnimation", "1"), None);
+    }
+
+    #[test]
+    fn a_command_round_trips() {
+        for c in [
+            ObjectAnimation::Play { object: u64::from(u32::MAX), clip: "c".into(), hold: true, token: String::new(), blend: 0.2, from_time: false },
+            ObjectAnimation::Stop { object: 1, clip: "c".into() },
+            ObjectAnimation::StopChannel { object: 1, token: "t".into() },
+            ObjectAnimation::StopAll { object: 1 },
+        ] {
+            assert_eq!(ObjectAnimation::parse(c.verb(), &c.args()), Some(Ok(c)));
+        }
+        assert_eq!(ObjectAnimation::parse("Object.OpenGate", &[]), None);
+        assert!(ObjectAnimation::parse("Object.StopAllAnimation", &[]).is_some_and(|r| r.is_err()));
     }
 }
