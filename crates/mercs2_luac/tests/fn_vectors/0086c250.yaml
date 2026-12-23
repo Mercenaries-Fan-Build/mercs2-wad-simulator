@@ -1,0 +1,90 @@
+# FUN_0086C250 (pc-v10, 0x86C250..0x86C4BE): `read_long_string` (llex.c:223). Convention: EAX = ls; stack [entry+4] seminfo (a SemInfo*, NULL for a
+# comment), [entry+8] sep; `add esp,8; ret` leaves the stack as found (cdecl, pops 0). No result.
+# Entry state (as llex leaves it after skip_sep returned sep >= 0): the token buffer holds "[" and `sep` `=` signs, ls->current is the second `[`.
+# Flow: save(ls, current) + next (inline zgetc: `z->n--`, byte `*p++`, or the reader at EOZ: stubbed, answers NULL); if current is '\n' / '\r' skip
+# it with inclinenumber (call 0x86BCF0, real); then a switch on current + 1 (cmp 0x5E; ja default 0x86C3A6) through the SecuROM slot
+# `jmp [0x02455A74]` (replaced by a poke, below): EOZ -> luaX_lexerror(ls, seminfo ? "unfinished long string" : "unfinished long
+# comment", TK_EOS); '[' -> skip_sep == sep: save_and_next and, when sep == 0, luaX_lexerror(ls, "nesting of [[...]] is deprecated", '[') (call
+# 0x86C33A); ']' -> skip_sep (0x86C150) == sep: save_and_next, leave the loop; '\n' / '\r' -> save '\n', inclinenumber, and for a comment (seminfo NULL)
+# reset the buffer; default: if seminfo save_and_next else next. After the loop: if seminfo, `*seminfo = luaX_newstring(ls, buffer + 2 + sep,
+# n - 2 * (2 + sep))` (call 0x86BC80 with EAX = length, ECX = pointer, [esp] = ls; stubbed and recorded; the stub answers a fixed TString address).
+# Writes: ls.current, ls.linenumber, zio.n/p, Mbuffer.n and buffer bytes, *seminfo. The end-of-stream branch is not here: with a stub that returns from
+# luaX_lexerror the exe's code leaves the image (rows end `left`, "0x53000000 not in the import table").
+# Cases (by number; sep, text after the second `[`): 0 (0 "ab]]"); 1 (1 "ab]=]"); 2 (2 "a]=]b]==]" the inner ]=] is text); 3 (0 "\nab]]" the first
+# newline skipped); 4 (0 "a\nb]]"); 5 (0 "a\r\nb]]"); 6 (0 comment "ab\nc]]": seminfo NULL, buffer reset at the newline); 7 (0 "]]" empty string); 8 (0
+# "a[b]]" a lone `[` in the text); 9 (3 "a]==]b]===]"); 10 (0 "\n\nab]]"); 11 (0 "\n\rab]]"); 12 (0 "a\n\rb]]"); 13 (0 "a\n\nb]]"); 14 (0 comment
+# "\nab]]"); 15 (2 "x]=]=]==]"); 16 (1 "a[=[b]=]": "[=[" nested at level 1, which is no error and closes at the first "]=]"). The level-0 nesting
+# error ("a[[b]]") is not here for the same reason as the end of the stream: the row ends `left` after the stubbed luaX_lexerror returns.
+function: 0x0086c250
+name: fn_0086c250
+convention: cdecl
+fpu_cw: 0x027F
+# The dispatch: 0x86C2E0 `jmp [0x02455A74]` (6 bytes) and the byte 0x37 at 0x86C2E6 stand where one 7-byte instruction was before the `jmp [ecx*4 +
+# 0x86C4C0]` at 0x86C2E7; the slot word 0x024B9370 is the SecuROM VM entry stub in all five dumps (`push 0x24B938A; push 0x401F1E; push 0x1AB6220;
+# pushfd; sub [esp+4],0x6310; popfd; ret`: it enters the VM at 0x1AAFF10), so the instruction is not readable. The bytes at 0x86C4C0 are five
+# jump-table entries (0x86C467 EOZ, 0x86C37C newline, 0x86C2EE `]`, 0x86C33F `[`, 0x86C3A6 default) followed at 0x86C4D4 by a byte table indexed by
+# `current + 1` (0 for EOZ, 1 at 11 and 14, 2 at 0x5E, 3 at 0x5C, 4 elsewhere); the `jmp [ecx*4 + 0x86C4C0]` takes its index from ECX, so the hidden
+# 7-byte instruction is `movzx ecx, byte [ecx + 0x86C4D4]` (INFERRED from the table and the register; the row's test compares every case with the
+# vendored lexer, which is the check on that inference). The poke puts that instruction there.
+poke: [{address: 0x0086c2e0, bytes: "0fb689d4c48600"}]
+stubs:
+  - {name: reader, convention: cdecl, args: [{name: L}, {name: data}, {name: size}], returns: 0}
+  - {name: newstring, convention: cdecl, args: [{name: ls}, {name: str, reg: ecx, bytes: 32}, {name: len, reg: eax}], returns: 0x0E00F000, at: 0x0086bc80}
+  - {name: lexerror, convention: cdecl, args: [{name: ls}, {name: msg, bytes: 40}, {name: token}], returns: 0, at: 0x0086bc10}
+args:
+  - name: ls
+    kind: inout
+    size: 0x40
+    reg: eax
+    fields:
+      - {name: cur, offset: 0, kind: int, default: 0x5b, edges: none}
+      - {name: line, offset: 4, kind: int, default: 1, edges: none}
+      - {name: z, offset: 0x24, kind: ptr, to: zio}
+      - {name: buff, offset: 0x28, kind: ptr, to: mb}
+  - {name: sem, kind: inout, size: 4, fill: 0xCD}
+  - {name: sep, kind: int, edges: none, default: 0}
+  - name: zio
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: n, offset: 0, kind: int, default: 0, edges: none}
+      - {name: p, offset: 4, kind: ptr, to: txt}
+      - {name: reader, offset: 8, kind: stub, to: reader}
+      - {name: data, offset: 0xc, kind: int, default: 0x5555, edges: none}
+      - {name: L, offset: 0x10, kind: int, default: 0x1234, edges: none}
+  - name: mb
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: buffer, offset: 0, kind: ptr, to: buf}
+      - {name: n, offset: 4, kind: int, default: 1, edges: none}
+      - {name: size, offset: 8, kind: int, default: 64, edges: none}
+  - name: buf
+    kind: heap
+    size: 64
+    fill: 0xCD
+    fields:
+      - {name: c0, offset: 0, kind: u8, default: 0x5b, edges: none}
+      - {name: c1, offset: 1, kind: u8, default: 0xCD, edges: none}
+      - {name: c2, offset: 2, kind: u8, default: 0xCD, edges: none}
+      - {name: c3, offset: 3, kind: u8, default: 0xCD, edges: none}
+  - {name: txt, kind: heap, size: 24}
+capture: ["out:ls", "out:sem", "out:zio", "out:mb", "out:buf", calls]
+cases:
+  - {sep: 0, mb: {n: 1}, zio: {n: 4}, txt: "61625d5d0000000000000000000000000000000000000000"}
+  - {sep: 1, mb: {n: 2}, buf: {c1: 0x3d}, zio: {n: 5}, txt: "61625d3d5d00000000000000000000000000000000000000"}
+  - {sep: 2, mb: {n: 3}, buf: {c1: 0x3d, c2: 0x3d}, zio: {n: 9}, txt: "615d3d5d625d3d3d5d000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 5}, txt: "0a61625d5d00000000000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 5}, txt: "610a625d5d00000000000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 6}, txt: "610d0a625d5d000000000000000000000000000000000000"}
+  - {sem: null, sep: 0, mb: {n: 1}, zio: {n: 6}, txt: "61620a635d5d000000000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 2}, txt: "5d5d00000000000000000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 5}, txt: "615b625d5d00000000000000000000000000000000000000"}
+  - {sep: 3, mb: {n: 4}, buf: {c1: 0x3d, c2: 0x3d, c3: 0x3d}, zio: {n: 11}, txt: "615d3d3d5d625d3d3d3d5d00000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 6}, txt: "0a0a61625d5d000000000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 6}, txt: "0a0d61625d5d000000000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 6}, txt: "610a0d625d5d000000000000000000000000000000000000"}
+  - {sep: 0, mb: {n: 1}, zio: {n: 6}, txt: "610a0a625d5d000000000000000000000000000000000000"}
+  - {sem: null, sep: 0, mb: {n: 1}, zio: {n: 5}, txt: "0a61625d5d00000000000000000000000000000000000000"}
+  - {sep: 2, mb: {n: 3}, buf: {c1: 0x3d, c2: 0x3d}, zio: {n: 9}, txt: "785d3d5d3d5d3d3d5d000000000000000000000000000000"}
+  - {sep: 1, mb: {n: 2}, buf: {c1: 0x3d}, zio: {n: 8}, txt: "615b3d5b625d3d5d00000000000000000000000000000000"}
