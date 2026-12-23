@@ -1243,6 +1243,162 @@ fn finish(me: &mut Thinker, k: &mut Known) {
     k.at_98 = REACTED;
 }
 
+/// The record at `outer + 0x1660` that `0x56F7A0` fills: what he has to tell of whom.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Report {
+    /// `+0x00`, `+0x04`, `+0x08`, `+0x0C`
+    pub at_0: f32,
+    pub at_4: f32,
+    pub weight: f32,
+    pub at_c: f32,
+    /// `+0x10`, `+0x11`: the second is set while there is one.
+    pub at_10: u8,
+    pub taken: u8,
+    /// `+0x13`
+    pub at_13: u8,
+    /// `+0x14`, `+0x18`: who tells, and of whom.
+    pub by: u32,
+    pub of: u32,
+}
+
+/// `0x56F7A0(ecx = record; xmm0 = weight, edx = by; a, of, b)` (`ret 0xC`): the record takes what is given unless it
+/// holds something that weighs as much or more. True when it was taken.
+pub fn report(r: &mut Report, weight: f32, by: u32, a: f32, of: u32, b: u8) -> bool {
+    // `0x56F7AA`: above the weight held; a NaN is not
+    if !(r.taken == 0 || weight > r.weight) {
+        return false;
+    }
+    *r = Report { at_0: REPORT_FIRST, at_4: a, weight, at_c: REPORT_SECOND, at_10: 1, taken: 1, at_13: b, by, of };
+    true
+}
+
+/// `[0xB9B664]`, `[0xB9B700]`
+const REPORT_FIRST: f32 = 1.0;
+const REPORT_SECOND: f32 = 5.0;
+
+/// `0x570420(eax = outer)`: `+0x7BC` is from 0 to 0.0001 (`[0xB977F8]`) and bit 1 of `+0x7C4` is clear.
+pub fn pushes_aside(at_7bc: f32, at_7c4: u8) -> bool {
+    at_7bc >= 0.0 && at_7c4 & 2 == 0 && NO_TIME >= at_7bc
+}
+
+/// `[0xB977F8]`
+const NO_TIME: f32 = 0.0001;
+
+/// What `0x573940` reads and writes of the agent himself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Minding {
+    /// `outer + 8`
+    pub own: u32,
+    /// `outer + 0xC`: with bit 1 he minds nothing.
+    pub flags_c: u32,
+    /// `outer + 0x7BC`, `+0x7C4`: [`pushes_aside`].
+    pub at_7bc: f32,
+    pub at_7c4: u8,
+    /// `outer + 0x7E0`
+    pub eyes: [f32; 3],
+    /// `outer + 0xC6C`: 0 where he goes to look himself.
+    pub at_c6c: u8,
+    /// `outer + 0x1660`
+    pub report: Report,
+    /// `outer + 0x1730`
+    pub alert: f32,
+}
+
+/// What `0x573940` calls.
+pub trait Minds {
+    /// `0x56AF60`: an event of the mind.
+    fn post(&mut self, event: MindEvent);
+    /// `0x563C40(outer + 0xC58)`: whether he who has `+0xC6C` set may look round from where he is.
+    fn may_look_round(&mut self) -> bool;
+    /// The kind of the goal that rules (`0x54B370` on `outer + 0x10` picks the orders or the goals).
+    fn ruling_kind(&mut self) -> u32;
+    /// `0x568C30(outer + 0x10, goal; aside, 0, -1, -1)`: the goal is pushed.
+    fn push(&mut self, goal: Goal, aside: bool);
+}
+
+/// `0x573940(ecx = outer, eax = killer; at)` (`ret 4`): he minds what is at `at`, or at the killer's place when he has an
+/// entry for one, which then counts again as a threat. `mark` is the entry at `outer + 0x174C`, where he keeps that place;
+/// without one, and with bit 1 of `+0xC`, nothing happens. Someone felt about no better than -10, and any place without an
+/// entry, has him look (a goal to investigate, or to scan from where he is); anyone liked better only has him turn, unless
+/// an attack rules, and he may note it for telling.
+pub fn mind_at(me: &mut Minding, world: &mut dyn Minds, mark: Option<&mut Known>, killer: Option<&mut Known>, at: Vec3) {
+    if me.flags_c & 2 != 0 {
+        return;
+    }
+    let Some(mark) = mark else { return };
+    let mut place = at;
+    let mut felt = THREAT_BELOW;
+    if let Some(k) = killer {
+        k.at_d4 = KILLER_D4;
+        // `0x5739A5`: a NaN stays
+        if KILLER_THREAT > k.threat {
+            k.flags_e8 &= !0x20;
+            k.threat = KILLER_THREAT;
+        }
+        felt = k.feeling();
+        place = k.pos;
+    }
+    mark.thinks = mark.thinks.wrapping_add(1);
+    mark.pos = place;
+    mark.stand_from(me.eyes);
+    world.post(mind_event(me.own, SHOOTING, [0; 3], SHOOTING_HEARD, [1, 0], 0));
+    // `0x573AED`: a NaN is liked
+    if SUSPECT >= felt {
+        let goal = if me.at_c6c == 0 {
+            Some(Goal { weight: SHOT_WEIGHT, seats: 0, ..Goal::of(kind::INVESTIGATE, 0) })
+        } else if world.may_look_round() {
+            Some(Goal { weight: SCAN_WEIGHT, seats: 0, ..Goal::of(kind::SCAN, 0) })
+        } else {
+            None
+        };
+        if let Some(goal) = goal {
+            let aside = pushes_aside(me.at_7bc, me.at_7c4);
+            world.push(Goal { at: Some(place), ..goal }, aside);
+        }
+        me.alert = held_alert(me.alert + HOSTILE_ALERT);
+        return;
+    }
+    me.alert = held_alert(me.alert + LIKED_ALERT);
+    if me.at_c6c == 0 && world.ruling_kind() != kind::ATTACK {
+        let goal = Goal { weight: SHOT_WEIGHT, keep: TURN_KEEP, at: Some(at), seats: 0, ..Goal::of(kind::TURN, 0) };
+        let aside = pushes_aside(me.at_7bc, me.at_7c4);
+        world.push(goal, aside);
+    }
+    // `0x573CBA`..`0x573CCD`
+    if mark.at_b4 > NO_TIME && 0.0 >= mark.at_c0 {
+        let d = mark.distance;
+        let weight = mark.at_b4 / (d * d + REPORT_SPREAD) * REPORT_SPREAD * REPORT_SECOND;
+        if report(&mut me.report, weight, me.own, SHOT_WEIGHT, mark.guid, 1) && me.report.taken != 0 {
+            mark.at_c0 = REPORT_WAIT;
+        }
+    }
+}
+
+/// `0x573CB2`, `0xB92870`: the alert counter held between 0 and 100; a NaN stays.
+fn held_alert(x: f32) -> f32 {
+    if 0.0 > x {
+        0.0
+    } else if x > SHOT_ALERT_MOST {
+        SHOT_ALERT_MOST
+    } else {
+        x
+    }
+}
+
+/// The event `0x573940` posts (`0x573AD8`) and how far it carries (`[0xB984A8]`).
+const SHOOTING: u32 = 0x2B7B_4C64;
+const SHOOTING_HEARD: f32 = 200.0;
+/// `[0xB9B700]`, `[0xB9854C]`: what `0x573940` leaves in the killer's `+0xD4`, and the least threat it makes him.
+const KILLER_D4: f32 = 5.0;
+const KILLER_THREAT: f32 = 0.2;
+/// `[0xBBC7EC]`, `[0xB92874]`: the weight of the goal to scan, and how much more watchful each kind of mind makes him.
+const SCAN_WEIGHT: f32 = 0.25;
+const LIKED_ALERT: f32 = 0.25;
+const HOSTILE_ALERT: f32 = 2.0;
+/// `[0xBD2154]`, `[0xB92874]`
+const REPORT_SPREAD: f32 = 25.0;
+const REPORT_WAIT: f32 = 2.0;
+
 /// An entry is forgotten after this long without being sensed (`0xB977D0`).
 const FORGET: f32 = 30.0;
 /// Someone nearer than this is noticed whatever way the agent looks (`0xB92874`).
