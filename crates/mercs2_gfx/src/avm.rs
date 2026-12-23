@@ -299,6 +299,8 @@ pub struct Player {
     random: u64,
     /// `loadMovie` requests waiting for the next advance: the level and the url, empty to unload.
     loads: Vec<(u16, String)>,
+    /// The objects whose `toString` is running, outermost first: the guard of `0x771880`.
+    stringing: Vec<Obj>,
     /// The level of the clip whose script is running, whose definition the natives read.
     pub level_now: u16,
 }
@@ -385,10 +387,12 @@ impl Player {
             budget: MAX_ACTIONS,
             random: 0x2545_F491_4F6C_DD1D,
             loads: Vec::new(),
+            stringing: Vec::new(),
             level_now: 0,
         };
         crate::builtins::install(&mut player);
         crate::natives::install(&mut player);
+        player.install_conversions();
         player.run_queued()?;
         // The load event of the clips the first frame placed, after that frame's scripts have run: a
         // handler the scripts assigned (the round map's `onLoad` hides its tether ring) is sent.
@@ -440,26 +444,83 @@ impl Player {
             Value::Str(s) => s.clone(),
             Value::Clip(id) => self.clip_path(*id)?.into(),
             Value::Field(..) => "[object TextField]".into(),
-            Value::Object(o) => {
-                let array = matches!(o.0.borrow().kind, Kind::Array(_));
-                if array {
-                    let items = match &o.0.borrow().kind {
-                        Kind::Array(items) => items.clone(),
-                        _ => Vec::new(),
-                    };
-                    let mut parts = Vec::with_capacity(items.len());
-                    for item in &items {
-                        parts.push(self.to_text(item)?.to_string());
-                    }
-                    parts.join(",").into()
-                } else if let Some(f) = o.get("toString") {
-                    let r = self.call(&f, v, &[])?;
-                    if matches!(r, Value::Object(_)) { "[object Object]".into() } else { self.to_text(&r)? }
-                } else {
-                    "[object Object]".into()
-                }
-            }
+            Value::Object(o) => self.object_string(o)?,
         })
+    }
+
+    /// `ToString` of an object or function, `0x760AC0`. A function is `[type Function]` (the context's string `+0x11C`),
+    /// with no member looked up. An object's `toString` member is called and the `ToString` of its result taken, under the
+    /// guard `0x771880`: an object whose `toString` is already running is `[type Object]` (`+0x120`). Without the member it
+    /// is the class's own text ([`class_text`]), else `[object Object]` (`+0x124`).
+    fn object_string(&mut self, o: &Obj) -> Result<Text, String> {
+        if matches!(o.0.borrow().kind, Kind::Script(_) | Kind::Native(_)) {
+            return Ok("[type Function]".into());
+        }
+        if let Some(f) = o.get("toString") {
+            if self.stringing.iter().any(|running| running.same(o)) {
+                return Ok("[type Object]".into());
+            }
+            self.stringing.push(o.clone());
+            let text = self.call(&f, &Value::Object(o.clone()), &[]).and_then(|r| self.to_text(&r));
+            self.stringing.pop();
+            return text;
+        }
+        Ok(match self.class_text(o)? {
+            Some(text) => text,
+            None => "[object Object]".into(),
+        })
+    }
+
+    /// The object interface's text, slot `+4` of its vtable (`[[obj+0x10]+4]`), `None` where the class answers NULL
+    /// (`0x811D30`): an array's is its items joined (`0x78DE90`), a Date's is `"Date"` (`0x7B8870`, the string at
+    /// `0xBBA238`). The exe's other two overrides, Number `0x784D40` and Boolean `0x78AF80`, and its String object's
+    /// `0x7AF1D0`, belong to wrapper objects this player does not make: `new String` answers a primitive here.
+    fn class_text(&mut self, o: &Obj) -> Result<Option<Text>, String> {
+        let items = match &o.0.borrow().kind {
+            Kind::Array(items) => items.clone(),
+            Kind::Date(_) => return Ok(Some("Date".into())),
+            _ => return Ok(None),
+        };
+        Ok(Some(self.joined(&items)?))
+    }
+
+    /// An array's items as `0x78C060` joins them with `","`: the `ToString` of each.
+    fn joined(&mut self, items: &[Value]) -> Result<Text, String> {
+        let mut parts = Vec::with_capacity(items.len());
+        for item in items {
+            parts.push(self.to_text(item)?.to_string());
+        }
+        Ok(parts.join(",").into())
+    }
+
+    /// The `valueOf` and `toString` members the built-in prototypes hold in the exe: `Object.prototype.valueOf`
+    /// (`0x7871F0`) answers the object itself, `Array.prototype`'s `toString` and `valueOf` are one function (`0x78D830`,
+    /// `0x78DA30` jumps to it), and `Date.prototype.valueOf` (`0x7B8EA0`) the time in milliseconds.
+    fn install_conversions(&mut self) {
+        let value_of = self.native(|_, this, _| Ok(this.clone()));
+        self.object_proto.set("valueOf", value_of);
+        let join = self.native(|p, this, _| {
+            let Value::Object(o) = this else { return Err("Array.toString on something else".into()) };
+            // `Array.prototype` is itself an empty array in the exe.
+            if o.same(&p.array_proto) {
+                return Ok(Value::Str("".into()));
+            }
+            let items = match &o.0.borrow().kind {
+                Kind::Array(items) => items.clone(),
+                _ => return Err("Array.toString on something else".into()),
+            };
+            Ok(Value::Str(p.joined(&items)?))
+        });
+        self.array_proto.set("toString", join.clone());
+        self.array_proto.set("valueOf", join);
+        let time = self.native(|_, this, _| {
+            let Value::Object(o) = this else { return Err("Date.valueOf on something else".into()) };
+            match o.0.borrow().kind {
+                Kind::Date(ms) => Ok(Value::Number(ms)),
+                _ => Err("Date.valueOf on something else".into()),
+            }
+        });
+        self.date_proto.set("valueOf", time);
     }
 
     fn clip_path(&self, clip: ClipId) -> Result<String, String> {
@@ -1239,9 +1300,11 @@ impl Player {
     /// character compares the two `ToNumber`s (`0x760E50`), and two NaNs are equal. A string against a number or boolean
     /// compares numbers; against a string or character it compares `ToString` (a character's is its path, so a character
     /// on the left of a string compares false: the exe reads the string's payload as a character handle). An object
-    /// against a number, string or boolean is replaced by its `ToPrimitive` (`0x762090`: its `valueOf`; the fallback is not ported),
-    /// and the compare is made again when that is a null, boolean, number or string (`0x760290`), false otherwise. Two
-    /// objects are equal when they are the same object; two characters when their handles' path strings are the same.
+    /// against a number, string or boolean is replaced by its `ToPrimitive` (`0x762090`), and the compare is made again when
+    /// that is a null, boolean, number or string (`0x760290`), false otherwise: a plain object's `valueOf` answers the
+    /// object, so it equals no number or string. Two objects are equal when they are the same object; two characters when
+    /// their handles' path strings are the same. The exe compares two strings by node pointer (`0x761925`); its only node
+    /// makers (`0x775CB0`, `0x775D80`, `0x775EC0`) look the bytes up before they make one, so that is equal text.
     fn equals(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
         let nothing = |v: &Value| matches!(v, Value::Undefined | Value::Null);
         if nothing(a) || nothing(b) {
@@ -1283,7 +1346,7 @@ impl Player {
     /// (`object_is_left` keeps the exe's order: the object is `this` when it is the left operand).
     fn equals_primitive_of(&mut self, other: &Value, object: &Value, object_is_left: bool) -> Result<bool, String> {
         let primitive = self.primitive_of(object)?;
-        if !matches!(primitive, Value::Null | Value::Bool(_) | Value::Number(_) | Value::Str(_)) {
+        if!matches!(primitive, Value::Null | Value::Bool(_) | Value::Number(_) | Value::Str(_)) {
             return Ok(false);
         }
         if object_is_left {
@@ -1293,19 +1356,52 @@ impl Player {
         }
     }
 
-    /// `ToPrimitive` of an object, `0x762090`: the result of its `valueOf` member when it has one. Without one the exe takes
-    /// the string of the object's embedded part (the slot at `[[obj+0x10]+4]`, for an object) or `ToString` `0x760AC0` (for a
-    /// function); the port has no item for either, logs `[unported] 0x762090` and answers `undefined`, which the caller does
-    /// not take for a primitive, so the comparison that needed it is false.
+    /// `ToPrimitive`, `0x762090`. A value that is no object, function or character is itself. Otherwise the answer is what
+    /// its `valueOf` member returns when `GetMemberRaw` finds one, whatever that is (undefined when the member is no
+    /// function). Without one it is a string: a character's path, else an object's class text ([`Player::class_text`]), else
+    /// its `ToString` `0x760AC0` (which calls a script's `toString`). There is no recursion guard here; `0x760AC0` has one.
     fn primitive_of(&mut self, v: &Value) -> Result<Value, String> {
-        let Value::Object(o) = v else { return Ok(v.clone()) };
-        match o.get("valueOf") {
-            Some(f) => self.call(&f, v, &[]),
-            None => {
-                println!("[unported] 0x00762090 ToPrimitive of an object without valueOf: the exe's vtable string is not ported, the comparison is false");
-                Ok(Value::Undefined)
+        let member = match v {
+            Value::Object(o) => o.get("valueOf"),
+            Value::Clip(_) | Value::Field(..) => {
+                let found = self.get_member(v, "valueOf")?;
+                // A member holding `undefined` is found all the same.
+                let held = match v {
+                    Value::Clip(id) => self.vars(*id).get("valueOf").is_some(),
+                    Value::Field(parent, depth) => self.field_vars_of(*parent, *depth).get("valueOf").is_some(),
+                    _ => false,
+                };
+                (held || !matches!(found, Value::Undefined)).then_some(found)
             }
+            _ => return Ok(v.clone()),
+        };
+        if let Some(f) = member {
+            return self.call(&f, v, &[]);
         }
+        Ok(match v {
+            Value::Object(o) => Value::Str(match self.class_text(o)? {
+                Some(text) => text,
+                None => self.object_string(o)?,
+            }),
+            _ => match self.character_path(v)? {
+                Some(path) => Value::Str(path.into()),
+                None => v.clone(),
+            },
+        })
+    }
+
+    /// The typed add `0x761640` (opcodes `0x47` and `0x50`): both sides through `ToPrimitive`, the left first; when either
+    /// is then a string the two `ToString`s are joined, else the two numbers added.
+    fn add(&mut self, a: &Value, b: &Value) -> Result<Value, String> {
+        let a = self.primitive_of(a)?;
+        let b = self.primitive_of(b)?;
+        Ok(if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) {
+            let mut text = self.to_text(&a)?.to_string();
+            text.push_str(&self.to_text(&b)?);
+            Value::Str(text.into())
+        } else {
+            Value::Number(to_number(&a) + to_number(&b))
+        })
     }
 
     /// A character's path string (its handle's `NamePath`, handle `+0xC`), `None` for a value that is not a character.
@@ -1654,17 +1750,13 @@ impl Player {
                 0x47 => {
                     let b = Self::pop(&mut stack);
                     let a = Self::pop(&mut stack);
-                    if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) {
-                        let mut text = self.to_text(&a)?.to_string();
-                        text.push_str(&self.to_text(&b)?);
-                        stack.push(Value::Str(text.into()));
-                    } else {
-                        stack.push(Value::Number(to_number(&a) + to_number(&b)));
-                    }
+                    stack.push(self.add(&a, &b)?);
                 }
+                // `0x761B60`: both sides through `ToPrimitive`, the left first, for `<` and for `>`.
                 0x48 => {
                     let b = Self::pop(&mut stack);
                     let a = Self::pop(&mut stack);
+                    let (a, b) = (self.primitive_of(&a)?, self.primitive_of(&b)?);
                     stack.push(self.less(&a, &b)?);
                 }
                 0x49 => {
@@ -1704,9 +1796,10 @@ impl Player {
                     let target = Self::pop(&mut stack);
                     self.set_member(&target, &name, value)?;
                 }
+                // Increment `0x76CEBD`: the typed add of the top and 1.0 (`0xBEA990`), so a string is joined with "1".
                 0x50 => {
-                    let n = to_number(&Self::pop(&mut stack));
-                    stack.push(Value::Number(n + 1.0));
+                    let v = Self::pop(&mut stack);
+                    stack.push(self.add(&v, &Value::Number(1.0))?);
                 }
                 0x51 => {
                     let n = to_number(&Self::pop(&mut stack));
@@ -1758,6 +1851,7 @@ impl Player {
                 0x67 => {
                     let b = Self::pop(&mut stack);
                     let a = Self::pop(&mut stack);
+                    let (a, b) = (self.primitive_of(&a)?, self.primitive_of(&b)?);
                     stack.push(self.less(&b, &a)?);
                 }
                 0x81 => {
@@ -2775,10 +2869,10 @@ mod tests {
         assert_eq!(num(p.get_member(&Value::Clip(b), "_ymouse").expect("_ymouse")), 40.0 - 5.0);
     }
 
-    /// `0x761820`: two NaN are equal; an object without `valueOf` is not equal to a number or a string (its `ToPrimitive`
-    /// fallback `0x762090` is not ported, so the answer is false, not the object's text).
+    /// `0x761820`: two NaN are equal; a plain object is not equal to a number or a string, for its `valueOf`
+    /// (`0x7871F0`) answers the object itself.
     #[test]
-    fn equals_follows_the_exe_for_nan_and_unported_objects() {
+    fn equals_follows_the_exe_for_nan_and_plain_objects() {
         let mut p = player(vec![vec![]]);
         assert!(p.equals(&Value::Number(f64::NAN), &Value::Number(f64::NAN)).unwrap());
         assert!(!p.equals(&Value::Number(f64::NAN), &Value::Number(1.0)).unwrap());
@@ -2788,11 +2882,232 @@ mod tests {
         assert!(p.equals(&object, &object.clone()).unwrap());
     }
 
+    /// The built-in `valueOf`s: an array's is its join (`0x78DA30`), a Date's its time (`0x7B8EA0`), and a function's
+    /// `ToString` is `[type Function]` (`0x760AC0`).
+    #[test]
+    fn built_in_value_of_and_to_string_follow_the_exe() {
+        let mut p = player(vec![vec![]]);
+        let array = p.new_array(vec![Value::Number(1.0), Value::Number(2.0)]);
+        assert!(p.equals(&array, &Value::Str("1,2".into())).unwrap());
+        let date = p.date_object(5.0);
+        assert!(p.equals(&date, &Value::Number(5.0)).unwrap());
+        let function = p.native(|_, _, _| Ok(Value::Undefined));
+        assert!(!p.equals(&function, &Value::Str("[type Function]".into())).unwrap());
+        assert_eq!(&*p.to_text(&function).unwrap(), "[type Function]");
+    }
+
+    /// `0x761640` joins the `ToPrimitive`s when either is a string, so Increment of the string "5" is "51"; `0x761B60`
+    /// compares the `ToPrimitive`s.
+    #[test]
+    fn add_and_less_take_the_primitive_of_each_side() {
+        let mut p = player(vec![vec![]]);
+        let joined = p.add(&Value::Str("5".into()), &Value::Number(1.0)).unwrap();
+        assert!(matches!(joined, Value::Str(s) if &*s == "51"));
+        let array = p.new_array(vec![Value::Number(7.0)]);
+        let text = p.add(&array, &Value::Number(1.0)).unwrap();
+        assert!(matches!(text, Value::Str(s) if &*s == "71"));
+        // A plain object stays an object, and its ToString is what joins.
+        let object = Value::Object(p.new_object());
+        let text = p.add(&object, &Value::Str("!".into())).unwrap();
+        assert!(matches!(text, Value::Str(s) if &*s == "[object Object]!"));
+    }
+
+    /// A `toString` that answers its own object meets the guard of `0x771880`: the text is `[type Object]`.
+    #[test]
+    fn to_string_of_itself_is_type_object() {
+        let mut p = player(vec![vec![]]);
+        let object = p.new_object();
+        let myself = p.native(|_, this, _| Ok(this.clone()));
+        object.set("toString", myself);
+        assert_eq!(&*p.to_text(&Value::Object(object)).unwrap(), "[type Object]");
+        assert!(p.stringing.is_empty());
+    }
+
     #[test]
     fn number_text_is_flash_shaped() {
         assert_eq!(number_text(5.0), "5");
         assert_eq!(number_text(0.5), "0.5");
         assert_eq!(number_text(f64::NAN), "NaN");
+    }
+}
+
+/// `ToPrimitive` `0x762090` against the exe's own bytes, run on the running game's environment and on live or made
+/// objects (the specs say which). Each row's inputs say what object it is; the port's value is built from them, and the
+/// answer is compared with the exe's result value. The exe's answer strings are nodes of the live string table, named by
+/// their address (read from the dump with `dump-read`: each node's first word points at the text given here).
+///
+/// Not built here, so their rows are skipped and counted: an object whose class text is a Boolean's or a String's (the
+/// player makes no such wrapper object).
+#[cfg(test)]
+mod fn_vectors_flash_toprim {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+    use mercs2_formats::gfx_def::{Control, MovieDef, Place, Timeline};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    const NODES: [(u32, &str); 8] = [
+        (0x1EAC1A40, "valueOf"),
+        (0x1EAC1A70, "toString"),
+        (0x1EAC1AA0, "[object Object]"),
+        (0x1EAC1B00, "[type Function]"),
+        (0x1EAC1D58, "false"),
+        (0x1EAC1D70, "true"),
+        (0x1EAC1DA0, "undefined"),
+        (0x1EAC2058, "Date"),
+    ];
+    /// The image's `GetTextValue` implementations a row's vtable holds.
+    const NO_TEXT: u32 = 0x0081_1D30;
+    const DATE_TEXT: u32 = 0x007B_8870;
+    /// The stubs, in the specs' order.
+    const FINDS_NOTHING: u32 = 0x0D20_0000;
+    const FINDS_MEMBER: u32 = 0x0D20_0010;
+    const FINDS_SECOND: u32 = 0x0D20_0020;
+
+    fn word(block: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(block[at..at + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    fn text_of(node: u32) -> &'static str {
+        NODES.iter().find(|(at, _)| *at == node).unwrap_or_else(|| panic!("an unknown string node {node:#x}")).1
+    }
+
+    /// A player with one clip, `_level0.b`.
+    fn player() -> (Player, ClipId) {
+        let mut def = MovieDef { stage: [0, 12800, 0, 7200], frame_rate: 30.0, ..MovieDef::default() };
+        def.characters.insert(2, mercs2_formats::gfx_def::Character::Sprite(Timeline { declared_frames: 1, frames: vec![vec![]], ..Timeline::default() }));
+        def.timeline = Timeline {
+            declared_frames: 1,
+            frames: vec![vec![Control::Place(Place { depth: 1, character: Some(2), name: Some("b".into()), ..Place::default() })]],
+            ..Timeline::default()
+        };
+        let p = Player::new(Movie::new(Rc::new(def)).expect("movie")).expect("player");
+        let (_, child) = p.movie.find_child(p.movie.root, "b").expect("find").expect("the clip is placed");
+        let Node::Clip(b) = child.node else { panic!("b is a clip") };
+        (p, b)
+    }
+
+    /// The port's answer must be the exe's result value; `object` is what an exe object answer stands for.
+    fn same(port: &Value, exe: &[u8], object: Option<&Obj>, what: &str) {
+        match (exe[0], port) {
+            (0, Value::Undefined) | (1, Value::Null) => {}
+            (2, Value::Bool(b)) => assert_eq!(*b, exe[4] != 0, "{what}"),
+            (3, Value::Number(n)) => {
+                assert_eq!(n.to_bits(), u64::from_le_bytes(exe[8..16].try_into().expect("a double is 8 bytes")), "{what}")
+            }
+            (4, Value::Str(s)) => assert_eq!(&**s, text_of(word(exe, 4)), "{what}"),
+            (5, Value::Object(o)) => assert!(object.is_some_and(|want| want.same(o)), "{what}: another object"),
+            (kind, port) => panic!("{what}: the exe answers type {kind}, the port {port:?}"),
+        }
+    }
+
+    fn vectors(text: &str, cases: usize) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00762090"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert_eq!(v.cases.len(), cases, "the rows of the spec");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returns");
+        v
+    }
+
+    #[test]
+    fn fn_00762090_copies_a_primitive_and_calls_a_live_objects_value_of() {
+        let v = vectors(include_str!("../tests/fn_vectors/00762090_live.vec"), 10);
+        let (mut p, _) = player();
+        // `MovieClip.prototype` and `Object.prototype` of the running game (the spec's addresses).
+        let (clip_proto, object_proto) = (p.clip_proto.clone(), p.object_proto.clone());
+        let mut objects = 0;
+        for c in v.cases.iter() {
+            // Inputs in the spec's order: heap, v, pv, result, env.
+            let value = c.inputs[1].as_slice();
+            let what = format!("case {}: {value:02x?}", c.index);
+            let (port, object) = match value[0] {
+                0 => (Value::Undefined, None),
+                1 => (Value::Null, None),
+                2 => (Value::Bool(value[4] != 0), None),
+                3 => (Value::Number(f64::from_bits(u64::from_le_bytes(value[8..16].try_into().expect("a double")))), None),
+                4 => (Value::Str(text_of(word(value, 4)).into()), None),
+                5 => {
+                    objects += 1;
+                    let o = match word(value, 4) {
+                        0x1F29_3E40 => clip_proto.clone(),
+                        0x1EC3_E2C0 => object_proto.clone(),
+                        other => panic!("{what}: an unknown live object {other:#x}"),
+                    };
+                    (Value::Object(o.clone()), Some(o))
+                }
+                other => panic!("{what}: type {other}"),
+            };
+            let answer = p.primitive_of(&port).expect("to primitive");
+            same(&answer, &c.outputs[0], object.as_ref(), &what);
+        }
+        assert_eq!(objects, 2);
+    }
+
+    #[test]
+    fn fn_00762090_takes_the_class_text_or_to_string_without_a_value_of() {
+        let v = vectors(include_str!("../tests/fn_vectors/00762090_fall.vec"), 11);
+        let (mut p, _) = player();
+        let (mut compared, mut skipped) = (0, 0);
+        for c in v.cases.iter() {
+            // Inputs in the spec's order: heap, strings, vt, obj, v, pv, result, env.
+            let (vt, value) = (c.inputs[2].as_slice(), c.inputs[4].as_slice());
+            let (text, member, kind) = (word(vt, 4), word(vt, 0x2C), value[0]);
+            let what = format!("case {}: type {kind}, text {text:#x}, member {member:#x}", c.index);
+            if text != NO_TEXT && text != DATE_TEXT {
+                skipped += 1;
+                continue;
+            }
+            let object = match kind {
+                5 if text == DATE_TEXT => Obj::new(None, Kind::Date(0.0)),
+                5 => Obj::new(None, Kind::Plain),
+                7 => Obj::new(None, Kind::Native(|_, _, _| Ok(Value::Undefined))),
+                other => panic!("{what}: type {other}"),
+            };
+            match member {
+                // A function's `toString` is never looked up: one that would answer otherwise is left unused.
+                FINDS_NOTHING if kind == 7 => {
+                    let other = p.native(|_, _, _| Ok(Value::Str("valueOf".into())));
+                    object.set("toString", other);
+                }
+                FINDS_NOTHING => {}
+                FINDS_MEMBER => object.set("valueOf", Value::Undefined),
+                FINDS_SECOND => object.set("toString", Value::Undefined),
+                other => panic!("{what}: an unknown stub {other:#x}"),
+            }
+            // The exe asks for `valueOf`, and for `toString` only for an object with neither a member nor a class text.
+            let asked = 1 + usize::from(kind == 5 && member != FINDS_MEMBER && text == NO_TEXT);
+            // A `calls` capture starts with their number.
+            assert_eq!(word(&c.outputs[1], 0) as usize, asked, "{what}: members asked for");
+            let answer = p.primitive_of(&Value::Object(object)).expect("to primitive");
+            same(&answer, &c.outputs[0], None, &what);
+            compared += 1;
+        }
+        assert_eq!((compared, skipped), (7, 4));
+    }
+
+    #[test]
+    fn fn_00762090_gives_a_character_its_path() {
+        let v = vectors(include_str!("../tests/fn_vectors/00762090_chr.vec"), 3);
+        for c in v.cases.iter() {
+            // Inputs in the spec's order: heap, vt, chr, handle, v, pv, result, env.
+            let (member, path) = (word(&c.inputs[1], 0x2C), word(&c.inputs[3], 0xC));
+            let (mut p, clip) = player();
+            // The row's character finds no member or one holding undefined, through no prototype.
+            assert!(p.object_proto.delete("valueOf"));
+            if member == FINDS_MEMBER {
+                p.vars(clip).set("valueOf", Value::Undefined);
+            }
+            let answer = p.primitive_of(&Value::Clip(clip)).expect("to primitive");
+            match (c.outputs[0][0], answer) {
+                (0, Value::Undefined) => assert_eq!(member, FINDS_MEMBER, "case {}", c.index),
+                // The exe's answer is the handle's path node; the port's path is its own clip's.
+                (4, Value::Str(s)) => {
+                    assert_eq!(word(&c.outputs[0], 4), path, "case {}: the handle's path", c.index);
+                    assert_eq!(&*s, "_level0.b", "case {}", c.index);
+                }
+                (kind, port) => panic!("case {}: the exe answers type {kind}, the port {port:?}", c.index),
+            }
+        }
     }
 }
 
