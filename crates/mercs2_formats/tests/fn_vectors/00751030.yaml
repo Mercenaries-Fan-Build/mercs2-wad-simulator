@@ -1,0 +1,39 @@
+# FUN_00751030: sampler state of the texture passed on the stack (ret 4) on the stage in esi.
+# Each state goes through 0x00748EE0 (ecx = D3DSAMPLERSTATETYPE, edx = stage, edi = value), which
+# skips a value its cache at 0x00F7FBA8 + (stage * 16 + type) * 4 already holds and otherwise calls
+# IDirect3DDevice9::SetSamplerState (vtable +0x114). The cache starts at 0xEEEEEEEE, a value no
+# state takes here, so every state reaches the recorded call. The device is [[0x01176288] + 0x5BC].
+# Flags cases reach: bit 0 set and clear, bit 6, bits 1..3 each, the masked-off bits.
+function: 0x00751030
+name: texture_sampler
+convention: stdcall
+fpu_cw: 0x027F  # no x87 in the function
+args:
+  - name: tex
+    kind: in
+    size: 0x30
+    fields:
+      - {name: bias, offset: 0x20, kind: int}
+      - {name: flags, offset: 0x28, kind: int}
+  - {name: stage, kind: int, reg: esi, min: 0, max: 3}
+  - {name: root, kind: global, address: 0x01176288, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: renderer}]}
+  - {name: renderer, kind: heap, size: 0x5C0, fields: [{name: device, offset: 0x5BC, kind: ptr, to: device}]}
+  - {name: device, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 0x118, fields: [{name: setsampler, offset: 0x114, kind: stub, to: setsampler}]}
+  - {name: cache, kind: global, address: 0x00F7FBA8, size: 0x100, fill: 0xEE, fields: [{name: c0, offset: 0, kind: int, default: -286331154, edges: none, min: -286331154, max: -286331154}]}
+stubs:
+  - {name: setsampler, convention: stdcall, args: [{name: device}, {name: sampler}, {name: type}, {name: value}], returns: 0}
+capture: [calls, "out:cache"]
+cases:
+  - {tex: {flags: 0, bias: 0}, stage: 0}
+  - {tex: {flags: 1, bias: 0}, stage: 0}
+  - {tex: {flags: 2, bias: 0}, stage: 1}
+  - {tex: {flags: 4, bias: 0}, stage: 2}
+  - {tex: {flags: 8, bias: 0}, stage: 3}
+  - {tex: {flags: 0x0E, bias: 0xBF800000}, stage: 0}
+  - {tex: {flags: 0x40, bias: 0x3F800000}, stage: 0}
+  - {tex: {flags: 0x41, bias: 0}, stage: 0}
+  - {tex: {flags: 0x4F, bias: 0x7FC00000}, stage: 0}
+  - {tex: {flags: 0xB0, bias: 0}, stage: 0}
+  - {tex: {flags: 0xFF00, bias: 0}, stage: 0}
+  - {tex: {flags: 0xFFFFFFFF, bias: 0x80000000}, stage: 0}
