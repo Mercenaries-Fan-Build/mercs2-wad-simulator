@@ -1,0 +1,16 @@
+name: network manager reset, 0x6C8A20, the dwords +0xF140 and +0xF144 (Session::reset)
+function: 0x006c8a20
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# eax = the manager 0x14CF228. The reset zeroes +0xF140 (0x14DE368) and +0xF144, the words 0x6CBEC0 stores. memset is a
+# recording stub. 006c8a20.yaml covers the other fields.
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+args:
+  - {name: mgr, kind: int, reg: eax, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
+  - {name: g_f140, kind: global, address: 0x014DE368, size: 8}
+capture: ["mem:0x014DE368:8", calls]
+cases:
+  - {g_f140: "1122334455667788"}
+  - {g_f140: "FFFFFFFFFFFFFFFF"}
