@@ -1,0 +1,47 @@
+# 0x00842610: Endpoint::flush. Stack: the endpoint; ret 4. Pops the nodes of the queue +0x7440 from the head. A node with
+# +0x18 > [+0x743C] (comiss; unordered counts as due) goes to a local queue; otherwise the send byte is 1 when [+0xC] == 0, else
+# node +0x14, and when non-zero 0x00846010([+0x7428], byte, node +0x1C, (i16) node +0xA) (stdcall, ret 0x10, the stub `send`);
+# the node is recycled onto the free queue (0x008407C0). The local queue's nodes are appended back and the local queue
+# cleared. Pool and SecuROM slot as in 00840690.yaml.
+# Stale stack words: the region below the entry stack pointer (global `stk`) is filled with 0xA5 (a released node's +0x10).
+# Branches: empty queue; head -1; due, not due, NaN due time and NaN clock; role 0 and 1; send byte 0; negative length.
+function: 0x00842610
+name: fn_00842610
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245ACD0, bytes: "20BB08A0"}]
+stubs:
+  - {name: send, convention: stdcall, at: 0x00846010, args: [{name: lobby}, {name: byte}, {name: data, bytes: 8}, {name: len}], returns: 1}
+args:
+  - {name: self, kind: inout, size: 0x745C, fields: [
+      {name: role, offset: 0xC, kind: int, default: 1},
+      {name: lobby, offset: 0x7428, kind: int, default: 0x0BADF00D}, {name: now, offset: 0x743C, kind: int, default: 0x41200000},
+      {name: qh, offset: 0x7440, kind: int, default: 0}, {name: qt, offset: 0x7444, kind: int, default: 3}, {name: qc, offset: 0x7448, kind: int, default: 4}]}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x00, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: 1}, {name: n0prev, offset: 0x04, kind: int, default: -1}, {name: n0len, offset: 0x0A, kind: u16, default: 8},
+      {name: n0byte, offset: 0x14, kind: u8, default: 3}, {name: n0due, offset: 0x18, kind: int, default: 0x41A00000}, {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, default: 2}, {name: n1prev, offset: 0x28, kind: int, default: 0}, {name: n1len, offset: 0x2E, kind: u16, default: 0xFFFE},
+      {name: n1byte, offset: 0x38, kind: u8, default: 4}, {name: n1due, offset: 0x3C, kind: int, default: 0x41200000}, {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, default: 3}, {name: n2prev, offset: 0x4C, kind: int, default: 1}, {name: n2len, offset: 0x52, kind: u16, default: 5},
+      {name: n2byte, offset: 0x5C, kind: u8, default: 0}, {name: n2due, offset: 0x60, kind: int, default: 0}, {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: 2}, {name: n3len, offset: 0x76, kind: u16, default: 3},
+      {name: n3byte, offset: 0x80, kind: u8, default: 9}, {name: n3due, offset: 0x84, kind: int, default: 0x7FC00000}, {name: n3data, offset: 0x88, kind: ptr, to: blk, at: 24}]}
+  - {name: blk, kind: heap, size: 32, fill: 0x30, fields: [
+      {name: a, offset: 0, kind: int, default: 0x44332211}, {name: b, offset: 8, kind: int, default: 0x55555555}, {name: c, offset: 16, kind: int, default: 0x66554433}, {name: d, offset: 24, kind: int, default: 0x77665544}]}
+  - {name: free, kind: heap, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: stk, kind: global, address: 0x0F0EFE00, size: 0x200, fill: 0xA5, fields: [{name: last, offset: 0x1FC, kind: int, default: -1515870811}]}
+capture: ["mem:0x0E007540:0x0C", "out:nodes", "out:free", calls]
+cases:
+  - {}
+  - {self: {role: 0}}
+  - {self: {now: 0x42C80000}}
+  - {self: {now: 0xBF800000}}
+  - {self: {now: 0x7FC00000}}
+  - {self: {qc: 0}}
+  - {self: {qh: -1}}
+  - {self: {qc: 1, qh: 1, qt: 1}, nodes: {n1next: -1}}
