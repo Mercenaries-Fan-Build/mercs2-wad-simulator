@@ -7,7 +7,7 @@ use mercs2_combat::components::{HomingSeek, RuntimeHomingProjectile, RuntimeHomi
 use mercs2_combat::homing::{
     best_target_record, clear_ray_word, collect_seekers, collect_targets, fill_target, keep_hold, lock_ray,
     launch_row, lock_pass, lock_weapons, player_of, seek_targets, wire_aim, LockPools, UnwrittenRowWords, AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockEventName, LockHost, LockWeapon, MissileRow, PlacedBox,
-    SeekView, TargetRecord, TargetRow, WeaponHold,
+    SeekView, TargetRecord, TargetRow, ViewObject, WeaponHold,
 };
 use mercs2_combat::projectile::{NoPhysicsActorRows, RayJobs, RayRequest, RaySlotExtra};
 use mercs2_combat::stats::HomingTarget;
@@ -231,9 +231,15 @@ impl LockHost for Fake {
         self.events.push(event);
         Ok(())
     }
+    fn view_object(&mut self, key: u32) -> Result<Option<ViewObject>, String> {
+        Err(format!("view object {key}: these cases replace the state machine"))
+    }
+    fn screen_point(&mut self, _: [f32; 3]) -> Result<[f32; 2], String> {
+        Err("a screen point: these cases replace the state machine".to_string())
+    }
     fn lock_machine(
         &mut self,
-        weapons: &[LockWeapon],
+        weapons: &mut [LockWeapon],
         rows: &mut [(u32, RuntimeHomingWeapon)],
         dt: f32,
         targets: &[TargetRecord],
@@ -294,6 +300,7 @@ const ROW: TargetRow = TargetRow {
     cache: HomingTargetCache { frame_key: 0x6001, model_key: 0x6002, flags: 0 },
     heat: 0.0,
     radar: 0.0,
+    grapple: 0.0,
 };
 
 #[test]
@@ -362,7 +369,8 @@ fn fn_0052dbf0_collect_targets() {
                 model_key: u32_at(rows_bytes, at + 0x14),
                 flags: rows_bytes[at + 0x20],
             };
-            rows.push((guid, TargetRow { cache, heat: f32_at(rows_bytes, at + 0x24), radar: f32_at(rows_bytes, at + 0x28) }));
+            let (heat, radar) = (f32_at(rows_bytes, at + 0x24), f32_at(rows_bytes, at + 0x28));
+            rows.push((guid, TargetRow { cache, heat, radar, grapple: f32_at(rows_bytes, at + 0x2C) }));
             if u32_at(rows_bytes, at + 0x0C) != 0 {
                 host.frames.push(cache.frame_key);
             }
@@ -615,6 +623,9 @@ fn assert_event(call: &RecordedCall, event: &LockEvent, what: &str) {
     let name = match event.name {
         LockEventName::Clear => 0x00BB_39C4,
         LockEventName::Launched => 0x00BB_39D4,
+        LockEventName::Start => 0x00BB_3A10,
+        LockEventName::Update => 0x00BB_39FC,
+        LockEventName::Reticle => 0x00BB_39E4,
     };
     let exe: Vec<u32> = [0, 1, 2, 3, 4, 7].iter().map(|&i| call.args[i].word).collect();
     assert_eq!(exe, [name, event.owner, event.vehicle, event.weapon, event.ammo, event.player], "{what}: event");
@@ -844,6 +855,8 @@ fn fn_0052e1f0_seek_targets() {
                     range: f32_at(w, 0x0C),
                     lock_time: f32_at(w, 0x10),
                     part: 0,
+                    // The seeker pass does not read the cone.
+                    cone: 0.0,
                 };
                 host.weapons.insert(seek.record_key, record);
             }
@@ -984,7 +997,9 @@ fn fn_0052d120_launch_row() {
         host.others.insert(lock.target, other);
         host.rides.insert(owner, pool_value(slots, values, owner));
         // The harness's stack is cleared: the words the exe leaves unwritten are 0 here.
-        let made = launch_row(owner, weapon, round, &mut lock, UnwrittenRowWords::default(), &mut host)
+        // The words the exe leaves to its stack: the emulator's cleared stack holds zeros.
+        let unwritten = UnwrittenRowWords { flags: 0, aim: [0.0; 3], ray: 0 };
+        let made = launch_row(owner, weapon, round, &mut lock, unwritten, &mut host)
             .expect("the port runs");
         let calls = calls(&v, c, 0);
         let inserts: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "insert").collect();
