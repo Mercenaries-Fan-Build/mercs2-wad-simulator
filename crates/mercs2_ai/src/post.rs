@@ -1,11 +1,16 @@
-//! The chatter manager's messages: what the exe posts when somebody may say a remark.
+//! The chatter manager: the spoken remarks of the game, from the post of a message to the line being said.
 //!
 //! One object, `0x14BAF08` (`[0x1175D24]`, vtable `0xBB04B8`, constructor `0x4EFE40`), holds all of it; it requests the
 //! 22 assets of type `0xFA0B8DBC` (chatter) named at `0xD28548` (`0x4F0D20`). Its members that this module has:
 //!
-//! - `+0x10`: one [`Queue`] per player (stride `0x5DC8`), filled by [`Chatter::post`] (`0x4F10D0`);
+//! - `+0x10`: one [`Queue`] per player (stride `0x5DC8`), filled by [`Chatter::post`] (`0x4F10D0`) and read by
+//!   [`read_walk`] (`0x4F1520`, queue 0 only);
 //! - `+0xD758`: the seconds each message kind is still held back ([`Cooldowns`], `0x4F0E90`);
-//! - `+0xBF34`: the same for each chatter line (`0x4F0F40`).
+//! - `+0xBF34`: the same for each chatter line (`0x4F0F40`);
+//! - `+0xBC64`: the 20 records of the lines being said ([`Playing`]), with their two lists.
+//!
+//! Its frame is [`update_walk`] (`0x4F06C0`). Beside it, in globals of their own, are the players' health records
+//! ([`HealthLevels`]), which post remarks as health falls.
 
 /// The seconds the manager waits between readings of the queues (`[0xBAAFA4]`).
 pub const QUIET_SECONDS: f32 = 8.0;
@@ -405,6 +410,15 @@ pub trait ChatterEngine {
     fn close_channels(&mut self, channels: [u32; 3]);
 }
 
+/// The scripts the manager's poll asks.
+pub trait PollScripts {
+    /// `MrxState.IsLocked()` (module `0x44568127`, through `0x5A0CC0`): whether it returned true. None when no script
+    /// can be asked (byte `+0x63` of `[0x1175CDC]` is 0, or the module is not loaded).
+    fn is_locked(&mut self) -> Option<bool>;
+    /// `0x4F0490`: records the states `MrxMissionFlow.GetMissionStates()` gives.
+    fn poll_missions(&mut self);
+}
+
 /// The calls `0x4F1520` makes, in its order.
 pub trait ReadSteps {
     /// Whether the start-up silence still runs (`[+0xF24C] > [+0xF248]`).
@@ -593,6 +607,37 @@ impl Chatter {
         Some(self.duration_of(kind)).filter(|&s| s > 0.0)
     }
 
+    /// `0x4F02C0(manager; xmm2 = dt)`: while unlocked, polls the missions every 3 s (`[0xBA8990]`) and asks
+    /// `MrxState.IsLocked` again after 1 s (`[0xB9B664]`); while locked, asks every time. A true answer starts the
+    /// silence again; the first false one after it polls the missions at once. With no script to ask, unlocked.
+    pub fn poll_lock(&mut self, dt: f32, scripts: &mut impl PollScripts) {
+        if self.unlocked {
+            self.ask_age += dt;
+            self.poll_age += dt;
+            if 1.0 > self.ask_age {
+                if self.poll_age > 3.0 {
+                    self.poll_age = 0.0;
+                    scripts.poll_missions();
+                }
+                return;
+            }
+        }
+        self.ask_age = 0.0;
+        match scripts.is_locked() {
+            None => self.unlocked = true,
+            Some(true) => {
+                self.quiet = 0.0;
+                self.unlocked = false;
+            }
+            Some(false) => {
+                if !self.unlocked {
+                    scripts.poll_missions();
+                }
+                self.unlocked = true;
+            }
+        }
+    }
+
     /// `0x4F0BD0`, after it has reset its base: opens the three event channels, empties the list of lines being said and
     /// frees the 20 records, the first to be taken being record 0.
     pub fn start(&mut self, engine: &mut impl ChatterEngine) {
@@ -738,8 +783,12 @@ pub struct Chatter {
     pub missions: Vec<u8>,
     /// `+0xF244` (byte).
     pub at_f244: u8,
-    /// `+0xF245`: set while `MrxState.IsLocked` answered true at the last poll.
-    pub locked: bool,
+    /// `+0xF245`: 0 while `MrxState.IsLocked` answered true at the last asking, else 1.
+    pub unlocked: bool,
+    /// `0x198D8D8`: seconds since `MrxState.IsLocked` was asked.
+    pub ask_age: f32,
+    /// `0x198D8DC`: seconds since the missions were polled, counted while unlocked.
+    pub poll_age: f32,
     /// `+0xF248`: seconds counted since the manager started, up to `quiet_for`.
     pub quiet: f32,
     /// `+0xF24C`: while `quiet` is below it, queue 0 is emptied unread (`[0xBAAFA4]`).
@@ -779,7 +828,9 @@ impl Default for Chatter {
             at_ef80: 0,
             missions: vec![0; 0x200],
             at_f244: 0,
-            locked: true,
+            unlocked: true,
+            ask_age: 0.0,
+            poll_age: 0.0,
             quiet: 0.0,
             quiet_for: QUIET_SECONDS,
             duration_miss: 0.0,
