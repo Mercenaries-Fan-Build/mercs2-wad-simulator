@@ -470,6 +470,12 @@ fn record_of(b: &[u8]) -> Record {
     }
 }
 
+/// Whether the record's word at `+o` is a float: `+0x08..+0x10`, `+0x18..+0x30`, `+0x34`, `+0x3C`, `+0x58..+0x70`,
+/// `+0x78..+0x80`. The others are integers, among them who is blamed at `+0x38`.
+fn record_float(o: usize) -> bool {
+    matches!(o, 0x08..=0x10 | 0x18..=0x34 | 0x3C | 0x58..=0x70 | 0x78..=0x80)
+}
+
 /// A float word as the signalling-NaN rule compares it: the quiet bit of a NaN set, on a row with a signalling NaN input.
 fn quieted(w: u32, snan: bool) -> u32 {
     if snan && f32::from_bits(w).is_nan() {
@@ -538,7 +544,8 @@ fn fn_0058a3e0_hear_hit() {
         let got = store.record(at).expect("the record");
         let port = got.to_bytes();
         for o in (0..0x88).step_by(4) {
-            assert_eq!(quieted(word(&c.outputs[2], o), snan), quieted(word(&port, o), snan), "case {}: record +{o:#x}", c.index);
+            let loosened = snan && record_float(o);
+            assert_eq!(quieted(word(&c.outputs[2], o), loosened), quieted(word(&port, o), loosened), "case {}: record +{o:#x}", c.index);
         }
         made += 1;
         blown += usize::from(got.amount == 100.0 && hit.amount != 100.0);
