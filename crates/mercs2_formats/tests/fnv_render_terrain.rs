@@ -110,7 +110,8 @@ fn fn_004aa640_terrain_patch_fade_part() {
 /// stride 0x1C case compares that no sort happened. The draw keys of the seeded cases are all different, so nothing here
 /// says how the CRT orders records with equal keys. Control word `0x027F`; the same spec at `0x007F` gives a
 /// vectors file whose cases are identical (checked in the handover's evidence). Cases with `+inf` and `-inf` in one axis
-/// reach the invalid-operation NaN rule.
+/// reach the invalid-operation NaN rule. One case gives vertex 1 the half `0xFFFF` on every axis, the table entry
+/// that reads a NaN: it never enters a min or a max, so a draw over that vertex alone keeps the initial `+-60000`.
 #[test]
 fn fn_004a9da0_prmg_sort_and_bounds() {
     let v = load(include_str!("fn_vectors/004a9da0.vec"), "0x004a9da0");
@@ -122,6 +123,7 @@ fn check_prmg(v: &mercs2_formats::fn_vectors::Vectors) {
     let (ok, other) = returned(v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
     let mut sorted_cases = 0;
+    let mut nan_only_draws = 0;
     for c in ok {
         let stride = word(&c.inputs[3], 8);
         let rec = |buf: &[u8], i: usize| {
@@ -145,6 +147,15 @@ fn check_prmg(v: &mercs2_formats::fn_vectors::Vectors) {
             assert_eq!(*d, rec(&c.outputs[2], i), "case {}: draw {i} after the sort", c.index);
         }
         let bounds = draw_bounds(&draws, &c.inputs[4]).expect("indices 0..11 of 12 vertices");
+        // vertex 1 is 0x14 bytes in; its three halves are the first six bytes there
+        if c.inputs[4][20..26] == [0xFF; 6] {
+            for (d, b) in draws.iter().zip(&bounds) {
+                if d.prim_count != 0 && d.min_index == 1 && d.max_index == 1 {
+                    assert_eq!(b.aabb, Some(([60000.0; 3], [-60000.0; 3])), "case {}: a NaN position enters no bound", c.index);
+                    nan_only_draws += 1;
+                }
+            }
+        }
         for (i, b) in bounds.iter().enumerate() {
             for k in 0..4 {
                 let (exe, port) = (word(&c.outputs[3], i * 16 + 4 * k), b.sphere[k].to_bits());
@@ -162,4 +173,5 @@ fn check_prmg(v: &mercs2_formats::fn_vectors::Vectors) {
         }
     }
     assert!(sorted_cases > 0 && sorted_cases < v.cases.len(), "both the sorted and the stride-0x1C branch ran");
+    assert!(nan_only_draws > 0, "a case reads table entry 0xFFFF as a whole position");
 }
