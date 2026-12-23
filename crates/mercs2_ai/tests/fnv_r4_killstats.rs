@@ -85,13 +85,17 @@ mod support {
 
 use std::cell::{Cell, RefCell};
 
-use mercs2_ai::stimulus::{pick_suspect, BlameMemo, BlameWorld, Hit, Judging, Places, Scorer, Store, Transform};
+use mercs2_ai::search::ObjectBox;
+use mercs2_ai::stimulus::{pick_suspect, BlameMemo, BlameWorld, Hit, HitWorld, IdPool, Judging, Places, Record, Scorer, Store, Transform};
+use mercs2_core::glam::{Quat, Vec3};
 use support::{all_returned, float, floats, load, same_st0, signalling, word};
 
 /// A world of the answers one case gives; what a case does not give is absent.
 #[derive(Default)]
 struct World {
-    projectile: Option<u32>,
+    projectiles: Vec<u32>,
+    stimulus_rows: Vec<(u32, [f32; 2])>,
+    boxes: Vec<(u32, ObjectBox)>,
     damage_key: Option<(u32, u32)>,
     labels: Option<(u32, Vec<u32>)>,
     rows: Vec<(u32, [f32; 8])>,
@@ -108,14 +112,20 @@ impl Places for World {
         self.transforms.iter().find(|(g, _)| *g == guid).map(|(_, t)| *t)
     }
 
-    fn stimulus_row(&self, _guid: u32) -> Option<[f32; 2]> {
-        None
+    fn stimulus_row(&self, guid: u32) -> Option<[f32; 2]> {
+        self.stimulus_rows.iter().find(|(g, _)| *g == guid).map(|(_, r)| *r)
+    }
+}
+
+impl HitWorld for World {
+    fn object_box(&self, guid: u32) -> Option<ObjectBox> {
+        self.boxes.iter().find(|(g, _)| *g == guid).map(|(_, b)| *b)
     }
 }
 
 impl BlameWorld for World {
     fn has_projectile_physics(&self, guid: u32) -> bool {
-        self.projectile == Some(guid)
+        self.projectiles.contains(&guid)
     }
 
     fn damage_key(&self, guid: u32) -> Option<u32> {
@@ -216,7 +226,7 @@ fn hit_at(h: &[u8]) -> Hit {
         at: floats(h, 0),
         way: floats(h, 0x0C),
         target: word(h, 0x18),
-        id: word(h, 0x1C),
+        instigator: word(h, 0x1C),
         source: word(h, 0x20),
         parent: word(h, 0x24),
         amount: float(h, 0x28),
@@ -332,7 +342,7 @@ fn fn_00589a50_blame() {
         assert!(n <= 4, "case {}: {n} labels", c.index);
         let who = word(g, 20);
         let world = World {
-            projectile: Some(word(g, 0)),
+            projectiles: vec![word(g, 0)],
             damage_key: (word(g, 8) != 0).then(|| (word(g, 4), word(row, 0))),
             labels: Some((word(g, 12), (0..n).map(|k| word(g, 32 + 4 * k)).collect())),
             rows: if who == 0 { Vec::new() } else { vec![(who, [1.0; 8])] },
@@ -378,3 +388,159 @@ fn fn_00589a50_blame() {
     }
     assert!(picks > 30, "{picks} cases pick");
 }
+
+#[test]
+fn fn_005441a0_own_call() {
+    let v = load(include_str!("fn_vectors/005441a0.vec"), "0x005441a0");
+    let mut yes = 0;
+    for c in all_returned(&v, 90) {
+        assert_eq!(c.output_u32(0), u32::from(Record::is_own_call(c.input_u32(0))), "case {}", c.index);
+        yes += c.output_u32(0);
+    }
+    assert!(yes >= 3, "{yes} cases answer 1");
+}
+
+/// A store whose system has its id pool, holding the record of `id` (a person's own: its id is its guid) with these flags.
+fn store_with_own_record(id: u32, present: bool, flags: u32, flags2: u32) -> Store {
+    let mut store = Store::default();
+    store.system.pool = Some(IdPool::new());
+    if present {
+        let at = store.alloc(false).expect("a record");
+        store.insert(at, 0, 0, i32::try_from(id).expect("a small id"), 0.0);
+        let r = store.record_mut(at).expect("the record");
+        (r.flags, r.flags2) = (flags, flags2);
+    }
+    store
+}
+
+/// The 0x30 bytes of a hit.
+fn hit_bytes(h: &Hit) -> Vec<u8> {
+    let f = |v: [f32; 3]| v.map(f32::to_bits);
+    let [ax, ay, az] = f(h.at);
+    let [wx, wy, wz] = f(h.way);
+    [ax, ay, az, wx, wy, wz, h.target, h.instigator, h.source, h.parent, h.amount.to_bits(), h.kind].iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+#[test]
+fn fn_0058a610_hear_hits() {
+    let v = load(include_str!("fn_vectors/0058a610.vec"), "0x0058a610");
+    let mut heard = 0;
+    for c in all_returned(&v, 50) {
+        let i = &c.inputs;
+        let (n, msgs, client, waiting, keys, vals) = (&i[1], &i[2], &i[4], &i[5], &i[6], &i[7]);
+        let count = word(n, 0) as usize;
+        assert!(count <= 2, "case {}: {count} messages", c.index);
+        let slots: Vec<[u8; 64]> = (0..count).map(|k| std::array::from_fn(|b| msgs[64 * k + b])).collect();
+        let has_record = word(keys, 0) == 0x6EF3_7200 && word(vals, 0) != 0;
+        let mut store = store_with_own_record(0x200, has_record, 2, 0);
+        let waiting = if client[0] != 0 { 0 } else { word(waiting, 0) as i32 };
+        let mut hits = Vec::new();
+        // the exe tests the low byte of the argument
+        store.hear_hits(waiting, c.input_u32(0) & 0xFF != 0, &slots, &mut |_, hit| hits.push(hit_bytes(hit)));
+        let exe: Vec<Vec<u8>> = v.calls(c.index as usize, 0).expect("the calls decode").into_iter().map(|k| k.args[0].bytes.clone()).collect();
+        assert_eq!(exe, hits, "case {}: the hits", c.index);
+        assert_eq!(word(&c.outputs[1], 0) as usize, count, "case {}: the queue is drained", c.index);
+        heard += hits.len();
+    }
+    assert!(heard > 20, "{heard} hits made");
+}
+
+/// The record from its 0x98 bytes, the node left out.
+fn record_of(b: &[u8]) -> Record {
+    let v3 = |o| floats::<3>(b, o);
+    Record {
+        flags: word(b, 0x00),
+        flags2: word(b, 0x04),
+        at: v3(0x08),
+        stamp: word(b, 0x14),
+        rot: floats(b, 0x18),
+        sound: v3(0x28),
+        amount: float(b, 0x34),
+        blamed: word(b, 0x38),
+        word_3c: float(b, 0x3C),
+        id: word(b, 0x40) as i32,
+        owner: word(b, 0x44),
+        source: word(b, 0x48),
+        bits: word(b, 0x4C),
+        kind: word(b, 0x50),
+        list: word(b, 0x54) as i32,
+        seen: float(b, 0x58),
+        heard: float(b, 0x5C),
+        age: float(b, 0x60),
+        life: float(b, 0x64),
+        centre: v3(0x68),
+        centred: b[0x74],
+        timers: v3(0x78),
+        live: b[0x84],
+    }
+}
+
+/// A float word as the signalling-NaN rule compares it: the quiet bit of a NaN set, on a row with a signalling NaN input.
+fn quieted(w: u32, snan: bool) -> u32 {
+    if snan && f32::from_bits(w).is_nan() {
+        w | 0x0040_0000
+    } else {
+        w
+    }
+}
+
+#[test]
+fn fn_0058a3e0_hear_hit() {
+    let v = load(include_str!("fn_vectors/0058a3e0.vec"), "0x0058a3e0");
+    let (mut made, mut boxed, mut blown) = (0, 0, 0);
+    for c in all_returned(&v, 145) {
+        let i = &c.inputs;
+        let (h, g, rec, other, keys, vals) = (&i[0], &i[1], &i[2], &i[3], &i[4], &i[5]);
+        let hit = hit_at(h);
+        let row = word(g, 8);
+        let bounds = |o: usize| Vec3::from_array(floats(g, o));
+        let object = ObjectBox { pos: Vec3::ZERO, quat: Quat::IDENTITY, min: bounds(0x20), max: bounds(0x2C) };
+        let blamed = word(g, 0x18);
+        let world = World {
+            projectiles: vec![word(g, 0), word(g, 4)],
+            stimulus_rows: vec![(row, [1.0, 1.0])],
+            boxes: if word(g, 0x0C) != 0 { vec![(hit.target, object)] } else { Vec::new() },
+            transforms: vec![(hit.target, Transform { pos: [0.0; 3], stamp: 0, rot: [0.0, 0.0, 0.0, 1.0] })],
+            // a `DamageKey` whose scorer takes the one suspect whatever stands where
+            damage_key: Some((hit.source, 0xCE27_C791)),
+            rows: if blamed == 0 { Vec::new() } else { vec![(blamed, [1.0; 8])] },
+            ..World::default()
+        };
+        let has_record = word(keys, 0) == 0x6EF3_7200 && word(vals, 0) != 0;
+        let own = || store_with_own_record(hit.target, has_record, word(other, 0), word(other, 4));
+        let calls = v.calls(c.index as usize, 1).expect("the calls decode");
+        let make: Vec<_> = calls.iter().filter(|k| k.stub == "make").collect();
+        if make.is_empty() {
+            assert_eq!(own().hear_hit(&world, false, &hit), None, "case {}: nothing is made", c.index);
+            assert_eq!(c.output_u32(0), 0, "case {}: eax", c.index);
+            continue;
+        }
+        let want = hit.making(&world);
+        let args: Vec<u32> = make[0].args.iter().map(|a| a.word).collect();
+        let snan = any_signalling(&[&h[12..24], &h[40..44], &rec[0x5C..0x60]]);
+        assert_eq!((args[0], args[1], args[2]), (want.guid, want.flags, want.flags2), "case {}: the record asked for", c.index);
+        assert!(args[3] == want.range.to_bits() || (args[3] == 0xFFC0_0000 && want.range.to_bits() == 0x7FC0_0000), "case {}: range exe {:08x}, port {}", c.index, args[3], want.range);
+        assert_eq!(args[4] != 0, want.row.is_some(), "case {}: row", c.index);
+        boxed += usize::from(want.range != 1.0);
+
+        let failed = c.output_u32(0) == 0;
+        // the exe's maker failing is the port's maker on a client
+        assert_eq!(own().hear_hit(&world, failed, &hit).is_some(), !failed, "case {}: a record", c.index);
+        if failed {
+            continue;
+        }
+        let mut store = own();
+        let at = store.alloc(false).expect("a record");
+        *store.record_mut(at).expect("the record") = record_of(rec);
+        store.write_hit(&world, at, &hit);
+        let got = store.record(at).expect("the record");
+        let port = got.to_bytes();
+        for o in (0..0x88).step_by(4) {
+            assert_eq!(quieted(word(&c.outputs[2], o), snan), quieted(word(&port, o), snan), "case {}: record +{o:#x}", c.index);
+        }
+        made += 1;
+        blown += usize::from(got.amount == 100.0 && hit.amount != 100.0);
+    }
+    assert!(made > 100 && boxed > 80 && blown >= 2, "{made} made, {boxed} sized by a box, {blown} blown up");
+}
+
