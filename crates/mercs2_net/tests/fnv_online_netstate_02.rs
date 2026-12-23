@@ -102,7 +102,7 @@ mod support {
 use mercs2_formats::fn_vectors::{Case, Vectors};
 use mercs2_net::net_state::{
     ChannelSlot, DrainHost, IndexPool, NetStateTable, PlayerWords, PoolRecord, PriorityHost, PumpFlags, PumpHost,
-    PumpMessage, ScanFlags, ScanHost, TransformCache, TransformHost, UpdateHost, CHANNELS, INDEX_SLOTS, POOL_RECORDS,
+    PumpMessage, ScanFlags, ScanHost, InventoryCache, InventoryHost, UpdateHost, CHANNELS, INDEX_SLOTS, POOL_RECORDS,
 };
 use support::{answer, arg, calls, load, put, returned, word, Call};
 
@@ -150,7 +150,7 @@ impl ScanStubs<'_> {
     }
 }
 
-impl TransformHost for ScanStubs<'_> {
+impl InventoryHost for ScanStubs<'_> {
     fn slot_6c6fb0(&mut self) {
         self.note("slot_6c6fb0", &[]);
     }
@@ -158,7 +158,7 @@ impl TransformHost for ScanStubs<'_> {
         let address = self.pool_base + record * REC as u32;
         self.note("insert", &[container, address]);
     }
-    fn entry_expired(&mut self, entry: &[u32; 7]) -> bool {
+    fn apply_update(&mut self, entry: &[u32; 7]) -> bool {
         self.note("expired", entry);
         true
     }
@@ -319,7 +319,7 @@ fn check_scan(text: &str, spec: Scan) -> Vec<usize> {
             let r = &pool_in[i * REC..(i + 1) * REC];
             pool[i] = PoolRecord {
                 key: word(r, 0),
-                body: [link_in(word(r, 4), base), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
+                inventory: [link_in(word(r, 4), base), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                 flag_18: r[0x18],
                 priority_bits: word(r, 0x1C),
                 field_20: word(r, 0x20),
@@ -337,7 +337,7 @@ fn check_scan(text: &str, spec: Scan) -> Vec<usize> {
             (0..ecount as usize).map(|k| std::array::from_fn(|w| word(e, 28 * k + 4 * w))).collect()
         };
         let free = word(cache_in, 0x1C);
-        let mut cache = TransformCache {
+        let mut cache = InventoryCache {
             flags: cache_in[4],
             flag_10: cache_in[0x10],
             index_pool: word(cache_in, 0x14),
@@ -439,9 +439,9 @@ fn check_scan(text: &str, spec: Scan) -> Vec<usize> {
         for (i, r) in cache.pool.iter().take(records).enumerate() {
             let at = i * REC;
             put(&mut pool_out, at, r.key);
-            put(&mut pool_out, at + 4, link_out(r.body[0], base));
+            put(&mut pool_out, at + 4, link_out(r.inventory[0], base));
             for k in 1..5 {
-                put(&mut pool_out, at + 4 + 4 * k, r.body[k]);
+                put(&mut pool_out, at + 4 + 4 * k, r.inventory[k]);
             }
             pool_out[at + 0x18] = r.flag_18;
             put(&mut pool_out, at + 0x1C, r.priority_bits);
