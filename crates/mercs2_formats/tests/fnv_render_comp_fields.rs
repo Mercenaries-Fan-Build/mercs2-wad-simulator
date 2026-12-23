@@ -7,7 +7,15 @@
 mod support {
     use mercs2_formats::fn_vectors::{Case, End, Vectors};
     use mercs2_formats::hash::pandemic_hash_m2;
-    use mercs2_formats::template_fields::{Cell, FieldReader, Loader};
+    use mercs2_formats::template_fields::{Cell, FieldReader, Loader, Store, LOADED};
+    use mercs2_formats::template_records::{Call as After, State};
+
+    /// The bytes of the case's input named `name` in the vectors file's `args` header.
+    fn input<'c>(v: &Vectors, c: &'c Case, name: &str) -> &'c [u8] {
+        let args = v.header("args").expect("an args header");
+        let i = args.split(',').position(|a| a.split(':').next() == Some(name)).unwrap_or_else(|| panic!("no argument {name}"));
+        &c.inputs[i]
+    }
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
     pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
@@ -180,6 +188,17 @@ mod support {
             panic!("the bit reader {name} is a stub of the spec")
         }
 
+        fn vec3(&mut self, name: &str, default: [f32; 3]) -> [f32; 3] {
+            let h = pandemic_hash_m2(name);
+            match self.entries.iter().find(|e| e.1 == h) {
+                Some(&(10, _, off)) => {
+                    self.seek_to(u32::from(off).wrapping_add(self.base));
+                    std::array::from_fn(|_| f32::from_bits(le(self.take(4))))
+                }
+                _ => default,
+            }
+        }
+
         fn seek_record(&mut self) {
             self.seek_to(self.off.wrapping_add(self.base));
         }
@@ -211,8 +230,87 @@ mod support {
             panic!("the bit reader {name} is not run")
         }
 
+        fn vec3(&mut self, _name: &str, default: [f32; 3]) -> [f32; 3] {
+            default
+        }
+
         fn seek_record(&mut self) {
             self.record_seeks += 1;
+        }
+    }
+
+    /// The loader with the REAL `0x64A600` and `0x64A090` over a container held in the case's globals, so the code after
+    /// the insert runs on a new key and on a replaced one. No field is present (`0x656720` is stubbed and answers 7). The
+    /// record, the insert's key, the container's count word, its counter at `+0x30`, the notification and `eax` are
+    /// compared. A new key copies the record twice (into a stack temporary, then into the page); the first copy's source
+    /// is the loader's record.
+    pub fn check_tail(loader: &Loader, text: &str, function: &str) {
+        let v = load(text, function);
+        let (ok, other) = returned(&v);
+        assert_eq!(other, 0, "{} rows did not return", other);
+        let (mut replaced, mut quiet, mut notified) = (0, 0, 0);
+        for c in ok {
+            let entity = c.input_u32(0);
+            let Store::Entity { container } = loader.store else { panic!("not a 0x64A600 loader") };
+            let flag = input(&v, c, "g_flag")[0];
+            let type_word = u16::from_le_bytes(input(&v, c, "g_type")[..2].try_into().expect("two bytes"));
+            let pool_in = input(&v, c, "g_pool");
+            let pool_out = &c.outputs[1];
+            let at = |b: &[u8], o: usize| le(&b[o..]);
+            let state = State { grew: at(pool_in, 4) != at(pool_out, 4), notify: flag != 0 };
+
+            let mut r = AskReader::default();
+            let got = loader.load(entity, &mut r);
+            let calls = calls(text, c);
+            assert_eq!(got.container, container);
+            let copies: Vec<&Call> = calls.iter().filter(|k| k.stub == "copy").collect();
+            assert_eq!(copies.len(), if state.grew { 2 } else { 1 }, "case {}: copies", c.index);
+            let rec = copies[0].bytes("src");
+            assert_eq!(rec.len(), 4 * got.record.len(), "case {}: record size", c.index);
+            assert_eq!(copies[0].word("size") as usize, rec.len(), "case {}: stride", c.index);
+            for (i, cell) in got.record.iter().enumerate() {
+                check_cell(*cell, le(&rec[4 * i..]), c.index, i);
+            }
+
+            let mut counter = at(pool_in, 0x30);
+            let mut notices = Vec::new();
+            for call in loader.after_insert(entity, state) {
+                match call {
+                    After::Count { at } => {
+                        assert_eq!(at, container + 0x30, "case {}: counter address", c.index);
+                        counter = counter.wrapping_add(1);
+                    }
+                    // The word at `id_at` is the case's `g_type` global, which the spec puts at container - 0x14.
+                    After::Notify { key, id_at } => {
+                        assert_eq!(id_at, container - 0x14, "case {}: class id address", c.index);
+                        notices.push((key, i32::from(type_word as i16) as u32));
+                    }
+                    ref other => panic!("case {}: {other:?} after the insert", c.index),
+                }
+            }
+            assert_eq!(counter, at(pool_out, 0x30), "case {}: the counter", c.index);
+            let exe: Vec<(u32, u32)> =
+                calls.iter().filter(|k| k.stub == "notify").map(|k| (k.word("entity"), k.word("type"))).collect();
+            assert_eq!(notices, exe, "case {}: notifications", c.index);
+            if !notices.is_empty() {
+                assert_eq!(calls.last().map(|k| k.stub.as_str()), Some("notify"), "case {}: the notify is last", c.index);
+                notified += 1;
+            } else if state.grew {
+                quiet += 1;
+            } else {
+                replaced += 1;
+            }
+            assert_eq!(c.output_u32(2), LOADED, "case {}: eax", c.index);
+        }
+        assert!(replaced > 0 && quiet > 0 && notified > 0, "replaced {replaced}, new quiet {quiet}, new notified {notified}");
+    }
+
+    fn check_cell(cell: Cell, w: u32, case: u32, i: usize) {
+        match cell {
+            Cell::Set(want) => assert_eq!(w, want, "case {case}: record word {i}: exe {w:#010x} port {want:#010x}"),
+            Cell::Unwritten => {}
+            Cell::ClearBit0 => assert_eq!(w & 1, 0, "case {case}: record word {i} bit 0"),
+            Cell::Bit0(b) => assert_eq!(w & 1 != 0, b, "case {case}: record word {i} bit 0"),
         }
     }
 
@@ -614,6 +712,51 @@ macro_rules! enum_reads {
             );
         }
     )*};
+}
+
+/// Each `0x64A600` loader with the real insert: the counter and notification after a new key, neither after a replaced
+/// one.
+macro_rules! tails {
+    ($($test:ident: $loader:ident, $va:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            support::check_tail(&tf::$loader, include_str!(concat!("fn_vectors/", $va, "_tail.vec")), concat!("0x", $va));
+        }
+    )*};
+}
+
+tails! {
+    fn_00662250_tail: TINY_GEOMETRY_OBJECT, "00662250";
+    fn_0065ecb0_tail: CONTROLLER_PLAYER, "0065ecb0";
+    fn_0065ed70_tail: CONTROLLER_VEHICLE, "0065ed70";
+    fn_0065ee00_tail: CONTROLLER_CAR, "0065ee00";
+    fn_0065ee90_tail: CONTROLLER_BOAT, "0065ee90";
+    fn_0065ef20_tail: CONTROLLER_TANK, "0065ef20";
+    fn_0065f1d0_tail: CONTROLLER_HELICOPTER, "0065f1d0";
+    fn_0065f260_tail: CONTROLLER_LW, "0065f260";
+    fn_0065f2f0_tail: CONTROLLER_LADDER, "0065f2f0";
+    fn_00661190_tail: PARTICLE_EMITTER, "00661190";
+    fn_00661260_tail: HUMAN_INVENTORY, "00661260";
+    fn_00661320_tail: OBJECT_MATERIAL, "00661320";
+    fn_006615b0_tail: SOUND_RUIN_KEY, "006615b0";
+    fn_00664f30_tail: SPEED_LIMIT, "00664f30";
+    fn_006650d0_tail: MASSIVE_COMPONENT, "006650d0";
+    fn_00662120_tail: SCRUB_OBJECT, "00662120";
+    fn_006621b0_tail: LOW_RES_TERRAIN_OBJECT, "006621b0";
+    fn_00662a60_tail: OBJECT_HINT, "00662a60";
+    fn_00662b20_tail: RED_EFFECT_COMPONENT, "00662b20";
+    fn_00662d40_tail: EFFECT_TEMPLATE, "00662d40";
+    fn_00662e50_tail: EFFECT_AI_OCCLUDER, "00662e50";
+    fn_00662ee0_tail: LIGHT_ANIMATION, "00662ee0";
+    fn_006631f0_tail: COLOR_ANIMATION, "006631f0";
+    fn_006632b0_tail: SCALE_ANIMATION, "006632b0";
+    fn_00663390_tail: STICKY, "00663390";
+    fn_00663700_tail: MODEL_MIXER_PROFILE, "00663700";
+    fn_00663810_tail: CARRYABLE, "00663810";
+    fn_00664a00_tail: DISABLE_DECALS, "00664a00";
+    fn_00664a80_tail: DISABLE_3D_DECALS, "00664a80";
+    fn_00664ca0_tail: GRAPPLE_PARAMETERS, "00664ca0";
+    fn_00664dd0_tail: RIBBON, "00664dd0";
 }
 
 enum_reads! {
