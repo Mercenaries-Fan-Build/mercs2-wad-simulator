@@ -965,14 +965,22 @@ impl HomingTarget {
     }
 }
 
-/// Every `HomingTarget` record of `we` by template key ([`HomingTarget::from_fields`]).
+/// Every `HomingTarget` record of `we` by template key ([`HomingTarget::from_fields`]). After each insert the
+/// exe's loader `FUN_0065DB10` also adds 1 to the container's count `[0x017BE700]` and, when `[0x00CFB58A]` is
+/// set, reports the attach to `FUN_00665590` with the container's id `[0x017BE6BC]` (89 in the mid-mission
+/// dump); this logs both as unported.
 pub fn read_homing_targets(we: &WorldEntity) -> Result<BTreeMap<u32, HomingTarget>, String> {
-    read_class(we, "HomingTarget", |f| {
+    let records = read_class(we, "HomingTarget", |f| {
         let held = |name: &str| f.values.iter().any(|(k, _)| *k == pandemic_hash_m2(name));
         let float = |name: &str| held(name).then(|| f.f32(name)).transpose();
         let needs_driver = held("NeedsDriver").then(|| f.bit("NeedsDriver")).transpose()?;
         Ok(HomingTarget::from_fields(float("Heat")?, float("Radar")?, float("Grapple")?, needs_driver))
-    })
+    })?;
+    if !records.is_empty() {
+        println!("[unported] 0x017BE700 the HomingTarget count is not kept ({} template keys)", records.len());
+        println!("[unported] 0x00665590 the HomingTarget attach reports (id 89) are not made");
+    }
+    Ok(records)
 }
 
 impl Default for HomingStats {
