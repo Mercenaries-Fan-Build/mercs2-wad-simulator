@@ -1,0 +1,33 @@
+name: "0x431370 (an object's box) over links whose bodies have no shape: each is passed over, six zeros"
+function: 0x00431370
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Stack: object, box out (6 floats), in_world. The links: object +0x4C (an array when +0x54 is not 0), count +0x50.
+# For each, 0x41E6A0 (run as it is) answers 0 for a null shape and the loop goes on (0x4313DF); with no box taken,
+# six zeros are written (0x431451). Cases: 0 to 3 links, both in_world values.
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+slots: auto
+imports: auto
+args:
+  - {name: object, kind: in, size: 0x60, fields: [
+      {name: links, offset: 0x4C, kind: ptr, to: links},
+      {name: count, offset: 0x50, kind: int, min: 0, max: 3, default: 3},
+      {name: array, offset: 0x54, kind: int, min: 1, max: 1, default: 1}]}
+  - {name: box, kind: out, size: 24}
+  - {name: in_world, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - {name: links, kind: heap, size: 12, fields: [
+      {name: l0, offset: 0, kind: ptr, to: link},
+      {name: l1, offset: 4, kind: ptr, to: link},
+      {name: l2, offset: 8, kind: ptr, to: link}]}
+  - {name: link, kind: heap, size: 0x60, fields: [
+      {name: object, offset: 0x34, kind: ptr, to: shapes},
+      {name: body, offset: 0x38, kind: ptr, to: body}]}
+  - {name: shapes, kind: heap, size: 0x40}
+  - {name: body, kind: heap, size: 0x140}
+capture: ["out:box"]
+cases:
+  - {object: {count: 0}}
+  - {object: {count: 1}}
+  - {object: {count: 3}}
+  - {object: {count: 3}, in_world: 1}
