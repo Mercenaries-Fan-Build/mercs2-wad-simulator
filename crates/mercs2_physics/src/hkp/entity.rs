@@ -588,7 +588,7 @@ pub(crate) mod fn_vectors_world_ops {
 
     /// A body in no world whose motion has stepped, made fixed: the collapse at f32(f32(1.0 / com1.w) + com0.w).
     #[test]
-    fn fn_006b2140_collapses_a_stepped_body_in_no_world() {
+    fn fn_006b2140_stepped_collapses() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/006b2140_stepped.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x006b2140"));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
@@ -599,6 +599,7 @@ pub(crate) mod fn_vectors_world_ops {
             let mut body = RigidBody::new(motion_at(e_in, 0xD0), Material { response_type: 1, friction: 0.0, restitution: 0.0 }, 0, 0);
             let mut quality = half(e_in, 0x2A);
             body.swap_motion(&mut quality, c.input_u32(1) as u8, None);
+            assert_eq!(word(e_out, 0), word(e_in, 0), "case {}: the entity's vtable is untouched", c.index);
             assert_eq!(body.motion, motion_at(e_out, 0xD0), "case {}: the motion", c.index);
             assert_eq!(quality, half(e_out, 0x2A), "case {}: the quality type", c.index);
             stepped += usize::from(word(e_in, 0x13C) != 0);
