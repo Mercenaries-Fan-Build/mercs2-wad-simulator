@@ -1,0 +1,26 @@
+# 0x7436F0 without a sampler (+0x34 = 0): a pool buffer takes a copy of the skeleton's reference pose (context +0x04 ->
+# +0x10 bone count, +0x14 records of 0x30 bytes, copied by 0x41F2C0) and goes to the first output slot (+0x0C). The pool is
+# a free list per thread at +0x10 + 8 * thread index; the thread index is [tls slot 0 + 8] (0 here). The three bone records
+# are raw bytes. Cases: a context, no context, a context without a skeleton, no bones.
+function: 0x007436f0
+name: fn_007436f0_emote_evaluate_bare
+convention: thiscall
+fpu_cw: 0x027F
+thread: {tls_array: {0: tls}}
+args:
+  - {name: node, kind: this, size: 0x38, fields: [{name: out, offset: 0x0C, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}, {name: child, offset: 0x34, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+  - {name: pool, kind: inout, size: 0x20, fields: [{name: head, offset: 0x10, kind: int, default: 27197952, min: 27197952, max: 27197952, edges: none}]}
+  - {name: ctx, kind: in, size: 8, fields: [{name: skel, offset: 4, kind: int, default: 27197440, min: 27197440, max: 27197440, edges: none}]}
+  - {name: skel, kind: global, address: 0x019F0000, size: 0x18, fields: [{name: n, offset: 0x10, kind: int, default: 3, min: 0, max: 3, edges: bounded}, {name: bones, offset: 0x14, kind: ptr, to: bones}]}
+  - {name: bones, kind: heap, size: 0x90}
+  - {name: buf, kind: global, address: 0x019F0200, size: 0x90, fields: [{name: next, offset: 0, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+  - {name: link, kind: global, address: 0x019F0100, size: 8}
+  - {name: tls, kind: heap, size: 0x10, fields: [{name: thread, offset: 8, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+capture: ["out:link", "out:buf", "out:pool"]
+cases:
+  - {}
+  - {ctx: null}
+  - {ctx: {skel: 0}}
+  - {skel: {n: 0}}
+  - {skel: {n: 1}}
+generate: {seed: 74361, count: 20, edges: false}
