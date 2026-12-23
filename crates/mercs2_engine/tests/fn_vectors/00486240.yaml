@@ -1,0 +1,31 @@
+# 0x486240: with byte +0x608 of the settings ([obj+0x1C]) set, writes the 256 texels at settings+0x208 into the
+# locked gradient texture, bytes 0 and 2 exchanged. The object is in edi. The entry [obj+0x9C8] is scratch
+# 0x01700000, its texture 0x01701900 (vtable 0x01701A00); LockRect is a poked routine that answers the bits pointer
+# 0x01702000 and records its arguments, UnlockRect a stub. 0x483470 (the call before the test) is stubbed.
+function: 0x00486240
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0170002C, bytes: "00197001"}
+  - {address: 0x01701900, bytes: "001a7001"}
+  - {address: 0x01701A4C, bytes: "001b7001"}
+  - {address: 0x01701A50, bytes: "2000200d"}
+  # mov eax,[esp+0xc]; mov dword [eax+4],0x01702000; jmp stub 1
+  - {address: 0x01701B00, bytes: "8b44240cc7400400207001e900e5af0b"}
+  - {address: 0x01702000, bytes: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}
+  - {address: 0x017023F0, bytes: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}
+stubs:
+  - {name: before, convention: cdecl, at: 0x00483470, args: [{name: wake, reg: esi}], returns: 0}
+  - {name: lock, convention: stdcall, args: [{name: texture}, {name: level}, {name: locked}, {name: rect}, {name: flags}], returns: 0}
+  - {name: unlock, convention: stdcall, args: [{name: texture}, {name: level}], returns: 0}
+args:
+  - name: self
+    kind: inout
+    size: 0xA00
+    reg: edi
+    fields:
+      - {name: settings, offset: 0x1C, kind: ptr, to: settings}
+      - {name: entry, offset: 0x9C8, kind: int, default: 0x01700000, edges: none, min: 0x01700000, max: 0x01700000}
+  - {name: settings, kind: heap, size: 0x610}
+capture: ["mem:0x01702000:0x410", calls]
+generate: {seed: 7, count: 8, edges: true}
