@@ -79,8 +79,8 @@ const PORT_TOLERANCE: &[(&str, Family, Bound)] = &[
     ("points: three", Family::Terrain, Bound::Today(0.117)),
     ("points: five", Family::Object, Bound::Today(0.193)),
     ("points: five", Family::Terrain, Bound::Today(0.388)),
-    ("spot: cone across", Family::Object, Bound::Today(1.008)),
-    ("spot: cone across", Family::Terrain, Bound::Today(1.018)),
+    ("spot: cone across", Family::Object, Bound::Today(0.573)),
+    ("spot: cone across", Family::Terrain, Bound::Today(0.454)),
     ("spot: grid near 0", Family::Object, Bound::Today(1.238)),
     ("spot: grid near 0", Family::Terrain, Bound::Today(1.263)),
     ("spot: grid near 2.5", Family::Object, Bound::Today(0.944)),
@@ -110,7 +110,7 @@ const PORT_TOLERANCE: &[(&str, Family, Bound)] = &[
     ("points: two", Family::Skin, Bound::Today(0.080)),
     ("points: three", Family::Skin, Bound::Today(0.080)),
     ("points: five", Family::Skin, Bound::Today(0.193)),
-    ("spot: cone across", Family::Skin, Bound::Today(1.008)),
+    ("spot: cone across", Family::Skin, Bound::Today(0.532)),
     ("spot: grid near 0", Family::Skin, Bound::Today(1.238)),
     ("spot: grid near 2.5", Family::Skin, Bound::Today(0.944)),
     ("spot: grid inner above half the outer", Family::Skin, Bound::Today(2.239)),
@@ -786,7 +786,8 @@ fn lamp_cases(game: &Game) -> Vec<Case> {
 
     // Spot lamps: one known difference at a time, then the grids.
     let lamp = game.row("spot near 0");
-    let mid = vec![("mid".to_string(), 10.0)];
+    // At 0.618 of the range, (1 - x*x)^2 equals 1 - x: the two distance curves meet and the cone is left.
+    let mid = vec![("0.618 far".to_string(), 25.0 * 0.618_034)];
     one("spot: cone across", night, vec![lamp.clone()], spot_grid(&night, &lamp, &mid, &[0.0]));
     for (name, row) in [
         ("spot: grid near 0", "spot near 0"),
@@ -937,7 +938,8 @@ fn without_a_lamp_the_exe_and_the_port_agree() {
     assert!(failed.is_empty(), "the port's sun or ambient differs:\n{}", failed.join("\n"));
 }
 
-/// Control: a wrong falloff shows, both in the formulas against the exe and in a changed copy of the port's shader.
+/// Control: a wrong falloff shows, both in the formulas against the exe and in the port's draw of a lamp given a
+/// shorter range.
 #[test]
 fn a_wrong_falloff_shows() {
     let game = Game::load();
@@ -951,13 +953,12 @@ fn a_wrong_falloff_shows() {
     println!("squared falloff against the exe: {}", d.line());
     assert!(d.max() > 0.05 && d.rounding > 100.0);
 
-    let source = port::geometry_source();
-    let line = "let att = atten * atten;";
-    assert_eq!(source.matches(line).count(), 1, "the point falloff line");
-    let today = port_case(&port::Port::new(&source), &materials, Family::Terrain, case);
-    let wrong = port_case(&port::Port::new(&source.replace(line, "let att = atten * atten * atten;")), &materials, Family::Terrain, case);
-    let d = Difference::of(&wrong, &today, &case.samples);
-    println!("the port with a changed falloff against itself: {}", d.line());
+    // Through the port's converter and shader, whatever their formula is.
+    let port = port::Port::new(&port::geometry_source());
+    let mut short = Case { name: case.name, lamps: case.lamps.clone(), scene: case.scene, samples: case.samples.clone() };
+    short.lamps[0].light.params[2] *= 0.8;
+    let d = Difference::of(&port_case(&port, &materials, Family::Terrain, &short), &port_case(&port, &materials, Family::Terrain, case), &case.samples);
+    println!("the port with 0.8 of the range against itself: {}", d.line());
     assert!(d.max() > 0.01);
 }
 
