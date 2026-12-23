@@ -1046,6 +1046,10 @@ mod fn_vectors_t_banks {
     fn fn_00601dd0_ambience_rows_the_port_answers_otherwise() {
         let v = load(include_str!("../tests/fn_vectors/00601dd0_ambience.vec"), "0x00601dd0");
         assert_eq!(v.cases.len(), 2);
+        for c in &v.cases {
+            let (input, out) = (&c.inputs[0], &c.outputs[0]);
+            assert_eq!((&input[..5], &input[6..8]), (&out[..5], &out[6..8]), "case {} the manager's header", c.index);
+        }
 
         let entered = manager_of(&v.cases[0].outputs[0]);
         assert_eq!(state_of(&entered).slots, vec![(101, TYPE_SOUNDBANK, 4, OWNER_WEAPON, 0)], "evicted, nothing asked for");
