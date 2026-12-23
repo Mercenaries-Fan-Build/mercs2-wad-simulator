@@ -208,8 +208,9 @@ pub fn stack_blocks_of_type(wad: &Wad, type_hash: u32) -> Vec<(usize, u16)> {
 }
 
 /// Block `block` of the archive at place `at` (0 is `wad`, the rest the archives over it in mount order) with each
-/// entry's chunk taken from the copy that counts: an asset another archive of the stack wins gives that archive's
-/// chunk ([`stack_winner`]), and an entry whose key no row answers is left out (the exe creates nothing from it).
+/// entry's chunk taken from the copy that counts: an asset whose winning copy ([`stack_winner`]) is in another
+/// archive, or another block of this one, gives that copy's chunk, and an entry whose key no row answers is left out
+/// (the exe creates nothing from it).
 /// For a reader of a whole `_P000` block by its index or path. An asset the block does not list is not added: ask
 /// for it by name.
 pub fn stack_block(wad: &mut Wad, at: usize, block: u16) -> Result<Vec<u8>, String> {
@@ -225,7 +226,7 @@ pub fn stack_block(wad: &mut Wad, at: usize, block: u16) -> Result<Vec<u8>, Stri
     for (e, span) in &spans {
         let Some((winner, from)) = stack_winner(&stack_of(wad), [e.name_hash, e.type_hash]) else { continue };
         let held;
-        let bytes = if winner == at {
+        let bytes = if (winner, from) == (at, block) {
             &dec[span.clone()]
         } else {
             let owner = stack_at(wad, winner);
@@ -899,6 +900,15 @@ mod stack_tests {
         assert_eq!(stack_block(&mut w, 0, 0).unwrap(), *want);
         assert_eq!(stack_block(&mut w, 1, 0).unwrap(), *patched().0);
         assert!(stack_block(&mut w, 2, 0).is_err());
+    }
+
+    /// A second block of one archive holds an asset whose row names the first: it gives the first block's copy.
+    #[test]
+    fn a_block_gives_the_copy_the_row_names_in_another_of_its_blocks() {
+        let first = (block(&[(0xAA, MODEL, b"named")]), vec![row(0xAA, MODEL, 0xFFFF)]);
+        let second = (block(&[(0xAA, MODEL, b"other")]), Vec::new());
+        let mut w = archive("two_blocks", &[first, second]);
+        assert_eq!(stack_block(&mut w, 0, 1).unwrap(), *block(&[(0xAA, MODEL, b"named")]));
     }
 
     #[test]
