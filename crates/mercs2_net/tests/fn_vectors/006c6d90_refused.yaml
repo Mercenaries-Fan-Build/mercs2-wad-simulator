@@ -1,0 +1,19 @@
+name: transform cache update send refused by 0x6C61C0, 0x6C6D90 (send_update)
+function: 0x006c6d90
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+# As 006c6d90.yaml with 0x6C61C0 answering 0: nothing else is called.
+stubs:
+  - {name: build, convention: stdcall, args: [{name: guid, reg: eax}, {name: out}], returns: 0, at: 0x006C61C0}
+  - {name: fill, convention: stdcall, args: [{name: w1, reg: ecx}, {name: w2, reg: edx}, {name: w0}, {name: w3}, {name: w4}], returns: 0, at: 0x006F8FD0}
+  - {name: players, convention: cdecl, args: [], returns: 2, at: 0x006CDAC0}
+args:
+  - {name: guid, kind: int, default: 0x1234}
+  - {name: tag, kind: int, default: 0x5A}
+  - {name: src, kind: ptr, to: words, reg: esi}
+  - {name: words, kind: heap, size: 0x14}
+capture: [calls]
+cases:
+  - {}
+  - {src: null}
