@@ -1,0 +1,30 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006d3a10
+# name: the word 0x6D3A10 reads through a local, the callee of the pump and the posts (a test input, not a port item)
+# spec_sha256: 5c21534c7df931a364c048825c77a2a6b6006c8586da9831b8006e4f538fbe00
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: word:int,local:inout4
+# captures: out:local
+# cases: 16
+0	returned	-	55000000,00000000	55000000
+1	returned	-	05000080,00000000	05000080
+2	returned	-	55000000,05000080	55000080
+3	returned	-	05000080,55000000	05000080
+4	returned	-	05000080,55000080	05000080
+5	returned	-	55000000,00000080	55000080
+6	returned	-	66000000,05000080	66000080
+7	returned	-	55000000,ffffff7f	55000000
+8	returned	-	55000000,00764a01	55000000
+9	returned	-	77777777,00000080	77777777
+10	returned	-	00000000,00000080	00000000
+11	returned	-	11111111,00000080	11111191
+12	returned	-	05000080,00000080	05000080
+13	returned	-	77777777,78563412	77777777
+14	returned	-	00000000,78563412	00000000
+15	returned	-	11111111,78563412	11111111
