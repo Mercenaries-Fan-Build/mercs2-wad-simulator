@@ -1,0 +1,34 @@
+# FUN_0086D480 (pc-v10, 0x86D480..0x86D4BE): the taken branch of the parser's `testnext`: `luaX_next(ls); return 1` (the caller compares
+# ls->t.token with its character and calls here). Convention: ESI = ls, no stack argument; `push ecx` ... `pop ecx; ret` pops 0; EAX = 1 on return.
+# Same work as luaX_next (0x86D2A0): lastline (+8) = linenumber (+4); lookahead.token (+0x14) != 0x11F (TK_EOS): t = lookahead (+0xC token, +0x10
+# seminfo from +0x18), lookahead.token = 0x11F; else t.token = llex(ls, &t.seminfo) (0x86C9B0, ls in EAX, one stack argument, stubbed, answers '+').
+# Cases: as 0086d2a0.yaml (0 TK_EOS; 1 TK_NUMBER; 2 TK_NAME; 3 '+'; 4 zero; 5 TK_EOS with linenumber INT_MAX; 6 -1; 7 TK_STRING).
+function: 0x0086d480
+name: fn_0086d480
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: llex, convention: cdecl, args: [{name: ls, reg: eax}, {name: seminfo}], returns: 0x2b, at: 0x0086c9b0}
+args:
+  - name: ls
+    kind: inout
+    size: 0x40
+    reg: esi
+    fields:
+      - {name: cur, offset: 0, kind: int, default: 0x2b, edges: none}
+      - {name: line, offset: 4, kind: int, default: 5, edges: none}
+      - {name: last, offset: 8, kind: int, default: 1, edges: none}
+      - {name: tok, offset: 0xc, kind: int, default: 0x11d, edges: none}
+      - {name: tsem, offset: 0x10, kind: int, default: "0x0E100000", edges: none}
+      - {name: lat, offset: 0x14, kind: int, default: 0x11f, edges: none}
+      - {name: lsem, offset: 0x18, kind: int, default: "0x40490fdb", edges: none}
+capture: [eax, "out:ls", calls]
+cases:
+  - {ls: {lat: 0x11f}}
+  - {ls: {lat: 0x11c, lsem: "0x40490fdb"}}
+  - {ls: {lat: 0x11d, lsem: "0x0E100040"}}
+  - {ls: {lat: 0x2b, lsem: "0x00000007"}}
+  - {ls: {lat: 0, lsem: "0x00000009"}}
+  - {ls: {lat: 0x11f, line: 2147483647, last: 3}}
+  - {ls: {lat: 4294967295, lsem: "0x0000000b"}}
+  - {ls: {lat: 0x11e, lsem: "0x0E100080"}}
