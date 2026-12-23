@@ -1,0 +1,101 @@
+name: the scoring of the lock-on targets and its ray, 0x52D350 (FUN_0052D350, homing::best_target_record and lock_ray)
+function: 0x0052d350
+convention: cdecl
+# The main thread's x87 control word, INFERRED: the lock pass's thread has not been read. The one x87 operation is
+# the square root 0x401740 of a float, stored as a float.
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# Stack: (pos, dir, kind, quality, range, angle, records, count, ignore). Runs as the exe's own bytes: 0x401740,
+# 0x824D90 with D3DX from the dump; the sine table is .data.
+# Replaced: 0x409640 (edi = the job system; stack tag, request, word; recorded with the 0x30 request bytes).
+# It writes the best candidate's box distance, distance and cosine to quality, range and angle (its callers' locals).
+# Cases: 1 three candidates; 2 the ignored guid; 3 kinds 1, 2, 0 and the quality floor; 4 quality not above 0;
+# 5 behind; 6 beyond the range; 7 outside the cone; 8 no candidate; 9 the +0xCD byte; 10 NaN and infinity.
+poke:
+  - {address: 0x01175034, bytes: "00002001"}
+  - {address: 0x01176018, bytes: "00002101"}
+stubs:
+  - {name: submit, at: 0x00409640, convention: stdcall, args: [{name: tag}, {name: request, bytes: 48}, {name: word}], returns: 0x00050001}
+args:
+  - {name: pos, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -5, max: 5, default: 0.0}, {name: y, offset: 4, kind: f32, min: -5, max: 5, default: 0.0}, {name: z, offset: 8, kind: f32, min: -5, max: 5, default: 0.0}]}
+  - {name: dir, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1, default: 0.0}, {name: y, offset: 4, kind: f32, min: -1, max: 1, default: 0.0}, {name: z, offset: 8, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: kind, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+  - {name: quality, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -1, max: 1, default: 0.2}]}
+  - {name: range, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 1, max: 500, default: 300.0}]}
+  - {name: angle, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 1.5, default: 0.3}]}
+  - name: records
+    kind: in
+    size: 0xE4
+    fields:
+      - {name: g0, offset: 0x00, kind: int, min: 1, max: 1, edges: none}
+      - {name: q0w, offset: 0x20, kind: f32, min: -1, max: 1, default: 1.0}
+      - {name: h0x, offset: 0x24, kind: f32, min: 0, max: 8, default: 2.0}
+      - {name: h0y, offset: 0x28, kind: f32, min: 0, max: 8, default: 2.0}
+      - {name: h0z, offset: 0x2C, kind: f32, min: 0, max: 8, default: 2.0}
+      - {name: p0x, offset: 0x04, kind: f32, min: -40, max: 40, default: -3.0}
+      - {name: p0y, offset: 0x08, kind: f32, min: -40, max: 40, default: 0.0}
+      - {name: p0z, offset: 0x0C, kind: f32, min: -200, max: 200, default: -100.0}
+      - {name: c0x, offset: 0x3C, kind: f32, min: -40, max: 40, default: 3.0}
+      - {name: c0y, offset: 0x40, kind: f32, min: -40, max: 40, default: 0.0}
+      - {name: c0z, offset: 0x44, kind: f32, min: -50, max: 400, default: 100.0}
+      - {name: row0, offset: 0x48, kind: ptr, to: rows}
+      - {name: g1, offset: 0x4C, kind: int, min: 2, max: 2, edges: none}
+      - {name: q1y, offset: 0x60, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: q1w, offset: 0x6C, kind: f32, min: -1, max: 1, default: 0.8}
+      - {name: h1x, offset: 0x70, kind: f32, min: 0, max: 8, default: 3.0}
+      - {name: h1y, offset: 0x74, kind: f32, min: 0, max: 8, default: 3.0}
+      - {name: h1z, offset: 0x78, kind: f32, min: 0, max: 8, default: 3.0}
+      - {name: p1x, offset: 0x50, kind: f32, min: -200, max: 200, default: 98.0}
+      - {name: p1y, offset: 0x54, kind: f32, min: -40, max: 40, default: 0.0}
+      - {name: p1z, offset: 0x58, kind: f32, min: -200, max: 200, default: -10.0}
+      - {name: c1x, offset: 0x88, kind: f32, min: -40, max: 40, default: -2.0}
+      - {name: c1y, offset: 0x8C, kind: f32, min: -40, max: 40, default: 1.0}
+      - {name: c1z, offset: 0x90, kind: f32, min: -50, max: 400, default: 100.0}
+      - {name: row1, offset: 0x94, kind: ptr, to: rows, at: 0x30}
+      - {name: g2, offset: 0x98, kind: int, min: 3, max: 3, edges: none}
+      - {name: q2w, offset: 0xB8, kind: f32, min: -1, max: 1, default: 1.0}
+      - {name: h2x, offset: 0xBC, kind: f32, min: 0, max: 8, default: 4.0}
+      - {name: h2y, offset: 0xC0, kind: f32, min: 0, max: 8, default: 4.0}
+      - {name: h2z, offset: 0xC4, kind: f32, min: 0, max: 8, default: 4.0}
+      - {name: p2z, offset: 0xA4, kind: f32, min: -200, max: 200, default: -50.0}
+      - {name: c2x, offset: 0xD4, kind: f32, min: -40, max: 40, default: 0.0}
+      - {name: c2y, offset: 0xD8, kind: f32, min: -40, max: 40, default: 0.0}
+      - {name: c2z, offset: 0xDC, kind: f32, min: -50, max: 400, default: 50.0}
+      - {name: row2, offset: 0xE0, kind: ptr, to: rows, at: 0x60}
+  - {name: count, kind: int, min: 3, max: 3, edges: none}
+  - {name: ignore, kind: int, min: 0, max: 3, default: 0, edges: bounded}
+  - name: rows
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: f32, min: 0, max: 1, default: 0.5}
+      - {name: r0, offset: 0x28, kind: f32, min: 0, max: 1, default: 0.6}
+      - {name: h1, offset: 0x54, kind: f32, min: 0, max: 1, default: 0.9}
+      - {name: r1, offset: 0x58, kind: f32, min: 0, max: 1, default: 0.1}
+      - {name: h2, offset: 0x84, kind: f32, min: 0, max: 1, default: 0.3}
+      - {name: r2, offset: 0x88, kind: f32, min: 0, max: 1, default: 0.3}
+  - {name: sys, kind: global, address: 0x0125C89C, size: 1, fields: [{name: closed, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - {name: world, kind: global, address: 0x012100CD, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+capture: [calls, "out:quality", "out:range", "out:angle", eax]
+cases:
+  - {}
+  - {ignore: 2}
+  - {ignore: 1}
+  - {kind: 2}
+  - {kind: 0}
+  - {kind: 0, quality: {v: -1.0}}
+  - {quality: {v: 0.4}}
+  - {quality: {v: 2.0}}
+  - {dir: {z: -1.0}}
+  - {range: {v: 20.0}}
+  - {angle: {v: 0.0001}, records: {p0x: 30.0, p1x: 130.0, p2z: -50.0}}
+  - {world: {v: 1}}
+  - {records: {c0z: "nan"}}
+  - {records: {c0x: "inf"}}
+  - {angle: {v: "nan"}}
+  - {range: {v: "inf"}}
+  - {pos: {x: "nan"}}
+  - {count: 0}
+generate: {seed: 23, count: 250, edges: false}
