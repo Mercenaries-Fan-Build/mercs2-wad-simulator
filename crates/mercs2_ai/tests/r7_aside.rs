@@ -1,6 +1,5 @@
 //! A bystander told to get out of a car's way, through the whole tree: port only, no vectors. The behaviours whose code
-//! is missing ("Cower", "RunInPanic", "WalkTheSidewalks") must neither keep him from dodging again nor keep him
-//! walking.
+//! is missing ("Cower", "RunInPanic", "WalkTheSidewalks") must not keep him from dodging again.
 
 use mercs2_ai::behaviours::{run, Bystander};
 use mercs2_ai::mind::Command;
@@ -121,11 +120,14 @@ fn a_person_alarmed_by_a_blow_keeps_still_and_still_dodges() {
     assert!(s.street.at[0] > 5.0, "a car still moves him: {}", s.street.at[0]);
 }
 
+/// `0x59A170` (the entry of "WalkTheSidewalks") lays a path only when "PathFollower" holds none, and the body `0x59A220`
+/// only then or within 1.5 m of its last point (`0x5958C0`): a run's path is kept, so one who cannot get through goes on
+/// being walked at it after the run.
 #[test]
-fn a_person_who_cannot_get_through_stops_pushing() {
+fn a_person_who_cannot_get_through_keeps_the_path_of_his_run() {
     let mut s = Scene::new(true);
     s.car(1.5);
     s.pass(8.0);
-    assert!(s.street.orders > 0, "he was told to go");
-    assert_eq!(s.street.order, Vec3::ZERO, "and is told to stop when the run is over");
+    assert_eq!(s.reactor.actors[0].path.count, 2, "the run's two points");
+    assert_ne!(s.street.order, Vec3::ZERO, "and the order along them");
 }
