@@ -90,4 +90,17 @@ cases:
   - {count: -1}
   - {count: 3, parents: {p1: 65535, p2: 0}, world: {q3: 1, s0: 1, s1: 1, s2: 1}, local: {at0: 1, aq3: 1, bt1: 2, bq3: 1, ct2: 3, cq3: 1}}
   - {count: 3, parents: {p1: 0, p2: 65535}, world: {t0: 10, q1: 0.70710677, q3: 0.70710677, s0: 2, s1: 1, s2: 1}, local: {at0: 1, aq0: 1, bt1: 2, bq2: 1, ct2: 3, cq3: 1}}
+  # edge values, one kind per case: the generated cases keep to the fields' ranges (`edges: false`: every field's own
+  # edge set would pass the file size limit)
+  - {world: {q0: "inf", q3: 1, s0: 1, s1: 1, s2: 1}, local: {at0: 1, aq3: 1, bt1: 2, bq3: 1, ct2: 3, cq3: 1}}
+  - {world: {t0: "-inf", q3: 1, s0: 1, s1: 1, s2: 1}, local: {at0: "inf", aq3: 1, bt0: 2, bq3: 1, ct2: 3, cq3: 1}}
+  - {world: {t1: "nan", q3: 1, s0: 1, s1: 1, s2: 1}, local: {at0: 1, aq3: 1, bt1: 2, bq3: 1, ct2: 3, cq3: 1}}
+  - {world: {q3: "0x7f800001", s0: 1, s1: 1, s2: 1}, local: {at0: 1, aq3: 1, bt1: 2, bq3: 1, ct2: 3, cq3: 1}}
+  - {world: {q0: "0x00000001", q3: "0x007fffff", s0: "0x00800000", s2: "0x7f7fffff"}, local: {at2: "0x00000001", aq3: 1, as2: 2, bt1: "0x007fffff", bq3: 1}}
+  - {world: {t2: "-0", q2: "-0", q3: 1, s0: 1, s1: 1, s2: 1}, local: {at2: "-0", aq1: "-0", aq3: "-0", bt1: "-0", bq3: 1}}
+  - {world: {q3: 1, s0: 0, s1: 1, s2: 1}, local: {aq3: 1, as0: "inf", bt0: 1, bq3: 1, bs0: "-inf"}}
+  - {world: {q3: 1, s0: 1, s1: 1, s2: 1}, local: {aq3: 1, bq2: "nan", bs3: "nan", ct0: 1, cq3: 1}}
+  - {world: {q3: 1, s0: 1, s1: 1, s2: 1}, local: {aq0: "0x7f800001", aq3: 1, at1: "0x7f800001", bq3: 1, ct0: 1, cq3: 1}}
+  - {world: {q1: "0x7f7fffff", q3: "0x7f7fffff", s1: "0x7f7fffff"}, local: {at0: "0x7f7fffff", aq3: "0x7f7fffff", as1: "0x7f7fffff", bt0: "-0"}}
+  - {parents: {p1: 2, p2: 1}, world: {q3: 1, s0: 1, s1: 1, s2: 1}, local: {aq3: 1, bt1: 2, bq3: 1, cq3: 1}, out: {oq0: "inf", oq3: "nan", ot1: "-inf", os2: "0x7f800001"}}
 generate: {seed: 87, count: 150, edges: false}
