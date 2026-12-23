@@ -1,0 +1,115 @@
+# 0x0066AF60 (stdcall, `ret 4`): begin slot of listener row 1 (SpawnOnDeath). Walks every row of the key in container
+# 0x00DF7888 (0x6499F0 / 0x649A80), and for each row's template (+4) reads its ModelName inline: the hash probe of 0xDF6C08
+# (globals 0xDF6C3C/44/48/4C/50, slot -> name row by 0xDF6C28/2C/2E/78), else for a template >= 0 with 0xDF6C10 bit 3 clear the
+# parent (0x6654B0) and 0x6496B0 on it, else the default record 0xDF6C84. A non-zero name is requested (MESH, priority 3); a
+# null or failed record latches 0x516390(key) (after an unused lookup on 0xDF6B88, its probe skipped by 0xDF6BBC = 0).
+# The walk's two functions are callees and are replaced by code (`poke`) that walks row indices N-1 .. 0, N a case input:
+#   0x6499F0: mov [esi],0xDF7888 ; mov eax,[0x01170100] ; dec eax ; mov [esi+4],eax ; mov [esi+0x18],0x01170110 ;
+#             mov [esi+0x1C],0x01170180 ; ret 0xC
+#   0x649A80: mov eax,[esp+4] ; dec dword [eax+4] ; ret 4
+# Container: 4 rows, stride 0x10, slot -> row by mask 8 and shift 2. ModelName: buckets {0:3 (the parent's answer), 1:1,
+# 2:2, 3:none}, keys[1] = 1, keys[2] = 2: templates 1 and 2 are found (2's name is 0), 3 and 0x80000001 are not (3 takes the
+# parent's, the negative one the default). Stubs: request (record 0x01170000), 0x6496B0 -> 0, parent -> 0x77, root -> 0x1234.
+function: 0x0066af60
+name: fn_0066af60
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x006499F0, bytes: "C7068878DF00A1000117014889" }
+  - {address: 0x006499FD, bytes: "4604C7461810011701C7461C80011701C20C00"}
+  - {address: 0x00649A80, bytes: "8B442404FF4804C20400"}
+stubs:
+  - {name: req, convention: stdcall, at: 0x00873F20, args: [{name: mgr, reg: eax}, {name: req, bytes: 8}, {name: priority}], returns: 0x01170000}
+  - {name: find, convention: stdcall, at: 0x006496B0, args: [{name: cont, reg: ecx}, {name: key}], returns: 0}
+  - {name: root, convention: cdecl, at: 0x00516390, args: [{name: key, reg: ecx}], returns: 0x00001234}
+  - {name: parent, convention: cdecl, at: 0x006654B0, args: [{name: key}], returns: 0x00000077}
+args:
+  - {name: key, kind: int, min: 1, max: 3, edges: bounded}
+  - {name: latch, kind: global, address: 0x00ED3B18, size: 4, fields: [{name: v, offset: 0, kind: int, default: -1, edges: none}]}
+  - {name: rec, kind: global, address: 0x01170000, size: 0x20, fields: [{name: state, offset: 0x14, kind: u16, min: 0, max: 5, edges: bounded}]}
+  - {name: count, kind: global, address: 0x01170100, size: 4, fields: [{name: n, offset: 0, kind: int, default: 1, min: 0, max: 4, edges: bounded}]}
+  - {name: map, kind: global, address: 0x01170110, size: 0x20, fields: [{name: index, offset: 0x14, kind: int, default: 0x01170140, min: 0x01170140, max: 0x01170140, edges: none}]}
+  - name: index
+    kind: global
+    address: 0x01170140
+    size: 0x10
+    fields:
+      - {name: i0, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}
+      - {name: i1, offset: 4, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: i2, offset: 8, kind: int, default: 2, min: 2, max: 2, edges: none}
+      - {name: i3, offset: 12, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - {name: node, kind: global, address: 0x01170180, size: 0x20}
+  - name: cont
+    kind: global
+    address: 0x00DF7888
+    size: 0x80
+    fields:
+      - {name: rows_count, offset: 0x18, kind: int, default: 4, min: 4, max: 4, edges: none}
+      - {name: mask, offset: 0x20, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x10, min: 0x10, max: 0x10, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, default: 2, min: 2, max: 2, edges: none}
+      - {name: blocks, offset: 0x70, kind: ptr, to: sblocks}
+  - {name: sblocks, kind: heap, size: 8, fields: [{name: p0, offset: 0, kind: ptr, to: srows}]}
+  - name: srows
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: t0, offset: 0x04, kind: int, default: 1, min: 1, max: 4, edges: bounded}
+      - {name: t1, offset: 0x14, kind: int, default: 2, min: 1, max: 4, edges: bounded}
+      - {name: t2, offset: 0x24, kind: int, default: 3, min: 1, max: 4, edges: bounded}
+      - {name: t3, offset: 0x34, kind: int, default: 0x80000001, min: 1, max: 4, edges: bounded}
+  - name: names
+    kind: global
+    address: 0x00DF6C08
+    size: 0x80
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 0, min: 0, max: 0, edges: none}
+      - {name: mask, offset: 0x20, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, default: 4, min: 4, max: 4, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, default: 2, min: 2, max: 2, edges: none}
+      - {name: used, offset: 0x34, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: size, offset: 0x3C, kind: int, default: 4, min: 4, max: 4, edges: none}
+      - {name: mult, offset: 0x40, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: keyarr, offset: 0x44, kind: ptr, to: mkeys}
+      - {name: buckets, offset: 0x48, kind: ptr, to: buckets}
+      - {name: blocks, offset: 0x70, kind: ptr, to: nblocks}
+      - {name: default, offset: 0x7C, kind: int, default: 0x44440000}
+  - name: mkeys
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: k0, offset: 0, kind: int, default: 0x999, min: 0x999, max: 0x999, edges: none}
+      - {name: k1, offset: 4, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: k2, offset: 8, kind: int, default: 2, min: 2, max: 2, edges: none}
+      - {name: k3, offset: 12, kind: int, default: 0x999, min: 0x999, max: 0x999, edges: none}
+  - name: buckets
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: b0, offset: 0, kind: int, default: 3, min: 3, max: 3, edges: none}
+      - {name: b1, offset: 4, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: b2, offset: 8, kind: int, default: 2, min: 2, max: 2, edges: none}
+      - {name: b3, offset: 12, kind: int, default: -1, min: -1, max: -1, edges: none}
+  - {name: nblocks, kind: heap, size: 8, fields: [{name: p0, offset: 0, kind: ptr, to: nrows}]}
+  - name: nrows
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: n1, offset: 0x04, kind: int, default: 0x22220001}
+      - {name: n2, offset: 0x08, kind: int, default: 0}
+      - {name: n3, offset: 0x0C, kind: int, default: 0x22220003}
+  - {name: named, kind: global, address: 0x00DF6BBC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: named_flags, kind: global, address: 0x00DF6B90, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+capture: [calls, "mem:0x00ED3B18:4"]
+cases:
+  - {key: 1, count: {n: 0}}
+  - {key: 1, count: {n: 1}}
+  - {key: 1, count: {n: 1}, rec: {state: 3}}
+  - {key: 2, count: {n: 2}, rec: {state: 2}}
+  - {key: 2, count: {n: 4}, rec: {state: 0}}
+  - {key: 3, count: {n: 4}, rec: {state: 3}}
+  - {key: 3, count: {n: 4}, srows: {t0: 3, t1: 1, t2: 4, t3: 3}}
+  - {key: 1, count: {n: 4}, srows: {t0: "0x80000001", t1: "0x80000001", t2: 2, t3: 2}}
+generate: {seed: 61, count: 40, edges: false}
