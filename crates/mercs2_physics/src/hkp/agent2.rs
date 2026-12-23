@@ -15,13 +15,17 @@
 //! The profiler records every agent2 function writes at its start and end (`TlsGetValue([0xDFE754])`'s buffer,
 //! `RDTSC`) are not ported.
 
+use std::cmp::Ordering;
+
 use super::contact::ContactPoint;
 use super::convex_agent::CastPoint;
-use super::dispatch::{agent2_record, AGENT2_CONTINUOUS_TABLE, AGENT2_NULL, AGENT2_SPHERE_BOX, AGENT2_SPHERE_CAPSULE, AGENT2_SPHERE_SPHERE, AGENT2_TABLE};
+use super::dispatch::{agent2_record, AGENT2_CAPSULE_CAPSULE, AGENT2_CONTINUOUS_TABLE, AGENT2_NULL, AGENT2_SPHERE_BOX, AGENT2_SPHERE_CAPSULE, AGENT2_SPHERE_SPHERE, AGENT2_TABLE};
+use super::gsk::segment_segment;
 use super::input::{ContactMgr, OutputPoint, ProcessOutput};
 use super::narrowphase::{CdShape, NO_ID};
-use super::shape::{Convex, Transform};
+use super::shape::{transform_position, CapsuleShape, Convex, Transform, Vec4};
 use super::sphere_agent::{sphere_box_hit, sphere_capsule_hit, sphere_sphere_hit};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// The command the bridge's create writes to the entry's first byte (`0x8D2142`): the Nn machine calls the agent's
 /// process slot (`0x909CCC`).
@@ -31,6 +35,8 @@ pub const BRIDGE_ENTRY_BYTE_2: u8 = 0xFF;
 
 /// `0x8B2000`'s `+0x04`: the size of an agent2 #31 object.
 pub const SPHERE_SPHERE_SIZE: u16 = 0x10;
+/// `0x8B6470`'s `+0x04`: the size of an agent2 #38 object.
+pub const CAPSULE_CAPSULE_SIZE: u16 = 0x14;
 /// `0x8B2000`'s `+0x06` (and `0x8D2260`'s for the null object): the flags word.
 pub const AGENT2_FLAGS: u16 = 1;
 
@@ -46,6 +52,16 @@ pub struct OnePointAgent {
     pub id: u16,
 }
 
+/// agent2 #38 `hkpCapsuleCapsuleAgent` (create `0x8B6470`, vtable `0xB57724`, 0x14 bytes): `+0x04` size
+/// [`CAPSULE_CAPSULE_SIZE`], `+0x06` flags [`AGENT2_FLAGS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapsuleCapsuleAgent {
+    /// `+0x08` the owner: the entry's contact manager.
+    pub owner: usize,
+    /// `+0x0C`, `+0x0E`, `+0x10`: the ids of the three manifold points (0xFFFF = none).
+    pub ids: [u16; 3],
+}
+
 /// What the dispatcher's `0x9A0 + 0x14·type` create made for a pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent2Instance {
@@ -59,8 +75,236 @@ pub enum Agent2Instance {
     SphereCapsule(OnePointAgent),
     /// Agent2 #37, sphere (A) against box (B).
     SphereBox(OnePointAgent),
+    /// Agent2 #38, capsule against capsule.
+    CapsuleCapsule(CapsuleCapsuleAgent),
     /// An agent2 type the port does not have ([`unported_agent2`] logged it): the pair makes no contacts.
     Unported { agent2: u8 },
+}
+
+/// `f64 [0xBEAA68]` = 2⁻²³: the least range of the first point of [`capsule_capsule_manifold`].
+const MANIFOLD_MIN_LIMIT: f64 = f64::from_bits(0x3E80_0000_0000_0000);
+/// `f32 [0xBEAAC0]` = 2⁻²³: the squared distance at or below which a manifold point takes no normal of its own.
+const MANIFOLD_EPS: f32 = f32::from_bits(0x3400_0000);
+/// `f64 [0xB5A418]` = 0.2 as a float widened: two axes are near enough to parallel for a second and third point when
+/// not 0.2·|d1|²·|d2|² < |det|.
+const MANIFOLD_PARALLEL: f64 = f64::from_bits(0x3FC9_9999_A000_0000);
+/// `f64 [0xB57010]` = 2⁻²⁰: the determinant's threshold against b² + |a·c|.
+const MANIFOLD_DET_EPS: f64 = f64::from_bits(0x3EB0_0000_0000_0000);
+
+/// f32((y² + x²) + z²).
+fn len2_yx(v: &[f32; 4]) -> f32 {
+    let v = v.map(ld);
+    st(fadd(fadd(fmul(v[1], v[1]), fmul(v[0], v[0])), fmul(v[2], v[2])))
+}
+
+/// f32(p − q) in every lane.
+fn minus(p: &Vec4, q: &Vec4) -> Vec4 {
+    [0, 1, 2, 3].map(|k| st(fsub(ld(p[k]), ld(q[k]))))
+}
+
+/// f32(d·s + p) in every lane.
+fn along(p: &Vec4, d: &Vec4, s: f32) -> Vec4 {
+    [0, 1, 2, 3].map(|k| st(fadd(fmul(ld(d[k]), ld(s)), ld(p[k]))))
+}
+
+/// f32((x·x' + y·y') + z·z') as `0x922D23`.. and `0x922E77`.. add it (y first).
+fn dot_yx(u: &Vec4, v: &Vec4) -> f32 {
+    st(fadd(fadd(fmul(ld(u[1]), ld(v[1])), fmul(ld(u[0]), ld(v[0]))), fmul(ld(u[2]), ld(v[2]))))
+}
+
+/// The point of one pair of closest points: position f32(n·f32(rB − dist) + pA) in four lanes and normal (n.xyz,
+/// f32(dist − sumR)), n's lane 3 entering the position first.
+fn manifold_point(n: Vec4, dist: f32, rb: f32, pa: &Vec4, sum_r: f32) -> ContactPoint {
+    let k = st(fsub(ld(rb), ld(dist)));
+    ContactPoint { position: along(pa, &n, k), separating_normal: [n[0], n[1], n[2], st(fsub(ld(dist), ld(sum_r)))] }
+}
+
+/// `FUN_00922CC0(aVerts, rA, bVerts, rB, out)`: the contact points of two capsules given as world segments, up to three.
+/// `out` comes in with each point's w set to the range the caller asks about; a point the function does not find is left
+/// as it was. (The `jmp [0x0244F87C]` at `0x922CC6` stands for the frame's `sub esp`; the body follows at `0x922CCC`.)
+///
+/// With d1 = a1 − a0, d2 = b1 − b0 (four lanes) and b = d1·d2: when 0 > b, A is read from its other end (d1 negated, b
+/// = −b). With w = b0 − pA, e = w·d1, f = w·d2, a = |d1|², c = |d2|², det = |f32(a·c − b²)|:
+/// - s = 1 (code 1) when det² ≤ det·f32(c·e − b·f); else 0 (code 2) when not 0 < f32(c·e − b·f) (ordered); else the
+///   quotient by det (code 0) when f32((b² + |a·c|)·2⁻²⁰) < det, else 1 (code 1);
+/// - t = f32(s·b − f) over c; when that numerator is ≥ c, t = 1 (code 4), when ≤ 0, t = 0 (code 8), and s is then
+///   f32(t·b + e) over a, clamped to 0 (code |= 2) and 1 (code |= 1);
+/// - the first point is that of pA + s·d1 and b0 + t·d2, with D their difference and lim = f32(out0.w + f32(rA + rB)),
+///   2⁻²³ when below it. When lim² is not above |D|², only its normal is written (D over its length, w = dist − sumR),
+///   not its position. When |D|² < 2⁻²³ (ordered) the normal is one perpendicular to d1 and the distance 0.
+///
+/// When not 0.2·a·c < det the segments are near parallel: two further points, each only when its code bits are clear
+/// (code & 0xA for the second, from A's start and b0; code & 5 for the third, from A's end and b1 with d1 and d2
+/// negated). With g and h the projections of each start on the other segment (second point: g = e, h = −f; third: g =
+/// f32((a − e) − b), h = f32((c + f) − b)), one of the two starts is moved along its segment, and the point is written
+/// only when the squared difference is below f32(f32(out.w + sumR)²). Its normal is its own difference's when |D|² is
+/// above 2⁻²³, else the first point's.
+pub fn capsule_capsule_manifold(a: &[Vec4; 2], ra: f32, b: &[Vec4; 2], rb: f32, out: &mut [ContactPoint; 3]) {
+    let mut d1 = minus(&a[1], &a[0]);
+    let mut d2 = minus(&b[1], &b[0]);
+    let mut bb = st(fadd(fadd(fmul(ld(d2[1]), ld(d1[1])), fmul(ld(d2[0]), ld(d1[0]))), fmul(ld(d2[2]), ld(d1[2]))));
+    let (start, end) = if ld(bb) < 0.0 {
+        bb = -bb;
+        d1 = d1.map(|x| -x);
+        (a[1], a[0])
+    } else {
+        (a[0], a[1])
+    };
+    let w0 = minus(&b[0], &start);
+    let e = dot_yx(&w0, &d1);
+    let f = dot_yx(&w0, &d2);
+    let aa = len2_yx(&d1);
+    let cc = {
+        let v = d2.map(ld);
+        st(fadd(fmul(v[2], v[2]), fadd(fmul(v[1], v[1]), fmul(v[0], v[0]))))
+    };
+    let ac = fmul(ld(cc), ld(aa));
+    let det = st(fsub(ac, fmul(ld(bb), ld(bb)))).abs();
+    let sn = st(fsub(fmul(ld(cc), ld(e)), fmul(ld(bb), ld(f))));
+    let (mut s, mut code) = if fmul(ld(det), ld(det)) <= fmul(ld(det), ld(sn)) {
+        (1.0f32, 1u32)
+    } else if 0.0 >= ld(sn) {
+        (0.0, 2)
+    } else {
+        let thr = st(fmul(fadd(ld(st(ac).abs()), fmul(ld(bb), ld(bb))), MANIFOLD_DET_EPS));
+        if ld(thr) < ld(det) {
+            (st(fdiv(ld(sn), ld(det))), 0)
+        } else {
+            (1.0, 1)
+        }
+    };
+    let tn = st(fsub(fmul(ld(s), ld(bb)), ld(f)));
+    let clamped = if ld(tn) >= ld(cc) {
+        code = 4;
+        Some(1.0f32)
+    } else if 0.0 >= ld(tn) {
+        code = 8;
+        Some(0.0)
+    } else {
+        None
+    };
+    let t = match clamped {
+        Some(t) => {
+            let sn = st(fadd(fmul(ld(t), ld(bb)), ld(e)));
+            if ld(sn) <= 0.0 {
+                code |= 2;
+                s = 0.0;
+            } else if ld(aa) <= ld(sn) {
+                code |= 1;
+                s = 1.0;
+            } else {
+                s = st(fdiv(ld(sn), ld(aa)));
+            }
+            t
+        }
+        None => st(fdiv(ld(tn), ld(cc))),
+    };
+
+    let pa = along(&start, &d1, s);
+    let pb = along(&b[0], &d2, t);
+    let diff = minus(&pa, &pb);
+    let sum_r = st(fadd(ld(ra), ld(rb)));
+    let mut lim = st(fadd(ld(out[0].separating_normal[3]), ld(sum_r)));
+    if ld(lim) < MANIFOLD_MIN_LIMIT {
+        lim = MANIFOLD_EPS;
+    }
+    let dist_sq = len2_yx(&diff);
+    // 1/|D| scaled into all four lanes, and the distance it gives (`0x92331`.., `0x923911`..)
+    let unit = || {
+        let inv = st(fdiv(1.0, ld(st(fsqrt(dist_sq)))));
+        (diff.map(|x| st(fmul(ld(x), ld(inv)))), st(fmul(ld(inv), ld(dist_sq))))
+    };
+    let lim_sq = st(fmul(ld(lim), ld(lim)));
+    if ld(lim_sq).partial_cmp(&ld(dist_sq)) != Some(Ordering::Greater) {
+        let (n, dist) = unit();
+        out[0].separating_normal = [n[0], n[1], n[2], st(fsub(ld(dist), ld(sum_r)))];
+        return;
+    }
+    let (n0, dist) = if ld(MANIFOLD_EPS) > ld(dist_sq) {
+        let [ax, ay, az, _] = d1.map(f32::abs);
+        let (min, i, other) = if ax > ay { (ay, 0usize, 1usize) } else { (ax, 1, 0) };
+        let k = if min > az { other } else { 2 };
+        let mut n = [0.0f32; 4];
+        n[i] = d1[k];
+        n[k] = -d1[i];
+        let l2 = len2_yx(&n);
+        let inv = if ld(l2) == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(l2))))) };
+        (n.map(|x| st(fmul(ld(x), ld(inv)))), 0.0)
+    } else {
+        unit()
+    };
+    out[0] = manifold_point(n0, dist, rb, &pa, sum_r);
+
+    if fmul(fmul(MANIFOLD_PARALLEL, ld(aa)), ld(cc)) < ld(det) {
+        return;
+    }
+    let inv_ac = st(fdiv(1.0, ac));
+    let inv_a = st(fmul(ld(inv_ac), ld(cc)));
+    let inv_c = st(fmul(ld(inv_ac), ld(aa)));
+    let normal0 = out[0].separating_normal;
+    let mut g = e;
+    let mut h = -f;
+    for (slot, mask, mut pa, mut pb) in [(1usize, 0xAu32, start, b[0]), (2, 5, end, b[1])] {
+        if slot == 2 {
+            h = st(fsub(fsub(ld(cc), ld(h)), ld(bb)));
+            g = st(fsub(fsub(ld(aa), ld(g)), ld(bb)));
+            d1 = d1.map(|x| -x);
+            d2 = d2.map(|x| -x);
+        }
+        if code & mask != 0 {
+            continue;
+        }
+        if 0.0 < ld(h) {
+            if ld(h) > ld(cc) {
+                continue;
+            }
+            if 0.0 < ld(g) {
+                if ld(aa) < ld(g) {
+                    continue;
+                }
+                if fmul(fmul(ld(g), ld(g)), ld(inv_a)) < fmul(fmul(ld(h), ld(h)), ld(inv_c)) {
+                    pa = along(&pa, &d1, st(fmul(ld(g), ld(inv_a))));
+                } else {
+                    pb = along(&pb, &d2, st(fmul(ld(h), ld(inv_c))));
+                }
+            } else {
+                pb = along(&pb, &d2, st(fmul(ld(h), ld(inv_c))));
+            }
+        } else if 0.0 < ld(g) {
+            if ld(aa) < ld(g) {
+                continue;
+            }
+            pa = along(&pa, &d1, st(fmul(ld(g), ld(inv_a))));
+        }
+        let diff = minus(&pa, &pb);
+        let lim = st(fadd(ld(out[slot].separating_normal[3]), ld(sum_r)));
+        let d = diff.map(ld);
+        let dist_sq = st(fadd(fadd(fmul(d[0], d[0]), fmul(d[1], d[1])), fmul(d[2], d[2])));
+        if ld(st(fmul(ld(lim), ld(lim)))).partial_cmp(&ld(dist_sq)) != Some(Ordering::Greater) {
+            continue;
+        }
+        let dist = st(fsqrt(dist_sq));
+        let n = if ld(MANIFOLD_EPS) < ld(dist_sq) {
+            let l2 = len2_yx(&diff);
+            let inv = if ld(l2) == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(l2))))) };
+            diff.map(|x| st(fmul(ld(inv), ld(x))))
+        } else {
+            normal0
+        };
+        out[slot] = manifold_point(n, dist, rb, &pa, sum_r);
+    }
+}
+
+/// agent2 #38's getPenetrations `0x8B6510(cdBodyA, cdBodyB, input, collector)` (the record's; the instance's slot `+0x0C`
+/// `0x8B68C0` forwards to it), whether it hands the pair to the collector's slot 1: each capsule's vertexA and vertexB to
+/// the world, [`segment_segment`] on them (`0x9219B0`), and the pair goes to the collector only when the squared distance
+/// of the closest points is below f32(rA + rB)² (ordered; the product unrounded). The input's tolerance is not read.
+pub fn capsule_capsule_penetrates(a: &CapsuleShape, b: &CapsuleShape, world_from_a: &Transform, world_from_b: &Transform) -> bool {
+    let sa = [transform_position(world_from_a, &a.vertex_a), transform_position(world_from_a, &a.vertex_b)];
+    let sb = [transform_position(world_from_b, &b.vertex_a), transform_position(world_from_b, &b.vertex_b)];
+    let (_, closest) = segment_segment(&sa[0], &minus(&sa[1], &sa[0]), &sb[0], &minus(&sb[1], &sb[0]));
+    let sum_r = ld(st(fadd(ld(b.radius), ld(a.radius))));
+    ld(closest[8]) < fmul(sum_r, sum_r)
 }
 
 /// The word #37's inside path reads at `+0x1C` of the output slot it builds its point in is whatever `FUN_008FDA80`'s
@@ -116,6 +360,8 @@ impl Agent2Instance {
             // `0x8B2820` and `0x8B5180`: 0x10 bytes, `+4` = 0x10, `+6` = 1, `+8` = the manager, `+0xC` = 0xFFFF
             AGENT2_SPHERE_CAPSULE => Agent2Instance::SphereCapsule(OnePointAgent { owner: manager, id: NO_ID }),
             AGENT2_SPHERE_BOX => Agent2Instance::SphereBox(OnePointAgent { owner: manager, id: NO_ID }),
+            // `0x8B6470`: 0x14 bytes, `+4` = 0x14, `+6` = 1, `+8` = the manager, the three ids 0xFFFF
+            AGENT2_CAPSULE_CAPSULE => Agent2Instance::CapsuleCapsule(CapsuleCapsuleAgent { owner: manager, ids: [NO_ID; 3] }),
             _ => {
                 unported_agent2(t, type_a, type_b);
                 Agent2Instance::Unported { agent2: t }
@@ -128,6 +374,7 @@ impl Agent2Instance {
     pub fn owner(&self) -> Option<usize> {
         match self {
             Agent2Instance::SphereSphere(s) | Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => Some(s.owner),
+            Agent2Instance::CapsuleCapsule(c) => Some(c.owner),
             Agent2Instance::Null | Agent2Instance::Unported { .. } => None,
         }
     }
@@ -136,13 +383,21 @@ impl Agent2Instance {
     pub fn contact_point_id(&self) -> Option<u16> {
         match self {
             Agent2Instance::SphereSphere(s) | Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => Some(s.id),
-            Agent2Instance::Null | Agent2Instance::Unported { .. } => None,
+            Agent2Instance::Null | Agent2Instance::Unported { .. } | Agent2Instance::CapsuleCapsule(_) => None,
+        }
+    }
+
+    /// The three contact point ids a #38 instance holds (`+0x0C`..`+0x10`).
+    pub fn manifold_point_ids(&self) -> Option<[u16; 3]> {
+        match self {
+            Agent2Instance::CapsuleCapsule(c) => Some(c.ids),
+            _ => None,
         }
     }
 
     /// The instance's slot `+0x18` (process) with (cdBodyA, cdBodyB, input, output), which the Nn machine calls itself
-    /// (`0x909CCC`): #31's is `0x8B2130`, #33's `0x8B3910`, #37's `0x8B5400`; the null object's is `0x8C1FA0`
-    /// (`ret 0x10`). An instance that meets a pair of shapes its agent type does not take logs and does nothing.
+    /// (`0x909CCC`): #31's is `0x8B2130`, #33's `0x8B3910`, #37's `0x8B5400`, #38's `0x8B74A0`; the null object's is
+    /// `0x8C1FA0` (`ret 0x10`). An instance that meets a pair of shapes its agent type does not take logs and does nothing.
     pub(crate) fn process(&mut self, a: &Agent2Body, b: &Agent2Body, tolerance: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
         self.process_over(a, b, tolerance, EMPTY_SLOT_W, output, mgr)
     }
@@ -151,19 +406,20 @@ impl Agent2Instance {
     /// inside path reads ([`sphere_box_hit`]).
     fn process_over(&mut self, a: &Agent2Body, b: &Agent2Body, tolerance: f32, stale_w: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
         let (ta, tb) = (a.transform, b.transform);
-        let (agent2, state, hit) = match (self, a.shape, b.shape) {
+        let (state, hit) = match (self, a.shape, b.shape) {
             (Agent2Instance::Null | Agent2Instance::Unported { .. }, _, _) => return,
             (Agent2Instance::SphereSphere(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Sphere(sb))) => {
                 let hit = sphere_sphere_hit(sa, sb, ta, tb, tolerance).map(|h| ContactPoint { position: h.position, separating_normal: [h.normal[0], h.normal[1], h.normal[2], h.process_w] });
-                (AGENT2_SPHERE_SPHERE, s, hit)
+                (s, hit)
             }
-            (Agent2Instance::SphereCapsule(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Capsule(sb))) => (AGENT2_SPHERE_CAPSULE, s, sphere_capsule_hit(sa, sb, ta, tb, tolerance).map(contact_point)),
-            (Agent2Instance::SphereBox(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Box(sb))) => (AGENT2_SPHERE_BOX, s, sphere_box_hit(sa, sb, ta, tb, tolerance, stale_w).map(contact_point)),
+            (Agent2Instance::SphereCapsule(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Capsule(sb))) => (s, sphere_capsule_hit(sa, sb, ta, tb, tolerance).map(contact_point)),
+            (Agent2Instance::SphereBox(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Box(sb))) => (s, sphere_box_hit(sa, sb, ta, tb, tolerance, stale_w).map(contact_point)),
+            (Agent2Instance::CapsuleCapsule(c), CdShape::Convex(Convex::Capsule(sa)), CdShape::Convex(Convex::Capsule(sb))) => return c.process((sa, ta), (sb, tb), tolerance, output, mgr),
             (Agent2Instance::SphereSphere(_), _, _) => return unported_agent2(AGENT2_SPHERE_SPHERE, a.shape.shape_type(), b.shape.shape_type()),
             (Agent2Instance::SphereCapsule(_), _, _) => return unported_agent2(AGENT2_SPHERE_CAPSULE, a.shape.shape_type(), b.shape.shape_type()),
             (Agent2Instance::SphereBox(_), _, _) => return unported_agent2(AGENT2_SPHERE_BOX, a.shape.shape_type(), b.shape.shape_type()),
+            (Agent2Instance::CapsuleCapsule(_), _, _) => return unported_agent2(AGENT2_CAPSULE_CAPSULE, a.shape.shape_type(), b.shape.shape_type()),
         };
-        debug_assert!(agent2 != AGENT2_NULL);
         state.take(hit, output, mgr);
     }
 
@@ -176,6 +432,49 @@ impl Agent2Instance {
             Agent2Instance::Null | Agent2Instance::Unported { .. } => {}
             Agent2Instance::SphereSphere(s) => s.cleanup(mgr),
             Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => s.remove_held(mgr),
+            Agent2Instance::CapsuleCapsule(c) => c.cleanup(mgr),
+        }
+    }
+}
+
+impl CapsuleCapsuleAgent {
+    /// `0x8B74A0` after its profiler record: each capsule's vertexA and vertexB to the world by its body's transform
+    /// ([`transform_position`]'s grouping), three points with the input's tolerance as their w, then
+    /// [`capsule_capsule_manifold`]. For each point in turn (`0x8B7780`..`0x8B782F`): when tolerance > w (ordered), with
+    /// no id addContactPoint gives one (a refused point is skipped), and the point goes to the output with it; else a
+    /// held id is removed and becomes 0xFFFF. The exe's three points start as stack garbage but for w; here they start as
+    /// zeros.
+    fn process(&mut self, (sa, ta): (&CapsuleShape, &Transform), (sb, tb): (&CapsuleShape, &Transform), tolerance: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
+        let a = [transform_position(ta, &sa.vertex_a), transform_position(ta, &sa.vertex_b)];
+        let b = [transform_position(tb, &sb.vertex_a), transform_position(tb, &sb.vertex_b)];
+        let mut points = [ContactPoint { position: [0.0; 4], separating_normal: [0.0, 0.0, 0.0, tolerance] }; 3];
+        capsule_capsule_manifold(&a, sa.radius, &b, sb.radius, &mut points);
+        self.take(&points, tolerance, output, mgr);
+    }
+
+    /// The loop of `0x8B74A0` over the manifold's three points.
+    fn take(&mut self, points: &[ContactPoint; 3], tolerance: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
+        for (id, point) in self.ids.iter_mut().zip(points) {
+            if ld(tolerance) > ld(point.distance()) {
+                if *id == NO_ID {
+                    *id = mgr.add_contact_point(point);
+                }
+                if *id != NO_ID {
+                    output.push(OutputPoint { point: *point, id: u32::from(*id) });
+                }
+            } else if *id != NO_ID {
+                mgr.remove_contact_point(*id);
+                *id = NO_ID;
+            }
+        }
+    }
+
+    /// `0x8B64C0`: each held id is removed (`0x8B64D2`..`0x8B64ED`); the object is then deleted with the ids still in it.
+    fn cleanup(&mut self, mgr: &mut dyn ContactMgr) {
+        for &id in &self.ids {
+            if id != NO_ID {
+                mgr.remove_contact_point(id);
+            }
         }
     }
 }
@@ -546,6 +845,147 @@ mod fn_vectors_agent2 {
         cleanup_agrees(&load(include_str!("../../tests/fn_vectors/008b5110.vec"), "0x008b5110"), Agent2Instance::SphereBox);
     }
 
+    /// `0x922CC0`, the capsule pair's manifold: the 0x60 bytes of the three points after the call, from the same bytes
+    /// before it.
+    #[test]
+    fn fn_00922cc0_capsule_capsule_manifold() {
+        let v = load(include_str!("../../tests/fn_vectors/00922cc0.vec"), "0x00922cc0");
+        let snan_rows = nan_rows(&v);
+        let points = |b: &[u8]| [0, 0x20, 0x40].map(|at| ContactPoint { position: lanes(b, at), separating_normal: lanes(b, at + 0x10) });
+        let mut written = [0usize; 3];
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let snan_row = snan_rows.contains(&c.index);
+            let seg = |b: &[u8]| [lanes(b, 0), lanes(b, 0x10)];
+            let mut out = points(&c.inputs[4]);
+            capsule_capsule_manifold(&seg(&c.inputs[0]), c.input_f32(1), &seg(&c.inputs[2]), c.input_f32(3), &mut out);
+            let have: Vec<u32> = out.iter().flat_map(|p| p.position.into_iter().chain(p.separating_normal)).map(f32::to_bits).collect();
+            for (i, g) in have.into_iter().enumerate() {
+                let e = word(&c.outputs[0], 4 * i);
+                if !same_bits_on_row(e, g, snan_row) {
+                    bad.push(format!("case {} point {} word {}: exe {e:#010x}, port {g:#010x}", c.index, i / 8, i % 8));
+                }
+            }
+            for (k, n) in written.iter_mut().enumerate() {
+                *n += usize::from(c.outputs[0][0x20 * k..0x20 * k + 0x20] != c.inputs[4][0x20 * k..0x20 * k + 0x20]);
+            }
+        }
+        assert!(bad.is_empty(), "{} words differ: {:#?}", bad.len(), &bad[..bad.len().min(60)]);
+        assert!(written.iter().all(|&n| n > 0), "every point written by some row: {written:?}");
+    }
+
+    /// A manager that logs every call in order and answers addContactPoint from a list, as the stubs of `008b74a0.yaml`.
+    struct Log {
+        answers: std::vec::IntoIter<u16>,
+        calls: Vec<(bool, Vec<u32>)>,
+    }
+
+    impl ContactMgr for Log {
+        fn add_contact_point(&mut self, point: &ContactPoint) -> u16 {
+            self.calls.push((true, point.position.into_iter().chain(point.separating_normal).map(f32::to_bits).collect()));
+            self.answers.next().expect("an answer for this add")
+        }
+
+        fn remove_contact_point(&mut self, id: u16) {
+            self.calls.push((false, vec![u32::from(id)]));
+        }
+    }
+
+    /// `0x8B74A0`, agent2 #38's process: the owner's add and remove calls in the exe's order with their arguments, the
+    /// points written at the cursor with their ids, and the three ids after.
+    #[test]
+    fn fn_008b74a0_capsule_capsule_process() {
+        let v = load(include_str!("../../tests/fn_vectors/008b74a0.vec"), "0x008b74a0");
+        let snan_rows = nan_rows(&v);
+        let (mut added, mut removed, mut refused, mut most) = (0, 0, 0, 0);
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let snan_row = snan_rows.contains(&c.index);
+            let (ca, cb) = (capsule(&c.inputs[1]), capsule(&c.inputs[2]));
+            let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
+            let (a, b) = (Agent2Body { shape: CdShape::Convex(&ca), transform: &ta }, Agent2Body { shape: CdShape::Convex(&cb), transform: &tb });
+            let ids = |b: &[u8]| [0xC, 0xE, 0x10].map(|at| half(b, at));
+            let mut instance = Agent2Instance::CapsuleCapsule(CapsuleCapsuleAgent { owner: 0, ids: ids(&c.inputs[8]) });
+            let mut mgr = Log { answers: vec![7, 0xFFFF, 9].into_iter(), calls: Vec::new() };
+            let mut output = ProcessOutput::default();
+            instance.process(&a, &b, f32::from_bits(word(&c.inputs[11], 4)), &mut output, &mut mgr);
+            let mut fail = |what: String| bad.push(format!("case {}: {what}", c.index));
+            let exe = v.calls(c.index as usize, 0).expect("the recorded calls");
+            let same = |e: &[u32], g: &[u32]| e.len() == g.len() && e.iter().zip(g).all(|(&e, &g)| same_bits_on_row(e, g, snan_row));
+            let exe_calls: Vec<(bool, Vec<u32>)> = exe
+                .iter()
+                .map(|call| match call.stub.as_str() {
+                    "add" => (true, call.args[6].bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()),
+                    _ => (false, vec![call.args[1].word]),
+                })
+                .collect();
+            if exe_calls.len() != mgr.calls.len() || !exe_calls.iter().zip(&mgr.calls).all(|(e, g)| e.0 == g.0 && same(&e.1, &g.1)) {
+                fail(format!("calls: exe {exe_calls:08x?}, port {:08x?}", mgr.calls));
+            }
+            let advance = word(&c.outputs[3], 0).wrapping_sub(word(&c.inputs[12], 0)) as usize;
+            if advance != 0x30 * output.points.len() {
+                fail(format!("exe cursor advance {advance:#x}, port {} points", output.points.len()));
+            } else {
+                for (k, p) in output.points.iter().enumerate() {
+                    let want: Vec<u32> = (0..9).map(|i| word(&c.outputs[1], 0x30 * k + 4 * i)).collect();
+                    let have: Vec<u32> = p.point.position.into_iter().chain(p.point.separating_normal).map(f32::to_bits).chain([p.id]).collect();
+                    if !same(&want, &have) {
+                        fail(format!("output point {k}: exe {want:08x?}, port {have:08x?}"));
+                    }
+                }
+            }
+            if instance.manifold_point_ids() != Some(ids(&c.outputs[2])) {
+                fail(format!("ids after: exe {:04x?}, port {:04x?}", ids(&c.outputs[2]), instance.manifold_point_ids()));
+            }
+            added += exe_calls.iter().filter(|c| c.0).count();
+            removed += exe_calls.iter().filter(|c| !c.0).count();
+            refused += usize::from(exe_calls.iter().filter(|c| c.0).count() >= 2);
+            most = most.max(output.points.len());
+        }
+        assert!(bad.is_empty(), "{} differences: {:#?}", bad.len(), &bad[..bad.len().min(20)]);
+        assert!(added > 0 && removed > 0 && refused > 0 && most >= 2, "branches reached: {added} adds, {removed} removes, {refused} refused, {most} points");
+    }
+
+    #[test]
+    fn fn_008b6470_capsule_capsule_create() {
+        let v = load(include_str!("../../tests/fn_vectors/008b6470.vec"), "0x008b6470");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let manager = word(&c.inputs[3], 0);
+            let Agent2Instance::CapsuleCapsule(s) = Agent2Instance::create(false, 6, 6, manager as usize) else { panic!("case {}: not a #38 instance", c.index) };
+            let block = &c.outputs[1];
+            assert_eq!(word(&c.outputs[0], 0), 0x0C00_0000, "case {}: eax is the allocated block", c.index);
+            assert_eq!((half(block, 4), half(block, 6), word(block, 8)), (CAPSULE_CAPSULE_SIZE, AGENT2_FLAGS, s.owner as u32), "case {}", c.index);
+            assert_eq!([0xC, 0xE, 0x10].map(|at| half(block, at)), s.ids, "case {}: ids", c.index);
+            assert_eq!(s.owner as u32, manager, "case {}", c.index);
+        }
+        assert!(!v.cases.is_empty());
+    }
+
+    /// `0x8B64C0`: the removes of the held ids in order, then the delete.
+    #[test]
+    fn fn_008b64c0_capsule_capsule_cleanup() {
+        let v = load(include_str!("../../tests/fn_vectors/008b64c0.vec"), "0x008b64c0");
+        let mut most = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let ids = [0xC, 0xE, 0x10].map(|at| half(&c.inputs[3], at));
+            let mut instance = Agent2Instance::CapsuleCapsule(CapsuleCapsuleAgent { owner: 0, ids });
+            let mut mgr = Log { answers: Vec::new().into_iter(), calls: Vec::new() };
+            instance.cleanup(&mut mgr);
+            let exe = v.calls(c.index as usize, 0).expect("the recorded calls");
+            let removes: Vec<(bool, Vec<u32>)> = exe.iter().filter(|call| call.stub == "remove").map(|call| (false, vec![call.args[1].word])).collect();
+            assert_eq!(mgr.calls, removes, "case {}: removes", c.index);
+            let last = exe.last().expect("the delete");
+            assert_eq!((last.stub.as_str(), last.args[1].word, exe.len()), ("dtor", 1, removes.len() + 1), "case {}: the delete", c.index);
+            assert_eq!(c.outputs[1], c.inputs[3], "case {}: the object is not written", c.index);
+            most = most.max(removes.len());
+        }
+        assert_eq!(most, 3, "a row with all three ids");
+    }
+
     /// `0x8D20E0`, the bridge's create: the agent2 type is the byte of the table the input's `+0x10` picks (`+0x5A0` when set,
     /// else `+0x1A0`) at `32·typeA + typeB`: the record the stubs say was called is [`bridge_select`]'s answer on the case's
     /// own tables; the record got (cdA, cdB, input, manager) in that order; the entry's bytes are
@@ -614,6 +1054,7 @@ mod fn_vectors_agent2 {
                         Agent2Instance::SphereSphere(s) => assert_eq!((s.owner, s.id, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), (7, NO_ID, AGENT2_SPHERE_SPHERE)),
                         Agent2Instance::SphereCapsule(s) => assert_eq!((s.id, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), (NO_ID, AGENT2_SPHERE_CAPSULE)),
                         Agent2Instance::SphereBox(s) => assert_eq!((s.id, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), (NO_ID, AGENT2_SPHERE_BOX)),
+                        Agent2Instance::CapsuleCapsule(c) => assert_eq!((c.ids, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), ([NO_ID; 3], AGENT2_CAPSULE_CAPSULE)),
                         Agent2Instance::Unported { agent2 } => assert_eq!(agent2, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)),
                     }
                 }
@@ -635,7 +1076,7 @@ mod scenes_agent2 {
     use super::super::motion::Motion;
     use super::super::narrowphase::{bridge_entry, NO_ID};
     use super::super::narrowphase_scenes::{material, OPEN};
-    use super::super::shape::{motion_transform, BoxShape, CapsuleShape, Convex, RootShape, SphereShape};
+    use super::super::shape::{motion_transform, transform_position, BoxShape, CapsuleShape, Convex, RootShape, SphereShape};
     use super::super::sphere_agent::{sphere_box_hit, sphere_capsule_hit, sphere_sphere_hit};
     use super::super::world::World;
     use super::super::RigidBody;
@@ -790,16 +1231,47 @@ mod scenes_agent2 {
         one_point_scene(box_shape, true, one, [0.8, 0.76], box_kernel);
     }
 
-    /// Two capsules are agent2 #38, which the port does not run: the entry is a bridge entry with an unported instance, one
-    /// `[unported]` line names the create `0x8B6470`, and the pair makes no contacts and does not stop the game.
+    /// Agent2 #38 in the world (`0x8B6470` create, `0x8B74A0` process): two parallel capsules in range for two steps hold
+    /// more than one point, each the manifold's at the bodies' positions of that step under its own id, and lose them all
+    /// out of range.
     #[test]
-    fn a_pair_of_an_unported_agent2_type_passes_through_with_its_line() {
-        let (mut w, d, g) = scene(capsule(), 0.55, capsule());
+    fn two_capsules_make_the_exes_manifold_over_steps() {
+        let (mut w, d, g) = scene(capsule(), 0.62, capsule());
         w.pair_added(d, g, &mut NoListener);
         assert_eq!(w.entry_kind(d, g), (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE));
-        assert_eq!(instance(&w, d, d, g), Some(Agent2Instance::Unported { agent2: 38 }));
+        let ids = |w: &HavokWorld| instance(w, d, d, g).expect("a bridge entry").manifold_point_ids().expect("a #38 instance");
+        assert_eq!(ids(&w), [NO_ID; 3]);
+        let tolerance = CollisionInput::opening_level().tolerance;
+        let RootShape::Convex(Convex::Capsule(shape)) = capsule() else { panic!("a capsule") };
+        let mut held = None;
+        for y in [0.62, 0.58] {
+            w.entities.bodies[d].motion.set_position([0.0, y, 0.0, 0.0]);
+            w.entities.bodies[d].motion.linear_velocity = [0.0; 4];
+            w.step_without_broadphase(STEP);
+            let world = |body: usize| {
+                let t = motion_transform(&w.entities.bodies[body].motion);
+                [transform_position(&t, &shape.vertex_a), transform_position(&t, &shape.vertex_b)]
+            };
+            let mut want = [ContactPoint { position: [0.0; 4], separating_normal: [0.0, 0.0, 0.0, tolerance] }; 3];
+            capsule_capsule_manifold(&world(d), shape.radius, &world(g), shape.radius, &mut want);
+            let want: Vec<[u32; 8]> = want.iter().filter(|p| tolerance > p.distance()).map(|p| words(&CastPoint { position: p.position, normal: p.separating_normal })).collect();
+            assert!(want.len() >= 2, "parallel capsules make two points or more: {}", want.len());
+            assert_eq!(points(&w, d, g), want, "at height {y}");
+            assert!(w.entities.managers[w.entry_manager(d, g)].in_island());
+            let now = ids(&w);
+            assert_eq!(now.iter().filter(|&&id| id != NO_ID).count(), want.len());
+            assert_eq!(*held.get_or_insert(now), now, "the ids are kept between steps");
+        }
+        w.entities.bodies[d].motion.set_position([0.0, 6.0, 0.0, 0.0]);
         w.step_without_broadphase(STEP);
         assert_eq!(points(&w, d, g).len(), 0);
-        assert!(unported_line(38, 6, 6).starts_with(&format!("[unported] 0x{:08X}", agent2_record(38).create)));
+        assert_eq!(ids(&w), [NO_ID; 3]);
+        assert!(!w.entities.managers[w.entry_manager(d, g)].in_island());
+    }
+
+    /// An agent2 type the port does not run logs its create's address and the pair makes no contacts.
+    #[test]
+    fn an_unported_agent2_types_line_names_its_create() {
+        assert!(unported_line(35, 2, 4).starts_with(&format!("[unported] 0x{:08X}", agent2_record(35).create)));
     }
 }
