@@ -48,3 +48,9 @@ cases:
   - {slot: 2, mgr: {held2: 1, held: 2}, flags: {may: 1}}
   - {slot: 2, mgr: {held2: 1, held: 2}, flags: {may: 0}}
   - {slot: 2, mgr: {held2: 1, held: -1}, flags: {may: 1}}
+  - {slot: -1, flags: {may: 0}}
+  # Over 199 (unsigned), with the byte the next entry would have set.
+  - {slot: 200, mgr: {held2: 1}, flags: {may: 1}}
+  - {slot: -2, mgr: {held2: 1}, flags: {may: 1}}
+  # No buffer table: the held slot goes to pending.
+  - {slot: 2, mgr: {table: 0, held2: 1, held: 2}, flags: {may: 1}}
