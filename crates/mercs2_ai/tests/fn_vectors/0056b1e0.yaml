@@ -1,0 +1,31 @@
+# 0x56B1E0 mind::tell_standing: cdecl (who, new), xmm0 = old. Unless the byte [0xDFBD77] is set, 0x56DDF0 (stubbed; its
+#   argument is a local word holding who) is called when the two stand differently against -33 and 33.
+# Cases: every pair of the limits and their neighbours, NaN, infinities, the byte set.
+name: fn_0056b1e0_tell_standing
+function: 0x0056b1e0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: told, convention: stdcall, args: [{name: who, bytes: 4}], returns: 0, at: 0x0056DDF0}
+args:
+  - {name: old, kind: f32, reg: xmm0, min: -100, max: 100}
+  - {name: who, kind: int, edges: none, default: 0x201}
+  - {name: new, kind: f32, min: -100, max: 100}
+  - {name: quiet, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0, edges: none}]}
+capture: [calls]
+cases:
+  - [0, 0x201, 0]
+  - [-33, 0x201, 0]
+  - [-33.000004, 0x201, 0]
+  - [-33.000004, 0x202, -50]
+  - [33, 0x201, 0]
+  - [33.000004, 0x201, 0]
+  - [33.000004, 0x201, -40]
+  - [-40, 0x201, 40]
+  - [40, 0x201, 50]
+  - ["nan", 0x201, 0]
+  - ["nan", 0x201, -40]
+  - [-40, 0x201, "nan"]
+  - {old: -40, new: 40, quiet: {b: 1}}
+  - {old: -40, new: 40, quiet: {b: 0x80}}
+generate: {seed: 14, count: 80, edges: true}
