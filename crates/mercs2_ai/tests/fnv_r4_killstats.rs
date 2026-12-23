@@ -105,6 +105,7 @@ struct World {
     asked_rows: Cell<u32>,
     asked_relations: RefCell<Vec<(u32, u32)>>,
     asked_velocity: RefCell<Vec<u32>>,
+    asked_boxes: RefCell<Vec<u32>>,
 }
 
 impl Places for World {
@@ -119,6 +120,7 @@ impl Places for World {
 
 impl HitWorld for World {
     fn object_box(&self, guid: u32) -> Option<ObjectBox> {
+        self.asked_boxes.borrow_mut().push(guid);
         self.boxes.iter().find(|(g, _)| *g == guid).map(|(_, b)| *b)
     }
 }
@@ -203,17 +205,10 @@ fn fn_0058ca40_memo_put() {
         let mut clock = word(&i[8], 0);
         let key = c.input_u32(0);
         m.put(key, word(&i[1], 0), &mut clock);
-        for (o, first) in [(0, 0), (1, 0x10), (2, 0xFC)] {
-            assert_eq!(c.outputs[o], window_keys(&m, first, c.outputs[o].len()), "case {}: keys {first}", c.index);
-        }
-        for (o, first) in [(3, 0), (4, 0x10), (5, 0xFC)] {
-            assert_eq!(c.outputs[o], window_pairs(&m, first, c.outputs[o].len()), "case {}: pairs {first}", c.index);
-        }
-        assert_eq!((word(&c.outputs[6], 0), word(&c.outputs[6], 4)), (clock, m.count), "case {}: clock, count", c.index);
-        // every slot outside the captured windows was empty, so what is there now is the one the key took
-        let outside = |s: usize| !(s < 4 || (0x10..0x20).contains(&s) || s >= 0xFC);
-        let taken: Vec<u32> = (0..BlameMemo::SLOTS).filter(|s| outside(*s) && m.keys[*s] != 0).map(|s| m.keys[s]).collect();
-        assert!(taken.is_empty() || taken == [key], "case {}: outside", c.index);
+        // the whole of both tables
+        assert_eq!(c.outputs[0], window_keys(&m, 0, 4 * BlameMemo::SLOTS), "case {}: keys", c.index);
+        assert_eq!(c.outputs[1], window_pairs(&m, 0, 8 * BlameMemo::SLOTS), "case {}: pairs", c.index);
+        assert_eq!((word(&c.outputs[2], 0), word(&c.outputs[2], 4)), (clock, m.count), "case {}: clock, count", c.index);
     }
 }
 
@@ -510,12 +505,19 @@ fn fn_0058a3e0_hear_hit() {
         let own = || store_with_own_record(hit.target, has_record, word(other, 0), word(other, 4));
         let calls = v.calls(c.index as usize, 1).expect("the calls decode");
         let make: Vec<_> = calls.iter().filter(|k| k.stub == "make").collect();
+        // `0x589A50` is called once for a record made, with the hit as it came
+        let blame: Vec<_> = calls.iter().filter(|k| k.stub == "blame").collect();
+        assert_eq!(blame.len(), usize::from(c.output_u32(0) != 0), "case {}: calls of 0x589A50", c.index);
+        assert!(blame.iter().all(|k| k.args[0].bytes == *h), "case {}: the hit blamed", c.index);
         if make.is_empty() {
             assert_eq!(own().hear_hit(&world, false, &hit), None, "case {}: nothing is made", c.index);
             assert_eq!(c.output_u32(0), 0, "case {}: eax", c.index);
+            assert_eq!((word(&c.outputs[3], 0), world.asked_boxes.borrow().len()), (0, 0), "case {}: no box", c.index);
             continue;
         }
         let want = hit.making(&world);
+        let asked = world.asked_boxes.borrow().first().copied().unwrap_or(0);
+        assert_eq!(word(&c.outputs[3], 0), asked, "case {}: the guid whose box is asked for", c.index);
         let args: Vec<u32> = make[0].args.iter().map(|a| a.word).collect();
         let snan = any_signalling(&[&h[12..24], &h[40..44], &rec[0x5C..0x60]]);
         assert_eq!((args[0], args[1], args[2]), (want.guid, want.flags, want.flags2), "case {}: the record asked for", c.index);
