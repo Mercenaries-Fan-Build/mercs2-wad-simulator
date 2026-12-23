@@ -1,0 +1,23 @@
+# 0x736900 (ecx = the node): for each input with a link and a source (vt[+0x10](i) non-null and [+4] non-null) the source's
+# vt[+0x14]() runs, then +0x1C &= 0xF7. Inputs: a link with a source, a null link, a link without one.
+function: 0x00736900
+name: fn_00736900_node_reset_evaluated
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: count, convention: thiscall, args: [{name: self, reg: ecx}], returns: 3}
+  - {name: input, convention: thiscall, args: [{name: self, reg: ecx}, {name: i}], returns: [27197696, 0, 27197712]}
+  - {name: reset, convention: thiscall, args: [{name: self, reg: ecx}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255}]}
+  - {name: vt, kind: heap, size: 0x18, fields: [
+      {name: c, offset: 0x0C, kind: stub, to: count},
+      {name: i, offset: 0x10, kind: stub, to: input},
+      {name: r, offset: 0x14, kind: stub, to: reset}]}
+  - {name: links, kind: global, address: 0x019F0100, size: 0x20, fields: [{name: s1, offset: 4, kind: int, default: 27197952, edges: none, min: 27197952, max: 27197952}]}
+  - {name: one, kind: global, address: 0x019F0200, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {f: 0}}
+generate: {seed: 7360, count: 20}
