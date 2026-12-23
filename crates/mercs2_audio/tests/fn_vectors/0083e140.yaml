@@ -1,0 +1,58 @@
+name: wave service, 0x83E140 (slot +0x54 of both wave vtables), on the DirectSound wave
+function: 0x0083e140
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave, returns al. Slot +0x28 (0x838E60: state == 5) and slot +0x98 (0x839870) run as the exe's own bodies
+# under vtable 0xBE2240; 0x839870's callees are stubbed as in 00839870.yaml.
+stubs:
+  - {name: release_record, at: 0x00833380, convention: cdecl, args: [{name: reason, reg: ecx}, {name: record, reg: edi}], returns: 0}
+  - {name: read, at: 0x0083E060, convention: stdcall, args: [{name: lo}, {name: hi}], returns: [0x01990300, 0x01990200, 0x01990100]}
+  - {name: release_buffers, at: 0x0083E000, convention: thiscall, args: [{name: wave}], returns: 0}
+  - {name: reader, at: 0x00830610, convention: cdecl, args: [], returns: 0x01990400}
+  - {name: may_no, convention: thiscall, args: [{name: object}], returns: 0}
+  - {name: may_yes, convention: thiscall, args: [{name: object}], returns: 1}
+args:
+  - name: obj
+    kind: this
+    size: 0x120
+    fill: 0xCD
+    fields:
+      - {name: vt, offset: 0, kind: int, default: 0x00BE2240}
+      - {name: data, offset: 0x18, kind: int, default: 0x1000}
+      - {name: b0, offset: 0x20, kind: int, default: 0x01990000}
+      - {name: b1, offset: 0x24, kind: int, default: 0}
+      - {name: b2, offset: 0x28, kind: int, default: 0}
+      - {name: play_lo, offset: 0x38, kind: int, default: 0}
+      - {name: play_hi, offset: 0x3C, kind: int, default: 0}
+      - {name: start_lo, offset: 0x40, kind: int, default: 0}
+      - {name: start_hi, offset: 0x44, kind: int, default: 0}
+      - {name: from_lo, offset: 0x50, kind: int, default: 0}
+      - {name: from_hi, offset: 0x54, kind: int, default: 0}
+      - {name: loops, offset: 0xBC, kind: int, default: 0}
+      - {name: state, offset: 0xF0, kind: int, default: 0}
+  - name: r0
+    kind: global
+    address: 0x01990000
+    size: 0x9C
+    fields: &record
+      - {name: lo, offset: 0x38, kind: int, default: 0}
+      - {name: hi, offset: 0x3C, kind: int, default: 0}
+      - {name: len, offset: 0x44, kind: int, default: 0x100}
+      - {name: filled, offset: 0x4C, kind: u8, default: 0}
+      - {name: failed, offset: 0x4D, kind: u8, default: 0}
+      - {name: n, offset: 0x50, kind: int, default: 0}
+      - {name: refs, offset: 0x98, kind: u16, default: 1}
+  - {name: r1, kind: global, address: 0x01990100, size: 0x9C, fields: *record}
+  - {name: r2, kind: global, address: 0x01990200, size: 0x9C, fields: *record}
+  - {name: r3, kind: global, address: 0x01990300, size: 0x9C, fields: *record}
+  - {name: reader_obj, kind: global, address: 0x01990400, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x01990500}]}
+  - {name: reader_vt, kind: global, address: 0x01990500, size: 0x24, fields: [{name: may, offset: 0x20, kind: int, default: 0x0D200050}]}
+capture: [eax, "out:obj", "out:r0", "out:r1", "out:r2", "out:r3", calls]
+cases:
+  - {obj: {state: 5}}
+  - {obj: {state: 0, data: 0}}
+  - {obj: {state: 0, b0: 0}}
+  - {obj: {state: 1}, r0: {filled: 1}}
+  - {obj: {state: 3}, r0: {filled: 1}}
+  - {obj: {state: 4, b2: 0x01990200}}
+  - {obj: {state: 6}}
