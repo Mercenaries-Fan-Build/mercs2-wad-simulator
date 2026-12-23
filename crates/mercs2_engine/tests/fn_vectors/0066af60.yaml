@@ -101,9 +101,13 @@ args:
       - {name: n2, offset: 0x08, kind: int, default: 0}
       - {name: n3, offset: 0x0C, kind: int, default: 0x22220003}
   - {name: named, kind: global, address: 0x00DF6BBC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
-  - {name: named_flags, kind: global, address: 0x00DF6B90, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  # bit 3: the latch path's lookup on 0xDF6B88 asks no parent, so every recorded parent call is the walk's
+  - {name: named_flags, kind: global, address: 0x00DF6B90, size: 4, fields: [{name: v, offset: 0, kind: int, default: 8, min: 8, max: 8, edges: none}]}
 capture: [calls, "mem:0x00ED3B18:4"]
 cases:
+  - {key: 1, count: {n: 4}, names: {flags: 8}, rec: {state: 3}}
+  - {key: 2, count: {n: 4}, names: {used: 0}, rec: {state: 3}}
+  - {key: 2, count: {n: 4}, names: {used: 0, flags: 8}}
   - {key: 1, count: {n: 0}}
   - {key: 1, count: {n: 1}}
   - {key: 1, count: {n: 1}, rec: {state: 3}}
