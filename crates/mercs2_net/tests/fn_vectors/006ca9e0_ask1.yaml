@@ -1,0 +1,38 @@
+name: network manager redeem code, 0x6CA9E0, the question box answers 1 (Session::redeem_code)
+function: 0x006ca9e0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# ecx = manager + 0x14, stack arg 0 = the code string. [0x17C0BC8] == 1, [0xDFBD74], byte ecx+0x1A9 (manager +0x1BD): set, asks
+# 0x615680 ("unlockSuccess") and stores 0x24 in [0x1175FE4] on AL != 0. Else the transport ecx+0x130 (manager +0x144) not null
+# and 0x6C96C0 (eax = manager, run as it is): the bytes isalnum ([0xB053A8], the C runtime from the dump) accepts, in a zeroed
+# 0x80 buffer, then 0x846990 with [transport+0x3C] + 0x38 and it. The names cover every byte 1..255.
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
+  - {name: redeem, convention: stdcall, args: [{name: inner}, {name: code, bytes: 0x80}], returns: 0, at: 0x00846990}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: code, kind: in, size: 0x60}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, min: 0, max: 1, edges: bounded, default: 1}, {name: done, offset: 0x1BD, kind: u8, min: 0, max: 2, edges: bounded, default: 0}]}
+capture: ["mem:0x01175FE4:4", "out:mgr", calls]
+cases:
+  - {code: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f5000000000000000000000000000000000"}
+  - {code: "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa000000000000000000000000000000000"}
+  - {code: "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff000000000000000000000000000000000"}
+  - {code: "f1f2f3f4f5f6f7f8f9fafbfcfdfeff41427a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {code: "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {mgr: {done: 1}}
+  - {mgr: {done: 2}}
+  - {g_mode: {v: 0}}
+  - {g_net: {v: 0}}
+  - {trn: null}
+  - {mgr: {en: 0}}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
