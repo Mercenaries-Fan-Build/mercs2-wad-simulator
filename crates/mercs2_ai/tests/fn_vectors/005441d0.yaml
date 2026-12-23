@@ -1,0 +1,16 @@
+# 0x5441D0 mind::is_players: cdecl, two words (an entry's +0x00 and +0x04); al = bit 6 of the second.
+# Cases: the bit alone, every other bit, and seeded words.
+name: fn_005441d0_is_players
+function: 0x005441d0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: flags, kind: int}
+  - {name: flags2, kind: int}
+capture: [eax]
+cases:
+  - [0, 0x40]
+  - [0x40, 0]
+  - [0, 0xFFFFFFBF]
+  - [0, 0xFFFFFFFF]
+generate: {seed: 4, count: 60, edges: true}
