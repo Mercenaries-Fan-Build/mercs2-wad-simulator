@@ -12,8 +12,9 @@
 //!
 //! # What is deliberately absent
 //!
-//! No coroutines, no user-facing userdata, no async, no `RegistryKey`. Measured: the script host
-//! uses none of them, and the 122k-line game corpus contains zero `coroutine.*` and zero `debug.*`.
+//! No coroutines, no userdata with a Rust payload, no async, no `RegistryKey` (the one userdata is the
+//! handle userdata of [`handle`]). Measured: the script host uses none of the others, and the 122k-line
+//! game corpus contains zero `coroutine.*` and zero `debug.*`.
 //! An unused wrapper is maintenance; an unused *Lua* feature costs nothing and stays available
 //! through [`crate::sys`].
 //!
@@ -34,9 +35,11 @@ use std::rc::{Rc, Weak};
 
 use crate::sys::{self, lua_State};
 
+mod handle;
 mod multi;
 mod value;
 
+pub use handle::{handle_of, HANDLE_TAG};
 pub use multi::{FromLuaMulti, IntoLuaMulti, MultiValue, Variadic};
 pub use value::{FromLua, Function, IntoLua, LightUserData, LuaString, Opaque, Table, Value};
 
@@ -112,7 +115,10 @@ impl Drop for LuaInner {
     fn drop(&mut self) {
         if !self.borrowed.get() {
             // SAFETY: we created this state and this is the last owner.
-            unsafe { sys::lua_close(self.state) }
+            unsafe {
+                handle::detach_metatables(self.state);
+                sys::lua_close(self.state)
+            }
         }
     }
 }
