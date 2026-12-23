@@ -96,14 +96,21 @@ pub trait PriorityHost {
 /// of the guid's row answers with the same guid; `0` when the guid has no position; otherwise `0x424770`'s score of the
 /// viewer list against a point of radius [`PRIORITY_ONE`] at the position.
 pub fn send_priority(guid: u32, viewers: u32, host: &mut dyn PriorityHost) -> f32 {
-    if let Some(object) = host.row_object(guid) {
-        if host.object_guid(object) == Some(guid) {
-            return PRIORITY_ONE;
-        }
+    if is_player_object(guid, host) {
+        return PRIORITY_ONE;
     }
     match host.position(guid) {
         Some(position) => host.score(viewers, position, PRIORITY_ONE),
         None => 0.0,
+    }
+}
+
+/// `0x6CD880` (`edi` = the guid), and the same test inline in `0x6C6280` and `0x6C6640`: the object of the guid's row
+/// answers with the same guid.
+pub fn is_player_object(guid: u32, host: &mut dyn PriorityHost) -> bool {
+    match host.row_object(guid) {
+        Some(object) => host.object_guid(object) == Some(guid),
+        None => false,
     }
 }
 
@@ -113,7 +120,7 @@ pub trait UpdateHost {
     /// the local as the call leaves it, `None` when it answers false.
     fn build_update(&mut self, guid: u32) -> Option<[u32; 7]>;
     /// `0x6F8FD0` (`edi` = the local; `ecx`, `edx` and three stack arguments: the five words of `source` in the order
-    /// words 1, 2, then 0, 3, 4): writes the five words into the local.
+    /// words 1, 2, then 0, 3, 4): writes the five words into the local and `0` into its byte `+4` (`0x6F90D8`).
     fn fill_update(&mut self, source: &[u32; 5], update: &mut [u32; 7]);
     /// `0x6CDAC0`: the number of players.
     fn player_count(&mut self) -> i32;
@@ -179,6 +186,41 @@ pub trait ReceiveHost: TransformHost {
     fn expected_words(&mut self, payload: &[u32; 5]) -> [u32; 5];
     /// `0x6F90E0` (`ecx` = the update, `edx` = the row word, `esi` = a local): the five words it writes there.
     fn update_words(&mut self, update: &[u32; 7], row: u32) -> [u32; 5];
+}
+
+/// The calls `0x6C6280` makes into code outside this file, past those of the traits it is built on.
+pub trait ScanHost: TransformHost + PriorityHost + DrainHost {
+    /// `0x70F640` (`esi` = a local it fills): the viewer list [`PriorityHost::score`] is handed.
+    fn viewers(&mut self) -> u32;
+    /// `0x6CD960(0)`: the player index of the first local player.
+    fn local_slot(&mut self) -> i32;
+    /// `0x6CDAF0(i)`: the player object's words, `None` when it returns 0.
+    fn player_words(&mut self, i: i32) -> Option<PlayerWords>;
+    /// The next row of the container at `0x17BF3F0` as `0x407610` walks its key table: the key and the five words of
+    /// its record, `None` past the last one.
+    fn next_row(&mut self) -> Option<(u32, [u32; 5])>;
+    /// `0x5857E0` (`eax` = the guid, `ecx` = `0x17C02D8`): the word at `+0x18` of the guid's row, `None` with no row.
+    fn row_flags(&mut self, guid: u32) -> Option<u16>;
+    /// `0x6B2E80` (`ecx` = the guid): the value the table behind `[0x1176140]` maps it to, `-1` when there is none.
+    fn table_value(&mut self, guid: u32) -> i32;
+    /// `0x6C6C30`, a jump through the SecuROM slot `[0x245A484]` that no memory dump resolves (`eax` = the guid, `edi` =
+    /// the address of payload word 3, one stack argument: the address of payload word 2).
+    fn fill_missing(&mut self, guid: u32, word_2: &mut u32, word_3: &mut u32);
+}
+
+/// The globals `0x6C6280` reads: it does nothing unless the first three are all set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanFlags {
+    /// `[0xDFBD74]`.
+    pub net: bool,
+    /// `[0xDFBD75]`.
+    pub flag_75: bool,
+    /// `[0xDFBD8B]` (written at `0xA7CBAD`).
+    pub flag_8b: bool,
+    /// `[0xDFBD77]`.
+    pub client: bool,
+    /// `[0xDFBD78]`.
+    pub server: bool,
 }
 
 /// The entity-transform replication cache, the static object at `0x14A2824` (vtable `0xBCF6F8`), `0x3C` bytes.
@@ -418,6 +460,106 @@ impl TransformCache {
         }
     }
 
+    /// `0x6C6280` (no arguments; the cache is the static object), the per-frame scan. With `[0xDFBD74]`, `[0xDFBD75]`
+    /// and `[0xDFBD8B]` set: drops the expired entries, builds the viewer list, inverts `+0x38` and walks the rows of
+    /// `0x17BF3F0` (`+0x18` of the RuntimeInventory container `0x17BF3D8`), five words each. A row is taken when its key is a player's character whose row has a bit of `0x3000` set, or is not
+    /// a player's character and is either outside the `0x4` range of the top nibble or in the `0x6B2E80` table. The
+    /// payload is the row's words `0, 1, 3, 4, 2`; when word 2 or 3 of it is 0, `0x6C6C30` is called to write them.
+    ///
+    /// A record the key already has is stamped with `+0x38` and, when `+0x24` is set or a payload word differs, takes the
+    /// payload, is scored ([`send_priority`]) and queued. A new key takes a record from the free list; its `+0x25` is 0 on a
+    /// client for another's key and on a server for another player's character, else 1.
+    ///
+    /// Then every record of the pool with a key and an old stamp gets `+0x18` = 1 and is queued when `+0x25` is set,
+    /// else released; last [`TransformCache::drain_pending`]. `priorities` is the float at `+0x1C` of each record.
+    /// `index` is the index pool as the frame starts: its inserts and removals go to the host, and no lookup here reads a
+    /// key this call inserted or removed (a container holds a key once).
+    pub fn scan(
+        &mut self,
+        flags: ScanFlags,
+        priorities: &mut [f32; POOL_RECORDS],
+        index: &IndexPool,
+        host: &mut dyn ScanHost,
+    ) {
+        if !(flags.net && flags.flag_75 && flags.flag_8b) {
+            return;
+        }
+        self.drop_expired(host);
+        let viewers = host.viewers();
+        self.field_38 = !self.field_38;
+        let slot = host.local_slot();
+        let own = host.player_words(slot).map_or(0, |p| p.character);
+        while let Some((guid, row)) = host.next_row() {
+            let taken = if is_player_object(guid, host) {
+                host.row_flags(guid).is_some_and(|f| f & 0x3000 != 0)
+            } else {
+                guid & 0xF000_0000 != 0x4000_0000 || host.table_value(guid) != -1
+            };
+            if !taken {
+                continue;
+            }
+            let [w0, w1, w2, w3, w4] = row;
+            let mut body = [w0, w1, w3, w4, w2];
+            if body[2] == 0 || body[3] == 0 {
+                let (low, high) = body.split_at_mut(3);
+                host.fill_missing(guid, &mut low[2], &mut high[0]);
+            }
+            let value = match mercs2_formats::shader_registry::pool_find(guid, &index.slots) {
+                Some(at) => index.values.get(at).copied().unwrap_or(0),
+                None => index.absent,
+            };
+            let handle = if value != 0 {
+                let field_38 = self.field_38;
+                let Some(rec) = self.pool.get_mut((value - 1) as usize) else {
+                    println!("net state: 0x6C6280 record handle {value} of key 0x{guid:08X} is outside the pool: left alone");
+                    continue;
+                };
+                rec.field_20 = field_38;
+                if rec.flag_24 == 0 && rec.body == body {
+                    continue;
+                }
+                rec.flag_24 = 0;
+                rec.body = body;
+                rec.key = guid;
+                rec.flag_18 = 0;
+                value - 1
+            } else {
+                let Some(handle) = self.take_record(guid, &body, host) else {
+                    continue;
+                };
+                let withheld = (flags.client && guid != own)
+                    || (flags.server && is_player_object(guid, host) && guid != own);
+                if let Some(rec) = self.pool.get_mut(handle as usize) {
+                    rec.tag_25 = u8::from(!withheld);
+                }
+                handle
+            };
+            let priority = send_priority(guid, viewers, host);
+            if let Some(stored) = priorities.get_mut(handle as usize) {
+                self.add_pending(handle, priority, stored);
+            }
+        }
+        for (i, stored) in priorities.iter_mut().enumerate() {
+            let Some(rec) = self.pool.get_mut(i) else {
+                break;
+            };
+            if rec.key == 0 || rec.field_20 == self.field_38 {
+                continue;
+            }
+            rec.flag_18 = 1;
+            let (key, tag) = (rec.key, rec.tag_25);
+            if tag != 0 {
+                let priority = send_priority(key, viewers, host);
+                self.add_pending(i as u32, priority, stored);
+            } else {
+                self.release_record(key, index, host);
+            }
+        }
+        // a handle past the pool orders as 0 here and is then refused by `drain_pending` before anything is sent
+        let priority = |h: u32| priorities.get(h as usize).copied().unwrap_or(0.0);
+        self.drain_pending(&priority, index, flags.server, host);
+    }
+
     /// `0x6C6A50`: walks the entry array and removes every entry `0x6F9260` answers true for, by copying the last entry over
     /// it and shortening the array; the entry copied in is asked about next. `entry_expired` is called once per look.
     pub fn drop_expired(&mut self, host: &mut dyn TransformHost) {
@@ -549,6 +691,84 @@ pub trait ChannelHost {
     /// The script event `0x6C77B0` posts after a restart: `0x59DD70` on `[[0x1175F30]+0x18]`, `0x4B29C0(value)`, then the
     /// core `0x5A0CC0` under `hash` with one argument.
     fn post_event(&mut self, hash: u32, value: u32);
+}
+
+/// Words of `+0x54B0` the pump walks, each with one byte at `+0x5530` that says it was sent.
+pub const QUEUED_WORDS: usize = 32;
+/// The slot the pump serves or applies before the others (`0x14FF3C8` = the table + `0x20` + `0x384 * 0x18`).
+pub const PUMP_FIRST_SLOT: usize = 0x384;
+/// The slot after it (`0x14FF3E0`): served last on a server, applied instead of [`PUMP_FIRST_SLOT`] on a client with
+/// `[0x1176190]` set.
+pub const PUMP_LAST_SLOT: usize = 0x385;
+/// The event the pump posts when a restart has been applied (`0x6C7C59`).
+pub const RESTART_EVENT: u32 = 0x4456_8127;
+
+/// The message of eight bytes the pump builds on its stack.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PumpMessage {
+    /// `+0`: the word `0x6D3A10` makes of a queued word, else 0.
+    pub word_0: u32,
+    /// `+4`: the slot id, 0.
+    pub id: u16,
+    /// `+6`: the kind in bits 0..2, the restart flag in bit 6.
+    pub flags: u16,
+}
+
+/// The globals `0x6C78E0` reads besides `[0xDFBD78]` ([`PumpHost::is_server`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PumpFlags {
+    /// `[0xDFBD74]`.
+    pub net: bool,
+    /// `[0xDFBD77]`.
+    pub client: bool,
+    /// `[0x1176190]` (written by `0x6F9BF0` and `0x6F9C90`).
+    pub flag_1176190: bool,
+}
+
+/// The calls `0x6C78E0` makes into code outside this file.
+pub trait PumpHost {
+    /// `[0xDFBD78]`, read at the start and again at `0x6C7BEC` after the calls in between.
+    fn is_server(&mut self) -> bool;
+    /// `0x6CDAC0`: the number of players.
+    fn player_count(&mut self) -> i32;
+    /// `0x6BA070` (`edi` = `channel`, one stack argument: the message): whether it was sent.
+    fn send(&mut self, channel: u32, message: &PumpMessage) -> bool;
+    /// `0x6D3A10` (`ecx` = `arg`, `esi` = a local; returns a pointer): the word read through it.
+    fn object_word(&mut self, arg: u32) -> u32;
+    /// The slot's vtable `+0x18` (`0x6F9D70` for the element vtable), `ecx` = the slot.
+    fn slot_serve(&mut self, index: u32, slot: &mut ChannelSlot);
+    /// The slot's vtable `+0x1C` (`0x6F9DF0`), `ecx` = the slot.
+    fn slot_apply(&mut self, index: u32, slot: &mut ChannelSlot);
+    /// `0x6CD960(0)`: the player index of the first local player.
+    fn local_slot(&mut self) -> i32;
+    /// `0x6CDAF0(i)`: the player object, `None` when it returns 0.
+    fn player_object(&mut self, i: i32) -> Option<u32>;
+    /// The player object's word `+0x30`, `0xFFFFFFFF` for a player that has not joined.
+    fn player_word_30(&mut self, player: u32) -> u32;
+    /// The player object's word `+0x450`.
+    fn player_word_450(&mut self, player: u32) -> u32;
+    /// The player object's byte `+0x461` = 1.
+    fn set_player_461(&mut self, player: u32);
+    /// The player object's byte `+0x462` = 1.
+    fn set_player_462(&mut self, player: u32);
+    /// `0x5A4440`, no argument.
+    fn call_5a4440(&mut self);
+    /// `0x700590(arg)`: its `al`.
+    fn call_700590(&mut self, arg: u32) -> bool;
+    /// `0x700650(arg)`: its `al`.
+    fn call_700650(&mut self, arg: u32) -> bool;
+    /// The script event: `0x59DD70` on `[[0x1175F30]+0x18]`, the number `value` pushed (`[0xB92874]` = 2.0, after
+    /// `0x85D5D0` grants room), then `0x5A0CC0` under `hash` with one argument.
+    fn post_event(&mut self, hash: u32, value: u32);
+    /// `[[[[0x1176184]+0x24]+0x5EC4]+0x70]`, `None` when `[[0x1176184]+0x24]` is 0.
+    fn peer(&mut self) -> Option<u32>;
+    /// The peer's vtable `+0x1C` with one argument.
+    fn peer_busy(&mut self, peer: u32, arg: u32) -> bool;
+    /// `0x6BB730` (`eax` = `channel`; the peer and the message): whether it answered non-zero.
+    fn transmit(&mut self, channel: u32, peer: u32, message: &PumpMessage) -> bool;
+    /// `0x6C7740`, a jump through the SecuROM slot `[0x24598AC]` that no memory dump resolves (`eax` = the queued word,
+    /// `esi` = the table).
+    fn delivered(&mut self, word: u32, table: &mut NetStateTable);
 }
 
 /// The 902-channel net state table, the static `0x14F9F48` that `[0x1176164]` holds (`0x5558` bytes).
@@ -760,6 +980,159 @@ impl NetStateTable {
             return;
         };
         slot.flags_12 &= !0x20;
+    }
+
+    /// Word `i` of `+0x54B0`.
+    fn queued_word(&self, i: usize) -> u32 {
+        self.block
+            .get(4 * i..4 * i + 4)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0, u32::from_le_bytes)
+    }
+
+    /// Byte `i` of `+0x5530`.
+    fn sent_byte(&self, i: usize) -> u8 {
+        (self.quad[i / 8] >> (8 * (i % 8))) as u8
+    }
+
+    /// Byte `i` of `+0x5530` = `value`.
+    fn set_sent_byte(&mut self, i: usize, value: u8) {
+        let shift = 8 * (i % 8);
+        self.quad[i / 8] = (self.quad[i / 8] & !(0xFF << shift)) | (u64::from(value) << shift);
+    }
+
+    /// `0x6C78E0` (no arguments; the table is the static object), the per-frame pump. Nothing happens with
+    /// `[0xDFBD74]` clear.
+    ///
+    /// On a server with two or more players: while `+0x5552` is 0 and `+0x5550` is set it sends a kind-6 message with
+    /// the restart flag and goes on only once that is sent; sends each word of `+0x54B0` that is not 0 and not yet sent
+    /// as a kind-4 message; serves [`PUMP_FIRST_SLOT`], the slots below it and [`PUMP_LAST_SLOT`]; then, with `+0x5552`
+    /// and `+0x5550` both 0, sends a plain kind-6 message and stores the answer in `+0x5552`.
+    ///
+    /// On a client: applies [`PUMP_FIRST_SLOT`], or [`PUMP_LAST_SLOT`] with `[0x1176190]` set (and then marks the
+    /// local player, `0x5A4440`); applies the slots below them; holds `0x700590` / `0x700650` (`+0x5553`) by whether a
+    /// slot with `+0x14` bit 2 had `+0x12` bit 7; sends the kind-6 message with `+0x5551` as its flag while `+0x5552` is
+    /// 0; with `+0x5551` set, `+0x5550` clear and no slot's `+0x14` bit 2 set it ends the restart and posts
+    /// [`RESTART_EVENT`]; last sends each unsent word of `+0x54B0` as a kind-5 message and reports each one sent.
+    pub fn pump(&mut self, flags: PumpFlags, host: &mut dyn PumpHost) {
+        if !flags.net {
+            return;
+        }
+        if host.is_server() {
+            self.pump_server(host);
+        } else if flags.client {
+            self.pump_client(flags.flag_1176190, host);
+        }
+    }
+
+    /// `0x6C7901..0x6C7A7E`.
+    fn pump_server(&mut self, host: &mut dyn PumpHost) {
+        if host.player_count() <= 1 {
+            return;
+        }
+        if self.flag_5552 == 0 && self.flag_5550 != 0 {
+            let message = PumpMessage { word_0: 0, id: 0, flags: 0x46 };
+            self.flag_5552 = u8::from(host.player_count() > 1 && host.send(1, &message));
+            if self.flag_5552 == 0 {
+                return;
+            }
+        }
+        for i in 0..QUEUED_WORDS {
+            let word = self.queued_word(i);
+            if word == 0 || self.sent_byte(i) != 0 {
+                continue;
+            }
+            let message = PumpMessage { word_0: host.object_word(word), id: 0, flags: 4 };
+            let sent = host.player_count() > 1 && host.send(1, &message);
+            self.set_sent_byte(i, u8::from(sent));
+        }
+        for i in std::iter::once(PUMP_FIRST_SLOT).chain(0..PUMP_FIRST_SLOT).chain(std::iter::once(PUMP_LAST_SLOT)) {
+            if let Some(slot) = self.slots.get_mut(i) {
+                host.slot_serve(i as u32, slot);
+            }
+        }
+        if self.flag_5552 != 0 || self.flag_5550 != 0 {
+            return;
+        }
+        let message = PumpMessage { word_0: 0, id: 0, flags: 6 };
+        self.flag_5552 = u8::from(host.player_count() > 1 && host.send(1, &message));
+    }
+
+    /// `0x6C7A8C..0x6C7D44`.
+    fn pump_client(&mut self, flag_1176190: bool, host: &mut dyn PumpHost) {
+        let first = if flag_1176190 { PUMP_LAST_SLOT } else { PUMP_FIRST_SLOT };
+        if let Some(slot) = self.slots.get_mut(first) {
+            host.slot_apply(first as u32, slot);
+        }
+        if flag_1176190 {
+            let local = host.local_slot();
+            let player = host.player_object(local);
+            if let Some(player) = player {
+                host.set_player_461(player);
+            }
+            host.call_5a4440();
+            if let Some(player) = player {
+                if host.player_word_450(player) == 0x9B7A_D367 {
+                    host.set_player_462(player);
+                }
+            }
+        }
+        let mut wanted = false;
+        for (i, slot) in self.slots.iter_mut().take(PUMP_FIRST_SLOT).enumerate() {
+            if slot.flags_14 & 0x4 != 0 {
+                wanted |= slot.flags_12 & 0x80 != 0;
+            }
+            host.slot_apply(i as u32, slot);
+        }
+        if wanted {
+            if self.flag_5553 == 0 && host.call_700590(1) {
+                self.flag_5553 = 1;
+            }
+        } else if self.flag_5553 != 0 && host.call_700650(1) {
+            self.flag_5553 = 0;
+        }
+        if self.flag_5552 == 0 {
+            let restart = u16::from(self.flag_5551 != 0) << 6;
+            let message = PumpMessage { word_0: 0, id: 0, flags: 6 | restart };
+            self.flag_5552 = u8::from(host.player_count() > 1 && host.send(0, &message));
+        }
+        if self.flag_5551 != 0
+            && self.flag_5550 == 0
+            && !self.slots.iter().take(PUMP_FIRST_SLOT).any(|s| s.flags_14 & 0x4 != 0)
+        {
+            if host.is_server() {
+                self.flag_5550 = 0;
+            } else {
+                self.flag_5551 = 0;
+            }
+            self.flag_5552 = 0;
+            host.post_event(RESTART_EVENT, 2);
+        }
+        for i in 0..QUEUED_WORDS {
+            let word = self.queued_word(i);
+            if word == 0 || self.sent_byte(i) != 0 {
+                continue;
+            }
+            let message = PumpMessage { word_0: host.object_word(word), id: 0, flags: 5 };
+            let mut players = 0;
+            for k in 0..2 {
+                if let Some(player) = host.player_object(k) {
+                    if host.player_word_30(player) != u32::MAX {
+                        players += 1;
+                    }
+                }
+            }
+            let sent = players > 1
+                && match host.peer() {
+                    None => true,
+                    Some(peer) => !host.peer_busy(peer, 0) && host.transmit(0, peer, &message),
+                };
+            self.set_sent_byte(i, u8::from(sent));
+            if sent {
+                let word = self.queued_word(i);
+                host.delivered(word, self);
+            }
+        }
     }
 
     /// `0x6C7880` (`edi` = the table, `edx` = the key, `[0x1176194]` the cursor): the index of the first of the first `0x384`
