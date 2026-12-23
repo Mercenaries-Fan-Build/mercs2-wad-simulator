@@ -1,0 +1,36 @@
+# 0x004EC0A0 (eax = the manager, esi = the destination look buffer, `ret`): Begin's copy of the current look. Not interpolating
+# (mgr+0x18 = 0): 0x4ED630 copies the target 0xDCDFB0 whole. Else t = mgr+0x14 / mgr+0x10 when mgr+0x10 > [0xB92B3C] = 1e-5, else 0; a local
+# look is constructed with +0xB80 = [0xDFDB5C] = -1 and +0xB84 = 0, 0x4EDB30(start 0xDCD420, target 0xDCDFB0, local, t) fills it (it copies
+# a buffer whole at t = 0 (start) and t = 1 (target) and writes no +0xB80 otherwise), and 0x4ED630 copies the local to the destination; the
+# ramp stops are then written from the target. The destination here is the staging buffer 0xDF5B60, as Begin (0x5B16D0) passes it.
+function: 0x004EC0A0
+name: fn_004ec0a0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x00dfdb5c, bytes: "000080bf"}]
+args:
+  - name: mgr
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: duration, offset: 0x10, kind: f32, min: -1, max: 4, default: 2}
+      - {name: elapsed, offset: 0x14, kind: f32, min: -1, max: 4, default: 0.5}
+      - {name: interp, offset: 0x18, kind: u8, min: 0, max: 1, default: 1}
+  - {name: self, kind: ptr, to: mgr, reg: eax}
+  - {name: dest, kind: int, reg: esi, min: 0x00DF5B60, max: 0x00DF5B60, default: 0x00DF5B60, edges: none}
+  - {name: from_b80, kind: global, address: 0x00DCDFA0, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 6, default: 2.5}]}
+  - {name: to_b80, kind: global, address: 0x00DCEB30, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 6, default: 0.6}]}
+capture: ["mem:0x00DF66E0:8"]
+cases:
+  - {}
+  - {mgr: {interp: 0}}
+  - {mgr: {elapsed: 0}}
+  - {mgr: {elapsed: "-0"}}
+  - {mgr: {elapsed: 2}}
+  - {mgr: {elapsed: 3}}
+  - {mgr: {duration: 0}}
+  - {mgr: {duration: "nan"}}
+  - {mgr: {elapsed: "nan"}}
+generate: {seed: 14, count: 60, edges: true}
