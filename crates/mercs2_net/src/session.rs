@@ -153,6 +153,8 @@ pub struct TransportFields {
     pub field_7448: u8,
     /// `[transport+0x3C]+0xE8`: a byte `0x6CA1A0` clears.
     pub field_e8: u8,
+    /// `[transport+0x3C]+0x140`: a dword `0x844060` stores and `0x6C9F50` reads after it.
+    pub field_140: u32,
 }
 
 /// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
@@ -379,6 +381,15 @@ pub trait NetHostFill: NetHost {
     /// `0x17C0BCC` to `+0` and `0xF` bytes of the string at `0x1175AB8` to [`NAME_SECOND`] (`strncpy`), then stores a NUL
     /// at `+0x1F` and `+0x2F`.
     fn call_fill(&mut self, target: u32, object: u32, buffer: &mut [u8; NAME_BUFFER_SIZE]);
+
+    /// Call the exe's function at `target` with `args`, a callee after which the exe reads the transport again, and leave
+    /// in `connection` and `transport` what it finds there: the pointer `[manager+0x144]`, its byte `+9` and dword
+    /// `+0x1C`, and the object at its `+0x3C` (`+8`, `+0x24`, `+0x140`).
+    ///
+    /// The targets: `0x6C8EE0` (`esi` = the manager), which calls `0x8410D0`: that leaves `+9` = 1. `0x6C9640` (`eax` =
+    /// the manager), virtualised, so what it writes is not known. `0x844060`, which stores the dword `[inner+0x140]`
+    /// (`0x84408B`).
+    fn call_writing(&mut self, target: u32, args: &[NetArg], connection: &mut Option<Connection>, transport: &mut TransportFields);
 }
 
 /// The words `fld dword [p]; fstp dword [q]` copy: a signalling NaN comes out quiet (bit 22 set).
@@ -515,15 +526,15 @@ impl Session {
     /// is not up, sets `+0x158` and calls `0x6C8EE0` with `esi` = the manager. Then, with the transport up and its state not 2,
     /// sets `+0x159`; when `[inner+8]` is set and the transport's `+0x1C` is not 2 it calls `0x847550` (`ecx` =
     /// `[0x1175A6C]`, `eax` = inner + `0xC`, the word at `0xCF281C + 4 * [[0x1176018]]` on the stack) and sets `+0x1C` to 2.
-    /// Then `+0x15C` is 0 and `+0x160` is `[0x17C0DF4]` as a float. `0x6C8EE0` is not ported; the transport the exe re-reads
-    /// after it is the port's own.
-    pub fn lobby_tick(&mut self, host: &mut dyn NetHost) {
+    /// Then `+0x15C` is 0 and `+0x160` is `[0x17C0DF4]` as a float. `0x6C8EE0` is not ported; what the exe reads of the
+    /// transport after it comes back through [`NetHostFill::call_writing`].
+    pub fn lobby_tick<H: NetHostFill>(&mut self, host: &mut H) {
         if self.net_mode != 1 {
             return;
         }
         if self.connection.is_some_and(|c| !c.up) {
             self.enabled = true;
-            host.call(0x6C8EE0, &[NetArg::Manager]);
+            host.call_writing(0x6C8EE0, &[NetArg::Manager], &mut self.connection, &mut self.transport);
         }
         let Some(c) = self.connection else { return };
         if !c.up || c.state == 2 {
@@ -620,7 +631,7 @@ impl Session {
             let object = host.load(holder.wrapping_add(0x24), 4);
             if object != 0 {
                 if self.connection.is_some_and(|c| !c.up) {
-                    host.call(0x6C8EE0, &[NetArg::Manager]);
+                    host.call_writing(0x6C8EE0, &[NetArg::Manager], &mut self.connection, &mut self.transport);
                 }
                 let transport = if self.connection.is_some() { NetArg::Transport } else { NetArg::Word(0) };
                 if host.call(0x6CCB00, &[NetArg::Word(object), transport, NetArg::Word(2)]) & 0xFF == 0 {
@@ -834,7 +845,7 @@ impl Session {
     /// `0x6C97B0` failing (`[0xDFBD74]`, `+0x158`, the transport, up, state 2) it asks with `0xBCFD2C` and stores `0x1A`. Otherwise
     /// it calls `0x6C9640` (`eax` = the manager) and, with `[inner+8]` set and the inner state 2, sets the transport's `+0x1C` to 8
     /// and calls `0x844F60` (`eax` = inner + `0x38`).
-    pub fn quick_match(&mut self, host: &mut dyn NetHost) {
+    pub fn quick_match<H: NetHostFill>(&mut self, host: &mut H) {
         if self.net_mode != 1 {
             if Session::ask(host, 0xBF65_8231, 0x8CB3_EF6B, 0xBC_FD10, 0x4C75_712E) {
                 host.store(0x117_5FE4, 0x22);
@@ -847,7 +858,7 @@ impl Session {
             }
             return;
         }
-        host.call(0x6C9640, &[NetArg::Manager]);
+        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport);
         // the exe reads the transport again after `0x6C9640` and tests the inner state (`0x6C9F37`)
         if self.transport.inner_ready != 0 && self.connection.is_some_and(|c| c.state == 2) {
             self.transport.phase = 8;
