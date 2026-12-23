@@ -1,0 +1,70 @@
+# The target path function 0x771140 (env, &path string, flags = 0; ret 0xC), as GotoFrame2 and RemoveSprite call it.
+# It answers the clip a path names from env+0x74. The method GetRelativeTarget (vtable +0xC8) and the root getter
+# (+0x44) are recording stubs: a lookup answers the clip F, or nothing when the clip's vtable is the second one. The
+# component strings are made by the exe's own code (0x775D80) in a heap of fixed pages; its hash 0x778D50 is a stub
+# that records each component's length and bytes, its table insert, removal and free are stubs too.
+# The empty path is not here: the function leaves through the SecuROM slot 0x024551E0 before this code.
+#   E 0x019F0000: +0x74 start clip T, +0x78 context C          T 0x019F0100, root R 0x019F0180, found F 0x019F0200
+#   C 0x019F0400: +0x10 the empty string, +0x218 the string manager (empty table, no free node)
+function: 0x00771140
+name: target of a path
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+max_steps: 100000
+imports: auto
+# The heap object's alloc slot points at 0x88CB70, where a bump allocator stands (size in the one stack word).
+allocator: {kind: bump, entries: [{at: 0x0088CB70, op: alloc, size: "stack:0", pops: 4}]}
+stubs:
+  - {name: hash, convention: stdcall, args: [{name: chars, bytes: 16}, {name: len, reg: eax}], returns: 0, at: 0x00778d50}
+  - {name: insert, convention: thiscall, args: [{name: this}, {name: hash}, {name: node}], returns: 0, at: 0x007760f0}
+  - {name: unlink, convention: thiscall, args: [{name: this}, {name: node}], returns: 0, at: 0x00776040}
+  - {name: free_string, convention: cdecl, args: [], returns: 0, at: 0x00775640}
+  - {name: log_error, convention: cdecl, args: [{name: format, bytes: 24}], returns: 0, at: 0x007736e0}
+  - {name: heap_free, convention: thiscall, args: [{name: this}, {name: block}], returns: 0}
+  - {name: relative_found, convention: thiscall, args: [{name: this}, {name: name}], returns: 0x019F0200}
+  - {name: relative_nothing, convention: thiscall, args: [{name: this}, {name: name}], returns: 0}
+  - {name: get_root, convention: thiscall, args: [{name: this}], returns: 0x019F0180}
+args:
+  - {name: env, kind: int, default: 0x019F0000}
+  - {name: path_pointer, kind: int, default: 0x019F07A0}
+  - {name: flags, kind: int, default: 0}
+  - {name: environment, kind: global, address: 0x019F0000, size: 0x90, fields: [{name: target, offset: 0x74, kind: int, default: 0x019F0100}, {name: context, offset: 0x78, kind: int, default: 0x019F0400}]}
+  - {name: start, kind: global, address: 0x019F0100, size: 8, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0900}]}
+  - {name: root, kind: global, address: 0x019F0180, size: 8, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0900}]}
+  - {name: found, kind: global, address: 0x019F0200, size: 8, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0900}]}
+  - {name: context_block, kind: global, address: 0x019F0400, size: 0x300, fields: [{name: empty, offset: 0x10, kind: int, default: 0x019F0700}]}
+  - {name: empty_string, kind: global, address: 0x019F0700, size: 0x18, fields: [{name: refs, offset: 0xC, kind: int, default: 100}]}
+  - {name: strobj, kind: global, address: 0x019F0780, size: 0x18, fields: [{name: chars, offset: 0, kind: int, default: 0x019F07C0}, {name: refs, offset: 0xC, kind: int, default: 100}, {name: size, offset: 0x14, kind: int, default: 0}]}
+  - {name: string_pointer, kind: global, address: 0x019F07A0, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x019F0780}]}
+  - {name: path, kind: global, address: 0x019F07C0, size: 32}
+  - {name: heap_pointer, kind: global, address: 0x00CFB25C, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x019F0800}]}
+  - {name: heap_object, kind: global, address: 0x019F0800, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0810}]}
+  - {name: heap_vt, kind: global, address: 0x019F0810, size: 16, fields: [{name: a, offset: 4, kind: int, default: 0x0088CB70}, {name: f, offset: 8, kind: stub, to: heap_free}]}
+  - {name: vt_found, kind: global, address: 0x019F0900, size: 0xD0, fields: [{name: r, offset: 0x44, kind: stub, to: get_root}, {name: g, offset: 0xC8, kind: stub, to: relative_found}]}
+  - {name: vt_nothing, kind: global, address: 0x019F0A00, size: 0xD0, fields: [{name: r, offset: 0x44, kind: stub, to: get_root}, {name: g, offset: 0xC8, kind: stub, to: relative_nothing}]}
+capture: [eax, calls]
+cases:
+  - {path: "2f00000000000000000000000000000000000000000000000000000000000000", strobj: {size: 1}}
+  - {path: "6100000000000000000000000000000000000000000000000000000000000000", strobj: {size: 1}}
+  - {path: "612f000000000000000000000000000000000000000000000000000000000000", strobj: {size: 2}}
+  - {path: "612e000000000000000000000000000000000000000000000000000000000000", strobj: {size: 2}}
+  - {path: "612f620000000000000000000000000000000000000000000000000000000000", strobj: {size: 3}}
+  - {path: "612e620000000000000000000000000000000000000000000000000000000000", strobj: {size: 3}}
+  - {path: "2f612f6200000000000000000000000000000000000000000000000000000000", strobj: {size: 4}}
+  - {path: "612e2e6200000000000000000000000000000000000000000000000000000000", strobj: {size: 4}}
+  - {path: "612e2e2e62000000000000000000000000000000000000000000000000000000", strobj: {size: 5}}
+  - {path: "612f2f6200000000000000000000000000000000000000000000000000000000", strobj: {size: 4}}
+  - {path: "2f2f610000000000000000000000000000000000000000000000000000000000", strobj: {size: 3}}
+  - {path: "612e2f6200000000000000000000000000000000000000000000000000000000", strobj: {size: 4}}
+  - {path: "2e2f610000000000000000000000000000000000000000000000000000000000", strobj: {size: 3}}
+  - {path: "2e61000000000000000000000000000000000000000000000000000000000000", strobj: {size: 2}}
+  - {path: "2f612f0000000000000000000000000000000000000000000000000000000000", strobj: {size: 3}}
+  - {path: "61622f63642f6566000000000000000000000000000000000000000000000000", strobj: {size: 8}}
+  - {path: "613a620000000000000000000000000000000000000000000000000000000000", strobj: {size: 3}}
+  - {path: "612f622f00000000000000000000000000000000000000000000000000000000", strobj: {size: 4}}
+  - {path: "6100000000000000000000000000000000000000000000000000000000000000", strobj: {size: 1}, start: {vt: 0x019F0A00}, root: {vt: 0x019F0A00}}
+  - {path: "612f620000000000000000000000000000000000000000000000000000000000", strobj: {size: 3}, start: {vt: 0x019F0A00}, root: {vt: 0x019F0A00}}
+  - {path: "2f61000000000000000000000000000000000000000000000000000000000000", strobj: {size: 2}, start: {vt: 0x019F0A00}, root: {vt: 0x019F0A00}}
+  - {path: "612f000000000000000000000000000000000000000000000000000000000000", strobj: {size: 2}, start: {vt: 0x019F0A00}, root: {vt: 0x019F0A00}}
+  - {path: "2f00000000000000000000000000000000000000000000000000000000000000", strobj: {size: 1}, start: {vt: 0x019F0A00}, root: {vt: 0x019F0A00}}
