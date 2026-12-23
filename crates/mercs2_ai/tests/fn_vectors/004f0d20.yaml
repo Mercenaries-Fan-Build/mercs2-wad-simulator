@@ -1,0 +1,23 @@
+# 0x4F0D20 Chatter::load (post.rs). ecx = the manager. Unless byte +0x60 of [0x1175CDC] is set: for each of the 22 words
+# at 0xD28548, inside a critical section, 0x873F20 (eax = [0x1176630]; stack: &{word, 0xFA0B8DBC}, 3; ret 8). Then clears
+# +0xF004 (0x200 bytes), +0xEF7C, byte +0xF244, +0xF248. 0x873F20 is a recording stub.
+name: fn_004f0d20
+function: 0x004f0d20
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+max_steps: 20000
+stubs:
+  - {name: request, convention: stdcall, args: [{name: asset, bytes: 8}, {name: three}], returns: 0, at: 0x00873F20}
+args:
+  - {name: mgr, kind: int, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - {name: gptr, kind: global, address: 0x01175CDC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9000, max: 0x017C9000, default: 0x017C9000, edges: none}]}
+  - {name: g, kind: global, address: 0x017C9000, size: 0x64, fields: [{name: skip, offset: 0x60, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: missions, kind: global, address: 0x014C9F0C, size: 0x200}
+  - {name: ef7c, kind: global, address: 0x014C9E84, size: 4}
+  - {name: f244, kind: global, address: 0x014CA14C, size: 8}
+capture: [calls, "mem:0x014C9F0C:0x200", "mem:0x014C9E84:4", "mem:0x014CA14C:8"]
+cases:
+  - {}
+  - {g: {skip: 1}}
+generate: {seed: 167, count: 4, edges: false}
