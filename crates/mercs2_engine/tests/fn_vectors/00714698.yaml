@@ -1,0 +1,144 @@
+# The first atan2 site of 0x714470, its own instructions from 0x714698 to 0x7146FE (the heading of the old pose's forward
+# row, then the caller's `-0.0 - heading`).
+# Reads: xmm3 = [esp+0x88] (z, loaded at 0x71467F, before the entry), [esp+0x80] (x, stack argument 31 here), [0xBEAA2C] =
+# -0.0 (image). Calls 0xA74B6C (MSVCR80's __libm_sse2_atan2, run from the dump). [esp+0xC8] (argument 49) is loaded into
+# xmm4 and not used before the exit. Writes [esp+0xC] (a scratch slot).
+# Exit: poked at 0x7146FE, after `SUBSS XMM2,XMM3` at 0x7146FA: `movd eax,xmm3; movaps xmm0,xmm2; ret` (66 0f 7e d8, 0f 28
+# c2, c3). So eax is the heading (0x7146DB's narrowed float, or +0 from 0x7146C7) and xmm0 is `-0.0 - heading`.
+# Branches: z and -0.0 - x both zero (the zero cases) skips the call; either non-zero, or unordered (NaN cases), calls it.
+function: 0x00714698
+name: site_00714698
+convention: cdecl
+# Main thread (INFERRED, as 0x710490); the site is SSE, the atan2 too.
+fpu_cw: 0x027F
+poke: [{address: 0x007146fe, bytes: "660f7ed80f28c2c3"}]
+args:
+  - {name: z, kind: f32, reg: xmm3, min: -1, max: 1}
+  - {name: d0, kind: int, min: 0, max: 0, edges: none}
+  - {name: d1, kind: int, min: 0, max: 0, edges: none}
+  - {name: d2, kind: int, min: 0, max: 0, edges: none}
+  - {name: d3, kind: int, min: 0, max: 0, edges: none}
+  - {name: d4, kind: int, min: 0, max: 0, edges: none}
+  - {name: d5, kind: int, min: 0, max: 0, edges: none}
+  - {name: d6, kind: int, min: 0, max: 0, edges: none}
+  - {name: d7, kind: int, min: 0, max: 0, edges: none}
+  - {name: d8, kind: int, min: 0, max: 0, edges: none}
+  - {name: d9, kind: int, min: 0, max: 0, edges: none}
+  - {name: d10, kind: int, min: 0, max: 0, edges: none}
+  - {name: d11, kind: int, min: 0, max: 0, edges: none}
+  - {name: d12, kind: int, min: 0, max: 0, edges: none}
+  - {name: d13, kind: int, min: 0, max: 0, edges: none}
+  - {name: d14, kind: int, min: 0, max: 0, edges: none}
+  - {name: d15, kind: int, min: 0, max: 0, edges: none}
+  - {name: d16, kind: int, min: 0, max: 0, edges: none}
+  - {name: d17, kind: int, min: 0, max: 0, edges: none}
+  - {name: d18, kind: int, min: 0, max: 0, edges: none}
+  - {name: d19, kind: int, min: 0, max: 0, edges: none}
+  - {name: d20, kind: int, min: 0, max: 0, edges: none}
+  - {name: d21, kind: int, min: 0, max: 0, edges: none}
+  - {name: d22, kind: int, min: 0, max: 0, edges: none}
+  - {name: d23, kind: int, min: 0, max: 0, edges: none}
+  - {name: d24, kind: int, min: 0, max: 0, edges: none}
+  - {name: d25, kind: int, min: 0, max: 0, edges: none}
+  - {name: d26, kind: int, min: 0, max: 0, edges: none}
+  - {name: d27, kind: int, min: 0, max: 0, edges: none}
+  - {name: d28, kind: int, min: 0, max: 0, edges: none}
+  - {name: d29, kind: int, min: 0, max: 0, edges: none}
+  - {name: d30, kind: int, min: 0, max: 0, edges: none}
+  - {name: x, kind: f32, min: -1, max: 1}
+  - {name: d32, kind: int, min: 0, max: 0, edges: none}
+  - {name: d33, kind: int, min: 0, max: 0, edges: none}
+  - {name: d34, kind: int, min: 0, max: 0, edges: none}
+  - {name: d35, kind: int, min: 0, max: 0, edges: none}
+  - {name: d36, kind: int, min: 0, max: 0, edges: none}
+  - {name: d37, kind: int, min: 0, max: 0, edges: none}
+  - {name: d38, kind: int, min: 0, max: 0, edges: none}
+  - {name: d39, kind: int, min: 0, max: 0, edges: none}
+  - {name: d40, kind: int, min: 0, max: 0, edges: none}
+  - {name: d41, kind: int, min: 0, max: 0, edges: none}
+  - {name: d42, kind: int, min: 0, max: 0, edges: none}
+  - {name: d43, kind: int, min: 0, max: 0, edges: none}
+  - {name: d44, kind: int, min: 0, max: 0, edges: none}
+  - {name: d45, kind: int, min: 0, max: 0, edges: none}
+  - {name: d46, kind: int, min: 0, max: 0, edges: none}
+  - {name: d47, kind: int, min: 0, max: 0, edges: none}
+  - {name: d48, kind: int, min: 0, max: 0, edges: none}
+  - {name: d49, kind: int, min: 0, max: 0, edges: none}
+capture: [eax, xmm0_lo32]
+imports: auto
+libraries: [msvcr80.dll]
+cases:
+  # zeros of both signs
+  - {x: 0.0, z: 0.0}
+  - {x: "-0", z: 0.0}
+  - {x: 0.0, z: "-0"}
+  - {x: "-0", z: "-0"}
+  # the axes
+  - {x: 1.0, z: 0.0}
+  - {x: 1.0, z: "-0"}
+  - {x: -1.0, z: 0.0}
+  - {x: -1.0, z: "-0"}
+  - {x: 0.0, z: 1.0}
+  - {x: "-0", z: 1.0}
+  - {x: 0.0, z: -1.0}
+  - {x: "-0", z: -1.0}
+  # quadrant diagonals and borders
+  - {x: 1.0, z: 1.0}
+  - {x: 1.0, z: -1.0}
+  - {x: -1.0, z: 1.0}
+  - {x: -1.0, z: -1.0}
+  - {x: "0x00000001", z: 1.0}
+  - {x: "0x80000001", z: 1.0}
+  - {x: "0x00000001", z: -1.0}
+  - {x: "0x80000001", z: -1.0}
+  - {x: 1.0, z: "0x00000001"}
+  - {x: 1.0, z: "0x80000001"}
+  - {x: -1.0, z: "0x00000001"}
+  - {x: -1.0, z: "0x80000001"}
+  # denormals
+  - {x: "0x00000001", z: 0.0}
+  - {x: 0.0, z: "0x00000001"}
+  - {x: "0x007fffff", z: "0x00000001"}
+  - {x: "0x00000001", z: "0x007fffff"}
+  - {x: "0x807fffff", z: "0x80000001"}
+  - {x: "0x7f7fffff", z: "0x00000001"}
+  - {x: "0x00000001", z: "0x7f7fffff"}
+  - {x: "0x7f7fffff", z: "0xff7fffff"}
+  # infinities
+  - {x: "inf", z: 1.0}
+  - {x: "-inf", z: 1.0}
+  - {x: 1.0, z: "inf"}
+  - {x: 1.0, z: "-inf"}
+  - {x: -1.0, z: "-inf"}
+  - {x: "inf", z: "inf"}
+  - {x: "inf", z: "-inf"}
+  - {x: "-inf", z: "inf"}
+  - {x: "-inf", z: "-inf"}
+  - {x: "inf", z: 0.0}
+  - {x: 0.0, z: "-inf"}
+  # NaN: quiet and signalling, both signs, in each place
+  - {x: "0x7fc00001", z: 1.0}
+  - {x: "0xffc00002", z: 1.0}
+  - {x: 1.0, z: "0x7fc00003"}
+  - {x: 1.0, z: "0xffc00004"}
+  - {x: "0x7fa00005", z: 1.0}
+  - {x: 1.0, z: "0xffa00006"}
+  - {x: "0x7fc00007", z: "0xffc00008"}
+  - {x: "0xffc00009", z: "0x7fc0000a"}
+  - {x: "0x7fc0000b", z: 0.0}
+  - {x: 0.0, z: "0x7fc0000c"}
+  - {x: "0xffc0000d", z: "-0"}
+  - {x: "-0", z: "0xffc0000e"}
+  - {x: "0x7fc0000f", z: "inf"}
+  - {x: "inf", z: "0x7fc00010"}
+  # an atan2 on a float rounding midpoint, where the host's atan2 and MSVCR80's give different floats (found by
+  # handoff/parity/lanes/evidence/w2_camera/atan2_search.rs)
+  - {x: "0xcabcb44e", z: "0x4b2ac1da"}
+  - {x: "0xca9be328", z: "0x4b0ccf35"}
+  - {x: "0xcaf1106c", z: "0x4b59107d"}
+  - {x: "0xca6935e8", z: "0x4ad10dd2"}
+  - {x: "0xcacf71ba", z: "0x4b386f35"}
+  - {x: "0xcb049519", z: "0x4b6a3cf8"}
+  - {x: "0xca8df33a", z: "0x4af99d4a"}
+  - {x: "0xcb09a9de", z: "0x4b71bffb"}
+generate: {seed: 714698, count: 600, edges: true}
