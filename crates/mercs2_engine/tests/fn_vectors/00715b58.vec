@@ -1,0 +1,136 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00715b58
+# name: site_00715b58
+# spec_sha256: 7ef5b51cb9cb3c936f26093bc4f9e994df6b9c0980617d318055fc4f37aa94f4
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: c:f32
+# captures: xmm0_lo32
+# cases: 122
+0	returned	-	cccc4c3e	cdcc4c3e
+1	returned	-	cdcc4c3e	cdcc4c3e
+2	returned	-	cecc4c3e	cecc4c3e
+3	returned	-	ffff7f3f	ffff7f3f
+4	returned	-	0000803f	0000803f
+5	returned	-	0100803f	0000803f
+6	returned	-	0000c0ff	0000c0ff
+7	returned	-	0100a07f	0100a07f
+8	returned	-	00000000	cdcc4c3e
+9	returned	-	00000080	cdcc4c3e
+10	returned	-	000080bf	cdcc4c3e
+11	returned	-	01000000	cdcc4c3e
+12	returned	-	ffff7f00	cdcc4c3e
+13	returned	-	00008000	cdcc4c3e
+14	returned	-	ffff7f7f	0000803f
+15	returned	-	ffff7fff	cdcc4c3e
+16	returned	-	0000807f	0000803f
+17	returned	-	000080ff	cdcc4c3e
+18	returned	-	0000c07f	0000c07f
+19	returned	-	0000a07f	0000a07f
+20	returned	-	000000c0	cdcc4c3e
+21	returned	-	00004040	0000803f
+22	returned	-	da9abf3f	0000803f
+23	returned	-	43a9d93f	0000803f
+24	returned	-	8e8975bf	cdcc4c3e
+25	returned	-	aba43940	0000803f
+26	returned	-	bb7856be	cdcc4c3e
+27	returned	-	ffb6acbf	cdcc4c3e
+28	returned	-	e1a34fbd	cdcc4c3e
+29	returned	-	88cbcdbe	cdcc4c3e
+30	returned	-	af7a48bf	cdcc4c3e
+31	returned	-	cbde9fbe	cdcc4c3e
+32	returned	-	4d39b33e	4d39b33e
+33	returned	-	7aa73fbf	cdcc4c3e
+34	returned	-	4fba0cbf	cdcc4c3e
+35	returned	-	2975f4bd	cdcc4c3e
+36	returned	-	df257e3f	df257e3f
+37	returned	-	590c1340	0000803f
+38	returned	-	57a71e40	0000803f
+39	returned	-	06dbabbe	cdcc4c3e
+40	returned	-	8f320fbe	cdcc4c3e
+41	returned	-	4131bd3d	cdcc4c3e
+42	returned	-	e2d50140	0000803f
+43	returned	-	eee1323e	cdcc4c3e
+44	returned	-	450c1340	0000803f
+45	returned	-	d95766bf	cdcc4c3e
+46	returned	-	822d86bf	cdcc4c3e
+47	returned	-	1687f53e	1687f53e
+48	returned	-	69870b40	0000803f
+49	returned	-	3fdec83d	cdcc4c3e
+50	returned	-	482e3240	0000803f
+51	returned	-	8ecce9bf	cdcc4c3e
+52	returned	-	124fd33f	0000803f
+53	returned	-	51d9653f	51d9653f
+54	returned	-	1815b3bf	cdcc4c3e
+55	returned	-	a67278bf	cdcc4c3e
+56	returned	-	587eac3e	587eac3e
+57	returned	-	c792f4be	cdcc4c3e
+58	returned	-	ba7a3940	0000803f
+59	returned	-	ca3fecbe	cdcc4c3e
+60	returned	-	bad6743e	bad6743e
+61	returned	-	cd232b40	0000803f
+62	returned	-	a9d9a1bf	cdcc4c3e
+63	returned	-	a230c63d	cdcc4c3e
+64	returned	-	e9c8e23f	0000803f
+65	returned	-	e01d2c40	0000803f
+66	returned	-	84a583bf	cdcc4c3e
+67	returned	-	e62d08bf	cdcc4c3e
+68	returned	-	1370c53e	1370c53e
+69	returned	-	73da5a3f	73da5a3f
+70	returned	-	edea2540	0000803f
+71	returned	-	6c96313f	6c96313f
+72	returned	-	f967dc3f	0000803f
+73	returned	-	6e57a63f	0000803f
+74	returned	-	f837123e	cdcc4c3e
+75	returned	-	8e452940	0000803f
+76	returned	-	27a3b7bd	cdcc4c3e
+77	returned	-	e7d1d9bf	cdcc4c3e
+78	returned	-	62042c3f	62042c3f
+79	returned	-	b0fd7ebf	cdcc4c3e
+80	returned	-	6cf87bbf	cdcc4c3e
+81	returned	-	6e41533e	6e41533e
+82	returned	-	91fa143f	91fa143f
+83	returned	-	23eff73e	23eff73e
+84	returned	-	8ddeabbe	cdcc4c3e
+85	returned	-	8c1b9e3f	0000803f
+86	returned	-	a0bd0a40	0000803f
+87	returned	-	9ca12f3f	9ca12f3f
+88	returned	-	2d39e0bf	cdcc4c3e
+89	returned	-	de7c39bf	cdcc4c3e
+90	returned	-	59bd443f	59bd443f
+91	returned	-	2eb40440	0000803f
+92	returned	-	1a5a1b3f	1a5a1b3f
+93	returned	-	cb6eb8bf	cdcc4c3e
+94	returned	-	de91cc3f	0000803f
+95	returned	-	090bd93f	0000803f
+96	returned	-	54106abf	cdcc4c3e
+97	returned	-	95223a40	0000803f
+98	returned	-	fcc3d43e	fcc3d43e
+99	returned	-	40ea3240	0000803f
+100	returned	-	4b8d0b40	0000803f
+101	returned	-	b2d41b3e	cdcc4c3e
+102	returned	-	803f2d40	0000803f
+103	returned	-	ffc5a53f	0000803f
+104	returned	-	7e2da93f	0000803f
+105	returned	-	5b1f1540	0000803f
+106	returned	-	097f863e	097f863e
+107	returned	-	a7439e3f	0000803f
+108	returned	-	761fe3bd	cdcc4c3e
+109	returned	-	673d50bf	cdcc4c3e
+110	returned	-	a3202240	0000803f
+111	returned	-	2eb65bbe	cdcc4c3e
+112	returned	-	009de93f	0000803f
+113	returned	-	c934a63f	0000803f
+114	returned	-	551d203f	551d203f
+115	returned	-	c4e6083e	cdcc4c3e
+116	returned	-	dce99b3f	0000803f
+117	returned	-	12c58a3e	12c58a3e
+118	returned	-	76e6bc3e	76e6bc3e
+119	returned	-	8798483e	cdcc4c3e
+120	returned	-	11fa2940	0000803f
+121	returned	-	0dd7113f	0dd7113f
