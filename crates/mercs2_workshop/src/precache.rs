@@ -13,6 +13,9 @@
 //! the header describes (a resource that had nothing to write, a file cut short inside a data block) is reported by
 //! [`Precache::size_mismatches`]; the file is read all the same.
 //!
+//! What a manager holds while the game runs is a [`Registry`]: its list of resources, the `AddResource` that finds or
+//! appends one and the `RegisterResource` that makes a header from a live Direct3D object.
+//!
 //! [`read`] takes only what `Save` lays out. `Load`, which checks the magic alone, also takes a file whose kind word
 //! or record header size is another's, whose offsets are elsewhere, whose padding does not start with [`PAD_MARK`],
 //! which has bytes after its last record or a table data entry on a record with [`NO_DATA`]; `read` refuses these.
@@ -563,6 +566,258 @@ pub fn write(file: &Precache) -> Result<Vec<u8>, String> {
     Ok(w.out)
 }
 
+/// What `AddResource` is handed: the words of a record header, word 2 being the Direct3D object (null in one `Load`
+/// hands on).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub id: u32,
+    pub flags: u32,
+    pub object: u32,
+    pub body: Body,
+}
+
+/// One resource of a manager's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resource {
+    /// `+0xC`.
+    pub id: u32,
+    /// `+0x10`.
+    pub flags: u32,
+    /// `+0x14`: the object the resource was initialised with or created.
+    pub object: u32,
+    /// `+0x18`: the header its `InitResource` copied. Its `object` is `+0x20`.
+    pub header: Header,
+}
+
+impl Resource {
+    /// The base `InitResource` (`0x758F30`): id, object and flags from the header.
+    pub fn init_base(&mut self, header: &Header) {
+        self.id = header.id;
+        self.object = header.object;
+        self.flags = header.flags;
+    }
+
+    /// The eight kinds' `InitResource` (index `0x756DD0`, vertex `0x757300`, pixel shader `0x757800`, declaration
+    /// `0x757A80`, surface `0x757EB0`, vertex shader `0x7583E0`, texture `0x758660`, display list `0x758C80`): the
+    /// base's fields and a copy of the header. True where the exe then makes the Direct3D object, the header having
+    /// none (never for a declaration or a list, whose `ReadData` makes what they hold); the caller makes it. The
+    /// references on the old and new object are Direct3D's.
+    pub fn init(&mut self, header: Header) -> bool {
+        self.init_base(&header);
+        let makes = !matches!(header.body.kind(), Kind::VertexDecl | Kind::DisplayList);
+        let create = makes && header.object == 0;
+        self.header = header;
+        create
+    }
+}
+
+/// What `AddResource` returns: the resource, and whether its `InitResource` asked for a Direct3D object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub index: usize,
+    pub create: bool,
+}
+
+/// `D3DINDEXBUFFER_DESC` / `D3DVERTEXBUFFER_DESC`, less the type word (and the vertex buffer's FVF), which no header
+/// keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferDesc {
+    pub format: u32,
+    pub usage: u32,
+    pub pool: u32,
+    pub size: u32,
+}
+
+/// `D3DSURFACE_DESC`, less the type word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceDesc {
+    pub format: u32,
+    pub usage: u32,
+    pub pool: u32,
+    pub multisample_type: u32,
+    pub multisample_quality: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A manager's list of resources.
+///
+/// Two resources are the same to `AddResource` when their ids are equal. To a `RegisterResource` they must also name
+/// the same Direct3D object; otherwise it hands a header made from the live object to `AddResource`, which keeps the
+/// old resource as it is if its flags say so. What a `RegisterResource` reads from the object is its argument here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registry {
+    pub kind: Kind,
+    pub resources: Vec<Resource>,
+}
+
+impl Registry {
+    /// Appends a resource at the tail (`0x758F50`).
+    pub fn push(&mut self, resource: Resource) -> usize {
+        self.resources.push(resource);
+        self.resources.len() - 1
+    }
+
+    /// The first resource with `id` (`0x758FD0`, every manager's vtable `+8`).
+    pub fn find(&self, id: u32) -> Option<usize> {
+        self.resources.iter().position(|r| r.id == id)
+    }
+
+    /// [`Registry::find`] by a header's id (`0x758FB0`).
+    pub fn find_for(&self, header: &Header) -> Option<usize> {
+        self.find(header.id)
+    }
+
+    /// The id of the first resource whose `+0x14` is `object`, `0xFFFFFFFF` when none is (`0x758FF0`).
+    pub fn id_of(&self, object: u32) -> u32 {
+        self.resources.iter().find(|r| r.object == object).map_or(u32::MAX, |r| r.id)
+    }
+
+    /// `AddResource` (index `0x757100`, vertex `0x757650`, pixel shader `0x757940`, declaration `0x757D20`, surface
+    /// `0x7581D0`, vertex shader `0x758520`, texture `0x758A20`, display list `0x758E70`): finds the id's resource or
+    /// appends one, and initialises it from the header. A found resource is initialised again only while its own
+    /// flags have the kind's bit clear: bit 0 for a display list (`0x758EF4`), [`NO_DATA`] for the others. `None` for a
+    /// header of another kind.
+    pub fn add(&mut self, header: Header) -> Option<Added> {
+        if header.body.kind() != self.kind {
+            return None;
+        }
+        let keep = if self.kind == Kind::DisplayList { 1 } else { NO_DATA };
+        if let Some(index) = self.find(header.id) {
+            let resource = &mut self.resources[index];
+            let create = resource.flags & keep == 0 && resource.init(header);
+            return Some(Added { index, create });
+        }
+        // The constructor's id and nulls, which `InitResource` replaces.
+        let index = self.push(Resource { id: u32::MAX, flags: 0, object: 0, header: header.clone() });
+        let create = self.resources[index].init(header);
+        Some(Added { index, create })
+    }
+
+    /// The resource a `RegisterResource` returns untouched: the id's, if it names `object`. The vertex buffer's
+    /// (`0x75770D`) and the declaration's (`0x757DE2`) compare `+0x14`, the others `+0x20`.
+    fn recorded(&self, id: u32, object: u32) -> Option<Added> {
+        let index = self.find(id)?;
+        let resource = &self.resources[index];
+        let named = match self.kind {
+            Kind::VertexBuffer | Kind::VertexDecl => resource.object,
+            _ => resource.header.object,
+        };
+        (named == object).then_some(Added { index, create: false })
+    }
+
+    fn register(&mut self, id: u32, object: u32, flags: u32, body: Body) -> Option<Added> {
+        if body.kind() != self.kind {
+            return None;
+        }
+        self.recorded(id, object).or_else(|| self.add(Header { id, flags, object, body }))
+    }
+
+    /// The index manager's `RegisterResource` (`0x7571A0`).
+    pub fn register_index_buffer(&mut self, id: u32, object: u32, flags: u32, desc: &BufferDesc) -> Option<Added> {
+        let &BufferDesc { format, usage, pool, size: length } = desc;
+        self.register(id, object, flags, Body::IndexBuffer { format, usage, pool, length })
+    }
+
+    /// The vertex manager's `RegisterResource` (`0x7576F0`).
+    pub fn register_vertex_buffer(&mut self, id: u32, object: u32, flags: u32, desc: &BufferDesc) -> Option<Added> {
+        let &BufferDesc { format, usage, pool, size: length } = desc;
+        self.register(id, object, flags, Body::VertexBuffer { format, usage, pool, length })
+    }
+
+    /// The pixel shader manager's `RegisterResource` (`0x7579E0`): flags bits 0 and 1 are set.
+    pub fn register_pixel_shader(&mut self, id: u32, object: u32, flags: u32) -> Option<Added> {
+        self.register(id, object, flags | 3, Body::PixelShader)
+    }
+
+    /// The declaration manager's `RegisterResource` (`0x757DC0`). `elements` is what `GetDeclaration` counts.
+    pub fn register_vertex_decl(&mut self, id: u32, object: u32, flags: u32, elements: u32) -> Option<Added> {
+        self.register(id, object, flags, Body::VertexDecl { elements })
+    }
+
+    /// The vertex shader manager's `RegisterResource` (`0x7585C0`): flags bits 0 and 1 are set.
+    pub fn register_vertex_shader(&mut self, id: u32, object: u32, flags: u32) -> Option<Added> {
+        self.register(id, object, flags | 3, Body::VertexShader)
+    }
+
+    /// The surface manager's `RegisterResource` (`0x758270`): flags bit 0 is set, and for a surface whose
+    /// `GetContainer` gives a texture (`in_texture`) bit 1 too, in the header and in the id's resource (`0x758364`).
+    /// Such a resource is then kept as it is, so its own flags and its header's part.
+    pub fn register_surface(
+        &mut self,
+        id: u32,
+        object: u32,
+        flags: u32,
+        desc: &SurfaceDesc,
+        in_texture: bool,
+    ) -> Option<Added> {
+        if self.kind != Kind::Surface {
+            return None;
+        }
+        if let Some(found) = self.recorded(id, object) {
+            return Some(found);
+        }
+        let mut flags = flags | 1;
+        if in_texture {
+            flags |= NO_DATA;
+            if let Some(index) = self.find(id) {
+                self.resources[index].flags |= NO_DATA;
+            }
+        }
+        let &SurfaceDesc { format, usage, pool, multisample_type, multisample_quality, width, height } = desc;
+        let body = Body::Surface { format, usage, pool, multisample_type, multisample_quality, width, height };
+        self.add(Header { id, flags, object, body })
+    }
+
+    /// The texture manager's `RegisterResource` (`0x758AC0`). `resource_type` is what `GetType` answers, `levels`
+    /// what `GetLevelCount` does, and `level` the description of level 0. A volume texture (4) is refused; a type that
+    /// is neither a texture (3) nor a cube texture (5) is recorded with a description of zeros. The depth is 0.
+    pub fn register_texture(
+        &mut self,
+        id: u32,
+        object: u32,
+        flags: u32,
+        resource_type: u32,
+        levels: u32,
+        level: &SurfaceDesc,
+    ) -> Option<Added> {
+        if self.kind != Kind::Texture {
+            return None;
+        }
+        if let Some(found) = self.recorded(id, object) {
+            return Some(found);
+        }
+        let zeros = SurfaceDesc {
+            format: 0,
+            usage: 0,
+            pool: 0,
+            multisample_type: 0,
+            multisample_quality: 0,
+            width: 0,
+            height: 0,
+        };
+        let level = match resource_type {
+            3 | 5 => level,
+            4 => return None,
+            _ => &zeros,
+        };
+        let &SurfaceDesc { format, usage, pool, multisample_type, multisample_quality, width, height } = level;
+        let body = Body::Texture {
+            format,
+            resource_type,
+            usage,
+            pool,
+            multisample_type,
+            multisample_quality,
+            width,
+            height,
+            depth: 0,
+            levels,
+        };
+        self.add(Header { id, flags, object, body })
+    }
+}
+
 #[cfg(test)]
 mod fn_vectors_precache_formats {
     use super::*;
@@ -574,7 +829,7 @@ mod fn_vectors_precache_formats {
         (1..=len).map(|i| i as u8).collect()
     }
 
-    fn load(text: &str, function: &str) -> Vectors {
+    pub(super) fn load(text: &str, function: &str) -> Vectors {
         let v = Vectors::parse(text).expect("vectors file");
         assert_eq!(v.header("function"), Some(function));
         assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
@@ -585,7 +840,7 @@ mod fn_vectors_precache_formats {
         v
     }
 
-    fn word(bytes: &[u8], at: usize) -> u32 {
+    pub(super) fn word(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
     }
 
@@ -948,6 +1203,440 @@ mod fn_vectors_precache_formats {
                 records += file.records.len();
             }
             println!("{}: 34 files, {records} records", kind.stem());
+        }
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_precache_registry {
+    use super::fn_vectors_precache_formats::{load, word};
+    use super::*;
+    use mercs2_formats::fn_vectors::Case;
+
+    /// Where the specs put the manager, its two resources and the block the allocator hands out.
+    const MGR: u32 = 0x019F_8000;
+    const A: u32 = 0x019F_8100;
+    const B: u32 = 0x019F_8200;
+    const C: u32 = 0x019F_8300;
+    const NEW: u32 = 0x019F_9000;
+
+    /// The header of `kind` whose words start at `at`.
+    fn header_at(kind: Kind, block: &[u8], at: usize) -> Header {
+        let words: Vec<u32> = (3..kind.header_size() / 4).map(|i| word(block, at + 4 * i)).collect();
+        Header {
+            id: word(block, at),
+            flags: word(block, at + 4),
+            object: word(block, at + 8),
+            body: Body::from_words(kind, &words).expect("body"),
+        }
+    }
+
+    /// The resource object at the start of `block`.
+    fn resource_at(kind: Kind, block: &[u8]) -> Resource {
+        Resource {
+            id: word(block, 0xc),
+            flags: word(block, 0x10),
+            object: word(block, 0x14),
+            header: header_at(kind, block, 0x18),
+        }
+    }
+
+    /// The bytes a resource of `kind` keeps its fields in: `+0xC` to the end of its header.
+    fn fields(kind: Kind) -> std::ops::Range<usize> {
+        0xc..0x18 + kind.header_size()
+    }
+
+    /// A resource block after a call: outside `changed` it is what went in.
+    fn untouched(before: &[u8], after: &[u8], changed: &[std::ops::Range<usize>], case: u32) {
+        assert_eq!(before.len(), after.len(), "case {case}");
+        for (i, (b, a)) in before.iter().zip(after).enumerate() {
+            assert!(b == a || changed.iter().any(|r| r.contains(&i)), "case {case}: byte {i:#x} written");
+        }
+    }
+
+    /// The list from the manager block's head: the resources' addresses and the resources.
+    fn list(kind: Kind, manager: &[u8], blocks: &[(u32, &[u8])], case: u32) -> (Vec<u32>, Registry) {
+        let count = word(manager, 0x10);
+        assert!(count as usize <= blocks.len(), "case {case}: {count} resources");
+        let (mut addresses, mut resources) = (Vec::new(), Vec::new());
+        let mut at = word(manager, 0x18);
+        while at != 0 {
+            assert!(addresses.len() < blocks.len(), "case {case}: the list does not end");
+            let block = blocks.iter().find(|b| b.0 == at).expect("a resource of the spec").1;
+            addresses.push(at);
+            resources.push(resource_at(kind, block));
+            at = word(block, 4);
+        }
+        assert_eq!(addresses.len() as u32, count, "case {case}: the count");
+        (addresses, Registry { kind, resources })
+    }
+
+    /// The manager and resources the exe leaves against the port's registry, and the address it returns against the
+    /// index the port returns. `mgr` and `a` are the inputs and outputs of the manager and the first resource; `b` of
+    /// the second, where the spec has one.
+    struct After<'a> {
+        mgr: (&'a [u8], &'a [u8]),
+        a: (&'a [u8], &'a [u8]),
+        b: Option<(&'a [u8], &'a [u8])>,
+        new: (&'a [u8], &'a [u8]),
+    }
+
+    impl After<'_> {
+        fn blocks(&self, out: bool) -> Vec<(u32, &[u8])> {
+            let mut blocks = vec![(A, if out { self.a.1 } else { self.a.0 })];
+            if let Some(b) = self.b {
+                blocks.push((B, if out { b.1 } else { b.0 }));
+            }
+            if out {
+                blocks.push((NEW, self.new.1));
+            }
+            blocks
+        }
+
+        fn check(&self, c: &Case, kind: Kind, port: &Registry, added: Option<Added>) {
+            let case = c.index;
+            let (before, _) = list(kind, self.mgr.0, &self.blocks(false), case);
+            let (after, registry) = list(kind, self.mgr.1, &self.blocks(true), case);
+            assert_eq!(port, &registry, "case {case}");
+            let returned = added.map_or(0, |a| after[a.index]);
+            assert_eq!(c.output_u32(0), returned, "case {case}: the resource returned");
+            assert!(added.is_none_or(|a| !a.create), "case {case}: no object to make");
+
+            assert_eq!(&after[..before.len()], before, "case {case}: the list keeps its order");
+            untouched(self.mgr.0, self.mgr.1, &[0x10..0x14, 0x18..0x1c], case);
+            // A push writes `+4` and `+8`; `InitResource` writes the fields.
+            untouched(self.a.0, self.a.1, &[4..8, fields(kind)], case);
+            if let Some((b0, b1)) = self.b {
+                untouched(b0, b1, &[4..8, fields(kind)], case);
+            }
+            if after.len() == before.len() {
+                assert!(self.new.1.iter().all(|&b| b == 0), "case {case}: nothing allocated");
+            } else {
+                assert_eq!(after.last(), Some(&NEW), "case {case}: appended at the tail");
+                let new = self.new.1;
+                assert_eq!((word(new, 4), word(new, 8)), (0, MGR + 0x18), "case {case}: the new resource's links");
+                assert!(new[fields(kind).end..].iter().all(|&b| b == 0), "case {case}: past the header");
+            }
+        }
+    }
+
+    /// `AddResource`: inputs `self, h, mgr, a, b, hdr, new`; outputs `eax, mgr, a, b, new, calls`.
+    fn check_add(text: &str, function: &str, kind: Kind) {
+        let v = load(text, function);
+        for c in &v.cases {
+            let after = After {
+                mgr: (&c.inputs[2], &c.outputs[1]),
+                a: (&c.inputs[3], &c.outputs[2]),
+                b: Some((&c.inputs[4], &c.outputs[3])),
+                new: (&c.inputs[6], &c.outputs[4]),
+            };
+            let (_, mut port) = list(kind, after.mgr.0, &after.blocks(false), c.index);
+            let added = port.add(header_at(kind, &c.inputs[5], 0));
+            assert!(added.is_some(), "case {}", c.index);
+            after.check(c, kind, &port, added);
+        }
+    }
+
+    /// The inputs of a `RegisterResource` beyond the manager and resources.
+    struct Call<'a> {
+        id: u32,
+        object: u32,
+        flags: u32,
+        desc: &'a [u8],
+    }
+
+    /// `RegisterResource`: inputs `self, id, res, rflags, mgr, a, [desc,] new`; outputs `eax, mgr, a, new, calls`.
+    fn check_register(
+        text: &str,
+        function: &str,
+        kind: Kind,
+        register: impl Fn(&mut Registry, &Call) -> Option<Added>,
+    ) {
+        let v = load(text, function);
+        for c in &v.cases {
+            let has_desc = !matches!(kind, Kind::VertexShader | Kind::PixelShader);
+            let new = if has_desc { 7 } else { 6 };
+            let after = After {
+                mgr: (&c.inputs[4], &c.outputs[1]),
+                a: (&c.inputs[5], &c.outputs[2]),
+                b: None,
+                new: (&c.inputs[new], &c.outputs[3]),
+            };
+            let (_, mut port) = list(kind, after.mgr.0, &after.blocks(false), c.index);
+            let call = Call {
+                id: c.input_u32(1),
+                object: c.input_u32(2),
+                flags: c.input_u32(3),
+                desc: if has_desc { &c.inputs[6] } else { &[] },
+            };
+            let added = register(&mut port, &call);
+            after.check(c, kind, &port, added);
+        }
+    }
+
+    /// The `D3DSURFACE_DESC` words of the surface and texture specs.
+    fn surface_desc(d: &[u8]) -> SurfaceDesc {
+        SurfaceDesc {
+            format: word(d, 0),
+            usage: word(d, 8),
+            pool: word(d, 0xc),
+            multisample_type: word(d, 0x10),
+            multisample_quality: word(d, 0x14),
+            width: word(d, 0x18),
+            height: word(d, 0x1c),
+        }
+    }
+
+    fn buffer_desc(d: &[u8]) -> BufferDesc {
+        BufferDesc { format: word(d, 0), usage: word(d, 8), pool: word(d, 0xc), size: word(d, 0x10) }
+    }
+
+    macro_rules! add_resource {
+        ($test:ident, $file:literal, $function:literal, $kind:expr) => {
+            #[test]
+            fn $test() {
+                check_add(include_str!($file), $function, $kind);
+            }
+        };
+    }
+
+    add_resource!(fn_00757100_index_add, "../tests/fn_vectors/00757100.vec", "0x00757100", Kind::IndexBuffer);
+    add_resource!(fn_00757650_vertex_add, "../tests/fn_vectors/00757650.vec", "0x00757650", Kind::VertexBuffer);
+    add_resource!(fn_00757940_pshader_add, "../tests/fn_vectors/00757940.vec", "0x00757940", Kind::PixelShader);
+    add_resource!(fn_00757d20_vertdecl_add, "../tests/fn_vectors/00757d20.vec", "0x00757d20", Kind::VertexDecl);
+    add_resource!(fn_007581d0_surface_add, "../tests/fn_vectors/007581d0.vec", "0x007581d0", Kind::Surface);
+    add_resource!(fn_00758520_vshader_add, "../tests/fn_vectors/00758520.vec", "0x00758520", Kind::VertexShader);
+    add_resource!(fn_00758a20_texture_add, "../tests/fn_vectors/00758a20.vec", "0x00758a20", Kind::Texture);
+    add_resource!(fn_00758e70_display_add, "../tests/fn_vectors/00758e70.vec", "0x00758e70", Kind::DisplayList);
+
+    #[test]
+    fn fn_007571a0_index_register() {
+        let text = include_str!("../tests/fn_vectors/007571a0.vec");
+        check_register(text, "0x007571a0", Kind::IndexBuffer, |r, c| {
+            r.register_index_buffer(c.id, c.object, c.flags, &buffer_desc(c.desc))
+        });
+    }
+
+    #[test]
+    fn fn_007576f0_vertex_register() {
+        let text = include_str!("../tests/fn_vectors/007576f0.vec");
+        check_register(text, "0x007576f0", Kind::VertexBuffer, |r, c| {
+            r.register_vertex_buffer(c.id, c.object, c.flags, &buffer_desc(c.desc))
+        });
+    }
+
+    #[test]
+    fn fn_007579e0_pshader_register() {
+        let text = include_str!("../tests/fn_vectors/007579e0.vec");
+        check_register(text, "0x007579e0", Kind::PixelShader, |r, c| r.register_pixel_shader(c.id, c.object, c.flags));
+    }
+
+    #[test]
+    fn fn_007585c0_vshader_register() {
+        let text = include_str!("../tests/fn_vectors/007585c0.vec");
+        check_register(text, "0x007585c0", Kind::VertexShader, |r, c| r.register_vertex_shader(c.id, c.object, c.flags));
+    }
+
+    #[test]
+    fn fn_00757dc0_vertdecl_register() {
+        let text = include_str!("../tests/fn_vectors/00757dc0.vec");
+        check_register(text, "0x00757dc0", Kind::VertexDecl, |r, c| {
+            r.register_vertex_decl(c.id, c.object, c.flags, word(c.desc, 0))
+        });
+    }
+
+    #[test]
+    fn fn_00758270_surface_register() {
+        let text = include_str!("../tests/fn_vectors/00758270.vec");
+        check_register(text, "0x00758270", Kind::Surface, |r, c| {
+            // `GetContainer` succeeded and gave something.
+            let in_texture = word(c.desc, 0x28) != 0 && word(c.desc, 0x2c) as i32 >= 0;
+            r.register_surface(c.id, c.object, c.flags, &surface_desc(c.desc), in_texture)
+        });
+    }
+
+    #[test]
+    fn fn_00758ac0_texture_register() {
+        let text = include_str!("../tests/fn_vectors/00758ac0.vec");
+        check_register(text, "0x00758ac0", Kind::Texture, |r, c| {
+            let (resource_type, levels) = (word(c.desc, 0x20), word(c.desc, 0x24));
+            r.register_texture(c.id, c.object, c.flags, resource_type, levels, &surface_desc(c.desc))
+        });
+    }
+
+    /// The stub index of each recorded call; `arguments` holds each stub's argument count.
+    fn called(calls: &[u8], arguments: &[usize], case: u32) -> Vec<usize> {
+        let count = word(calls, 0) as usize;
+        assert!(count <= 8, "case {case}: {count} calls");
+        let mut at = 4;
+        (0..count)
+            .map(|_| {
+                let stub = word(calls, at) as usize;
+                at += 8 + 4 * arguments[stub];
+                stub
+            })
+            .collect()
+    }
+
+    /// `InitResource`: inputs `self, h, a, hdr`; outputs `a, calls`. Stub 2, where `arguments` lists one, is the
+    /// Direct3D creation (the shaders' specs: the log of the failed table lookup).
+    fn check_init(text: &str, function: &str, kind: Kind, arguments: &[usize]) {
+        let v = load(text, function);
+        let mut made = 0;
+        for c in &v.cases {
+            let mut port = resource_at(kind, &c.inputs[2]);
+            let create = port.init(header_at(kind, &c.inputs[3], 0));
+            assert_eq!(port, resource_at(kind, &c.outputs[0]), "case {}", c.index);
+            untouched(&c.inputs[2], &c.outputs[0], std::slice::from_ref(&fields(kind)), c.index);
+            let creating = called(&c.outputs[1], arguments, c.index).contains(&2);
+            assert_eq!(create, creating, "case {}: an object to make", c.index);
+            made += u32::from(create);
+        }
+        let makes = !matches!(kind, Kind::VertexDecl | Kind::DisplayList);
+        assert_eq!(made, u32::from(makes), "one case has no object");
+    }
+
+    macro_rules! init_resource {
+        ($test:ident, $file:literal, $function:literal, $kind:expr, $arguments:expr) => {
+            #[test]
+            fn $test() {
+                check_init(include_str!($file), $function, $kind, $arguments);
+            }
+        };
+    }
+
+    init_resource!(fn_00756dd0_index_init, "../tests/fn_vectors/00756dd0.vec", "0x00756dd0", Kind::IndexBuffer, &[1, 1, 7]);
+    init_resource!(
+        fn_00757300_vertex_init,
+        "../tests/fn_vectors/00757300.vec",
+        "0x00757300",
+        Kind::VertexBuffer,
+        &[1, 1, 7, 1]
+    );
+    init_resource!(
+        fn_00757800_pshader_init,
+        "../tests/fn_vectors/00757800.vec",
+        "0x00757800",
+        Kind::PixelShader,
+        &[1, 1, 1]
+    );
+    init_resource!(
+        fn_007583e0_vshader_init,
+        "../tests/fn_vectors/007583e0.vec",
+        "0x007583e0",
+        Kind::VertexShader,
+        &[1, 1, 1]
+    );
+    init_resource!(fn_00757a80_vertdecl_init, "../tests/fn_vectors/00757a80.vec", "0x00757a80", Kind::VertexDecl, &[1, 1]);
+    init_resource!(
+        fn_00757eb0_surface_init,
+        "../tests/fn_vectors/00757eb0.vec",
+        "0x00757eb0",
+        Kind::Surface,
+        &[1, 1, 7, 1]
+    );
+    init_resource!(
+        fn_00758660_texture_init,
+        "../tests/fn_vectors/00758660.vec",
+        "0x00758660",
+        Kind::Texture,
+        &[1, 1, 9, 1, 2]
+    );
+    init_resource!(fn_00758c80_display_init, "../tests/fn_vectors/00758c80.vec", "0x00758c80", Kind::DisplayList, &[1]);
+
+    #[test]
+    fn fn_00758f30_base_init_copies_three_words() {
+        let v = load(include_str!("../tests/fn_vectors/00758f30.vec"), "0x00758f30");
+        for c in &v.cases {
+            let (a, hdr) = (&c.inputs[2], &c.inputs[3]);
+            let kind = Kind::VertexShader;
+            let mut port = Resource { id: word(a, 0xc), flags: word(a, 0x10), object: word(a, 0x14), header: header_at(kind, hdr, 0) };
+            port.init_base(&header_at(kind, hdr, 0));
+            let out = &c.outputs[0];
+            let exe = (word(out, 0xc), word(out, 0x10), word(out, 0x14));
+            assert_eq!((port.id, port.flags, port.object), exe, "case {}", c.index);
+            untouched(a, out, std::slice::from_ref(&(0xc..0x18)), c.index);
+        }
+    }
+
+    /// A resource that only has what the list functions look at.
+    fn bare(id: u32, object: u32) -> Resource {
+        let header = Header { id, flags: 0, object, body: Body::VertexShader };
+        Resource { id, flags: 0, object, header }
+    }
+
+    #[test]
+    fn fn_00758f50_push_appends_at_the_tail() {
+        let v = load(include_str!("../tests/fn_vectors/00758f50.vec"), "0x00758f50");
+        for c in &v.cases {
+            let case = c.index;
+            // Each resource is told from the others by its address.
+            let walk = |manager: &[u8], blocks: &[&[u8]]| {
+                let (mut at, mut ids) = (word(manager, 0x18), Vec::new());
+                while at != 0 {
+                    assert!(ids.len() < 3, "case {case}: the list does not end");
+                    ids.push(at);
+                    at = word(blocks[[A, B, C].iter().position(|&x| x == at).expect("a resource")], 4);
+                }
+                ids
+            };
+            let before = walk(&c.inputs[2], &[&c.inputs[3], &c.inputs[4], &c.inputs[5]]);
+            let after = walk(&c.outputs[0], &[&c.outputs[1], &c.outputs[2], &c.outputs[3]]);
+            let resources = before.iter().map(|&at| bare(at, 0)).collect();
+            let mut port = Registry { kind: Kind::VertexShader, resources };
+            let index = port.push(bare(C, 0));
+            assert_eq!(port.resources.iter().map(|r| r.id).collect::<Vec<_>>(), after, "case {case}");
+            assert_eq!(index, before.len(), "case {case}");
+            assert_eq!(word(&c.outputs[0], 0x10) as usize, port.resources.len(), "case {case}: the count");
+            assert_eq!((word(&c.outputs[3], 4), word(&c.outputs[3], 8)), (0, MGR + 0x18), "case {case}: links");
+        }
+    }
+
+    #[test]
+    fn fn_00758fb0_find_for_passes_the_headers_id() {
+        let v = load(include_str!("../tests/fn_vectors/00758fb0.vec"), "0x00758fb0");
+        for c in &v.cases {
+            // The one call: the manager and the id the exe hands its find.
+            let calls = &c.outputs[1];
+            assert_eq!((word(calls, 0), word(calls, 12)), (1, MGR), "case {}", c.index);
+            let id = word(calls, 16);
+            let header = header_at(Kind::VertexShader, &c.inputs[3], 0);
+            let port = Registry { kind: Kind::VertexShader, resources: vec![bare(!id, 0), bare(id, 0)] };
+            assert_eq!(port.find_for(&header), Some(1), "case {}", c.index);
+            assert_eq!(port.find_for(&header), port.find(id), "case {}", c.index);
+        }
+    }
+
+    /// The addresses and resources of the two-resource specs of the finds, from the manager's head.
+    fn found_list(c: &Case) -> (Vec<u32>, Registry) {
+        let (mut addresses, mut resources) = (Vec::new(), Vec::new());
+        let mut at = word(&c.inputs[2], 0x18);
+        while at != 0 {
+            assert!(addresses.len() < 2, "case {}: the list does not end", c.index);
+            let block = &c.inputs[if at == A { 3 } else { 4 }];
+            addresses.push(at);
+            resources.push(bare(word(block, 0xc), word(block, 0x14)));
+            at = word(block, 4);
+        }
+        (addresses, Registry { kind: Kind::VertexShader, resources })
+    }
+
+    #[test]
+    fn fn_00758fd0_find_takes_the_first_of_the_id() {
+        let v = load(include_str!("../tests/fn_vectors/00758fd0.vec"), "0x00758fd0");
+        for c in &v.cases {
+            let (addresses, port) = found_list(c);
+            let found = port.find(c.input_u32(1)).map_or(0, |i| addresses[i]);
+            assert_eq!(found, c.output_u32(0), "case {}", c.index);
+        }
+    }
+
+    #[test]
+    fn fn_00758ff0_id_of_takes_the_first_with_the_object() {
+        let v = load(include_str!("../tests/fn_vectors/00758ff0.vec"), "0x00758ff0");
+        for c in &v.cases {
+            let (_, port) = found_list(c);
+            assert_eq!(port.id_of(c.input_u32(1)), c.output_u32(0), "case {}", c.index);
         }
     }
 }
