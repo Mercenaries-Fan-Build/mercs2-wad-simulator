@@ -1,0 +1,31 @@
+name: the sound command queue's post, 0x446340 (thunk through slot 0x024552AC; body 0x544226 in the dumps)
+function: 0x00446340
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+thread:
+  tls_array: {0: block}
+# ecx = the 0x1C-byte command. Reads the gate byte 0x0122DDA0, the count 0x0122CEF8 (signed, `jge` at 0x80), the mask byte
+# 0x0122CEFC, the counts 0x0122CF00[8]; writes slot `count` at 0x0122CF20 (movq: bit for bit), its flag 0x0122DD20[count] =
+# mask, the count + 1 and each subscriber's count + 1. The window is four slots; the count is 0..3, or 0x80 and above (full).
+# The word stored at [0x0122DDA4] from the thread block is not captured: the port has no counterpart.
+args:
+  - {name: record, kind: in, reg: ecx, size: 28}
+  - {name: gate, kind: global, address: 0x0122DDA0, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: queue, kind: global, address: 0x0122CEF8, size: 40, fields: [
+      {name: count, offset: 0, kind: int, min: 0, max: 3, edges: bounded}, {name: mask, offset: 4, kind: u8},
+      {name: p0, offset: 8, kind: int, min: -2, max: 4, edges: bounded}, {name: p1, offset: 12, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p2, offset: 16, kind: int, min: -2, max: 4, edges: bounded}, {name: p3, offset: 20, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p4, offset: 24, kind: int, min: -2, max: 4, edges: bounded}, {name: p5, offset: 28, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p6, offset: 32, kind: int, min: -2, max: 4, edges: bounded}, {name: p7, offset: 36, kind: int, min: -2, max: 4, edges: bounded}]}
+  - {name: flags, kind: global, address: 0x0122DD20, size: 4}
+  - {name: slots, kind: global, address: 0x0122CF20, size: 112}
+capture: ["mem:0x0122CEF8:40", "mem:0x0122DD20:4", "mem:0x0122CF20:112"]
+cases:
+  - {queue: {count: 0, mask: 3, p0: 0, p1: 1}}
+  - {queue: {count: 2, mask: 0xFF}}
+  - {queue: {count: 1, mask: 0}}
+  - {queue: {count: 1, mask: 3}, gate: {v: 1}}
+  - {queue: {count: 128, mask: 3}}
+  - {queue: {count: 200, mask: 3}}
+generate: {seed: 4477760, count: 80, edges: true}
