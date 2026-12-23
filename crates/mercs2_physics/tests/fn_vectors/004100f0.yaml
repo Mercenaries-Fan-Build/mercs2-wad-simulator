@@ -1,0 +1,50 @@
+name: "0x4100F0: fill a gate row for one joint record of one node"
+# EAX = the row, EDX = the instance, cdecl(node, record). Body A is the instance's link for the node, body B for the
+# record's +4 (0x430E30, a slot; the node is the value compared with link +0x4C). The kind (+8) 4 or 7 only. Targets:
+# kind 7 open = -0.0 - rec[0x9C], closed = rec[0x98]; kind 4 open = rec[0x64] x [0xD69ABC], closed 0. The instance of
+# the record is found on body A (0x41EEA0, a slot: the list at link +0x18, entries {next, +8 made {+8 record,
+# +0xC instance}}), whose +0xC is the data; both get a reference.
+function: 0x004100F0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+args:
+  - {name: node, kind: int, min: 1, max: 2, edges: bounded}
+  - {name: record, kind: ptr, to: rec}
+  - {name: instance, kind: ptr, to: inst, reg: edx}
+  - {name: row, kind: this, size: 0x30, fill: 0, reg: eax}
+  - name: rec
+    kind: heap
+    size: 0x118
+    fields:
+      - {name: other, offset: 4, kind: int, min: 1, max: 2, edges: bounded}
+      - {name: kind, offset: 8, kind: int, min: 4, max: 7, edges: bounded}
+      - {name: upper, offset: 0x64, kind: f32, min: -360, max: 360}
+      - {name: slide_a, offset: 0x98, kind: f32, min: -20, max: 20}
+      - {name: slide_b, offset: 0x9C, kind: f32, min: -20, max: 20}
+  - {name: inst, kind: heap, size: 0x58, fields: [{name: links, offset: 0x4C, kind: ptr, to: array}, {name: count, offset: 0x50, kind: int, min: 0, max: 2, edges: bounded, default: 2}, {name: flag, offset: 0x54, kind: int, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: array, kind: heap, size: 8, fields: [{name: l0, offset: 0, kind: ptr, to: linka}, {name: l1, offset: 4, kind: ptr, to: linkb}]}
+  - {name: linka, kind: heap, size: 0x64, fields: [{name: made, offset: 0x18, kind: ptr, to: head}, {name: node, offset: 0x4C, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: id, offset: 0x60, kind: int, min: 100, max: 100, edges: none, default: 100}]}
+  - {name: linkb, kind: heap, size: 0x64, fields: [{name: made, offset: 0x18, kind: ptr, to: tail}, {name: node, offset: 0x4C, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: id, offset: 0x60, kind: int, min: 101, max: 101, edges: none, default: 101}]}
+  - {name: head, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: tail}, {name: made, offset: 8, kind: ptr, to: entry}]}
+  - {name: tail, kind: heap, size: 0x10, fields: [{name: end, offset: 8, kind: int, min: 0, max: 0, edges: none, default: 0}]}
+  - {name: entry, kind: heap, size: 0x10, fields: [{name: record, offset: 8, kind: ptr, to: rec}, {name: instance, offset: 0x0C, kind: ptr, to: made}]}
+  - {name: made, kind: heap, size: 0x2C, fields: [{name: size, offset: 4, kind: u16, edges: none, min: 0x2C, max: 0x2C, default: 0x2C}, {name: refs, offset: 6, kind: u16, edges: none, min: 1, max: 1, default: 1}, {name: data, offset: 0x0C, kind: ptr, to: data}]}
+  - {name: data, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, edges: none, min: 0xE0, max: 0xE0, default: 0xE0}, {name: refs, offset: 6, kind: u16, edges: none, min: 1, max: 1, default: 1}]}
+capture: [eax, this]
+cases:
+  - {node: 1, rec: {other: 2, kind: 4, upper: 90}}
+  - {node: 1, rec: {other: 2, kind: 7, slide_b: 7}}
+  - {node: 1, rec: {other: 2, kind: 7, slide_a: "-0", slide_b: "-0"}}
+  - {node: 1, rec: {other: 2, kind: 5}}
+  - {node: 3, rec: {other: 2, kind: 4}}
+  - {node: 1, rec: {other: 3, kind: 4}}
+  # Other kinds, no links, and body A without the instance (node 2).
+  - {node: 1, rec: {other: 2, kind: 3}}
+  - {node: 1, rec: {other: 2, kind: 8}}
+  - {node: 1, rec: {other: 2, kind: 4}, inst: {count: 0}}
+  - {node: 2, rec: {other: 1, kind: 4, upper: 90}}
+  - {node: 1, rec: {other: 2, kind: 7, slide_a: 10, slide_b: -10}}
+  - {node: 1, rec: {other: 2, kind: 4, upper: -90}}
+generate: {seed: 4100, count: 100, edges: true}
