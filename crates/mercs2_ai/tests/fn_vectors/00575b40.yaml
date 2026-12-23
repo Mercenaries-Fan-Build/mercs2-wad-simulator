@@ -1,0 +1,44 @@
+# 0x575B40 mind::deed_worth: ecx = a side, edx = a code; stack: the weight; xmm0. The pairs at 0x17A4898 (side, factor),
+#   searched through the SecuROM slot [0x2455198]; the table of the codes is at 0x575BB4.
+# Cases: every code from 0 to 7, side 0, a side in the first, a later and no pair, NaN and infinities.
+name: fn_00575b40_deed_worth
+function: 0x00575b40
+convention: fastcall
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: side, kind: int, default: 7, edges: none, min: 0, max: 12}
+  - {name: code, kind: int, default: 1, edges: bounded, min: 0, max: 8}
+  - {name: weight, kind: f32, min: -10, max: 10}
+  - name: rates
+    kind: global
+    address: 0x017A4898
+    size: 0x40
+    fields:
+      - {name: s0, offset: 0x00, kind: int, default: 0, edges: none}
+      - {name: r0, offset: 0x04, kind: f32, default: 3}
+      - {name: s1, offset: 0x08, kind: int, default: 7, edges: none}
+      - {name: r1, offset: 0x0C, kind: f32, default: 0.3}
+      - {name: s2, offset: 0x10, kind: int, default: 7, edges: none}
+      - {name: r2, offset: 0x14, kind: f32, default: 2}
+      - {name: s7, offset: 0x38, kind: int, default: 9, edges: none}
+      - {name: r7, offset: 0x3C, kind: f32, default: -1.5}
+capture: [xmm0_lo32]
+cases:
+  - [7, 0, 0.5]
+  - [7, 1, 0.5]
+  - [7, 2, 0.5]
+  - [7, 3, 0.5]
+  - [7, 4, 0.5]
+  - [7, 5, 0.5]
+  - [7, 6, 0.5]
+  - [7, 7, 0.5]
+  - [7, -1, 0.5]
+  - [0, 0, 0.5]
+  - [9, 6, 0.7]
+  - [8, 1, 0.7]
+  - [7, 1, "nan"]
+  - [7, 1, "inf"]
+  - [7, 5, "nan"]
+generate: {seed: 25, count: 80, edges: true}
