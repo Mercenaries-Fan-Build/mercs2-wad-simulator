@@ -1,0 +1,46 @@
+# FUN_0086D390 (pc-v10, 0x86D390..0x86D3DF): `luaM_realloc_` (lmem.c:76) of the exe, with the debug build's two extra arguments. cdecl, six stack
+# arguments (0x86D3A8.. reads [ebp+8] L, +0xc block, +0x10 osize, +0x14 nsize, +0x18 file, +0x1c line), `ret` pops 0.
+# Reads: g = [L+0x10]; frealloc = [g+0xc]; ud = [g+0x10]; totalbytes = [g+0x44]. It pushes (ud, block, osize, nsize, file, line) and `call [g+0xc]`
+# (0x86D3BB, `add esp,0x18`); if the result is 0 and nsize != 0 (0x86D3C2 jnz, 0x86D3C6 jbe) it calls luaD_throw(L, 4) (0x868010, stubbed and
+# recorded); then `g->totalbytes += nsize - osize` (0x86D3D3 sub edi,ebx; 0x86D3D5 add [esi+0x44],edi). Returns the allocator's result in eax.
+# The allocator is a recording stub (at its own address, held in the g block's +0xc slot); this spec's stub returns a non-null value (the allocation
+# succeeds), 0086d390f.yaml's returns 0 (it fails). The throw stub returns, so after it the exe goes on to the totalbytes update, which the real
+# luaD_throw (a longjmp) never reaches: a row that throws compares the call, not the later words.
+# Cases (by number): 0 (0,16) a new block; 1 (16,32) growth; 2 (32,0) a free; 3 (0,0) both zero; 4 (16,16) same size; 5 (0,0x7fffffff) a large request;
+# 6 (0x7fffffff,1) a large shrink; 7 (1,0xffffffff) the whole word; 8 (0xffffffff,0) the largest free.
+function: 0x0086d390
+name: fn_0086d390
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: alloc
+    convention: cdecl
+    args: [{name: ud}, {name: ptr}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0x0E00F000
+  - {name: throw, convention: cdecl, args: [{name: L}, {name: code}], returns: 0, at: 0x00868010}
+args:
+  # `self` (+0x70, not read by the exe) holds L's own address, so the test can check the L the throw is made on.
+  - {name: L, kind: in, size: 0x80, fields: [{name: g, offset: 0x10, kind: ptr, to: G}, {name: self, offset: 0x70, kind: ptr, to: L}]}
+  - {name: block, kind: int, edges: none, default: 0}
+  - {name: osize, kind: int, edges: none, default: 0}
+  - {name: nsize, kind: int, edges: none, default: 0}
+  - {name: file, kind: int, edges: none, default: 0x00BEA260}
+  - {name: line, kind: int, edges: none, default: 0}
+  - name: G
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: fre, offset: 0xc, kind: stub, to: alloc}
+      - {name: ud, offset: 0x10, kind: int, default: "0x1234ABCD", edges: none}
+      - {name: total, offset: 0x44, kind: int, default: 1000, edges: none}
+capture: [eax, "out:G", calls]
+cases:
+  - {block: 0, osize: 0, nsize: 16}
+  - {block: "0x0E100000", osize: 16, nsize: 32}
+  - {block: "0x0E100000", osize: 32, nsize: 0}
+  - {block: 0, osize: 0, nsize: 0}
+  - {block: "0x0E100000", osize: 16, nsize: 16}
+  - {block: 0, osize: 0, nsize: "0x7fffffff"}
+  - {block: "0x0E100000", osize: "0x7fffffff", nsize: 1}
+  - {block: "0x0E100000", osize: 1, nsize: "0xffffffff"}
+  - {block: "0x0E100000", osize: "0xffffffff", nsize: 0}
