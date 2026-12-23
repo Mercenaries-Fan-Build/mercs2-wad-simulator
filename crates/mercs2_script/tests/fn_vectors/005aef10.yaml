@@ -1,0 +1,36 @@
+# FUN_005AEF10 (pc-v10, 0x5AEF10..0x5AEFAD), `Camera.SetYaw`: handle 0x59FF50 (argument 1), number 0x59F780 (argument 2),
+# else one nil; the number times [0xDF5B54] goes to 0x5AECC0 (esi = handle; message hash 0xC5F069BC, value), stubbed here
+# and recorded; its answer is pushed as a boolean by 0x4B86E0. The NULL handle runs 0x5AECC0 itself (005aef10_null.yaml).
+# Branches: posted (cases 1-7), argument 1 no userdata (8, 9), argument 2 no number (10, 11).
+function: 0x005aef10
+name: fn_005aef10
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - {name: post, convention: cdecl, args: [{name: handle, reg: esi}, {name: id}, {name: value}], returns: 1, at: 0x005aecc0}
+args:
+  - {name: L, kind: inout, size: 0x30, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x50}, {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}, {name: ci, offset: 20, kind: ptr, to: ci}, {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}]}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0x40, kind: int, default: 0x1234, edges: none}
+      - {name: t0, offset: 0x44, kind: int, default: 2, edges: none}
+      - {name: v1, offset: 0x48, kind: int, default: 0x42a00000, edges: none}
+      - {name: t1, offset: 0x4c, kind: int, default: 3, edges: none}
+capture: [eax, "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v1: 0}}
+  - {stk: {v1: 0x3e9a9fbe}}
+  - {stk: {v1: 0xc2b40000}}
+  - {stk: {v1: 0x43340000}}
+  - {stk: {v1: 0x7f800000}}
+  - {stk: {v0: 0x40001234, v1: 0x3f800000}}
+  - {stk: {t0: 3}}
+  - {stk: {t0: 0}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 1}}
