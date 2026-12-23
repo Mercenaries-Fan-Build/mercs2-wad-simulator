@@ -1,0 +1,23 @@
+# 0x7369E0 when [slot+4] already is the source (esi): the reference taken first keeps the node alive over its own unlink.
+function: 0x007369e0
+name: fn_007369e0_node_connect_itself
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: delete, convention: thiscall, args: [{name: self, reg: ecx}, {name: flag}], returns: 0}
+args:
+  - {name: node, kind: inout, size: 0x28, reg: esi, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: word, offset: 8, kind: u16, default: 0x000B},
+      {name: o0, offset: 0x0C, kind: ptr, to: slot},
+      {name: o1, offset: 0x10, kind: int, default: 12},
+      {name: count, offset: 0x1C, kind: u8, default: 2, min: 0, max: 4, edges: bounded}]}
+  - {name: slot, kind: inout, size: 8, reg: edi, fields: [{name: head, offset: 0, kind: int, default: 77}, {name: src, offset: 4, kind: ptr, to: node}]}
+  - {name: vt, kind: heap, size: 8, fields: [{name: d, offset: 4, kind: stub, to: delete}]}
+capture: ["out:node", "out:slot", calls]
+cases:
+  - {}
+  - {node: {word: "0x0003"}}
+  - {node: {count: 0}}
+  - {node: {count: 1}}
+generate: {seed: 73691, count: 20}
