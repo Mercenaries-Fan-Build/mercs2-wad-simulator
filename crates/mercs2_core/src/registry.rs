@@ -133,6 +133,166 @@ impl ComponentDescriptor {
     }
 }
 
+/// A component class's pool descriptor as the exe's static initialiser of the class leaves it (0x4C bytes at a fixed
+/// address), each field at its offset. The bytes `+0x30` and `+0x44` are not written by an initialiser and have no
+/// field. Distinct from [`ComponentDescriptor`], which is built from a world block's `schm`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolDescriptor {
+    /// `+0x00`: the class's vtable.
+    pub vtable: u32,
+    /// `+0x04`: `0xFFFF`.
+    pub word_04: u16,
+    /// `+0x06`: the registration number [`ClassRegistrar::register`] gives (`0xFFFF` before it).
+    pub registration: u16,
+    /// `+0x08`: flags; bit 3 picks the registrar's second list.
+    pub flags: u32,
+    /// `+0x0C`: `0x100`.
+    pub word_0c: u32,
+    /// `+0x10`: 0.
+    pub word_10: u32,
+    /// `+0x14`: 3.
+    pub word_14: u32,
+    /// `+0x18`: the vtable `0xBC5FF8`.
+    pub vtable_18: u32,
+    /// `+0x1C`: 0.
+    pub word_1c: u32,
+    /// `+0x20`: the record count [`pool_bytes`](Self::pool_bytes) sizes by; 0 from the initialiser.
+    pub count: i32,
+    /// `+0x24`: the record's size in bytes.
+    pub record_size: i16,
+    /// `+0x26`: 8 from the initialiser, the exponent of [`chunk_size`](Self::chunk_size).
+    pub chunk_shift: u16,
+    /// `+0x28`: `0x100`.
+    pub chunk_size: u32,
+    /// `+0x2C`: `0x9E3779B9`.
+    pub hash_seed: u32,
+    /// `+0x34`: 0.
+    pub word_34: u32,
+    /// `+0x38`: 0.
+    pub word_38: u32,
+    /// `+0x3C`: the address of the class's name.
+    pub name_address: u32,
+    /// `+0x40`: `0x100`.
+    pub word_40: u32,
+    /// `+0x48`: 0.
+    pub word_48: u32,
+}
+
+impl PoolDescriptor {
+    /// `0x640560` (thiscall, one argument; a vtable slot of the component descriptors): `+0x28` becomes `n`, and
+    /// `+0x26` the exponent field of `n` converted to `f32` (`cvtsi2ss`, rounding to nearest) less 127, as a word.
+    /// For a positive `n` that is the base-2 logarithm of the rounded float, rounded down; for 0 it is −127.
+    pub fn set_chunk_size(&mut self, n: i32) {
+        self.chunk_size = n as u32;
+        self.chunk_shift = ((((n as f32).to_bits() >> 23) & 0xFF) as i32 - 0x7F) as u16;
+    }
+
+    /// `0x645AD0` (a vtable slot of the component descriptors): `record_size · count + 4 · (count + (count >> shift))`
+    /// in 32-bit arithmetic, the record size sign-extended, the shift the low byte of `+0x26` (of which `sar` takes
+    /// five bits), arithmetic.
+    pub fn pool_bytes(&self) -> u32 {
+        let count = self.count;
+        let records = i32::from(self.record_size).wrapping_mul(count);
+        let links = (count >> (u32::from(self.chunk_shift as u8) & 31)).wrapping_add(count);
+        (records as u32).wrapping_add((links as u32).wrapping_mul(4))
+    }
+}
+
+/// The registrar `0x64A770`'s two lists of descriptors, in registration order: the table `0xEDBEC8` with the counter
+/// word `[0x1176058]`, and, for a descriptor with bit 3 of `+0x08` set, the table `0xEDBAC8` with the counter word
+/// `[0x117605C]` (that arm goes through the SecuROM slot `[0x244F738]`, `0x4CC62C` → `0x64A782`). A list's length
+/// is its counter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassRegistrar {
+    /// `0xEDBEC8`.
+    pub plain: Vec<u32>,
+    /// `0xEDBAC8`.
+    pub flagged: Vec<u32>,
+}
+
+impl ClassRegistrar {
+    /// `0x64A770` (`eax` = the descriptor): append the descriptor (by its address) to the list its flags pick, and
+    /// store at `+0x06` the low word of both lists' total length after the append.
+    pub fn register(&mut self, descriptor: &mut PoolDescriptor, address: u32) {
+        let list = if descriptor.flags & 8 != 0 { &mut self.flagged } else { &mut self.plain };
+        list.push(address);
+        descriptor.registration = (self.plain.len() + self.flagged.len()) as u16;
+    }
+}
+
+/// One component class as its static initialiser names it: the words of its [`PoolDescriptor`] that differ from
+/// class to class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExeClass {
+    /// The initialiser's address.
+    pub initialiser: u32,
+    /// The descriptor's address.
+    pub descriptor: u32,
+    pub name: &'static str,
+    pub name_address: u32,
+    pub vtable: u32,
+    pub flags: u32,
+    pub record_size: i16,
+}
+
+const fn class(initialiser: u32, descriptor: u32, name: &'static str, name_address: u32, vtable: u32, flags: u32, record_size: i16) -> ExeClass {
+    ExeClass { initialiser, descriptor, name, name_address, vtable, flags, record_size }
+}
+
+/// The classes of eighteen of the exe's descriptor initialisers (the player and animation clusters'; the exe has
+/// more), in address order.
+pub const EXE_CLASSES: [ExeClass; 18] = [
+    class(0x63_FEE0, 0x17B_CCC8, "HumanAnimationSystem", 0xBC_4DFC, 0xBB_EA58, 0, 0x34),
+    class(0x64_04C0, 0x17B_CF48, "ControllerVehicle", 0xBC_4F04, 0xBB_F020, 0, 4),
+    class(0x64_05A0, 0x17B_CF98, "ControllerCar", 0xBC_4F18, 0xBB_F070, 0, 4),
+    class(0x64_0650, 0x17B_CFE8, "ControllerBoat", 0xBC_4F28, 0xBB_F0C0, 0, 4),
+    class(0x64_0700, 0x17B_D038, "ControllerTank", 0xBC_4F38, 0xBB_F110, 0, 4),
+    class(0x64_1620, 0x17B_D6C8, "LandingZone", 0xBC_50D0, 0xBB_FBD0, 0, 8),
+    class(0x64_16D0, 0x17B_D718, "CashValue", 0xBC_50DC, 0xBB_FC20, 0, 4),
+    class(0x64_18F0, 0x17B_D808, "SeatParameters", 0xBC_5114, 0xBB_FD88, 0, 0x14),
+    class(0x64_19B0, 0x17B_D858, "EntranceParameters", 0xBC_5134, 0xBB_FE50, 0, 0x1C),
+    class(0x64_36B0, 0x17B_E528, "ColorAnimation", 0xBC_5490, 0xBC_1310, 0, 0x0C),
+    class(0x64_3760, 0x17B_E578, "ScaleAnimation", 0xBC_54A0, 0xBC_1360, 0, 0x10),
+    class(0x64_3800, 0x17B_E5C8, "Sticky", 0xBC_54B0, 0xBC_13B0, 0, 4),
+    class(0x64_3AF0, 0x17B_E758, "Carryable", 0xBC_555C, 0xBC_1798, 0, 4),
+    class(0x64_57E0, 0x17B_F428, "RuntimeAnimationParams", 0xBC_5988, 0xBC_2BD8, 0x18, 0x28),
+    class(0x64_58A0, 0x17B_F478, "RuntimeLayerId", 0xBC_59A0, 0xBC_2C28, 8, 4),
+    class(0x64_5960, 0x17B_F4C8, "RuntimeRiderDiveEnter", 0xBC_59B0, 0xBC_2C78, 8, 0x44),
+    class(0x64_5A20, 0x17B_F518, "RuntimeRiderCrawlExit", 0xBC_59C8, 0xBC_2CC8, 8, 0x34),
+    class(0x64_5B00, 0x17B_F568, "RuntimeVehicleCrawlExits", 0xBC_59E0, 0xBC_2D18, 0x18, 0x6C),
+];
+
+impl ExeClass {
+    /// The class's static initialiser ([`initialiser`](Self::initialiser)): the descriptor's words, then
+    /// [`ClassRegistrar::register`], then the name's address at `+0x3C` (stored after the call).
+    pub fn initialise(&self, registrar: &mut ClassRegistrar) -> PoolDescriptor {
+        let mut d = PoolDescriptor {
+            vtable: self.vtable,
+            word_04: 0xFFFF,
+            registration: 0xFFFF,
+            flags: self.flags,
+            word_0c: DEFAULT_POOL_BUDGET,
+            word_10: 0,
+            word_14: 3,
+            vtable_18: 0x00BC_5FF8,
+            word_1c: 0,
+            count: 0,
+            record_size: self.record_size,
+            chunk_shift: 8,
+            chunk_size: DEFAULT_POOL_BUDGET,
+            hash_seed: 0x9E37_79B9,
+            word_34: 0,
+            word_38: 0,
+            name_address: 0,
+            word_40: DEFAULT_POOL_BUDGET,
+            word_48: 0,
+        };
+        registrar.register(&mut d, self.descriptor);
+        d.name_address = self.name_address;
+        d
+    }
+}
+
 /// The component-class registry: `type_hash → descriptor`. Registration order is irrelevant (unlike
 /// the [`crate::Schedule`], which is Keystone C's ordered tick); lookup is by the class name-hash the
 /// stream carries.
