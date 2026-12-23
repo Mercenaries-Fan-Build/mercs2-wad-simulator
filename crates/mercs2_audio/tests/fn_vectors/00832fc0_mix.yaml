@@ -1,0 +1,63 @@
+name: the effect GUID lookup, each hr check fails in turn (FUN_00832FC0)
+function: 0x00832fc0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# The same function and stubs as 00832fc0.yaml with four free slots whose state reads 0 (4 bytes written for each
+# property-0x10004 Get, nothing for 0x10002) and 0x831F60 answering, in order: slot 0's first Get fails (0x83304B); slot 1's
+# second Get fails (0x833099); slot 2's Set fails (0x8331AD); slot 3 passes all three and is taken.
+poke:
+  - {address: 0x019FAC00, bytes: "565751a100ad9f01ff0500ad9f016bc0148db004ad9f018b0e83c6048b7c2424f3a4595f5ee9e653800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 16}, {name: len}]
+    returns: [1, 2, 3, 4]
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: [257, 258, 259, 260, 261, 262, 263, 264]
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: [0, 1, 0, 1, 1, 0, 1, 1, 1]
+args:
+  - name: self
+    kind: inout
+    reg: eax
+    size: 0x440
+    fields:
+      - {name: s0, offset: 0x3BC, kind: int, edges: none, default: 0x51}
+      - {name: s1, offset: 0x3DC, kind: int, edges: none, default: 0x52}
+      - {name: s2, offset: 0x3FC, kind: int, edges: none, default: 0x53}
+      - {name: s3, offset: 0x41C, kind: int, edges: none, default: 0x54}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - name: key
+    kind: in
+    size: 16
+    fields:
+      - {name: a, offset: 0, kind: int, edges: none, default: 0x44332211}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: script
+    kind: global
+    address: 0x019FAD00
+    size: 0xA4
+    fields:
+      - {name: calls, offset: 0x00, kind: int, edges: none, default: 0}
+      # calls 0, 1, 3 and 5 are the property-0x10004 Gets
+      - {name: n0, offset: 0x04, kind: int, edges: none, default: 4}
+      - {name: n1, offset: 0x18, kind: int, edges: none, default: 4}
+      - {name: n3, offset: 0x40, kind: int, edges: none, default: 4}
+      - {name: n5, offset: 0x68, kind: int, edges: none, default: 4}
+capture: ["out:self", "out:out", calls]
+cases:
+  - {}
+generate: {seed: 832992, count: 0, edges: false}
