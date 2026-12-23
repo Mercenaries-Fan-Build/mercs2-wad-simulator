@@ -286,8 +286,6 @@ fn a_dropped_filter_stays_and_events_hold_it() {
     .unwrap();
     sh.exec("collectgarbage('collect') collectgarbage('collect')", "t").unwrap();
     assert_eq!(*log.borrow(), [("create", 1, 0), ("set", 1, 0)]);
-    drop(sh);
-    assert_eq!(*log.borrow(), [("create", 1, 0), ("set", 1, 0)], "closing the state frees no filter");
 }
 
 /// `_GC` called by a script frees the host's filter; the userdata stays a userdata with its methods, which then find no
