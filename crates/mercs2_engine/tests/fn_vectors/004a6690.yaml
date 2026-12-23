@@ -8,6 +8,8 @@
 # read. Entries 0,1,2 are nodes n0,n1,n2, entry 3 the node itself, entry 0x3FF is n2.
 # Branches: slot < 0 (no removal) / slot >= 0 (removal: first, middle, last entry, count 1); count after removal < 0x400 / not
 # (count 0x400 with slot -1 skips the insert; count 0x400 with a slot removes then inserts; count 0x3FF inserts the last place).
+# fpu_cw 0x027F: every instruction is an integer one, so nothing here depends on the control word; which thread registers a
+# light (the caller is the forwarder 0x4A5D50) is not established.
 function: 0x004a6690
 name: fn_004a6690
 convention: thiscall
