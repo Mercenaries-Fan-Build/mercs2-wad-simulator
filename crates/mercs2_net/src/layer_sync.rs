@@ -135,8 +135,8 @@ pub trait FactionHost: PlayerTable {
     fn fill_records(&mut self, message: &mut [u8; FACTION_MESSAGE]);
     /// `0x6F86E0` (`eax` = the message): true when the message carried the last records.
     fn records_done(&mut self, message: &[u8; FACTION_MESSAGE]) -> bool;
-    /// `0x6BA0F0(message)`: the net object accepts the message.
-    fn send_faction(&mut self, message: &[u8; FACTION_MESSAGE]) -> bool;
+    /// `0x6BA0F0(message)` with `edi` = the player the message is for: the net object accepts the message.
+    fn send_faction(&mut self, player: i32, message: &[u8; FACTION_MESSAGE]) -> bool;
 }
 
 impl FactionSync {
@@ -226,7 +226,7 @@ impl FactionSync {
             if self.owed_relations & bit != 0 {
                 let mut message = [0u8; FACTION_MESSAGE];
                 host.fill_relations(&mut message);
-                if host.player_count() > 1 && !host.send_faction(&message) {
+                if host.player_count() > 1 && !host.send_faction(i, &message) {
                     continue;
                 }
                 let part = PARTS_AT + usize::from(message[4]);
@@ -241,7 +241,7 @@ impl FactionSync {
             if self.owed_records & bit != 0 {
                 let mut message = [0u8; FACTION_MESSAGE];
                 host.fill_records(&mut message);
-                if host.player_count() > 1 && !host.send_faction(&message) {
+                if host.player_count() > 1 && !host.send_faction(i, &message) {
                     continue;
                 }
                 if host.records_done(&message) {
@@ -786,10 +786,10 @@ pub trait ReplicaHost {
     fn remove(&mut self, current: &[u8; BODY]);
     /// `0x665AF0` (`edi` = the object): it has a transform.
     fn has_transform(&mut self, object: u32) -> bool;
-    /// `0x8732D0` with [`RESOURCE`]: not 0.
-    fn resource_known(&mut self, name: [u32; 2]) -> bool;
-    /// `0x441810`: `AL` not 0.
-    fn resource_ready(&mut self) -> bool;
+    /// `0x8732D0` with [`RESOURCE`]: the resource, `0` when it is not known.
+    fn resource(&mut self, name: [u32; 2]) -> u32;
+    /// `0x441810` (`eax` = the resource): its half word `+0x14` is 2 or 4.
+    fn resource_ready(&mut self, resource: u32) -> bool;
     /// `0x6FA8A0(incoming)`: builds what the incoming half describes.
     fn build(&mut self, incoming: &[u8; BODY]);
 }
@@ -885,7 +885,8 @@ impl Replica64 {
             if live {
                 let object = resolve_ref(body_u32(&self.incoming, 0x30), refs);
                 let placed = object != 0 && host.has_transform(object);
-                if host.resource_known(RESOURCE) && host.resource_ready() && placed {
+                let resource = host.resource(RESOURCE);
+                if resource != 0 && host.resource_ready(resource) && placed {
                     host.build(&self.incoming);
                     self.current = self.incoming;
                 }
