@@ -1,0 +1,86 @@
+# 0x8414D0: the per-frame step. One stack word, the object; ret 4. Nothing when the byte +9 is clear. Else 0x8474A0 (eax =
+# [+0x3C]+0xC); when [0x01176458]: 0x846D80 and Sleep(1) ([0x00B0518C]); when the byte +0x18, inner +8 and inner +0x24 == 2:
+# +0x10, +0x14, +0x18 cleared and 0x841490 (ecx = the object; the two words). Then, while the ring at +0x7444 is not empty
+# (0x843440): a pool node from the free queue (0x8408B0), or after one poll of the listeners (0x843120) another try, else
+# the loop ends; the node gets the packet's bytes, cursor and capacity = its length. Sender 1: slot 0 of the endpoint at
+# +0x28; else the slot of the endpoint at +0x24 whose route word (+0x78 + 0x74 i) is the sender. That slot's virtual +8
+# (0x842410) asked twice, then 0x840840 appends the node to its queue +0x34 + 0x74 i; closed or not found: 0x843060.
+# Then 0x8427E0 for edi = the endpoint of +0x24, then of +0x28.
+# All the queue, pool and ring code is the image's own. The object is 0x017C8000, the ring 0x017D3000 with two nodes, the
+# pool four nodes of 8 bytes, the endpoints 0x017F0000 (+0x24) and 0x017E0000 (+0x28) with their real vtables, both in the
+# listener array.
+function: 0x008414D0
+name: fn_008414d0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: fail, convention: cdecl, at: 0x008474A0, args: [{name: block, reg: eax}], returns: 0}
+  - {name: pump, convention: cdecl, at: 0x00846D80, args: [], returns: 0}
+  - {name: sleep, convention: stdcall, args: [{name: ms}], returns: 0}
+  - {name: post, convention: thiscall, at: 0x00841490, args: [{name: self}, {name: a}, {name: b}], returns: 0}
+  - {name: tick, convention: cdecl, at: 0x008427E0, args: [{name: ep, reg: edi}], returns: 0}
+args:
+  - {name: self, kind: int, edges: bounded, min: 0x017C8000, max: 0x017C8000, default: 0x017C8000}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: started, offset: 9, kind: u8, default: 1}, {name: w0, offset: 0x10, kind: int, default: 0x11111111}, {name: w1, offset: 0x14, kind: int, default: 0x22222222}, {name: pend, offset: 0x18, kind: u8, default: 0}, {name: ep24, offset: 0x24, kind: int, default: 0x017F0000}, {name: ep28, offset: 0x28, kind: int, default: 0x017E0000}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: ringp, kind: global, address: 0x017CF444, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D3000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: ring, kind: global, address: 0x017D3000, size: 0x34, fields: [{name: head, offset: 0, kind: int, default: 0x017D3100}, {name: tail, offset: 4, kind: int, default: 0x017D3114}, {name: nodes, offset: 8, kind: int, default: 0x017D3100}, {name: data, offset: 0xC, kind: int, default: 0x017D3200}, {name: filled, offset: 0x10, kind: int, default: 2}, {name: size, offset: 0x14, kind: int, default: 8}, {name: count, offset: 0x18, kind: int, default: 2}]}
+  - {name: rn, kind: global, address: 0x017D3100, size: 0x28, fields: [{name: id0, offset: 0, kind: int, default: 1}, {name: d0, offset: 4, kind: int, default: 0x017D3200}, {name: len0, offset: 8, kind: int, default: 4}, {name: next0, offset: 0xC, kind: int, default: 0x017D3114}, {name: id1, offset: 0x14, kind: int, default: 0x0BBB}, {name: d1, offset: 0x18, kind: int, default: 0x017D3208}, {name: len1, offset: 0x1C, kind: int, default: 8}]}
+  - {name: rdata, kind: global, address: 0x017D3200, size: 0x10, fields: [{name: a, offset: 0, kind: int, default: 0x44332211}, {name: b, offset: 4, kind: int, default: 0x88776655}, {name: c, offset: 8, kind: int, default: 0xCCBBAA99}, {name: d, offset: 12, kind: int, default: 0x00FFEEDD}]}
+  - {name: nodes, kind: global, address: 0x017D3400, size: 0x90, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: 1}, {name: n0prev, offset: 0x04, kind: int, default: -1}, {name: n0data, offset: 0x1C, kind: ptr, to: blocks},
+      {name: n1next, offset: 0x24, kind: int, default: 2}, {name: n1prev, offset: 0x28, kind: int, default: 0}, {name: n1data, offset: 0x40, kind: ptr, to: blocks, at: 8},
+      {name: n2next, offset: 0x48, kind: int, default: 3}, {name: n2prev, offset: 0x4C, kind: int, default: 1}, {name: n2data, offset: 0x64, kind: ptr, to: blocks, at: 16},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: 2}, {name: n3data, offset: 0x88, kind: ptr, to: blocks, at: 24},
+      {name: n0err, offset: 0x20, kind: u8, default: 0}]}
+  - {name: blocks, kind: heap, size: 0x20, fill: 0x00}
+  - {name: free, kind: global, address: 0x017D3500, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: 0}, {name: tail, offset: 4, kind: int, default: 3}, {name: count, offset: 8, kind: int, default: 4}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D3400}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D3500}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: lcount, kind: global, address: 0x01176424, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2}]}
+  - {name: lcur, kind: global, address: 0x01176428, size: 4, fields: [{name: c, offset: 0, kind: int, default: 0}]}
+  - {name: larr, kind: global, address: 0x00FF34B0, size: 8, fields: [{name: a, offset: 0, kind: int, default: 0x017F0004}, {name: b, offset: 4, kind: int, default: 0x017E0004}]}
+  - {name: sock, kind: global, address: 0x01176458, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0}]}
+  - {name: iat, kind: global, address: 0x00B0518C, size: 4, fields: [{name: s, offset: 0, kind: stub, to: sleep}]}
+  - {name: a, kind: global, address: 0x017E0000, size: 0x100, fields: [
+      {name: vt, offset: 0, kind: int, default: 0x00BE29D8}, {name: vt4, offset: 4, kind: int, default: 0x00BE2A1C},
+      {name: h, offset: 0x34, kind: int, default: -1}, {name: t, offset: 0x38, kind: int, default: -1}, {name: c, offset: 0x3C, kind: int, default: 0}, {name: f, offset: 0x4C, kind: u8, default: 1},
+      {name: hh, offset: 0x50, kind: int, default: -1}, {name: ht, offset: 0x54, kind: int, default: -1}, {name: hc, offset: 0x58, kind: int, default: 0}, {name: hf, offset: 0x68, kind: u8, default: 1},
+      {name: o0, offset: 0x81, kind: u8, default: 1}]}
+  - {name: acount, kind: global, address: 0x017E7410, size: 4, fields: [{name: n, offset: 0, kind: int, default: 1}]}
+  - {name: aq, kind: global, address: 0x017E7440, size: 0x1C, fields: [{name: h, offset: 0, kind: int, default: -1}, {name: t, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: b, kind: global, address: 0x017F0000, size: 0x100, fields: [
+      {name: vt, offset: 0, kind: int, default: 0x00BE29D8}, {name: vt4, offset: 4, kind: int, default: 0x00BE2A1C},
+      {name: h, offset: 0x34, kind: int, default: -1}, {name: t, offset: 0x38, kind: int, default: -1}, {name: c, offset: 0x3C, kind: int, default: 0}, {name: f, offset: 0x4C, kind: u8, default: 1},
+      {name: hh, offset: 0x50, kind: int, default: -1}, {name: ht, offset: 0x54, kind: int, default: -1}, {name: hc, offset: 0x58, kind: int, default: 0}, {name: hf, offset: 0x68, kind: u8, default: 1},
+      {name: r0, offset: 0x78, kind: int, default: 0x0AAA}, {name: o0, offset: 0x81, kind: u8, default: 1},
+      {name: h1, offset: 0xA8, kind: int, default: -1}, {name: t1, offset: 0xAC, kind: int, default: -1}, {name: c1, offset: 0xB0, kind: int, default: 0}, {name: f1, offset: 0xC0, kind: u8, default: 1},
+      {name: hh1, offset: 0xC4, kind: int, default: -1}, {name: ht1, offset: 0xC8, kind: int, default: -1}, {name: hc1, offset: 0xCC, kind: int, default: 0}, {name: hf1, offset: 0xDC, kind: u8, default: 1},
+      {name: r1, offset: 0xEC, kind: int, default: 0x0BBB}, {name: o1, offset: 0xF5, kind: u8, default: 1}]}
+  - {name: bcount, kind: global, address: 0x017F7410, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2}]}
+  - {name: bq, kind: global, address: 0x017F7440, size: 0x1C, fields: [{name: h, offset: 0, kind: int, default: -1}, {name: t, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+capture: ["out:obj", "out:ring", "out:rn", "out:nodes", "out:blocks", "out:free", "out:a", "out:b", "out:lcur", calls]
+cases:
+  # both delivered: sender 1 to +0x28 slot 0, sender 0x0BBB to +0x24 slot 1
+  - {}
+  # sender found nowhere: back to the pool
+  - {rn: {id1: 0x0CCC}}
+  # sender 0x0AAA: slot 0 of +0x24, closed
+  - {rn: {id1: 0x0AAA}, b: {o0: 0}}
+  # +0x28 slot closed
+  - {a: {o0: 0}}
+  # no free node and nothing to drop: the first packet is lost, the second stays
+  - {free: {head: -1, tail: -1, count: 0}}
+  # no free node; the listeners' poll releases the node slot 0 of +0x28 holds pending
+  - {free: {head: -1, tail: -1, count: 0}, a: {h: 3, t: 3, c: 1}, nodes: {n3next: -1, n3prev: -1}}
+  # a length with the top bit set copies nothing; a length above 16 bits keeps its low half
+  - {rn: {len0: 0x8000, len1: 0x00010003}}
+  - {ring: {filled: 0}}
+  - {obj: {started: 0}}
+  # waiting words posted, socket open
+  - {obj: {pend: 1}, sock: {b: 1}, ring: {filled: 0}}
+  - {obj: {pend: 1}, inner: {state: 1}, ring: {filled: 0}}
+  - {obj: {pend: 1}, inner: {up: 0}, ring: {filled: 0}}
