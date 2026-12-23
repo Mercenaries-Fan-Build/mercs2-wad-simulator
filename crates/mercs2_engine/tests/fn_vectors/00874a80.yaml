@@ -1,0 +1,59 @@
+name: "0x874A80 (mount stack: slot 10 of the first reader, last-mounted first, whose lookup is not 0; -2 ends with 0xFF; six readers with recording lookup and slot-10 stubs)"
+function: 0x00874A80
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: EDI = the manager; [esp+4] = key pointer (EBX), [esp+8] = priority; ret 8.
+# Body: ESI = count - 1 walking down; per reader: CALL [[reader]+4](key) (slot 1); -2 -> EAX = 0xFF; nonzero -> CALL [[reader]+0x28](key,
+#   priority) (slot 10, 0x875420) and return its eax; 0 -> next reader. No reader left: EAX = 0xFF.
+# Reader k's lookup answer: r0 = 0, r1 = 1, r2 = 0, r3 = -2, r4 = -1, r5 = 2; slot 10 of reader k answers 0x300+k.
+# Reached: no reader (count 0); exhausted (count 1); 1 (count 2); 0 then 1 (count 3); -2 (count 4); -1 (count 5); 2 (count 6).
+stubs:
+  - {name: lookup0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x0}
+  - {name: lookup1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x1}
+  - {name: lookup2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x0}
+  - {name: lookup3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0xFFFFFFFE}
+  - {name: lookup4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0xFFFFFFFF}
+  - {name: lookup5, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x2}
+  - {name: state0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: priority}], returns: 0x300}
+  - {name: state1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: priority}], returns: 0x301}
+  - {name: state2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: priority}], returns: 0x302}
+  - {name: state3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: priority}], returns: 0x303}
+  - {name: state4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: priority}], returns: 0x304}
+  - {name: state5, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: priority}], returns: 0x305}
+args:
+  - {name: mgr, kind: in, size: 0x104, reg: edi, fields: [
+      {name: r0, offset: 0x00, kind: ptr, to: rd0},
+      {name: r1, offset: 0x04, kind: ptr, to: rd1},
+      {name: r2, offset: 0x08, kind: ptr, to: rd2},
+      {name: r3, offset: 0x0C, kind: ptr, to: rd3},
+      {name: r4, offset: 0x10, kind: ptr, to: rd4},
+      {name: r5, offset: 0x14, kind: ptr, to: rd5},
+      {name: count, offset: 0x100, kind: int, min: 0, max: 6, edges: bounded}]}
+  - {name: key, kind: in, size: 8, fields: [
+      {name: k0, offset: 0, kind: int},
+      {name: k1, offset: 4, kind: int}]}
+  - {name: priority, kind: int}
+  - {name: rd0, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt0}]}
+  - {name: rd1, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt1}]}
+  - {name: rd2, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt2}]}
+  - {name: rd3, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt3}]}
+  - {name: rd4, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt4}]}
+  - {name: rd5, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt5}]}
+  - {name: vt0, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup0}, {name: s10, offset: 0x28, kind: stub, to: state0}]}
+  - {name: vt1, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup1}, {name: s10, offset: 0x28, kind: stub, to: state1}]}
+  - {name: vt2, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup2}, {name: s10, offset: 0x28, kind: stub, to: state2}]}
+  - {name: vt3, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup3}, {name: s10, offset: 0x28, kind: stub, to: state3}]}
+  - {name: vt4, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup4}, {name: s10, offset: 0x28, kind: stub, to: state4}]}
+  - {name: vt5, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup5}, {name: s10, offset: 0x28, kind: stub, to: state5}]}
+capture: [eax, calls]
+cases:
+  - {mgr: {count: 0}}
+  - {mgr: {count: 1}, priority: 3}
+  - {mgr: {count: 2}, priority: 3}
+  - {mgr: {count: 3}, priority: 1}
+  - {mgr: {count: 4}, priority: 3}
+  - {mgr: {count: 5}, priority: 2}
+  - {mgr: {count: 6}, priority: 0}
+  - {mgr: {count: 6}, priority: "0xFFFFFFFF"}
+generate: {seed: 11, count: 30, edges: true}
