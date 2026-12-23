@@ -4,8 +4,9 @@
 //! The objects that join a push in its first second because they were built or rebuilt in it (`0x0040B8B0`, the world's
 //! list `+0x3090`) are [`Push::join`].
 //!
-//! Not ported, each said once where it is reached: the loose things of the list `0x0117CF88` (`0x0040BF00`), the bend of
-//! the plants (`0x0040BD70` → `0x004B0C10`).
+//! Not ported: the loose things of the list `0x0117CF88` (`0x0040BF00`), and the table of the blasts' wind spheres
+//! (`0x004B0C10`, [`WindSpheres`]). The push's side of that table ([`add_wind`], [`fade_wind`], [`destroy_wind`]) is here
+//! and nothing in the runtime calls it.
 
 use std::collections::BTreeSet;
 
@@ -209,43 +210,66 @@ pub fn box_distance_squared(point: [f32; 3], model: &[f32; 16], bx: &[f32; 6]) -
     (gz * gz + gy * gy) + gx * gx
 }
 
-/// The sound manager's voice table that a push's sound handle (`+0x234`, -1 for none) names: the table `[[[0x00E7ADFC] +
-/// 0x104] + 0x178]` holds ten voices of 0x1C bytes from `+0x60`, each with its handle at `+0x14`, its volume at `+0xC`.
-pub trait PushVoice {
-    /// `0x004B0CC0` (esi = handle, edx = the table): the voice that holds `handle` is silenced (volume 0, handle -1, flag
+/// The table of the blasts' wind spheres, which a push's handle (`+0x234`, -1 for none) names: `[[[0x00E7ADFC] + 0x104] +
+/// 0x178]` holds ten entries of 0x1C bytes from `+0x60`, each a place (`+0`), a strength (`+0xC`), a radius (`+0x10`), its
+/// handle (`+0x14`) and a flag byte (`+0x18`). The particle wind (`0x0048A490`) walks those with a strength above 0
+/// (`0x004B0D30`).
+pub trait WindSpheres {
+    /// `0x004B0C10` (eax = the entry, the stack = the table and the flag byte, 0 from a push): the sphere takes a free entry
+    /// and its handle comes back; -1 when there is none.
+    fn add(&mut self, centre: [f32; 3], strength: f32, radius: f32) -> i32;
+    /// `0x004B0CC0` (esi = handle, edx = the table): the entry that holds `handle` is freed (strength 0, handle -1, flag
     /// byte 0); none holding it, nothing happens.
-    fn stop(&mut self, handle: i32);
-    /// `0x004B0D00` (esi = the table, edx = handle) and, when it answers a voice, the store of `volume` at `voice + 0xC`
-    /// (`0x0040BEF9`): false when `handle` is negative or no voice holds it.
-    fn set_volume(&mut self, handle: i32, volume: f32) -> bool;
+    fn remove(&mut self, handle: i32);
+    /// `0x004B0D00` (esi = the table, edx = handle) and, when it answers an entry, the store of `strength` at `entry + 0xC`
+    /// (`0x0040BEF9`): false when `handle` is negative or no entry holds it.
+    fn set_strength(&mut self, handle: i32, strength: f32) -> bool;
 }
 
-/// `0x0040BE70` (edi = the push; called by `0x0040BB80` at `0x0040BB9F` while the age is below `+0x23C`): the sound a push
-/// holds follows the push's age. With the handle
-/// not -1, `x = 1 - age / length` (`length` is `+0x23C`) is held to 0..1 (a NaN stays), and the volume is `x² * 3`
-/// (`[0x00BA8990]`). A volume below `[0x00B977F8]` (1e-4) stops the voice and forgets the handle; otherwise the voice's
-/// volume is set, and the handle is forgotten when no voice holds it (without a stop).
-pub fn fade_voice(handle: &mut i32, age: f32, length: f32, voices: &mut dyn PushVoice) {
+/// The strength of a push's wind sphere at `age` of `length` (`+0x23C`) seconds: `x = 1 - age / length` held to 0..1 (a NaN
+/// stays), then `x² * 3` (`[0x00BA8990]`).
+fn wind_strength(age: f32, length: f32) -> f32 {
+    let x = (1.0 - age / length).clamp(0.0, 1.0);
+    x * x * 3.0
+}
+
+/// `0x0040BD70` (esi = the push; the only caller is the push's constructor `0x0040B750` at `0x0040B84C`, with age 0 and
+/// length 2): a push without a handle puts its wind sphere in the table, at its centre (`+0x21C`) with its radius
+/// (`+0x228`), and keeps the handle that comes back. A strength that is not above `[0x00B977F8]` (1e-4; a NaN is not) adds
+/// none.
+pub fn add_wind(handle: &mut i32, age: f32, length: f32, centre: [f32; 3], radius: f32, spheres: &mut dyn WindSpheres) {
+    if *handle != -1 {
+        return;
+    }
+    let strength = wind_strength(age, length);
+    if strength > 1.0e-4 {
+        *handle = spheres.add(centre, strength, radius);
+    }
+}
+
+/// `0x0040BE70` (edi = the push; called by `0x0040BB80` at `0x0040BB9F` while the age is below `+0x23C`): the push's wind
+/// sphere weakens with the push's age. With the handle not -1, a strength below 1e-4 removes the sphere and forgets the
+/// handle; otherwise the entry's strength is set, and the handle is forgotten when no entry holds it (without a removal).
+pub fn fade_wind(handle: &mut i32, age: f32, length: f32, spheres: &mut dyn WindSpheres) {
     if *handle == -1 {
         return;
     }
-    let x = (1.0 - age / length).clamp(0.0, 1.0);
-    let volume = x * x * 3.0;
-    if 1.0e-4_f32 > volume {
-        voices.stop(*handle);
+    let strength = wind_strength(age, length);
+    if 1.0e-4_f32 > strength {
+        spheres.remove(*handle);
         *handle = -1;
-    } else if !voices.set_volume(*handle, volume) {
+    } else if !spheres.set_strength(*handle, strength) {
         *handle = -1;
     }
 }
 
 /// `0x0040B860` (ecx = the push, the stack's word = the delete flags; `ret 4`): the scalar deleting destructor. A handle
-/// that is not -1 is stopped (`0x004B0CC0`) and forgotten; the base class's table is stored; with bit 0 of `flags` the
-/// memory is released (`0x0084ACD0`, which the caller's owner of the Rust value does by dropping it), and that bit is what
-/// comes back.
-pub fn destroy_voice(handle: &mut i32, flags: u32, voices: &mut dyn PushVoice) -> bool {
+/// that is not -1 has its wind sphere removed (`0x004B0CC0`) and is forgotten; the base class's table is stored; with bit 0
+/// of `flags` the memory is released (`0x0084ACD0`, which the caller's owner of the Rust value does by dropping it), and
+/// that bit is what comes back.
+pub fn destroy_wind(handle: &mut i32, flags: u32, spheres: &mut dyn WindSpheres) -> bool {
     if *handle != -1 {
-        voices.stop(*handle);
+        spheres.remove(*handle);
         *handle = -1;
     }
     flags & 1 != 0
