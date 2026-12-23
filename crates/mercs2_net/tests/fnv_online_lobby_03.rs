@@ -50,8 +50,9 @@ mod support {
         /// Answers the test gives for callees the spec replaces with code of its own (a `poke:`), which the exe's run does
         /// not record: the port's call is answered and left out of the comparison.
         pub poked: Vec<(Callee, u32)>,
-        /// The 64-bit answers of those, by the object in `ecx`.
-        pub wide: Vec<(u32, u64)>,
+        /// The 64-bit answers of those: the callee and the object it is called on. A call of another slot or address,
+        /// on another object or with other arguments is not answered.
+        pub wide: Vec<(Callee, u32, u64)>,
         /// What a callee writes through its pointer argument, by callee address.
         pub fills: Vec<(u32, Vec<(usize, u32)>)>,
         /// The memory the SDK gives: `(address, bytes)`.
@@ -111,12 +112,12 @@ mod support {
             Some(answer)
         }
 
-        fn vcall64(&mut self, object: u32, _slot: u32, _args: &[u32]) -> Option<u64> {
-            self.wide.iter().find(|w| w.0 == object).map(|w| w.1)
+        fn vcall64(&mut self, object: u32, slot: u32, args: &[u32]) -> Option<u64> {
+            self.wide.iter().find(|w| w.0 == Callee::Slot(object, slot) && args.is_empty()).map(|w| w.2)
         }
 
-        fn ext64(&mut self, _address: u32, args: &[u32]) -> Option<u64> {
-            self.wide.iter().find(|w| w.0 == args[0]).map(|w| w.1)
+        fn ext64(&mut self, address: u32, args: &[u32]) -> Option<u64> {
+            self.wide.iter().find(|w| w.0 == Callee::Ext(address) && args == [w.1]).map(|w| w.2)
         }
 
         fn word(&mut self, address: u32) -> Option<u32> {
@@ -384,7 +385,12 @@ fn fn_008455c0_delete() {
 /// `0x8455E0` (`ecx` = the lobby): status 0 with and without the game's block, -602, -601 and their neighbours.
 #[test]
 fn fn_008455e0_joined() {
-    for r in [rig!("008455e0", "0x008455e0", 6), rig!("008455e0_noinfo", "0x008455e0", 1), rig!("008455e0_nosession", "0x008455e0", 1)] {
+    for r in [
+        rig!("008455e0", "0x008455e0", 6),
+        rig!("008455e0_noinfo", "0x008455e0", 1),
+        rig!("008455e0_nosession", "0x008455e0", 1),
+        rig!("008455e0_nocore", "0x008455e0", 1),
+    ] {
         for c in &r.v.cases {
             let (mut lob, mut host) = (r.lobby(c), r.host());
             host.memory.push((0x017D_6200, r.input(c, "info").to_vec()));
@@ -430,7 +436,7 @@ fn fn_00844b60_send() {
     for r in [rig!("00844b60", "0x00844b60", 2), rig!("00844b60_nosession", "0x00844b60", 1)] {
         for c in &r.v.cases {
             let (mut lob, mut host) = (r.lobby(c), r.host());
-            host.wide.push((0x017D_0E00, 0x1122_3344_5566_7788));
+            host.wide.push((Callee::Slot(0x017D_0E00, 0x38), 0x017D_0E00, 0x1122_3344_5566_7788));
             lob.send_844b60(&mut host, r.input_word(c, "name"));
             r.assert_lobby(c, &lob);
             r.assert_calls(c, &host);
@@ -534,8 +540,8 @@ fn fn_00846590_request() {
             if time != 0 {
                 let clock = r.input(c, "clock");
                 let now = u64::from_le_bytes(clock[..8].try_into().expect("eight bytes"));
-                host.wide.push((0x017D_6100, now));
-                host.wide.push((time, *date));
+                host.wide.push((Callee::Ext(0x0096_D3A0), 0x017D_6100, now));
+                host.wide.push((Callee::Ext(0x0096_D3A0), time, *date));
             }
             request_846590(&mut host, r.input_word(c, "user"), r.input_word(c, "value"), request_of(r, c), time);
             r.assert_calls_with(c, &host, |_, got, want| game_block(r, c, got, want, "mem:0x017D6000:40"));
@@ -660,7 +666,7 @@ fn fn_00844df0_update_game() {
 /// slot `0x20` before it got; in the port's, it gets the bytes the host wrote for that key.
 #[test]
 fn fn_00845000_copy_attributes() {
-    for r in [rig!("00845000", "0x00845000", 1), rig!("00845000_nosession", "0x00845000", 1)] {
+    for r in [rig!("00845000", "0x00845000", 1), rig!("00845000_nosession", "0x00845000", 1), rig!("00845000_gone", "0x00845000", 1)] {
         for c in &r.v.cases {
             let mut host = r.host();
             Lobby::copy_attributes(&mut host, r.input_word(c, "source"));
