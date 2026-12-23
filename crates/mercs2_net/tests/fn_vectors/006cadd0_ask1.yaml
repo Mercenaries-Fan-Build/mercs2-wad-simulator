@@ -1,0 +1,35 @@
+name: network manager open online lobby, 0x6CADD0, the question box answers 1 (Session::open_online_lobby)
+function: 0x006cadd0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ecx = manager + 0x18 (0x14CF240), the stack word is not read. Posts {0x52} through 0x4BDDA0; then [0xDFBD74], [0x17C0BC8] == 1,
+# byte ecx+0x140 (manager +0x158), transport ecx+0x12C (manager +0x144), byte +9, [[+0x3C]+0x24] == 2. Any failing: 0x615680 with
+# nine words, and on AL != 0 [0x1175FE4] = 0x1A. All holding: unless byte [0x17C0DE9], 0x843F60 with [transport+0x3C] + 0xEC.
+# 006cadd0_ask0.yaml is the same with the box answering 0.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+  - {name: ask, convention: cdecl, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}], returns: 1, at: 0x00615680}
+  - {name: enter, convention: stdcall, args: [{name: p}], returns: 0, at: 0x00843F60}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: arg0, kind: int, edges: none}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x100, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_de9, kind: global, address: 0x017C0DE9, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 0}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x01175FE4:4", calls]
+cases:
+  - {}
+  - {g_de9: {v: 1}}
+  - {g_mode: {v: 0}}
+  - {g_net: {v: 0}}
+  - {g_en: {v: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+generate: {seed: 604, count: 16, edges: true}
