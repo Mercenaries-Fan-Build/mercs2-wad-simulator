@@ -30,6 +30,7 @@ pub mod marker;
 pub mod objectives;
 pub mod pda_map;
 pub mod widget;
+pub mod world_marks;
 
 pub use marker::{Marker, MarkerKind, MarkerSet};
 pub use pda_map::{PdaBlip, PdaBlipFields, PdaMap, PdaMapFrame};
