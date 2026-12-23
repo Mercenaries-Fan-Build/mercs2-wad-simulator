@@ -1,0 +1,39 @@
+# 0x00853E00: the frame's reset of the render rings (called at 0x855411). Only its light ring is compared here:
+#   [0xFF464C] = (old - 1) & 1 (0x853EF9..0x853EFF, stored 0x853FDF): the buffer being filled;
+#   0x853B70 returns the block at 0x198DC50 (built on the first call, guard bit at 0x198DC4C: eight pointers to the point
+#   placeholder 0x144C840, four to the spot placeholder 0x144CA80, counts 0 and 0, byte +0x38 = 1); when the byte +0x38 is
+#   set, 0x4A6B60 packs the packet at +0x40 (and clears the byte);
+#   the packet is copied to rows 0 and 1 of the buffer (0x1815FE0 + buffer * 0x56000);
+#   the word [0xFF46D8] = 2 (0x85404A).
+# The other rings and state it resets are not captured. cdecl, no arguments. Run with [0x198DF40] non-zero (skips the name
+# hash) and [0x1164704] = 0 (no handles to mark). SSE and copies; fpu_cw 0x007F.
+# A first call (guard 0) and later calls (guard 1, the byte clear: the stored packet is copied) are both run.
+function: 0x00853e00
+name: fn_00853e00
+convention: cdecl
+fpu_cw: 0x007F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+poke:
+  - {address: 0x0198df40, bytes: "01000000"}
+  - {address: 0x01164704, bytes: "0000"}
+args:
+  - {name: head, kind: global, address: 0x00ff46d8, size: 2, fields: [{name: h, offset: 0, kind: u16, default: 7}]}
+  - {name: buffer, kind: global, address: 0x00ff464c, size: 4, fields: [{name: b, offset: 0, kind: int, default: 0, min: 0, max: 1}]}
+  - {name: guard, kind: global, address: 0x0198dc4c, size: 4, fields: [{name: g, offset: 0, kind: int, default: 0, min: 0, max: 0}]}
+  - {name: block, kind: global, address: 0x0198dc50, size: 0x2f0, fields: [{name: pack, offset: 0x38, kind: int, default: 0, min: 0, max: 0, edges: bounded}]}
+  - {name: empty_point, kind: global, address: 0x0144ca50, size: 0x30}
+  - {name: empty_spot, kind: global, address: 0x0144cca0, size: 0x40}
+  - {name: ring0, kind: global, address: 0x01815fe0, size: 0x560}
+  - {name: ring1, kind: global, address: 0x0186bfe0, size: 0x560}
+capture: ["mem:0x00ff46d8:2", "mem:0x00ff464c:4", "mem:0x0198dc88:1", "mem:0x01815fe0:0x560", "mem:0x0186bfe0:0x560"]
+cases:
+  - {buffer: {b: 0}}
+  - {buffer: {b: 1}}
+  - {buffer: {b: 2}}
+  - {buffer: {b: -1}}
+  # a later frame: the block stands (guard bit set, byte +0x38 clear) and its stored packet is copied
+  - {buffer: {b: 0}, guard: {g: 1}}
+  - {buffer: {b: 1}, guard: {g: 1}}
+generate: {seed: 18, count: 8, edges: false}
