@@ -311,6 +311,57 @@ mod push {
     }
 }
 
+mod impulse {
+    use super::support::*;
+    use mercs2_physics::hkp::ground_collector::{body_impulse_messages, StruckActor};
+
+    /// `0x42C3B0`, `body_impulse_messages`: the records handed to `0x42BD90` and `0x42BEF0`, byte for byte.
+    #[test]
+    fn fn_0042c3b0_body_impulse_messages() {
+        let v = load(include_str!("fn_vectors/0042c3b0.vec"), "0x0042c3b0");
+        let (mut silent, mut one, mut two, mut later) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let [imp, body, pos, report, actor, _list, q0, q1, q2] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+            // the body's address as the matching parts hold it (0 when the row's first part was given none)
+            let at = word(q2, 0x38);
+            assert_ne!(at, 0, "case {}: the third part always holds the body", c.index);
+            let n = word(actor, 0x50) as usize;
+            assert!(n <= 3, "case {}: {n} parts", c.index);
+            let parts = [q0, q1, q2].iter().take(n).map(|q| (word(q, 0x38), word(q, 0x60))).collect();
+            let struck = (word(body, 0xC) != 0).then(|| StruckActor { object: word(actor, 0x10), parts });
+            let impulse = [float(imp, 0), float(imp, 4), float(imp, 8)];
+            let position = [float(pos, 0), float(pos, 4), float(pos, 8)];
+            let port = body_impulse_messages(at, struck.as_ref(), impulse, position, report[0] != 0);
+
+            let calls = v.calls(row(c), 0).expect("calls decode");
+            let snan = has_snan([0, 4, 8].map(|o| word(imp, o)));
+            let want = port.map_or(0, |(_, second)| 1 + usize::from(second.is_some()));
+            assert_eq!(calls.len(), want, "case {}", c.index);
+            let Some((message, second)) = port else {
+                silent += 1;
+                continue;
+            };
+            let record = &calls[0].args[0].bytes;
+            assert_eq!(calls[0].stub, "impulse", "case {}", c.index);
+            assert_eq!((word(record, 0), word(record, 0x20), word(record, 0x24)), (message.object, message.part, message.zero), "case {}", c.index);
+            same_float(word(record, 4), message.magnitude.to_bits(), snan, &format!("case {} length", c.index));
+            for k in 0..3 {
+                same_float(word(record, 8 + 4 * k), message.direction[k].to_bits(), snan, &format!("case {} direction {k}", c.index));
+                assert_eq!(word(record, 0x14 + 4 * k), message.position[k].to_bits(), "case {} position {k}", c.index);
+            }
+            if let Some(m) = second {
+                let b = &calls[1].args[0].bytes;
+                assert_eq!([word(b, 0), word(b, 4), word(b, 8), word(b, 12)], m, "case {} second message", c.index);
+                two += 1;
+            } else {
+                one += 1;
+            }
+            later += usize::from(message.part > 0);
+        }
+        assert!(silent > 2 && one > 3 && two > 3 && later > 1, "silent {silent} one {one} two {two} later {later}");
+    }
+}
+
 mod filter {
     use super::support::*;
     use mercs2_formats::fn_vectors::RecordedCall;
