@@ -1,0 +1,233 @@
+# 0x50CD80(float dt): the update. Stands in the exe's image for this run:
+#   0x50D230 (player of a guid)   = mov eax,[esp+4]; ret 4   the player is the guid's own word
+#   0x50CD69 (padding)            = mov eax,[ecx+0x24]; ret  a camera's vtable +0x2C answers its word +0x24
+# Stubs record: XInputSetState (0xA64CDC: user, the 4 bytes of the two speeds), the free 0x84ACD0 (esi), the
+# DirectInput effect's +0x1C and +0x20. The allocator 0x84AC20 answers 0x01500000.
+# The manager: 0x14CA158 (+0x10 handle, +0x14 list head {next, prev, data, key, count}, +0x28 running, +0x2C gate).
+# Effects A 0x01500100 and B 0x01500200. Camera owners: [0x11761B0] = 0x01501000, entries at +0x200 / +0x820,
+# cameras 0x01502000 / 0x01503000. Input config: [0x00ED3B1C] = 0x01505000 (+0x58 count, pads at +0x3B0 + n*0x390).
+# DirectInput effects 0x01506000 + n*0x10.
+# Branches: dt 0 and NaN (nothing gathered, running motors stop); an empty list; an effect over (age > seconds:
+# unlinked and freed), at its end (age == seconds: kept), without a clock; a player out of 0..15; a camera empty,
+# inactive, or following a player out of 0..15; a level at the threshold; a player without a pad (4 and above, or at
+# the count and above); XInput and DirectInput pads (with and without an effect); a gate bit off; one waiting request.
+function: 0x0050CD80
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread: {tls_array: {0: tls}}
+max_steps: 200000
+poke:
+  - {address: 0x0050D230, bytes: "8b442404c20400"}
+  - {address: 0x0050CD69, bytes: "8b4124c3"}
+  - {address: 0x00ED3B1C, bytes: "00505001"}
+  - {address: 0x011761B0, bytes: "00105001"}
+stubs:
+  - {name: setstate, convention: stdcall, args: [{name: user}, {name: speeds, bytes: 4}], returns: 0, at: 0x00A64CDC}
+  - {name: free, convention: cdecl, args: [{name: node, reg: esi}], returns: 0, at: 0x0084ACD0}
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: count}], returns: 0x01500000, at: 0x0084AC20}
+  - {name: start, convention: stdcall, args: [{name: this}, {name: iterations}, {name: flags}], returns: 0}
+  - {name: stop, convention: stdcall, args: [{name: this}], returns: 0}
+args:
+  - {name: dt, kind: f32, min: -0.02, max: 0.1, default: 0.0166}
+  - {name: tls, kind: heap, size: 16}
+  - name: mgr
+    kind: global
+    address: 0x014CA158
+    size: 0x30
+    fields:
+      - {name: handle, offset: 0x10, kind: int, default: -1, edges: none, min: -1, max: -1}
+      - {name: next, offset: 0x14, kind: int, default: 0x01500134, edges: none, min: 0x01500134, max: 0x01500134}
+      - {name: prev, offset: 0x18, kind: int, default: 0x01500234, edges: none, min: 0x01500234, max: 0x01500234}
+      - {name: data, offset: 0x1C, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: key, offset: 0x20, kind: int, default: 0x7FFFFFFF, edges: none, min: 0x7FFFFFFF, max: 0x7FFFFFFF}
+      - {name: count, offset: 0x24, kind: int, default: 2, edges: none, min: 2, max: 2}
+      - {name: running, offset: 0x28, kind: int, default: 0}
+      - {name: gate, offset: 0x2C, kind: int, default: -1}
+  - name: a
+    kind: global
+    address: 0x01500100
+    size: 0x44
+    fields:
+      - {name: start, offset: 0x00, kind: int, min: 0, max: 6000, default: 5700, edges: bounded}
+      - {name: clock, offset: 0x04, kind: int, default: 0x00DCBAD4, edges: none, min: 0x00DCBAD4, max: 0x00DCBAD4}
+      - {name: player, offset: 0x08, kind: int, min: -2, max: 17, default: 0, edges: bounded}
+      - {name: seconds, offset: 0x0C, kind: f32, min: 0, max: 2, default: 0.5}
+      - {name: l0, offset: 0x14, kind: f32, min: -2, max: 2, default: 0}
+      - {name: l1, offset: 0x18, kind: f32, min: -2, max: 2, default: 0}
+      - {name: l2, offset: 0x1C, kind: f32, min: -2, max: 2, default: 1}
+      - {name: l3, offset: 0x20, kind: f32, min: -2, max: 2, default: -1}
+      - {name: h0, offset: 0x24, kind: f32, min: -2, max: 2, default: 1}
+      - {name: h1, offset: 0x28, kind: f32, min: -2, max: 2, default: 1}
+      - {name: h2, offset: 0x2C, kind: f32, min: -2, max: 2, default: -1}
+      - {name: h3, offset: 0x30, kind: f32, min: -2, max: 2, default: 1}
+      - {name: next, offset: 0x34, kind: int, default: 0x01500234, edges: none, min: 0x01500234, max: 0x01500234}
+      - {name: prev, offset: 0x38, kind: int, default: 0x014CA16C, edges: none, min: 0x014CA16C, max: 0x014CA16C}
+      - {name: data, offset: 0x3C, kind: int, default: 0x01500100, edges: none, min: 0x01500100, max: 0x01500100}
+  - name: b
+    kind: global
+    address: 0x01500200
+    size: 0x44
+    fields:
+      - {name: start, offset: 0x00, kind: int, min: 0, max: 6000, default: 3000, edges: bounded}
+      - {name: clock, offset: 0x04, kind: int, default: 0x00DCBAD4, edges: none, min: 0x00DCBAD4, max: 0x00DCBAD4}
+      - {name: player, offset: 0x08, kind: int, min: -2, max: 17, default: 1, edges: bounded}
+      - {name: seconds, offset: 0x0C, kind: f32, min: 0, max: 2, default: 1.5}
+      - {name: l0, offset: 0x14, kind: f32, min: -2, max: 2, default: 0}
+      - {name: l1, offset: 0x18, kind: f32, min: -2, max: 2, default: 0}
+      - {name: l2, offset: 0x1C, kind: f32, min: -2, max: 2, default: 1}
+      - {name: l3, offset: 0x20, kind: f32, min: -2, max: 2, default: -1}
+      - {name: h0, offset: 0x24, kind: f32, min: -2, max: 2, default: 1}
+      - {name: h1, offset: 0x28, kind: f32, min: -2, max: 2, default: 1}
+      - {name: h2, offset: 0x2C, kind: f32, min: -2, max: 2, default: -1}
+      - {name: h3, offset: 0x30, kind: f32, min: -2, max: 2, default: 1}
+      - {name: next, offset: 0x34, kind: int, default: 0x014CA16C, edges: none, min: 0x014CA16C, max: 0x014CA16C}
+      - {name: prev, offset: 0x38, kind: int, default: 0x01500134, edges: none, min: 0x01500134, max: 0x01500134}
+      - {name: data, offset: 0x3C, kind: int, default: 0x01500200, edges: none, min: 0x01500200, max: 0x01500200}
+  - {name: block, kind: global, address: 0x01500000, size: 0x44}
+  - {name: clock, kind: global, address: 0x00DCBAD4, size: 4, fields: [{name: t, offset: 0, kind: int, min: 5990, max: 9000, default: 6000, edges: bounded}]}
+  - name: queue
+    kind: global
+    address: 0x01236A80
+    size: 0x28
+    fields:
+      - {name: count, offset: 0, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: mask, offset: 4, kind: u8, default: 1, edges: none, min: 1, max: 1}
+      - {name: p0, offset: 8, kind: int, default: 0, edges: none, min: 0, max: 0}
+  - name: slot
+    kind: global
+    address: 0x01236AA8
+    size: 16
+    fields:
+      - {name: guid, offset: 0, kind: int, default: 0, edges: none, min: 0, max: 3}
+      - {name: kind, offset: 4, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: seconds, offset: 8, kind: f32, default: 0.5, min: 0, max: 1}
+      - {name: intensity, offset: 12, kind: f32, default: 1, min: 0, max: 1}
+  - {name: flag, kind: global, address: 0x0123AAA8, size: 1, fields: [{name: f, offset: 0, kind: u8, default: 1, edges: none, min: 1, max: 1}]}
+  - {name: owner0, kind: global, address: 0x01501200, size: 4, fields: [{name: cam, offset: 0, kind: int, default: 0x01502000, edges: none, min: 0x01502000, max: 0x01502000}]}
+  - {name: owner1, kind: global, address: 0x01501820, size: 4, fields: [{name: cam, offset: 0, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+  - {name: vt, kind: heap, size: 0x30, fields: [{name: active, offset: 0x2C, kind: int, default: 0x0050CD69, edges: none, min: 0x0050CD69, max: 0x0050CD69}]}
+  - name: cam0
+    kind: global
+    address: 0x01502000
+    size: 0x28
+    fields:
+      - {name: vtbl, offset: 0, kind: ptr, to: vt}
+      - {name: guid, offset: 0x20, kind: int, min: -1, max: 17, default: 0, edges: bounded}
+      - {name: on, offset: 0x24, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+  - name: lv0
+    kind: global
+    address: 0x01502404
+    size: 8
+    fields:
+      - {name: low, offset: 0, kind: f32, min: -0.5, max: 1.5, default: 0}
+      - {name: high, offset: 4, kind: f32, min: -0.5, max: 1.5, default: 0}
+  - name: cam1
+    kind: global
+    address: 0x01503000
+    size: 0x28
+    fields:
+      - {name: vtbl, offset: 0, kind: ptr, to: vt}
+      - {name: guid, offset: 0x20, kind: int, min: -1, max: 17, default: 1, edges: bounded}
+      - {name: on, offset: 0x24, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+  - name: lv1
+    kind: global
+    address: 0x01503404
+    size: 8
+    fields:
+      - {name: low, offset: 0, kind: f32, min: -0.5, max: 1.5, default: 0}
+      - {name: high, offset: 4, kind: f32, min: -0.5, max: 1.5, default: 0}
+  - {name: padcount, kind: global, address: 0x01505058, size: 4, fields: [{name: n, offset: 0, kind: int, min: -1, max: 5, default: 4, edges: bounded}]}
+  - name: pad0
+    kind: global
+    address: 0x015053B0
+    size: 0x20
+    fields:
+      - {name: dev, offset: 0x00, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: user, offset: 0x04, kind: int, default: 0, min: -1, max: 3, edges: bounded}
+      - {name: low, offset: 0x18, kind: f32, min: 0, max: 1, default: 0}
+      - {name: high, offset: 0x1C, kind: f32, min: 0, max: 1, default: 0}
+  - name: pad1
+    kind: global
+    address: 0x01505740
+    size: 0x20
+    fields:
+      - {name: dev, offset: 0x00, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: user, offset: 0x04, kind: int, default: 1, min: -1, max: 3, edges: bounded}
+      - {name: low, offset: 0x18, kind: f32, min: 0, max: 1, default: 0}
+      - {name: high, offset: 0x1C, kind: f32, min: 0, max: 1, default: 0}
+  - name: pad2
+    kind: global
+    address: 0x01505AD0
+    size: 0x20
+    fields:
+      - {name: dev, offset: 0x00, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: user, offset: 0x04, kind: int, default: 2, min: -1, max: 3, edges: bounded}
+      - {name: low, offset: 0x18, kind: f32, min: 0, max: 1, default: 0}
+      - {name: high, offset: 0x1C, kind: f32, min: 0, max: 1, default: 0}
+  - name: pad3
+    kind: global
+    address: 0x01505E60
+    size: 0x20
+    fields:
+      - {name: dev, offset: 0x00, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: user, offset: 0x04, kind: int, default: 3, min: -1, max: 3, edges: bounded}
+      - {name: low, offset: 0x18, kind: f32, min: 0, max: 1, default: 0}
+      - {name: high, offset: 0x1C, kind: f32, min: 0, max: 1, default: 0}
+  - {name: devvt, kind: heap, size: 0x24, fields: [{name: s, offset: 0x1C, kind: stub, to: start}, {name: t, offset: 0x20, kind: stub, to: stop}]}
+  - name: devices
+    kind: global
+    address: 0x01506000
+    size: 0x40
+    fields:
+      - {name: d0, offset: 0x00, kind: ptr, to: devvt}
+      - {name: d1, offset: 0x10, kind: ptr, to: devvt}
+      - {name: d2, offset: 0x20, kind: ptr, to: devvt}
+      - {name: d3, offset: 0x30, kind: ptr, to: devvt}
+capture:
+  - calls
+  - "mem:0x014CA168:0x20"
+  - "mem:0x01500000:0x44"
+  - "mem:0x01500100:0x44"
+  - "mem:0x01500200:0x44"
+  - "mem:0x015053B0:0x20"
+  - "mem:0x01505740:0x20"
+  - "mem:0x01505AD0:0x20"
+  - "mem:0x01505E60:0x20"
+  - "mem:0x01236A80:0x28"
+cases:
+  - {}
+  - {dt: 0}
+  - {dt: -1, mgr: {running: 3}, pad0: {low: 0.5, high: 0.5}, pad1: {low: 0.25, high: 0.75}}
+  - {dt: "nan", mgr: {running: 0x1F}}
+  - {mgr: {next: 0x014CA16C, prev: 0x014CA16C, count: 0}}
+  - {mgr: {next: 0x014CA16C, prev: 0x014CA16C, count: 0, running: -1}, lv0: {low: 0.5, high: 0.0}}
+  - {a: {seconds: 0.05}, mgr: {running: 1}}
+  - {a: {seconds: 0.05}, b: {seconds: 0.5}, mgr: {running: 3}}
+  - {a: {seconds: 0.1, start: 5700}}
+  - {a: {clock: 0, seconds: 0.5}, clock: {t: 9000}}
+  - {a: {seconds: 0}, clock: {t: 5700}}
+  - {a: {player: -1}, b: {player: 16}}
+  - {a: {player: 15}, b: {player: 4}, mgr: {running: 0}}
+  - {a: {player: 15}, b: {player: 4}, mgr: {running: -1, gate: 0}}
+  - {mgr: {gate: 1}}
+  - {mgr: {gate: 2, running: 3}}
+  - {cam0: {on: 0}, lv0: {low: 1, high: 1}}
+  - {cam0: {guid: -1}, lv0: {low: 1, high: 1}}
+  - {cam0: {guid: 16}, lv0: {low: 1, high: 1}}
+  - {lv0: {low: 0.9, high: 0.95}, lv1: {low: 1.5, high: "nan"}, owner1: {cam: 0x01503000}}
+  - {owner0: {cam: 0}, owner1: {cam: 0x01503000}, lv1: {low: 0.7}}
+  - {mgr: {next: 0x014CA16C, prev: 0x014CA16C, count: 0}, lv0: {low: "0x38d1b717", high: "0x38d1b717"}}
+  - {mgr: {next: 0x014CA16C, prev: 0x014CA16C, count: 0}, lv0: {low: "0x38d1b718", high: 0}}
+  - {mgr: {next: 0x014CA16C, prev: 0x014CA16C, count: 0}, lv0: {low: 2.0, high: 70000.0}}
+  - {mgr: {next: 0x014CA16C, prev: 0x014CA16C, count: 0}, lv0: {low: "inf", high: "0x7fa00000"}}
+  - {padcount: {n: 1}}
+  - {padcount: {n: 0}, mgr: {running: 3}, dt: 0}
+  - {pad0: {user: -1, dev: 0x01506000}, pad1: {user: -1, dev: 0x01506010}}
+  - {pad0: {user: -1, dev: 0x01506000}, pad1: {user: -1, dev: 0}, mgr: {running: 3}, dt: 0}
+  - {pad0: {user: -1, dev: 0x01506000, low: 0.4}, mgr: {next: 0x014CA16C, prev: 0x014CA16C, count: 0}, lv0: {low: 0, high: 0.5}}
+  - {queue: {count: 1, p0: 1}, slot: {guid: 2, seconds: 0.5}}
+  - {queue: {count: 1, p0: 1}, slot: {guid: 0, seconds: 0.15}, dt: 0}
+  - {queue: {count: 1, p0: 0}, slot: {guid: 0}}
+generate: {seed: 8, count: 40, edges: false}
