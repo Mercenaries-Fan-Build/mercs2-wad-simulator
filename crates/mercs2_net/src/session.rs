@@ -866,6 +866,91 @@ impl Session {
         }
     }
 
+    /// `0x6C9F50` (`ret 4`, `ecx` = manager + `0x14`; `params` = the bytes the stack word points to, at least `0x84`, and
+    /// `params_at` that address: a contract's name at `+0x40`, a dword at `+0x80`): the opti-match request.
+    ///
+    /// With `[0x17C0BC8]` != 1 asks `0x615680` with `0xBCFD48` and stores `0x22` in `[0x1175FE4]` on a non-zero answer;
+    /// with the guard of `0x6C97B0` failing, `0xBCFD64` and `0x1A`. Otherwise calls `0x6C9640` (`eax` = the manager) and
+    /// builds up to two `0x14`-byte records `{key, value count, 1, values, selected}` on its stack:
+    /// - when the name equals one of the `0x31` strings the table at `0xD02188` points to (8 bytes an entry), `{1, 0x31,
+    ///   1, the 0x31 string pointers, the address of a word holding params_at + 0x40}`;
+    /// - when the dword at `+0x80` is 1 or 2, `{5, 2, 1, 0xD02310, the address of a word holding 0xBB2B78 (for 1) or
+    ///   0xBB1574 (for 2)}`.
+    ///
+    /// With `[inner+8]` set and the inner state 2 it sets the transport's `+0x1C` to 9 and `[inner+0xE8]` to 1, calls
+    /// `0x844060` (`esi` = inner + `0xEC`; the stack words are the record count and the records' address), then the virtual
+    /// `+0x54` of the object the virtual `+0x3C` of `0x96DAC0`'s object answers, with the dword `[inner+0x140]`.
+    ///
+    /// The host gets `0x844060`'s arguments as `Inner(0xEC)`, the count, and for each record a `Record` of its dwords
+    /// (`+0xC` only when it is the table `0xD02310`), then `Bytes` of the name record's values, then the word `selected`
+    /// points to. The exe also has `0x6B5560` clear `0x20D` bytes of its stack that nothing reads.
+    pub fn optimatch_search<H: NetHostFill>(&mut self, host: &mut H, params_at: u32, params: &[u8]) {
+        if self.net_mode != 1 {
+            if Session::ask(host, 0xBF65_8231, 0x8CB3_EF6B, 0xBC_FD48, 0x4C75_712E) {
+                host.store(0x117_5FE4, 0x22);
+            }
+            return;
+        }
+        if !self.ready(host) {
+            if Session::ask(host, 0x1A7C_4871, 0x62CD_398D, 0xBC_FD64, 0x4C75_712E) {
+                host.store(0x117_5FE4, 0x1A);
+            }
+            return;
+        }
+        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport);
+        let name = c_str(&params[0x40..]);
+        let mut known = false;
+        let mut values = Vec::with_capacity(0x31 * 4);
+        for k in 0..0x31 {
+            let text = host.load(0xD0_2188 + 8 * k, 4);
+            values.extend_from_slice(&text.to_le_bytes());
+            known |= Session::string_is(host, text, name);
+        }
+        let selected = match u32::from_le_bytes([params[0x80], params[0x81], params[0x82], params[0x83]]) {
+            1 => Some(0xBB_2B78),
+            2 => Some(0xBB_1574),
+            _ => None,
+        };
+        // the exe reads the transport again after `0x6C9640` (`0x6CA13C`)
+        if self.transport.inner_ready == 0 || !self.connection.is_some_and(|c| c.state == 2) {
+            return;
+        }
+        self.transport.phase = 9;
+        self.transport.field_e8 = 1;
+        let named = [(0, 4, 1), (4, 4, 0x31), (8, 4, 1)];
+        let moded = [(0, 4, 5), (4, 4, 2), (8, 4, 1), (0xC, 4, 0xD0_2310)];
+        let count = u32::from(known) + u32::from(selected.is_some());
+        let mut args = vec![NetArg::Inner(0xEC), NetArg::Word(count)];
+        if known {
+            args.extend([NetArg::Record(&named), NetArg::Bytes(&values), NetArg::Word(params_at.wrapping_add(0x40))]);
+        }
+        if let Some(selected) = selected {
+            args.extend([NetArg::Record(&moded), NetArg::Word(selected)]);
+        }
+        host.call_writing(0x844060, &args, &mut self.connection, &mut self.transport);
+        let object = host.call(0x96DAC0, &[]);
+        let next = Session::call_virtual(host, object, 0x3C);
+        let vtable = host.load(next, 4);
+        let function = host.load(vtable.wrapping_add(0x54), 4);
+        host.call(function, &[NetArg::Word(next), NetArg::Word(self.transport.field_140)]);
+    }
+
+    /// Whether the NUL-terminated string at `at` equals `name`, read a byte at a time and only as far as the first
+    /// difference, as the compare loops of `0x6C9F50` do.
+    fn string_is(host: &mut dyn NetHost, at: u32, name: &[u8]) -> bool {
+        let mut k = 0;
+        loop {
+            let a = host.load(at.wrapping_add(k as u32), 1) as u8;
+            if a != name.get(k).copied().unwrap_or(0) {
+                return false;
+            }
+            if a == 0 {
+                return true;
+            }
+            k += 1;
+        }
+    }
+
     /// `0x6CA1A0` (`ret 4`, the stack word unused, `ecx` = manager + `0x14`): [`ready`](Self::ready) (the exe tests
     /// `[0xDFBD74]` and `[0x17C0BC8]` first). With `[inner+8]` set and the inner state 2: the transport's `+0x1C` = 4,
     /// `[inner+0xE8]` = 0, and the virtual slot `+0x58` of the object the virtual slot `+0x3C` of `0x96DAC0`'s object
