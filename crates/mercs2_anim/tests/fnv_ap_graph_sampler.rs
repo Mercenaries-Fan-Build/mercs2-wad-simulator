@@ -171,7 +171,7 @@ fn compare_bind(case: u32, node_in: &[u8], node_out: &[u8], new_word: u32, held_
         assert_eq!(s.track_map, vec![9, 9, 9], "case {case}: map kept");
     }
     assert_eq!(word(node_out, 0x3C), word(node_in, 0x3C), "case {case}: the context word is kept");
-    only_written(case, node_in, node_out, &[0x28..0x2C]);
+    only_written(case, node_in, node_out, std::slice::from_ref(&(0x28..0x2C)));
 }
 
 /// `0x745860` with a held asset and a different new one, and with no new one: the held asset's hold is released (priority 3), the
