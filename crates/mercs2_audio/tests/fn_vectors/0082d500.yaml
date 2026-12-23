@@ -1,0 +1,73 @@
+# 0x0082D500: the stream table's slot +0x0C: the read in flight is done (RegionReads::complete).
+#
+# ECX = the table, plain `ret` (through the tail jump into slot +0x2C).
+# Reads: +0x50 = the node in flight (the exe faults on null: not a case). Writes node +0x4C = 1, releases it under tag
+# 0x10 (0x833380, run), +0x50 = 0, then slot +0x2C (0x82D3B0, run), whose slot +0x04 is the stub `read`.
+# Live list: flying, waiting. Pending list: waiting. No branch of its own.
+function: 0x0082d500
+name: stream table read done
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: read, convention: thiscall, args: [{name: table}, {name: node}], returns: 0}
+  - {name: destroy, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+  - {name: release_record, convention: thiscall, args: [{name: record}], returns: 0, at: 0x00606A80}
+args:
+  - {name: table, kind: this, size: 0x100, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vtable},
+      {name: lnext, offset: 0x20, kind: ptr, to: flying, at: 8},
+      {name: lprev, offset: 0x24, kind: ptr, to: waiting, at: 8},
+      {name: lcount, offset: 0x2C, kind: int, min: 0, max: 5, edges: bounded, default: 2},
+      {name: pnext, offset: 0x30, kind: ptr, to: waiting, at: 0x14},
+      {name: pprev, offset: 0x34, kind: ptr, to: waiting, at: 0x14},
+      {name: pcount, offset: 0x3C, kind: int, min: 0, max: 5, edges: bounded, default: 1},
+      {name: flight, offset: 0x50, kind: ptr, to: flying}]}
+  - {name: flying, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: vt, offset: 0, kind: ptr, to: nvt},
+      {name: lnext, offset: 8, kind: ptr, to: waiting, at: 8},
+      {name: lprev, offset: 0xC, kind: ptr, to: table, at: 0x20},
+      {name: lnode, offset: 0x10, kind: ptr, to: flying},
+      {name: record, offset: 0x2C, kind: ptr, to: rec},
+      {name: released, offset: 0x74, kind: int, min: 0, max: 9, edges: bounded},
+      {name: refs, offset: 0x98, kind: u16, min: 1, max: 3, edges: bounded, default: 1}]}
+  - {name: waiting, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: vt, offset: 0, kind: ptr, to: nvt},
+      {name: lnext, offset: 8, kind: ptr, to: table, at: 0x20},
+      {name: lprev, offset: 0xC, kind: ptr, to: flying, at: 8},
+      {name: lnode, offset: 0x10, kind: ptr, to: waiting},
+      {name: pnext, offset: 0x14, kind: ptr, to: table, at: 0x30},
+      {name: pprev, offset: 0x18, kind: ptr, to: table, at: 0x30},
+      {name: pnode, offset: 0x1C, kind: ptr, to: waiting},
+      {name: record, offset: 0x2C, kind: ptr, to: rec},
+      {name: done, offset: 0x4C, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: dropped, offset: 0x4D, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: held, offset: 0x50, kind: int, min: 0, max: 9, edges: bounded},
+      {name: released, offset: 0x74, kind: int, min: 0, max: 9, edges: bounded},
+      {name: refs, offset: 0x98, kind: u16, min: 1, max: 3, edges: bounded, default: 2}]}
+  - {name: rec, kind: heap, size: 8}
+  - {name: alloc, kind: heap, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: 0, max: 4, edges: bounded, default: 0},
+      {name: cap, offset: 0x80, kind: int, min: 4, max: 4, edges: bounded},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 0, edges: bounded},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 3, edges: bounded},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 3, edges: bounded},
+      {name: data, offset: 0x90, kind: ptr, to: slots},
+      {name: pooling, offset: 0x128, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: alive, offset: 0x130, kind: u16, default: 4}]}
+  - {name: slots, kind: heap, size: 0x10}
+  - {name: vtable, kind: heap, size: 0x40, fields: [
+      {name: read, offset: 4, kind: stub, to: read},
+      {name: pump, offset: 0x2C, kind: int, min: 0x0082D3B0, max: 0x0082D3B0, edges: none}]}
+  - {name: nvt, kind: heap, size: 8, fields: [{name: slot0, offset: 0, kind: stub, to: destroy}]}
+  - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: galloc, kind: global, address: 0x01176400, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: alloc}]}
+capture: ["out:table", "out:flying", "out:waiting", "out:alloc", "out:slots", calls]
+cases:
+  - {flying: {refs: 1}}
+  - {flying: {refs: 2}}
+  - {flying: {refs: 1}, waiting: {done: 1, refs: 1}}
+  - {flying: {refs: 1}, waiting: {dropped: 1}}
+  - {flying: {refs: 1}, alloc: {pooling: 1}}
+  - {flying: {refs: 1}, table: {lcount: 0, pcount: 0}}
+generate: {seed: 82500, count: 40}
