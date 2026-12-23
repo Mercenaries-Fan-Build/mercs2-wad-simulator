@@ -505,7 +505,7 @@ impl SoundTranslator {
         let model = source.engine_reading(vehicle).and_then(|r| r.motion).map(|m| EngineModel::new(&m));
         let (Some(record), Some(model)) = (engines.and_then(|t| t.record(set)), model) else {
             if self.silent_logged.insert(set) {
-                println!("[unported] 0x006044F0 no engine for 0x{vehicle:08X} (sound set 0x{set:08X}): only the boat's and the car's models are ported, over a loaded VehicleEngines row (stream audio, tanks and helicopters); it stays silent");
+                println!("[unported] 0x006044F0 no engine for 0x{vehicle:08X} (sound set 0x{set:08X}): it has no boat's, car's, tank's or helicopter's actor in the world to read, or no VehicleEngines row is loaded for the set; it stays silent");
             }
             return false;
         };
