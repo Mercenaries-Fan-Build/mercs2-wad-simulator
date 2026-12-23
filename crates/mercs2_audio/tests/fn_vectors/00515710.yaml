@@ -1,0 +1,20 @@
+name: the VO manager's subscribe (FUN_00515710, vtable 0x00BB049C slot 3)
+function: 0x00515710
+convention: thiscall
+fpu_cw: 0x027F
+# Entry: ecx = the manager. +0x10 = 0x4B2370(), +0x14 = 0x4B6E30(), +0x18 = 0x4F2460(), +0x1C = 0. The three
+# callees are recording stubs answering distinct words. No branch.
+stubs:
+  - {name: speakers, convention: cdecl, args: [], returns: 0x11111111, at: 0x004B2370}
+  - {name: speakers2, convention: cdecl, args: [], returns: 0x22222222, at: 0x004B6E30}
+  - {name: reports, convention: cdecl, args: [], returns: 0x33333333, at: 0x004F2460}
+args:
+  - {name: mgr, kind: this, size: 0x20, fields: [
+      {name: h0, offset: 0x10, kind: int},
+      {name: h1, offset: 0x14, kind: int},
+      {name: h2, offset: 0x18, kind: int},
+      {name: duck, offset: 0x1C, kind: int}]}
+capture: [calls, "out:mgr"]
+cases:
+  - [{h0: 1, h1: 2, h2: 3, duck: 4}]
+generate: {seed: 31, count: 8}
