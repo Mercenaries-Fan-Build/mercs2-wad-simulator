@@ -1,0 +1,35 @@
+name: "0x847E90, the terms request"
+function: 0x00847E90
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: [esp+4] = the object the callback is a method of; ret 4.
+# Calls: 0x975650(buffer, storage, 0x400) (EA's SDK, stubbed: `ret 8`); 0x96DAC0 -> core 0x01300000; core.+4() -> builder 0x01300400;
+#   builder.+0x14(buffer, 0); core.+4() -> 0x01300800; its +4() -> sender 0x01300C00; sender.+8(buffer, callback, 0, 0x3A98);
+#   0x9756B0(buffer) (stubbed: plain ret). The callback is the 24 bytes {0x9C3720, owner, 0x847F40, 0, 0, 0} on the stack. The vtable
+#   slots' argument counts are the frame's (unchecked): the buffer's address is the same in all four calls only when they are right.
+stubs:
+  - {name: buffer_new, convention: thiscall, args: [{name: this}, {name: storage}, {name: size}], returns: 0, at: 0x00975650}
+  - {name: buffer_drop, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009756B0}
+  - {name: core, convention: cdecl, args: [], returns: 0x01300000, at: 0x0096DAC0}
+  - {name: core4, convention: thiscall, args: [{name: this}], returns: [0x01300400, 0x01300800], at: 0x0D200010}
+  - {name: build, convention: thiscall, args: [{name: this}, {name: buffer}, {name: zero}], returns: 0, at: 0x0D210050}
+  - {name: sdk4, convention: thiscall, args: [{name: this}], returns: 0x01300C00, at: 0x0D220010}
+  - {name: send, convention: thiscall, args: [{name: this}, {name: buffer}, {name: callback, bytes: 24}, {name: zero}, {name: ms}], returns: 0, at: 0x0D230020}
+poke:
+  - {address: 0x01300000, bytes: "00103001"}
+  - {address: 0x01300400, bytes: "00203001"}
+  - {address: 0x01300800, bytes: "00303001"}
+  - {address: 0x01300C00, bytes: "00403001"}
+  - {address: 0x01301004, bytes: "1000200d"}
+  - {address: 0x01302014, bytes: "5000210d"}
+  - {address: 0x01303004, bytes: "1000220d"}
+  - {address: 0x01304008, bytes: "2000230d"}
+args:
+  - {name: owner, kind: int}
+capture: [calls]
+cases:
+  - [0]
+  - [0x01310000]
+  - [-1]
+  - [0x12345678]
