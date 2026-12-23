@@ -1,0 +1,43 @@
+# 0x591A60 fight::seen_by_a_viewer: whether any viewer has a point in front of it.
+# Reads (disassembly): eax = the AI manager ([0x1175E54], passed by 0x587CB8); its viewer count at +0x4BC (signed: JLE);
+#   viewer i at +0x438 + i*0x54: position +0, quaternion +0x10 (x, y, z, w). One stack word: a pointer to the point
+#   (RET 4). Constants read from the image: [0xBEAD40] = 1.5705 (the cone's angle), [0xB92874] = 2.0, [0xB9B664] = 1.0.
+#   Calls 0x583E90 (which calls 0x401740 and reads the sine table 0xCF2900). Returns a bool in al.
+# 0x58E3F0 fills at most two viewers (one per joined player, loop CMP EAX,2), so the count here stops at 2.
+# Branches: count 0 and -1 (no viewer), the first viewer sees, only the second sees (ADD EBX,1), none sees.
+name: fn_00591a60
+function: 0x00591A60
+fpu_cw: 0x027F
+convention: stdcall
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: mgr, kind: in, reg: eax, size: 0x4C0, fields: [{name: x0, offset: 0x438, kind: f32, min: -50, max: 50, default: 0.0}, {name: y0, offset: 0x43C, kind: f32, min: -50, max: 50, default: 0.0}, {name: z0, offset: 0x440, kind: f32, min: -50, max: 50, default: 0.0}, {name: qx0, offset: 0x448, kind: f32, min: -1, max: 1, default: 0.0}, {name: qy0, offset: 0x44C, kind: f32, min: -1, max: 1, default: 0.0}, {name: qz0, offset: 0x450, kind: f32, min: -1, max: 1, default: 0.0}, {name: qw0, offset: 0x454, kind: f32, min: -1, max: 1, default: 1.0}, {name: x1, offset: 0x48C, kind: f32, min: -50, max: 50, default: 0.0}, {name: y1, offset: 0x490, kind: f32, min: -50, max: 50, default: 0.0}, {name: z1, offset: 0x494, kind: f32, min: -50, max: 50, default: 0.0}, {name: qx1, offset: 0x49C, kind: f32, min: -1, max: 1, default: 0.0}, {name: qy1, offset: 0x4A0, kind: f32, min: -1, max: 1, default: 0.0}, {name: qz1, offset: 0x4A4, kind: f32, min: -1, max: 1, default: 0.0}, {name: qw1, offset: 0x4A8, kind: f32, min: -1, max: 1, default: 1.0}, {name: count, offset: 0x4BC, kind: int, min: -1, max: 2, edges: bounded, default: 1}]}
+  - {name: point, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50, default: 0.0}, {name: y, offset: 4, kind: f32, min: -50, max: 50, default: 0.0}, {name: z, offset: 8, kind: f32, min: -50, max: 50, default: 5.0}]}
+capture: [eax]
+cases:
+  - {}
+  - {point: {z: -5.0}}
+  - {point: {x: 5.0, z: 0.0}}
+  - {point: {x: 5.0, z: 0.001}}
+  - {point: {x: -5.0, z: -0.001}}
+  - {point: {y: 30.0, z: 0.001}}
+  - {point: {y: 5.0, z: 0.0}}
+  - {point: {z: 0.0}}
+  - {point: {z: "nan"}}
+  - {point: {z: "inf"}}
+  - {mgr: {count: 0}}
+  - {mgr: {count: -1}}
+  - {mgr: {qw0: 0.0}}
+  - {mgr: {qw0: "nan"}}
+  - {mgr: {qy0: 1.0, qw0: 0.0}}
+  - {mgr: {qy0: 1.0, qw0: 0.0}, point: {z: -5.0}}
+  - {mgr: {qy0: 0.7071068, qw0: 0.7071068}, point: {x: 5.0, z: 0.0}}
+  - {mgr: {qy0: 0.7071068, qw0: 0.7071068}, point: {x: -5.0, z: 0.0}}
+  - {mgr: {count: 1, qy1: 1.0, qw1: 0.0}, point: {z: -5.0}}
+  - {mgr: {count: 2, qy1: 1.0, qw1: 0.0}, point: {z: -5.0}}
+  - {mgr: {count: 2}, point: {z: -5.0}}
+  - {mgr: {count: 2, qy0: 1.0, qw0: 0.0}}
+  - {mgr: {x0: 2357.8, y0: -30.18457, z0: 1490.848, qx0: 0.09177, qy0: -0.66568, qz0: 0.08301, qw0: 0.7359}, point: {x: 2340.0, y: -32.0, z: 1488.0}}
+  - {mgr: {x0: 2357.8, y0: -30.18457, z0: 1490.848, qx0: 0.09177, qy0: -0.66568, qz0: 0.08301, qw0: 0.7359}, point: {x: 2370.0, y: -32.0, z: 1494.0}}
+generate: {seed: 11, count: 340, edges: false}
