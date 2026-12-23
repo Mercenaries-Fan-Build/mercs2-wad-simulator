@@ -583,12 +583,13 @@ fn post_record() -> EngineCall {
     EngineCall { callee: 0x006B_9F90, args: vec![zero_record()] }
 }
 
-/// What `0x5C9990` (`Net.SendEvent_HVTFanfare`) reads: an integer, two strings (the first is read and not used) and
-/// three integers.
+/// What `0x5C9990` (`Net.SendEvent_HVTFanfare`) reads: an integer, two strings and three integers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HvtFanfare {
     /// Argument 1.
     pub first: i32,
+    /// Argument 2, the faction id (`0x6FBFD0` takes its characters in `ecx`, loaded at `0x5C9AC9`).
+    pub faction: Vec<u8>,
     /// Argument 3.
     pub text: Vec<u8>,
     /// Arguments 4..6.
@@ -599,12 +600,10 @@ pub struct HvtFanfare {
 pub fn read_hvt_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<HvtFanfare>> {
     let mut c = ArgCursor::new(lua, args);
     let Some(first) = c.int() else { return Ok(None) };
-    if c.string()?.is_none() {
-        return Ok(None);
-    }
+    let Some(faction) = c.string()? else { return Ok(None) };
     let Some(text) = c.string()? else { return Ok(None) };
     let (Some(a), Some(b), Some(d)) = (c.int(), c.int(), c.int()) else { return Ok(None) };
-    Ok(Some(HvtFanfare { first, text, rest: [a, b, d] }))
+    Ok(Some(HvtFanfare { first, faction, text, rest: [a, b, d] }))
 }
 
 fn int_word(v: i32) -> CallArg {
@@ -612,8 +611,8 @@ fn int_word(v: i32) -> CallArg {
 }
 
 /// `0x5C9990` `Net.SendEvent_HVTFanfare`: with `[0xDFBD74]` set and the arguments read (`None` makes the cfunc push nil),
-/// calls `0x6FBFD0` (`edi` = a zeroed 0x3C-byte record; stack: the first integer, the text, the three integers) and
-/// `0x6B9F90` with the record; the cfunc then pushes true.
+/// calls `0x6FBFD0` (`edi` = a zeroed 0x3C-byte record, `ecx` = the faction id; stack: the first integer, the text, the
+/// three integers) and `0x6B9F90` with the record; the cfunc then pushes true.
 pub fn hvt_fanfare(g: NetGates, parsed: Option<&HvtFanfare>) -> Option<Vec<EngineCall>> {
     if g.b74 == 0 {
         return Some(vec![]);
@@ -622,7 +621,15 @@ pub fn hvt_fanfare(g: NetGates, parsed: Option<&HvtFanfare>) -> Option<Vec<Engin
     Some(vec![
         EngineCall {
             callee: 0x006F_BFD0,
-            args: vec![zero_record(), int_word(p.first), CallArg::Text(p.text.clone()), int_word(p.rest[0]), int_word(p.rest[1]), int_word(p.rest[2])],
+            args: vec![
+                zero_record(),
+                CallArg::Text(p.faction.clone()),
+                int_word(p.first),
+                CallArg::Text(p.text.clone()),
+                int_word(p.rest[0]),
+                int_word(p.rest[1]),
+                int_word(p.rest[2]),
+            ],
         },
         post_record(),
     ])
@@ -1794,11 +1801,19 @@ mod fn_vectors_script_c025 {
         }
     }
 
-    // OPEN 0x005C9990: `Net.SendEvent_HVTFanfare` hands `0x6FBFD0` argument 2's characters in `ecx` (loaded at
-    // `0x5C9AC9`; `0x6FBFD7` pushes it as a copy source for the record's bytes from +5). `hvt_fanfare` does not pass
-    // them: `HvtFanfare` has no field for argument 2. Vectors: `tests/fn_vectors/005c9990.vec`, which captures `ecx`.
-    // Case 1 (`b74` = 1, arguments 11, "AAA…", "BBB…", 44, 55, 66): the exe calls `0x6FBFD0` with 7 values (record,
-    // "AAA…", 11, "BBB…", 44, 55, 66); the port gives 6 (record, 11, "BBB…", 44, 55, 66).
+    /// `0x005C9990` `Net.SendEvent_HVTFanfare`.
+    #[test]
+    fn fn_005c9990_hvt_fanfare() {
+        let v = load(include_str!("../../tests/fn_vectors/005c9990.vec"), "0x005c9990");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk, s, u. The strings are arguments 2 and 3.
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let objs = [None, Some(&c.inputs[4][..]), Some(&c.inputs[5][..]), None, None, None];
+            let parsed = read_hvt_fanfare(sh.lua(), &lua_values(&sh, &c.inputs[3], &objs)).expect("read");
+            check_fanfare(&v, c, hvt_fanfare(g, parsed.as_ref()));
+        }
+    }
 
     /// `0x005C9B20` `Net.SendEvent_UnlockFanfare`.
     #[test]
