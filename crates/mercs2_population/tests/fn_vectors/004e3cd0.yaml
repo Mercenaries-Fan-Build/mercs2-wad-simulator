@@ -1,0 +1,48 @@
+name: RuntimeSpawner::spawn_transform, FUN_004E3CD0 (where a spawner spawns)
+function: 0x004e3cd0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Main thread (the creators and family updaters run under the game-mode Update).
+# Args: out (the 0x20-byte transform: position +0, word +0xC, quaternion +0x10), the spawner (+0 local position, +0x10 local
+# quaternion, +0x24 owner, +0x28 HardPoint, +0x93 flags). The null spawner is not given. Result in al.
+# Body: 0x665AF0(edi=owner, esi=base) al==0 -> al 0. 0x4E3CF9 jumps through slot [0x2455BF0] (slots: auto takes the dump's word,
+# 0x516272: mov al,[esi+0x93]; jmp 0x4E3CFF). flags&0x20 (PATH) -> 0x824790 base over out, al 1. flags&1 -> anchor = base.
+# Else 0x6886A0(eax=owner, edi=matrix, [esp]=HardPoint) 0 -> 0x824790 base over out, al 0; else 0x8244D0 makes base from the
+# matrix. Then 0x42C1E0(out), out.rot = anchor.rot, out+0xC += 1, 0x824C00(spawner) and out.pos += anchor.pos.
+# 0x665AF0 and 0x6886A0 answer with the transform and matrix of the case. A recording stub cannot write memory, so two short
+# routines are poked in their place:
+#   at 0x665AF0: push ecx,esi,edi; mov [0x17C2100],edi; copy 8 words from 0x17C2004 to esi; al = [0x17C2000]; ret.
+#   at 0x665B40 (reached by a jmp poked at 0x6886A0): mov [0x17C2104],eax; mov [0x17C2108],[esp+4]; copy 16 words from
+#   0x17C2204 to edi; eax = [0x17C2200]; ret.
+# 0x17C2100..0x17C210B records the owner 0x665AF0 saw and the owner and hash 0x6886A0 saw (0 when not called).
+# Everything else (0x824790, 0x8244D0, 0x8231D0, 0x42C1E0, 0x824C00, the D3DX imports from the dump) is the exe's code.
+poke:
+  - {address: 0x00665AF0, bytes: "515657893d00217c018bfebe04207c01b908000000fcf3a55f5e59a000207c01c3"}
+  - {address: 0x00665B40, bytes: "565157a304217c018b442410a308217c01be04227c01b910000000fcf3a55f595ea100227c01c3"}
+  - {address: 0x006886A0, bytes: "e99bd4fdff"}
+libraries: [d3dx9_36.dll]
+imports: auto
+slots: auto
+args:
+  - {name: out, kind: inout, size: 0x20, fields: [{name: word, offset: 0x0C, kind: int}]}
+  - {name: spawner, kind: inout, size: 0x94, fields: [{name: px, offset: 0x0, kind: f32, min: -5, max: 5}, {name: py, offset: 0x4, kind: f32, min: -5, max: 5}, {name: pz, offset: 0x8, kind: f32, min: -5, max: 5}, {name: qx, offset: 0x10, kind: f32, min: -1, max: 1}, {name: qy, offset: 0x14, kind: f32, min: -1, max: 1}, {name: qz, offset: 0x18, kind: f32, min: -1, max: 1}, {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1}, {name: owner, offset: 0x24, kind: int, default: 0x10001}, {name: hard, offset: 0x28, kind: int, default: 0x12345}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 63, edges: bounded}]}
+  - {name: base, kind: global, address: 0x017C2000, size: 0x24, fields: [{name: has, offset: 0x0, kind: u8, min: 1, max: 1, default: 1, edges: none}, {name: x, offset: 0x4, kind: f32, min: -4000, max: 4000}, {name: y, offset: 0x8, kind: f32, min: -100, max: 400}, {name: z, offset: 0xC, kind: f32, min: -4000, max: 4000}, {name: word, offset: 0x10, kind: int}, {name: qx, offset: 0x14, kind: f32, min: -1, max: 1}, {name: qy, offset: 0x18, kind: f32, min: -1, max: 1}, {name: qz, offset: 0x1C, kind: f32, min: -1, max: 1}, {name: qw, offset: 0x20, kind: f32, min: -1, max: 1}]}
+  - {name: hp, kind: global, address: 0x017C2200, size: 0x44, fields: [{name: has, offset: 0x0, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: m00, offset: 0x04, kind: f32, min: -1, max: 1}, {name: m01, offset: 0x08, kind: f32, min: -1, max: 1}, {name: m02, offset: 0x0C, kind: f32, min: -1, max: 1}, {name: m10, offset: 0x14, kind: f32, min: -1, max: 1}, {name: m11, offset: 0x18, kind: f32, min: -1, max: 1}, {name: m12, offset: 0x1C, kind: f32, min: -1, max: 1}, {name: m20, offset: 0x24, kind: f32, min: -1, max: 1}, {name: m21, offset: 0x28, kind: f32, min: -1, max: 1}, {name: m22, offset: 0x2C, kind: f32, min: -1, max: 1}, {name: tx, offset: 0x34, kind: f32, min: -4000, max: 4000}, {name: ty, offset: 0x38, kind: f32, min: -100, max: 400}, {name: tz, offset: 0x3C, kind: f32, min: -4000, max: 4000}]}
+  - {name: log, kind: global, address: 0x017C2100, size: 12, fields: [{name: a, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: b, offset: 4, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: c, offset: 8, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: [eax, "out:out", "out:log", "out:spawner"]
+cases:
+  # no owner transform
+  - {base: {has: 0}}
+  - {base: {has: 0}, spawner: {flags: 32}}
+  # PATH: the owner's transform
+  - {spawner: {flags: 32}}
+  - {spawner: {flags: 33}, out: {word: 7}, base: {word: 3}}
+  # IgnoreModel: on the owner's
+  - {spawner: {flags: 1, qw: 1, qx: 0, qy: 0, qz: 0, px: 1, py: 2, pz: 3}, base: {qx: 0, qy: "0.70710677", qz: 0, qw: "0.70710677"}}
+  # hardpoint missing
+  - {spawner: {flags: 0}, hp: {has: 0}, out: {word: -1}}
+  # on the hardpoint
+  - {spawner: {flags: 0, qw: 1, qx: 0, qy: 0, qz: 0, px: 1, py: 2, pz: 3}, hp: {m00: 1, m11: 1, m22: 1}}
+  - {spawner: {flags: 2}, hp: {m00: -1, m11: 1, m22: -1}}
+generate: {seed: 41, count: 300, edges: true}
