@@ -1,0 +1,37 @@
+name: "0x847F40, the terms request's callback"
+function: 0x00847F40
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ecx = the owner (0x01310000; +0x1C the listener 0x01300100), [esp+4] = the result (0x01340000; +0xC the text pointer, +0x20 the
+#   status, read by the getter 0x647010, which runs), a second word popped and never read; ret 8.
+# Calls: status not 0 (cases 6-8): listener.+0x1C(0, 0, 0). Status 0: length = strlen(text); 0x84AC20(length, 1) with eax = ecx = 0
+#   (the allocator, stubbed to give 0x01360000), 0x96FA20(result, 0xBE30A8 "tos", block, length) (EA's SDK, stubbed: `ret 0xC`),
+#   listener.+0x1C(1, block, length) (vtable 0x01301000 slot +0x1C; three words, the callee's to pop: the frame holds no other use of
+#   esp, so the count is the pushes at 0x847FA6-0x847FA8), then 0x84ACD0 with esi = block.
+stubs:
+  - {name: listen, convention: thiscall, args: [{name: this}, {name: a}, {name: b}, {name: c}], returns: 0, at: 0x0D200070}
+  - {name: value, convention: thiscall, args: [{name: this}, {name: key}, {name: block}, {name: length}], returns: 0, at: 0x0096FA20}
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: one}], returns: 0x01360000, at: 0x0084AC20}
+  - {name: free, convention: cdecl, args: [{name: block, reg: esi}], returns: 0, at: 0x0084ACD0}
+poke:
+  - {address: 0x01300100, bytes: "00103001"}
+  - {address: 0x0130101C, bytes: "7000200d"}
+args:
+  - {name: self, kind: int, min: 0x01310000, max: 0x01310000, edges: bounded}
+  - {name: result, kind: int, min: 0x01340000, max: 0x01340000, edges: bounded}
+  - {name: extra, kind: int}
+  - {name: owner, kind: global, address: 0x01310000, size: 0x20, fields: [{name: listener, offset: 0x1C, kind: int, default: 0x01300100}]}
+  - {name: object, kind: global, address: 0x01340000, size: 0x24, fields: [{name: text, offset: 0xC, kind: int, default: 0x01350000}, {name: status, offset: 0x20, kind: int}]}
+  - {name: text, kind: global, address: 0x01350000, size: 0x40}
+capture: [calls]
+cases:
+  # "", "a", "terms of service", 63 bytes, bytes after a NUL
+  - {self: 0x01310000, result: 0x01340000, object: {status: 0}, text: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, result: 0x01340000, object: {status: 0}, text: "61000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, result: 0x01340000, extra: 9, object: {status: 0}, text: "7465726d73206f662073657276696365000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, result: 0x01340000, object: {status: 0}, text: "41414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414100"}
+  - {self: 0x01310000, result: 0x01340000, object: {status: 0}, text: "61626300646566000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, result: 0x01340000, object: {status: 1}, text: "61000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, result: 0x01340000, object: {status: -1}, text: "61000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, result: 0x01340000, object: {status: "0x80000000"}, text: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
