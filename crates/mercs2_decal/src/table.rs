@@ -424,8 +424,8 @@ pub struct EffectRow {
     pub words: [u32; 4],
 }
 
-/// The values a mark takes from its effect row ([`EffectTable::mark_row`]). No row word is a lifetime or a fade time, and
-/// the constructor reads none; a mark goes when the list's limits trim it (`0x004996D0`).
+/// The values the mark's constructor takes from its effect row ([`EffectTable::mark_row`]). It reads no time from the row:
+/// no lifetime and no fade.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkRow {
     /// The material's textures 0 and 1 (`0x0084EAB0`): the row's `+0x0C` and `+0x14`.
