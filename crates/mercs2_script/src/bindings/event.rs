@@ -2457,7 +2457,9 @@ pub fn fire_object_in_seat(
 }
 
 /// Fire every `ContextAction` handler registered for `(player, object)`: the callback's own arguments, then the player
-/// (`collectable.lua:37`, `_ONCA(oSelf, uChar)`). The exe's feeder of kind 6 is not read; one fire per Use press.
+/// and the object, the two message words the fire `0x5F4800` pushes in that order, each nil when 0
+/// (`mrxtaskobjectiveaction.lua:33`, `_TargetActioned(self, uActioner, uActionee)`). The exe's feeder of kind 6 is not
+/// read; one fire per Use press.
 pub fn fire_context_action(lua: &Lua, player: u64, object: u64) -> LuaResult<usize> {
     let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
         Some(m) => (*m).clone(),
@@ -2489,6 +2491,7 @@ pub fn fire_context_action(lua: &Lua, player: u64, object: u64) -> LuaResult<usi
     }
     for (h, callback, mut cbargs, persistent) in fired {
         cbargs.push(Guid::from(player).into_lua(lua)?);
+        cbargs.push(Guid::from(object).into_lua(lua)?);
         call_handler(&callback, Variadic::from_iter(cbargs), "Event.ContextAction");
         if !persistent {
             remove_registration(&mgr, h);
