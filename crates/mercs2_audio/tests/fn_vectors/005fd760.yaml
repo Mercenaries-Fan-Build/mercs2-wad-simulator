@@ -1,0 +1,55 @@
+name: the sound command performer, one command, 0x5FD760
+function: 0x005FD760
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+# eax = the 0x1C-byte command record, [esp+4] = the gate object ([0x15386C8]); `ret 4`.
+# The record: kind +0, key +4, category +8, param +0xC, value +0x10, cue +0x14, flag byte +0x18.
+# Its callees: the gate 0x5FD5B0 runs as it is (body 0x4AA7F0); 0x607510 (the player's request, `ret 0x1c`, key in eax) and
+# 0x5FFF60 (the category 6 count, `ret 0xc`) are recording stubs. [0x01175FAC] is the player passed to 0x607510.
+# The jump table 0x5FD8A0: kind 0 0x5FD797, 1 0x5FD80C (op 1), 2 0x5FD820 (op 4), 3 0x5FD849 (op 2), 4 0x5FD873 (op 3);
+# above 4 nothing.
+stubs:
+  - {name: request, convention: stdcall, args: [{name: key, reg: eax}, {name: player}, {name: op}, {name: cue}, {name: category}, {name: flag}, {name: param}, {name: value}], returns: 0, at: 0x00607510}
+  - {name: count, convention: stdcall, args: [{name: list}, {name: key}, {name: cue}], returns: 0, at: 0x005FFF60}
+args:
+  - {name: record, kind: in, reg: eax, size: 28, fields: [
+      {name: kind, offset: 0x00, kind: int, min: 0, max: 5, default: 0, edges: bounded},
+      {name: key, offset: 0x04, kind: int, default: 77},
+      {name: category, offset: 0x08, kind: int, min: 0, max: 9, default: 2, edges: bounded},
+      {name: param, offset: 0x0C, kind: int},
+      {name: value, offset: 0x10, kind: f32, default: -1},
+      {name: cue, offset: 0x14, kind: int, default: 9},
+      {name: flag, offset: 0x18, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: gate, kind: in, size: 0x230, fields: [
+      {name: b1, offset: 1, kind: u8, min: 0, max: 1, edges: bounded}, {name: b2, offset: 2, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: b6, offset: 6, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: held, offset: 10, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: keep, kind: global, address: 0x0246032C, size: 4, fields: [{name: c, offset: 0, kind: int, min: 0, max: 9, default: 4, edges: bounded}]}
+  - {name: player, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+capture: [calls]
+cases:
+  # start, the source music's command
+  - {record: {flag: 1}}
+  # start with no report asked: categories 6 and 1 ask for one
+  - {record: {category: 6}}
+  - {record: {category: 1}}
+  - {record: {category: 2}}
+  - {record: {category: 6, flag: 1}}
+  # the cue never started, cue 0, a muted category, the time standing
+  - {record: {cue: 0xBA71C11C, flag: 1}}
+  - {record: {cue: 0, flag: 1}}
+  - {record: {flag: 1}, gate: {b2: 1}}
+  - {record: {flag: 1, category: 6}, gate: {held: 1}}
+  - {record: {flag: 1, category: 2}, gate: {held: 1, b2: 1}}
+  # kinds 1..5: the flag is passed as it is, the gate and the cue are not looked at
+  - {record: {kind: 1, flag: 1, cue: 0xBA71C11C}, gate: {b2: 1}}
+  - {record: {kind: 1, category: 6}}
+  - {record: {kind: 2, category: 1}}
+  - {record: {kind: 3}}
+  - {record: {kind: 4}}
+  - {record: {kind: 5}}
+  - {record: {kind: 0x80000000}}
+generate: {seed: 6281056, count: 110, edges: true}
