@@ -1,0 +1,16 @@
+# 0x4F0DC0 Chatter::unload (post.rs). ecx = the manager. For each of the 22 words at 0xD28548, 0x872FC0 (stack:
+# &{word, 0xFA0B8DBC}), a recording stub; then clears as 0x4F0D20 does.
+name: fn_004f0dc0
+function: 0x004f0dc0
+convention: thiscall
+fpu_cw: 0x027F
+max_steps: 20000
+stubs:
+  - {name: release, convention: stdcall, args: [{name: asset, bytes: 8}], returns: 0, at: 0x00872FC0}
+args:
+  - {name: mgr, kind: int, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - {name: missions, kind: global, address: 0x014C9F0C, size: 0x200}
+  - {name: ef7c, kind: global, address: 0x014C9E84, size: 4}
+  - {name: f244, kind: global, address: 0x014CA14C, size: 8}
+capture: [calls, "mem:0x014C9F0C:0x200", "mem:0x014C9E84:4", "mem:0x014CA14C:8"]
+generate: {seed: 173, count: 3, edges: false}
