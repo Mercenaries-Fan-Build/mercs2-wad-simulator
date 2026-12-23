@@ -25,7 +25,7 @@ mod support {
 }
 
 use mercs2_audio::engine::{drop_ended_cues, CueHandle, ObjectCue, ReportedCue};
-use mercs2_audio::music::{command_request, post_reports, CommandGate, CueReport, EngineEvent, SoundQueues};
+use mercs2_audio::music::{command_request, player_case, post_reports, CommandGate, CueReport, EngineEvent, PlayerCase, SoundQueues};
 use support::{load, word};
 
 /// The reports a test posts, and nothing else.
@@ -104,6 +104,53 @@ fn fn_005fd760_command_request() {
         }
     }
     assert!(asked.iter().all(|&n| n > 0) && nothing > 0 && counted > 0, "{asked:?} {nothing} {counted}");
+}
+
+/// `0x00607610` against `player_case`: the callee each request's operation runs, with its key and cue. Operations 3 and
+/// 4 look the key up among the object records first and call nothing without one.
+#[test]
+fn fn_00607610_player_cases_part() {
+    let v = load(include_str!("fn_vectors/00607610.vec"), "0x00607610", 111);
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut ignored, mut unrecorded) = (0, 0);
+    for c in &v.cases {
+        let count = word(&c.inputs[2], 4);
+        assert!(count <= 3, "case {}: count {count}", c.index);
+        let records = [word(&c.inputs[6], 0), word(&c.inputs[7], 0)];
+        let mut want: Vec<(&str, Vec<u32>)> = Vec::new();
+        for i in 0..count as usize {
+            let at = |o: usize| word(&c.inputs[3], 0x28 * i + o);
+            let (key, cue) = (at(4), at(8));
+            let case = player_case(at(0));
+            let record = records.contains(&key);
+            match case {
+                Some(PlayerCase::Start) => want.push(("start", vec![key, cue])),
+                Some(PlayerCase::Stop) => want.push(("stop", vec![key, cue])),
+                Some(PlayerCase::Case603480) => want.push(("other", vec![key])),
+                Some(PlayerCase::StopEndless) if record => want.push(("endless", vec![0, 0, 1])),
+                Some(PlayerCase::HoldResume) if record => want.push(("hold", vec![cue])),
+                Some(PlayerCase::StopEndless | PlayerCase::HoldResume) => unrecorded += 1,
+                None => ignored += 1,
+            }
+            seen.extend(case.map(|k| k as u8));
+        }
+        let calls = v.calls(c.index as usize, 0).expect("calls decode");
+        // The words the port decides: the start's key and cue; the record handed to the last two is the exe's own.
+        let got: Vec<(&str, Vec<u32>)> = calls
+            .iter()
+            .map(|k| {
+                let words: Vec<u32> = k.args.iter().map(|a| a.word).collect();
+                let kept = match k.stub.as_str() {
+                    "start" => words[..2].to_vec(),
+                    "endless" | "hold" => words[1..].to_vec(),
+                    _ => words,
+                };
+                (k.stub.as_str(), kept)
+            })
+            .collect();
+        assert_eq!(got, want, "case {}", c.index);
+    }
+    assert!(seen.len() == 5 && ignored > 0 && unrecorded > 0, "{seen:?} {ignored} {unrecorded}");
 }
 
 /// `0x00607B90` against `post_reports`: the records posted, in order, from the player's list.
