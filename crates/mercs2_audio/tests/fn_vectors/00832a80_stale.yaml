@@ -5,12 +5,12 @@ pops: 4
 fpu_cw: 0x027F
 # The same function and stubs as 00832a80.yaml with another Get and another answer list. The exe's 0x70-byte Get buffer is at
 # ESP+0x58 of its frame and is not cleared between rows (only the retlen word is, at 0x832C58). The Get poked at 0x19FAC00 writes
-# all 28 dwords on its first call and dword 0 only on later calls (`cmp dword [0x19FAD08],1; je +5; mov ecx,1`), and reports the
-# retlen global (0x70). 0x831F60 answers false once, for row 0's Get (answer 2: answer 0 is the Set of the active effect), and
-# true otherwise: row 0 keeps its defaults, and rows 1..25 take a buffer that holds their own call's dword 0 and the first,
-# rejected call's dwords 1..27. The first lookup's GUID is not null, so the table is filled.
+# the whole buffer on its third call, row 0's (the first lookup makes two Gets), and dword 0 only on every other call
+# (`cmp dword [0x19FAD08],3; je +5; mov ecx,1`), and reports the retlen global (0x70). 0x831F60 answers false once, for row 0's
+# Get (answer 4: answers 0 to 2 are the lookup's two Gets and the Set of the active effect), and true otherwise: row 0 keeps its
+# defaults, and rows 1..25 take a buffer that holds their own call's dword 0 and the rejected call's dwords 1..27.
 poke:
-  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01833d08ad9f01017405b901000000a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9c453800b"}
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01833d08ad9f01037405b901000000a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9c453800b"}
 stubs:
   - name: ps_set
     convention: stdcall
@@ -24,12 +24,7 @@ stubs:
     convention: stdcall
     at: 0x00831F60
     args: [{name: hr}, {name: obj, reg: esi}]
-    returns: [1,1,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
-  - name: effect_guid
-    convention: stdcall
-    at: 0x00832FC0
-    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
-    returns: [0x019FAD40, 0x019FAD50]
+    returns: [1,1,1,1,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
 args:
   - name: self
     kind: inout
@@ -53,11 +48,9 @@ args:
       - {name: retlen, offset: 0, kind: int, min: 0x70, max: 0x70, edges: none, default: 0x70}
       - {name: pattern, offset: 4, kind: int, edges: none}
       - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
-  - {name: gsrc1, kind: global, address: 0x019FAD40, size: 16}
-  - {name: gsrc2, kind: global, address: 0x019FAD50, size: 16}
 capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
 cases:
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100", g: {pattern: "0x11223344"}}
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "00000000000000000000000000000000", g: {pattern: "0xFFFFFFFF"}, self: {preset0: 0}}
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100", g: {pattern: "0x55667788"}, self: {preset0: 25}}
+  - {g: {pattern: "0x11223344"}}
+  - {g: {pattern: "0xFFFFFFFF"}, self: {preset0: 0}}
+  - {g: {pattern: "0x55667788"}, self: {preset0: 25}}
 generate: {seed: 83255, count: 0, edges: false}
