@@ -27,6 +27,8 @@
 //! * `# stub: <index> <name> at=0x<address> args=<name>:word|<N>,…` a recording stub the spec declared, and the output
 //!   of a `calls` / `calls:<stub>` capture, which lists the calls the stubs received in call order:
 //!   [`Vectors::stubs`], [`Vectors::calls`], [`decode_calls`];
+//! * `# stub_regs: <index> <name> <arg>=<register>,…` one line per stub that records arguments from registers the spec
+//!   named with `reg:` (their words are in the `calls` output like any other): [`StubArgDecl::reg`], [`RecordedArg::reg`];
 //! * `# stub_args: <index> <name> checked ret=<bytes> at=0x<function>` / `# stub_args: <index> <name> unchecked <reason>` one line per
 //!   recording stub: whether the tool could check the stub's declared argument count against the exe (a stub standing at a
 //!   function of the exe is checked against that function's `ret`); an `unchecked` stub's count is its spec author's word
@@ -192,7 +194,19 @@ impl Vectors {
 
     /// The recording stubs the spec declared, from the `# stub:` header lines (see [`StubDecl`]).
     pub fn stubs(&self) -> Result<Vec<StubDecl>, String> {
-        self.header.iter().filter(|(k, _)| k == "stub").map(|(_, v)| StubDecl::parse(v)).collect()
+        let mut stubs: Vec<StubDecl> = self.header.iter().filter(|(k, _)| k == "stub").map(|(_, v)| StubDecl::parse(v)).collect::<Result<_, _>>()?;
+        for (_, line) in self.header.iter().filter(|(k, _)| k == "stub_regs") {
+            let bad = || format!("stub_regs line {line:?}: want `<index> <name> <arg>=<register>,...` naming arguments of a declared stub");
+            let mut f = line.split(' ');
+            let (Some(index), Some(name), Some(list), None) = (f.next(), f.next(), f.next(), f.next()) else { return Err(bad()) };
+            let index: u32 = index.parse().map_err(|_| bad())?;
+            let stub = stubs.iter_mut().find(|s| s.index == index && s.name == name).ok_or_else(bad)?;
+            for pair in list.split(',') {
+                let (arg, reg) = pair.split_once('=').ok_or_else(bad)?;
+                stub.args.iter_mut().find(|a| a.name == arg).ok_or_else(bad)?.reg = Some(reg.to_string());
+            }
+        }
+        Ok(stubs)
     }
 
     /// What the tool could establish about each stub's argument count, from the `# stub_args:` header lines (see
@@ -225,6 +239,9 @@ impl Vectors {
 pub struct StubArgDecl {
     pub name: String,
     pub bytes: u32,
+    /// The register the spec named for it (`eax`, `edx`, …); `None` for a stack word and for the `ecx` / `edx` a
+    /// `thiscall` or `fastcall` convention gives by itself.
+    pub reg: Option<String>,
 }
 
 /// A recording stub of the spec, as the header line `# stub: <index> <name> at=0x<address> args=<name>:word,<name>:<N>`
@@ -251,7 +268,7 @@ impl StubDecl {
         for a in list.split(',').filter(|a| !a.is_empty()) {
             let (name, w) = a.split_once(':').ok_or_else(bad)?;
             let bytes = if w == "word" { 0 } else { w.parse().map_err(|_| bad())? };
-            args.push(StubArgDecl { name: name.to_string(), bytes });
+            args.push(StubArgDecl { name: name.to_string(), bytes, reg: None });
         }
         Ok(StubDecl { index, name: f[1].to_string(), at, args })
     }
@@ -306,6 +323,8 @@ pub struct RecordedArg {
     pub word: u32,
     /// The bytes behind the word, when the stub declared `bytes`; empty otherwise.
     pub bytes: Vec<u8>,
+    /// The register the word was read from, as [`StubArgDecl::reg`].
+    pub reg: Option<String>,
 }
 
 /// One call a recording stub received.
@@ -337,7 +356,7 @@ pub fn decode_calls(stubs: &[StubDecl], b: &[u8]) -> Result<Vec<RecordedCall>, S
         for a in &stub.args {
             let word = w(take(4)?);
             let bytes = if a.bytes == 0 { Vec::new() } else { take(a.bytes as usize)?.to_vec() };
-            args.push(RecordedArg { name: a.name.clone(), word, bytes });
+            args.push(RecordedArg { name: a.name.clone(), word, bytes, reg: a.reg.clone() });
         }
         out.push(RecordedCall { stub: stub.name.clone(), from, args });
     }
@@ -348,16 +367,24 @@ pub fn decode_calls(stubs: &[StubDecl], b: &[u8]) -> Result<Vec<RecordedCall>, S
 }
 
 /// Where the emulator differs from what the processor does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MarkKind {
     /// `fld m32` / `fld m64` of a signalling NaN: the emulator keeps the bits, a processor quiets the NaN.
     X87SignallingLoad,
     /// An SSE arithmetic instruction with two NaN operands of different payloads: the emulator keeps the larger
     /// significand (the x87 rule), the manual says SSE keeps the first operand.
     SseTwoNans,
-    /// An x87 arithmetic instruction with two NaN operands of the same significand and opposite signs: the
-    /// emulator keeps the one with the sign clear; no hardware run has confirmed it.
+    /// An x87 instruction of two operands (arithmetic, `fpatan`, `fscale`, `fyl2x`, `fprem`) with two NaN operands of
+    /// the same significand and opposite signs. The manual does not say which a processor keeps and no hardware run
+    /// has established it, so the emulator's choice is not evidence.
     X87NanTie,
+    /// `addss`, `mulps` and the other SSE add, subtract, multiply and divide forms with two NaN operands of the same
+    /// significand, the first negative and the second positive: a processor returns the first operand, the emulator
+    /// the second. (With the signs the other way round the two agree, and nothing is marked.)
+    SseNanTie,
+    /// `fpatan`, `fscale`, `fyl2x`, `fyl2xp1`, `fprem` or `fprem1` of two quiet NaNs where the emulator's result has the
+    /// other sign than the NaN with the larger significand, which the x87 rule keeps.
+    X87NanSign,
 }
 
 impl MarkKind {
@@ -366,6 +393,8 @@ impl MarkKind {
             MarkKind::X87SignallingLoad => "x87-snan-load",
             MarkKind::SseTwoNans => "sse-two-nans",
             MarkKind::X87NanTie => "x87-nan-tie",
+            MarkKind::SseNanTie => "sse-nan-tie",
+            MarkKind::X87NanSign => "x87-nan-sign",
         }
     }
 
@@ -374,6 +403,8 @@ impl MarkKind {
             "x87-snan-load" => MarkKind::X87SignallingLoad,
             "sse-two-nans" => MarkKind::SseTwoNans,
             "x87-nan-tie" => MarkKind::X87NanTie,
+            "sse-nan-tie" => MarkKind::SseNanTie,
+            "x87-nan-sign" => MarkKind::X87NanSign,
             _ => return None,
         })
     }
@@ -462,6 +493,29 @@ mod tests {
         b.push(0);
         assert!(decode_calls(&stubs, &b).is_err(), "bytes after the last call are an error");
         assert!(decode_calls(&stubs, &b[..10]).is_err(), "a short output is an error");
+    }
+
+    #[test]
+    fn a_register_argument_of_a_stub_is_handed_to_the_test_with_its_register() {
+        let text = "# stub: 0 sounds at=0x00840310 args=obj:word,flag:word\n# stub_regs: 0 sounds obj=eax\n\
+                    0\treturned\t-\t-\t01000000000000004ac4830088ab000001000000\n";
+        let v = Vectors::parse(text).unwrap();
+        assert_eq!(v.stubs().unwrap()[0].args.iter().map(|a| a.reg.as_deref()).collect::<Vec<_>>(), vec![Some("eax"), None]);
+        let calls = v.calls(0, 0).unwrap();
+        assert_eq!((calls[0].args[0].reg.as_deref(), calls[0].args[0].word), (Some("eax"), 0xAB88));
+        assert_eq!((calls[0].args[1].reg.as_deref(), calls[0].args[1].word), (None, 1));
+        for bad in ["0 sounds nothing=eax", "1 sounds obj=eax", "0 other obj=eax", "0 sounds obj"] {
+            let text = format!("# stub: 0 sounds at=0x00840310 args=obj:word\n# stub_regs: {bad}\n");
+            assert!(Vectors::parse(&text).unwrap().stubs().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_mark_kind_reads_back_by_its_name() {
+        use MarkKind::*;
+        for k in [X87SignallingLoad, SseTwoNans, X87NanTie, SseNanTie, X87NanSign] {
+            assert_eq!(MarkKind::parse(k.name()), Some(k), "{}", k.name());
+        }
     }
 
     #[test]
