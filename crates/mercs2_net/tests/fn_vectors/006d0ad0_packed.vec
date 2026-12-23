@@ -1,0 +1,80 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006d0ad0
+# name: 0x6D0AD0: the four bytes it writes through 0x6D30F0
+# spec_sha256: 7b42728d562d0536f11e814a7bc60d018de75ea06f3622daa106b97bb0b2840b
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: dest:inout8,v:in12
+# captures: out:dest
+# cases: 45
+# imports: FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetModuleHandleA=model GetProcAddress=model GetTickCount=model InitializeCriticalSectionAndSpinCount=model InterlockedCompareExchange=model InterlockedDecrement=model InterlockedExchange=model InterlockedExchangeAdd=model InterlockedIncrement=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model msvcr80.dll=library ntdll.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# library: ntdll.dll base=0x77c00000 size=0x1b2000 sha256=8d15b33843aae5e560f769f7c10a181da63471f2a3baf1ee744ad0ebad622929 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# via: 1,4 | FlsGetValue(6)
+# via: 1 | FlsGetValuex1
+# via: 4 | FlsGetValuex2
+# via: 1,4 | GetLastError
+# via: 1 | GetLastErrorx1
+# via: 4 | GetLastErrorx2
+# via: 1,4 | SetLastError(0x0)
+# via: 1 | SetLastErrorx1
+# via: 4 | SetLastErrorx2
+# via: 1,4 | TlsGetValue(15)
+# via: 1 | TlsGetValuex1
+# via: 4 | TlsGetValuex2
+# via: 1 | msvcr80.dll!__set_flsgetvaluex1
+# via: 4 | msvcr80.dll!__set_flsgetvaluex2
+# via: 1 | msvcr80.dll!_errnox1
+# via: 4 | msvcr80.dll!_errnox2
+# via: 0-44 | msvcr80.dll!floorx3
+0	returned	-	0000000000000000,000000000000000000000000	ffa9ea7f00000000
+1	returned	-	0000000000000000,0000c07f0000807f00000000	fffd3f0000000000
+2	returned	-	0000000000000000,000048c20000c8c2000048c2	0000000000000000
+3	returned	-	0000000000000000,000048420000484200004842	ffffffff00000000
+4	returned	-	0000000000000000,0000803f0000c07f0000c07f	0000408200000000
+5	returned	-	e627bc5dc931fed8,f9205d420eab4b42db8f60c1	6ffdffffc931fed8
+6	returned	-	74f4451f6657bec1,4982c3424d85c841f291dec1	e258f5ff6657bec1
+7	returned	-	6b647e604ae412cc,50789cc2b6bbc83d3baa9741	c1b22a004ae412cc
+8	returned	-	c1ada3c560325b02,7e5c7b4210b45a411addb342	ff7ff0ff60325b02
+9	returned	-	8d93ec746689948c,39481c423ec6884112e728c2	4ff0f1e36689948c
+10	returned	-	a66d4d1830cebf08,5fe436c2f307c5c12a6c5ac2	0024e00a30cebf08
+11	returned	-	d8ce8274e0a671ec,ab5fb042309ca4c274f486c0	d48dc7ffe0a671ec
+12	returned	-	53deec7bb11f38f4,6dda71c2b936d841bad0c242	ff2f3600b11f38f4
+13	returned	-	c83168913068fc32,87020a421e91c142be329241	bafe3fd83068fc32
+14	returned	-	a56c18a1fd4d2474,53464b4268c8acc22cd88e42	ffcfc5fffd4d2474
+15	returned	-	76010fc091e32414,fbc2a94118ba20c2439f75c2	008419b691e32414
+16	returned	-	9130e2ab150155d3,a7fea042520e55c2bc1c4b42	ffefd3ff150155d3
+17	returned	-	226f5b9662df36a8,66dd65c22553bbc278f774c1	62b5020062df36a8
+18	returned	-	c032806e0b2f1ef3,5d665ac21b2ca6c20898bfc2	003407000b2f1ef3
+19	returned	-	544aa43875ea0c48,bc5aebc14ab0aac1778ad541	108fa13475ea0c48
+20	returned	-	a48a4025ec052dd0,06f33b42618799c281e0fbc0	aee909f8ec052dd0
+21	returned	-	449f7a81f449629f,6c8878c21b3c4ac10008bbc1	10412500f449629f
+22	returned	-	169f9fae82328a4e,7b0088c2dc4f02c21cb5f8c1	c1c01c0082328a4e
+23	returned	-	941001bc7a127460,60a3a6420788fa40f6499642	ffffedff7a127460
+24	returned	-	ce10ab9eaa6f4289,c49f9d429b32afc22cb5a4c1	2c49c5ffaa6f4289
+25	returned	-	8ccb806ed58abd31,31984e426f9171c22b2505c2	aae4d0ffd58abd31
+26	returned	-	c8a7cc0f0beb838f,7e22744147832bc2d67c9842	ff5fd8a60beb838f
+27	returned	-	b340692c37a44e3c,8078c54277b4ac42316d9942	ffffffff37a44e3c
+28	returned	-	f0a939ec20f319b9,40e971c189f365c2e1e596c2	0020125920f319b9
+29	returned	-	6e13feb00ccedc87,c34386c289c062c1503cc142	ff9f24000ccedc87
+30	returned	-	7372203341678a53,be1df4c05f54d6c0c089a9c1	26cd676c41678a53
+31	returned	-	3c4583660788b31f,2a9b39c115ec03c2ac2295c2	00941c620788b31f
+32	returned	-	1f9590662a447896,1b8f9a42b2dadec1a470b5c1	17c5deff2a447896
+33	returned	-	87bf942f3905dac5,424988c1af29b742ed53a3c1	2efd7f543905dac5
+34	returned	-	393d57ca62bb711f,fb4ebac15bbb96c26c3163c1	6e814a4462bb711f
+35	returned	-	1822d288e669c729,5cf67742d8058040c6ea9441	bd5eecffe669c729
+36	returned	-	44ea68ca2b14318f,a14aafc222c5334168b87940	27722f002b14318f
+37	returned	-	3daf84dc16be8f9b,49297b423bc8f641fc7f8b42	ffd3f7ff16be8f9b
+38	returned	-	e8f722157d2762be,d02a2d42e173c6c1e11671c1	6511a0ee7d2762be
+39	returned	-	0cf0ec4e9d0a53ac,0bda2a428f400f41df8dc3be	fb792eed9d0a53ac
+40	returned	-	bc830f2871e19ae4,9c168342b9841342196697c2	0060faff71e19ae4
+41	returned	-	a175a1aefd5ed92f,c2312e424c160f42ebe6af42	ffeb79effd5ed92f
+42	returned	-	726302f3bc860930,b79f9642a5828e420f912142	9cffffffbc860930
+43	returned	-	b794c61289eb558e,c9814bc124649a410407fe41	44e3725f89eb558e
+44	returned	-	b44d30f6d85b0f7b,0d1686c1cf080cc11413f441	37ef2655d85b0f7b
