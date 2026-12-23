@@ -13,7 +13,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use winit::window::Window;
 
+use mercs2_core::d3dx::neg_zero_minus;
 use mercs2_core::{Entity, ModelRef, SkinPalette, Transform, World};
+use mercs2_formats::placement::LightObject;
+use mercs2_formats::render_node::{light_sphere, LightScales};
 
 use crate::render::{
     make_bc_view, make_black_view, make_depth, make_flat_normal_view, make_tex_bind, make_white_view,
@@ -794,6 +797,13 @@ impl PointLightNode {
         let Some(fade) = self.state.measure(camera, previous, view) else {
             return false;
         };
+        self.write_record(fade);
+        self.state.store_fade(fade, view);
+        true
+    }
+
+    /// The record the update and the constructor `0x004A6F30` (`0x4A6FB6..0x4A70CA`, with a fade of 0) both write.
+    fn write_record(&mut self, fade: f32) {
         let s = &self.state;
         let reciprocal = 1.0f32 / (s.range_far - s.range_near);
         let r = &mut self.record;
@@ -809,8 +819,6 @@ impl PointLightNode {
         r[9] = s.range_third;
         r[10] = reciprocal * s.range_far;
         r[11] = 1.0 / s.range_far;
-        self.state.store_fade(fade, view);
-        true
     }
 }
 
@@ -845,6 +853,13 @@ impl SpotLightNode {
         let Some(fade) = self.state.measure(camera, previous, view) else {
             return false;
         };
+        self.write_record(fade);
+        self.state.store_fade(fade, view);
+        true
+    }
+
+    /// The record the update and the constructor `0x004A73F0` (`0x4A7491..0x4A764B`, with a fade of 0) both write.
+    fn write_record(&mut self, fade: f32) {
         let inner = if 0.0 > self.cone_inner {
             0.0
         } else if self.cone_outer < self.cone_inner {
@@ -872,8 +887,295 @@ impl SpotLightNode {
         r[13] = s.range_third;
         r[14] = s.range_far;
         r[15] = 1.0 / (cos_inner - cos_outer);
-        self.state.store_fade(fade, view);
-        true
+    }
+}
+
+/// `[0x00B97EEC]` 0.01: the least far range a light node takes (`0x004A7120`, `0x0066D69B`, `0x004A8187`).
+const LIGHT_LEAST_RANGE: f32 = f32::from_bits(0x3C23_D70A);
+/// `[0x00BEAB0C]` 1e-6: the least exponent of a spot (`0x0066D6C6`).
+const LIGHT_LEAST_EXPONENT: f32 = f32::from_bits(0x3586_37BD);
+/// `[0x00B9285C]` pi: the widest outer cone angle (`0x0066D6EC`, `0x004A81B3`).
+const LIGHT_WIDEST_CONE: f32 = std::f32::consts::PI;
+/// `[0x00BEB4A4]` and `[0x00BEB4A0]`: the spot constructor's inner and outer cone angles.
+const SPOT_DEFAULT_CONE_INNER: f32 = f32::from_bits(0x3F06_0A96);
+const SPOT_DEFAULT_CONE_OUTER: f32 = f32::from_bits(0x3F49_0FD8);
+/// `[0x00B984AC]` 50.0 and `[0x00B9C174]` 10.0: the fade window of the base constructor `0x0046E3F0`.
+const LIGHT_DEFAULT_FADE_START: f32 = 50.0;
+const LIGHT_DEFAULT_FADE_SPAN: f32 = 10.0;
+
+/// `comiss v, least; ja` then keep `v`, else `least` (a NaN gives `least`).
+fn at_least(v: f32, least: f32) -> f32 {
+    if v > least { v } else { least }
+}
+
+/// An angle held to `0..=widest` as `0x0066D6E7` and `0x004A81A9` do it: below 0 is 0, above `widest` is `widest`, a
+/// NaN and `-0.0` pass.
+fn held_angle(angle: f32, widest: f32) -> f32 {
+    if 0.0 > angle {
+        0.0
+    } else if angle > widest {
+        widest
+    } else {
+        angle
+    }
+}
+
+/// Which class a light node is: its type word `+0x1E0` is 2 for a point, 3 for a spot.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LightShape {
+    Point(PointLightNode),
+    Spot(SpotLightNode),
+}
+
+/// A lamp's light node: the point or spot fields the view update works on, the bounds it is culled and chosen by, and
+/// the words its registration writes. The constructors leave the node at the origin with the identity matrix
+/// (`0x0046FA10`); the node's position (`state.position`, matrix row 3) and a spot's axis (matrix row 2) are the
+/// entity's to set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightNode {
+    pub shape: LightShape,
+    pub bounds: LightBounds,
+    /// `+0x10`: bit 0 hidden, bit 1 listed by the registration, bit 7 the smooth fade. The constructors set `0x82`.
+    pub flags: u16,
+    /// `+0x12`: `+0x10` as the last registration saw it.
+    pub flags_before: u16,
+    /// `+0x14`: the registration's word (bits `0x10` and `0x20`).
+    pub visit_flags: u16,
+    /// `+0x30`: `[scene + 0xC]` of the scene the node last registered with.
+    pub scene_stamp: u32,
+    /// `+0x1C0`: the query slot the light choice reads.
+    pub query_slot: u16,
+    /// `+0x1C2`: the query slot the registration clears.
+    pub query_write_slot: u16,
+    /// `+0x1C4..+0x1D0`: the occlusion query indexes, `0xFFFF` for none.
+    pub queries: [u32; 3],
+    /// `+0x1D0`: the frame the light last counted as visible.
+    pub last_visible_frame: u32,
+}
+
+impl LightNode {
+    /// The part both constructors share: the base constructor `0x0046E3F0` and the class constructor's common writes.
+    fn constructed(colour: [f32; 3], intensity: f32) -> (LightViewState, LightBounds) {
+        let state = LightViewState {
+            fade_clamp: true,
+            changed_views: 0,
+            // Not written by the constructors: the view update writes a view's distance.
+            distance: [0.0; LIGHT_VIEW_SLOTS],
+            fade: [0.0; LIGHT_VIEW_SLOTS],
+            fade_start: LIGHT_DEFAULT_FADE_START,
+            fade_span: LIGHT_DEFAULT_FADE_SPAN,
+            colour,
+            intensity,
+            range_near: 0.0,
+            range_far: 1.0,
+            range_third: 1.0,
+            position: [0.0; 3],
+        };
+        let bounds = LightBounds {
+            matrix: mercs2_core::d3dx::IDENTITY,
+            centre: [0.0; 3],
+            radius: 0.0,
+            min: [0.0; 3],
+            max: [0.0; 3],
+        };
+        (state, bounds)
+    }
+
+    fn registered_as_new(shape: LightShape, bounds: LightBounds) -> LightNode {
+        LightNode {
+            shape,
+            bounds,
+            flags: 0x82,
+            flags_before: 0,
+            visit_flags: 0,
+            scene_stamp: 0,
+            query_slot: 1,
+            query_write_slot: 0,
+            queries: [0xFFFF; 3],
+            last_visible_frame: 0,
+        }
+    }
+
+    /// `0x004A6F30` (eax = the node, edi = the colour, stack = the intensity): a point light node, ranges 0 to 1,
+    /// its record packed with a fade of 0. The error is `light_sphere`'s, which a point light does not give.
+    pub fn point(colour: [f32; 3], intensity: f32) -> Result<LightNode, String> {
+        let (state, bounds) = LightNode::constructed(colour, intensity);
+        let shape = LightShape::Point(PointLightNode { state, record: [0.0; 12] });
+        let mut node = LightNode::registered_as_new(shape, bounds);
+        node.set_point_bounds(1.0)?;
+        if let LightShape::Point(point) = &mut node.shape {
+            point.write_record(0.0);
+        }
+        Ok(node)
+    }
+
+    /// `0x004A73F0` (as [`LightNode::point`]): a spot light node with the default cone angles, its axis the identity
+    /// matrix's third row.
+    pub fn spot(colour: [f32; 3], intensity: f32) -> LightNode {
+        let (state, bounds) = LightNode::constructed(colour, intensity);
+        let shape = LightShape::Spot(SpotLightNode {
+            state,
+            axis: [bounds.matrix[8], bounds.matrix[9], bounds.matrix[10]],
+            cone_inner: SPOT_DEFAULT_CONE_INNER,
+            cone_outer: SPOT_DEFAULT_CONE_OUTER,
+            record: [0.0; 16],
+        });
+        let mut node = LightNode::registered_as_new(shape, bounds);
+        node.set_spot_bounds();
+        if let LightShape::Spot(spot) = &mut node.shape {
+            spot.write_record(0.0);
+        }
+        node
+    }
+
+    /// The fields both classes' view updates share.
+    pub fn state(&self) -> &LightViewState {
+        match &self.shape {
+            LightShape::Point(p) => &p.state,
+            LightShape::Spot(s) => &s.state,
+        }
+    }
+
+    fn state_mut(&mut self) -> &mut LightViewState {
+        match &mut self.shape {
+            LightShape::Point(p) => &mut p.state,
+            LightShape::Spot(s) => &mut s.state,
+        }
+    }
+
+    /// `0x004A7120` (eax = the node, xmm0 = the range): the far range (`+0x204`, at least 0.01), the sphere
+    /// ([`mercs2_formats::render_node::light_sphere`]'s for a point) and the box `-r..=r`.
+    pub fn set_point_bounds(&mut self, range: f32) -> Result<(), String> {
+        let mut light = LightObject { light_type: LightObject::TYPE_POINT, color: [0.0; 3], params: [0.0; 9] };
+        light.params[2] = range;
+        let (centre, radius) = light_sphere(&light, LightScales::default())?;
+        self.state_mut().range_far = radius;
+        self.bounds.centre = centre;
+        self.bounds.radius = radius;
+        // `-0.0 - r` (`[0x00BEAA2C]`).
+        self.bounds.min = [neg_zero_minus(radius); 3];
+        self.bounds.max = [radius; 3];
+        Ok(())
+    }
+
+    /// `0x004A7660` (esi = the node): a spot's sphere and box from its far range `+0x204` and outer angle `+0x210`,
+    /// the box round the cone along local +z. `w` is the far range times `tan` of half the angle (`[0x00BBB99C]`;
+    /// msvcr80's `tan` in double, here the host's). The radius is `sqrt((far² + w²) + w²)` in SSE singles
+    /// (`0x4A76A0..0x4A76D9`); [`mercs2_formats::render_node::light_sphere`] sums in `f64` and differs in the last
+    /// bit on some spots. A point node has no cone and is left alone.
+    pub fn set_spot_bounds(&mut self) {
+        let LightShape::Spot(spot) = &self.shape else {
+            return;
+        };
+        let far = spot.state.range_far;
+        let w = far * (f64::from(spot.cone_outer * 0.5f32).tan() as f32);
+        self.bounds.centre = [0.0; 3];
+        self.bounds.radius = ((far * far + w * w) + w * w).sqrt();
+        self.bounds.min = [neg_zero_minus(w), neg_zero_minus(w), 0.0];
+        // `(far · 0.5) · [0x00B92874]` (2.0).
+        self.bounds.max = [w, w, (far * 0.5f32) * 2.0];
+    }
+
+    /// `0x0066D630` (the `LightObject` listener's complete), from the row to the node: type 2 makes a point, type 3 a
+    /// spot; near = `params[1]`, far = `params[2]` (at least 0.01); a point's exponent is 1.0 (`[0x00B9B664]`), a
+    /// spot's `params[3]` (at least 1e-6), its full inner angle `params[4]` and its full outer angle `params[5]` held
+    /// to 0..pi. The camera fade comes from `wake` (what `FUN_00665DC0` gives the entity) and the node's radius
+    /// ([`crate::render_state::fade_range`]), and views 0 to 3 are marked changed. The record stays the
+    /// constructor's: the first view update measures from the origin. Any other type has no node (the exe reads
+    /// through a null pointer).
+    pub fn from_light_object(light: &LightObject, wake: f32) -> Result<LightNode, String> {
+        let p = &light.params;
+        let mut node = match light.light_type {
+            LightObject::TYPE_POINT => {
+                let mut node = LightNode::point(light.color, p[0])?;
+                node.set_point_bounds(p[2])?;
+                let state = node.state_mut();
+                state.range_near = p[1];
+                state.range_third = 1.0;
+                node
+            }
+            LightObject::TYPE_SPOT => {
+                let mut node = LightNode::spot(light.color, p[0]);
+                node.state_mut().range_far = at_least(p[2], LIGHT_LEAST_RANGE);
+                node.set_spot_bounds();
+                if let LightShape::Spot(spot) = &mut node.shape {
+                    spot.state.range_near = p[1];
+                    spot.state.range_third = at_least(p[3], LIGHT_LEAST_EXPONENT);
+                    spot.cone_inner = p[4];
+                    spot.cone_outer = held_angle(p[5], LIGHT_WIDEST_CONE);
+                }
+                node.set_spot_bounds();
+                node
+            }
+            t => return Err(format!("LightObject type {t} has no light node")),
+        };
+        let (start, span) = crate::render_state::fade_range(wake, node.bounds.radius);
+        let state = node.state_mut();
+        state.changed_views |= 0xF;
+        state.fade_start = start;
+        state.fade_span = span;
+        Ok(node)
+    }
+
+    /// `0x004A80D0` after `0x004A7F40` gave `scales` (range, cone, intensity: what
+    /// [`crate::light_animation::LightAnimation::scales`] returns): the scales are written into the row
+    /// (`params[7]`, `params[8]`, `params[6]`) and applied to the node. Intensity = `params[0]` × its scale; near and
+    /// far = `params[1]`, `params[2]` × the range scale, far at least 0.01; a spot's outer angle is `params[5]` × the
+    /// cone scale held to 0..pi and its inner angle the same product held to 0..outer (`0x4A81DF..0x4A8214`;
+    /// `params[4]` is not read). The fade window and the record are left.
+    pub fn animate(&mut self, row: &mut LightObject, scales: [f32; 3]) -> Result<(), String> {
+        let [range, cone, intensity] = scales;
+        row.params[7] = range;
+        row.params[8] = cone;
+        row.params[6] = intensity;
+        let p = row.params;
+        self.state_mut().intensity = p[0] * intensity;
+        self.state_mut().range_near = p[1] * range;
+        if matches!(self.shape, LightShape::Point(_)) {
+            return self.set_point_bounds(p[2] * range);
+        }
+        self.state_mut().range_far = at_least(p[2] * range, LIGHT_LEAST_RANGE);
+        self.set_spot_bounds();
+        if let LightShape::Spot(spot) = &mut self.shape {
+            spot.cone_outer = held_angle(cone * p[5], LIGHT_WIDEST_CONE);
+        }
+        self.set_spot_bounds();
+        if let LightShape::Spot(spot) = &mut self.shape {
+            spot.cone_inner = held_angle(cone * p[5], spot.cone_outer);
+        }
+        Ok(())
+    }
+
+    /// `0x004A70E0` (ecx = the node, stack = the scene) as far as the light list goes, with its callee `0x0046E500`:
+    /// the query ring steps on and its new write slot is cleared; on the first registration with a scene (`stamp`,
+    /// `[scene + 0xC]`, differs from `+0x30`) a node with flag bit 1 is put in the list `list` under `handle` (vtable
+    /// slot `+0x2C` = `0x004A5D50` → [`LightList::readd`]); the changed-view mask is cleared. Returns what `readd`
+    /// returned, true when it was not called. Not done: the query box's submission (Direct3D), the view's 16-byte row
+    /// and pointer (`0x00E8C220`, `0x00E8B280`), the job `0x0046E850` posts, and the branch for flag bit 4, which the
+    /// light constructors leave clear.
+    pub fn register(
+        &mut self,
+        stamp: u32,
+        handle: u32,
+        list: &mut LightList,
+        slots: &mut std::collections::BTreeMap<u32, i32>,
+    ) -> bool {
+        self.flags_before = self.flags;
+        self.query_slot = ((u32::from(self.query_slot) + 1) % 3) as u16;
+        self.query_write_slot = ((u32::from(self.query_write_slot) + 1) % 3) as u16;
+        self.queries[usize::from(self.query_write_slot)] = 0xFFFF;
+        self.visit_flags &= !0x10;
+        let mut listed = true;
+        if stamp != self.scene_stamp {
+            self.scene_stamp = stamp;
+            if self.flags & 2 != 0 {
+                listed = list.readd(handle, slots);
+            }
+            self.visit_flags |= 0x30;
+        }
+        self.visit_flags |= 0x20;
+        self.state_mut().changed_views = 0;
+        listed
     }
 }
 
