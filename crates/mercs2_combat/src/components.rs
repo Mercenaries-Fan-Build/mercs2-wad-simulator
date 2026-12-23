@@ -577,8 +577,8 @@ pub struct HomingSeek {
 }
 
 /// The `RuntimeHomingWeapon` row (container `0x017BF6A8`, stride `0x54`, pool `0x017BF6C0`): the lock-on state of one
-/// weapon, keyed by the weapon's guid. The lock pass `FUN_0052E730` reads and writes it. `Default` is the row
-/// `FUN_0052CAB0` builds: every word 0.
+/// weapon, keyed by the weapon's guid. The lock pass `FUN_0052E730` reads and writes it. `Default` has every word 0;
+/// the row `FUN_0052CAB0` builds also carries the weapon's guid in both handle keys ([`RuntimeHomingWeapon::built`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RuntimeHomingWeapon {
     /// `+0x04`: the key of the handle at `+0x00`, the weapon's `HomingWeapon` record.
@@ -593,7 +593,8 @@ pub struct RuntimeHomingWeapon {
     pub aim: [f32; 3],
     /// `+0x34`: the wire-guided missiles of this weapon in flight.
     pub missiles: u32,
-    /// `+0x38`: the handle of the wire-guided aim's world ray; 0 for none.
+    /// `+0x38`: the handle of the world ray cast last tick: a wire-guided weapon's aim ray, a heat or radar
+    /// weapon's lock ray; 0 for none.
     pub ray: u32,
     /// `+0x3C`: the turn rate a launched missile takes.
     pub turn_rate: f32,
@@ -607,6 +608,14 @@ pub struct RuntimeHomingWeapon {
     pub hold_time: f32,
     /// `+0x50`: the player told of a lock and not yet told it cleared; 0 for none.
     pub notified: u32,
+}
+
+impl RuntimeHomingWeapon {
+    /// `FUN_0052CAB0` (`eax` = the row, `edx` = the weapon): the row a weapon gets, both handle keys (`+0x04`,
+    /// `+0x14`) the weapon's guid and every other word 0 (the aim is the zero vector at `0x011766F0`).
+    pub fn built(weapon: u32) -> Self {
+        RuntimeHomingWeapon { record_key: weapon, weapon_key: weapon, ..Self::default() }
+    }
 }
 
 /// `RuntimeHomingProjectile+0x54` bit `0x1`: the step runs from the first tick (without it, nothing before 0.1 s
