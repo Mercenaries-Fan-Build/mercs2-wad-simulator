@@ -1,8 +1,10 @@
 name: where a launcher aims from and along, 0x52ED00 (FUN_0052ED00, homing::aim_source)
 function: 0x0052ed00
 convention: cdecl
-# The main thread's x87 control word: its callers are the launch 0x52D120 and the aim segment 0x52E580 of the
-# homing pass. The only x87 here is fld/fstp.
+# The main thread's x87 control word (INFERRED: its callers are 0x52D7F0 (site 0x52D9F9) and the aim segment 0x52E580
+# (site 0x52E5A1) of the homing pass, whose thread has not been read). The only x87 here is fld/fstp.
+# The `asked` words at 0x1100240: the guid given to 0x5857E0, the key given to 0x6496B0, the name in eax at 0x688770
+# and the guid in edi at 0x665AF0; 0 where the call is not made.
 fpu_cw: 0x027F
 # eax = the launcher's row; stack: (weapon, out position, out direction). Runs as the exe's own bytes: 0x52ED00,
 # 0x4350E0 (the handle's generation matches, so no lookup).
@@ -13,10 +15,10 @@ fpu_cw: 0x027F
 #     answers [0x1100010].
 #   0x665AF0 (edi = guid, esi = out): copies the 32 bytes at 0x1100220 to the out and answers [0x1100014].
 poke:
-  - {address: 0x005857E0, bytes: "A100001001C3"}
-  - {address: 0x006496B0, bytes: "A10C001001C20400"}
-  - {address: 0x00688770, bytes: "565751BE000210018B7C241083C720B908000000F3A5595F5EA110001001C3"}
-  - {address: 0x00665AF0, bytes: "565751BF000000008BFEBE20021001B908000000F3A5595F5EA114001001C3"}
+  - {address: 0x005857E0, bytes: "A340021001A100001001C3"}
+  - {address: 0x006496B0, bytes: "8B442404A344021001A10C001001C20400"}
+  - {address: 0x00688770, bytes: "A348021001565751BE000210018B7C241083C720B908000000F3A5595F5EA110001001C3"}
+  - {address: 0x00665AF0, bytes: "893D4C021001565751BF000000008BFEBE20021001B908000000F3A5595F5EA114001001C3"}
 # Reaching the branches: the view object with and without a probe hit and with an empty entry; the hardpoint node
 # answering and not; no hardpoint; the transform present and absent; NaN and zero quaternions.
 args:
@@ -33,6 +35,15 @@ args:
     address: 0x01100000
     size: 4
     fields: [{name: p, offset: 0, kind: int, min: 0x01100300, max: 0x01100300}]
+  - name: asked
+    kind: global
+    address: 0x01100240
+    size: 16
+    fields:
+      - {name: rwp_guid, offset: 0, kind: int, min: 0, max: 0}
+      - {name: view_key, offset: 4, kind: int, min: 0, max: 0}
+      - {name: node_name, offset: 8, kind: int, min: 0, max: 0}
+      - {name: xform_guid, offset: 12, kind: int, min: 0, max: 0}
   - name: answers
     kind: global
     address: 0x0110000C
@@ -103,7 +114,7 @@ args:
       - {name: dx, offset: 0x13C, kind: f32, min: -1, max: 1, default: 0.0}
       - {name: dy, offset: 0x140, kind: f32, min: -1, max: 1, default: 1.0}
       - {name: dz, offset: 0x144, kind: f32, min: -1, max: 1, default: 0.0}
-capture: ["out:pos", "out:dir"]
+capture: ["out:pos", "out:dir", "mem:0x01100240:16"]
 cases:
   - {record: {view: 0x77}}
   - {record: {view: 0x77}, answers: {idx: -1}}
