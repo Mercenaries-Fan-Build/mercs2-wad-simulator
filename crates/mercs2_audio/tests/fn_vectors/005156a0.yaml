@@ -1,0 +1,29 @@
+name: VO.RemoveSequence on the manager (FUN_005156A0, a slot jump to 0x004C1560)
+function: 0x005156a0
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: eax = the manager, edi = priority; one stack argument: speaker. RET 4. The first sequence (8 bytes at
+# +0x424, [+0x524] of them) with this speaker and priority: the last one is copied over it unless it is the last or
+# the count equals [0x0245FCF4] (1 in the dump), [+0x524] drops by 1, al = 1. Else al = 0.
+slots: auto
+poke: [{address: 0x0245FCF4, bytes: "01000000"}]
+args:
+  - {name: mgr, kind: inout, size: 0x52C, reg: eax, fields: [
+      {name: ns, offset: 0x524, kind: int, min: 0, max: 4, edges: bounded},
+      {name: q0, offset: 0x424, kind: int, min: 0, max: 1},
+      {name: t0, offset: 0x428, kind: int, min: 0, max: 1},
+      {name: q1, offset: 0x42C, kind: int, min: 0, max: 1},
+      {name: t1, offset: 0x430, kind: int, min: 0, max: 1},
+      {name: q2, offset: 0x434, kind: int, min: 0, max: 1},
+      {name: t2, offset: 0x438, kind: int, min: 0, max: 1},
+      {name: q3, offset: 0x43C, kind: int, min: 0, max: 1},
+      {name: t3, offset: 0x440, kind: int, min: 0, max: 1}]}
+  - {name: priority, kind: int, reg: edi, min: 0, max: 1, edges: bounded}
+  - {name: speaker, kind: int, min: 0, max: 1, edges: bounded}
+capture: [eax, "out:mgr"]
+cases:
+  - {priority: 1, speaker: 1}
+  - {priority: 1, speaker: 1, mgr: {ns: 1, q0: 1, t0: 1}}
+  - {priority: 1, speaker: 1, mgr: {ns: 4, q0: 0, t0: 1, q1: 1, t1: 1, q2: 1, t2: 0, q3: 0, t3: 0}}
+  - {priority: 1, speaker: 1, mgr: {ns: 3, q0: 0, t0: 0, q1: 0, t1: 0, q2: 1, t2: 1}}
+generate: {seed: 23, count: 60, edges: false}
