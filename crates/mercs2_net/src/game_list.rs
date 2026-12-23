@@ -265,15 +265,16 @@ pub fn restart_sdk_object_with_filters(
     host.vcall(handler.word(0x54), 0xAC, &[]) as u32
 }
 
-/// `0x844540` (`ecx` = the listener handler, `[esp+4]` = the array of game objects, `[esp+8]` = their count, `[esp+12]`
-/// unused, `ret 12`): for each non-NULL game object in order, asks it for its id (slot `+0x38`, `edx:eax`), turns that
-/// into a name (slot `+0x34`(lo, hi)) and hands it to the listener `[+8]` (its slot `+0x1C`).
+/// `0x844540` (`ecx` = the handler's `+4` sub-object, whose vtable `0xBE2BE4` holds this function; `[esp+4]` = the
+/// array of game objects, `[esp+8]` = their count, `[esp+12]` unused, `ret 12`): for each non-NULL game object in order,
+/// asks it for its id (slot `+0x38`, `edx:eax`) and its name (slot `+0x34`, no stack argument), then hands the listener
+/// (`ecx + 8`, the handler's `+0xC`) the name and the two id words through its slot `+0x1C`.
 pub fn forward_game_ids(host: &mut dyn SdkHost, handler: &Handler, games: &[u32]) {
     for &game in games {
         if game != 0 {
             let id = host.vcall(game, 0x38, &[]);
-            let name = host.vcall(game, 0x34, &[id as u32, (id >> 32) as u32]) as u32;
-            host.vcall(handler.word(8), 0x1C, &[name]);
+            let name = host.vcall(game, 0x34, &[]) as u32;
+            host.vcall(handler.word(0xC), 0x1C, &[name, id as u32, (id >> 32) as u32]);
         }
     }
 }
