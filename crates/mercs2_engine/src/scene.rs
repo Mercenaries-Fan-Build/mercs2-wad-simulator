@@ -927,10 +927,31 @@ pub enum LightShape {
     Spot(SpotLightNode),
 }
 
+/// `[node + 0x80]` 1.0: the scale of a light node's matrix (`0x0046FA10` writes `[0x00B9B664]` there).
+const LIGHT_NODE_SCALE: f32 = 1.0;
+
+/// `[0x00BEAA74]` 0.9999: the view-1 fade above which `0x00466A00` makes a light's fade window again.
+const LIGHT_FULL_FADE: f32 = f32::from_bits(0x3F7F_F972);
+
+/// The matrix `0x00473FD0` (`0x473FEE..0x474069`) writes to a node's `+0x40` from a transform record and the node's
+/// scale `+0x80`: `D3DXMatrixScaling(scale, scale, scale)` times the rotation of the normalised quaternion with the
+/// position as row 3 and 1.0 at `[15]` (`D3DXQuaternionNormalize`, `D3DXMatrixRotationQuaternion`,
+/// `D3DXMatrixMultiply`). Rows 0 to 2 are the images of local +x, +y and +z.
+pub fn light_node_matrix(position: [f32; 3], quat: [f32; 4], scale: f32) -> [f32; 16] {
+    use mercs2_core::d3dx::{matrix_multiply, matrix_rotation_quaternion, matrix_scaling, quaternion_normalize};
+    let r = matrix_rotation_quaternion(quaternion_normalize(quat));
+    let [x, y, z] = position;
+    let placed = [
+        r[0][0], r[0][1], r[0][2], 0.0, r[1][0], r[1][1], r[1][2], 0.0, r[2][0], r[2][1], r[2][2], 0.0, x, y, z, 1.0,
+    ];
+    matrix_multiply(&matrix_scaling(scale, scale, scale), &placed)
+}
+
 /// A lamp's light node: the point or spot fields the view update works on, the bounds it is culled and chosen by, and
 /// the words its registration writes. The constructors leave the node at the origin with the identity matrix
-/// (`0x0046FA10`); the node's position (`state.position`, matrix row 3) and a spot's axis (matrix row 2) are the
-/// entity's to set.
+/// (`0x0046FA10`); [`LightNode::place`] sets the matrix, and with it the node's position (matrix row 3,
+/// `state.position`) and a spot's axis (matrix row 2: the spot shines along the entity's local +z), from the entity's
+/// transform record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightNode {
     pub shape: LightShape,
@@ -1151,8 +1172,8 @@ impl LightNode {
     /// `[scene + 0xC]`, differs from `+0x30`) a node with flag bit 1 is put in the list `list` under `handle` (vtable
     /// slot `+0x2C` = `0x004A5D50` → [`LightList::readd`]); the changed-view mask is cleared. Returns what `readd`
     /// returned, true when it was not called. Not done: the posted node's 16-byte entry and pointer
-    /// (`0x00E8C220`, `0x00E8B280`, indexed by `[0x011759C8]`), the job `0x0046E850` posts, the count `[0x011759BC]`, and
-    /// the branch for flag bit 4, which the light constructors leave clear.
+    /// (`0x00E8C220`, `0x00E8B280`, indexed by `[0x011759C8]`), the count `[0x011759BC]`, and the branch for flag bit 4,
+    /// which the light constructors leave clear. What the posted job does is [`LightNode::register_record`]'s.
     pub fn register(
         &mut self,
         stamp: u32,
@@ -1176,6 +1197,82 @@ impl LightNode {
         self.visit_flags |= 0x20;
         self.state_mut().changed_views = 0;
         listed
+    }
+
+    /// `0x00473FD0` (vtable slot `+0x24`, ecx = the node) as far as it writes a light node: the matrix
+    /// ([`light_node_matrix`] with the node's scale), and from it both copies the port holds, `state.position`
+    /// (`+0x70`, row 3) and a spot's `axis` (`+0x60`, row 2). The box in `+0x94`/`+0xA0` and the sphere are read, not
+    /// written. The exe also clears two halfwords of the job's output row, which the port has no job for.
+    pub fn place(&mut self, position: [f32; 3], quat: [f32; 4]) {
+        let m = light_node_matrix(position, quat, LIGHT_NODE_SCALE);
+        self.bounds.matrix = m;
+        self.state_mut().position = [m[12], m[13], m[14]];
+        if let LightShape::Spot(spot) = &mut self.shape {
+            spot.axis = [m[8], m[9], m[10]];
+        }
+    }
+
+    /// The registration with the job it posts: [`LightNode::register`] with the record's change counter (`+0x0C`), then,
+    /// when that counter differed from `+0x30` (the posted entry's byte 4, `0x46E566`), [`LightNode::place`] from the
+    /// record's position and quaternion. The exe posts job type 15 to ring `0x00FF4650` (`0x0046E850`), whose handler
+    /// `0x0046A320` calls vtable slot `+0x24`; the port calls it here. A record whose counter has not changed leaves
+    /// the node where it is. Returns what `register` returned.
+    pub fn register_record(
+        &mut self,
+        record: &mercs2_core::RuntimeSceneObject,
+        handle: u32,
+        list: &mut LightList,
+        slots: &mut std::collections::BTreeMap<u32, i32>,
+    ) -> bool {
+        let moved = record.stamp != self.scene_stamp;
+        let listed = self.register(record.stamp, handle, list, slots);
+        if moved {
+            self.place(record.pos, record.quat);
+        }
+        listed
+    }
+
+    /// What the walk `0x00466A00` does with a light node before it registers it: visit flag bit 3 is cleared; when the
+    /// changed-view mask still holds view 1 and flag bit 13 of the last registration is clear, the exe tells the
+    /// hibernation grid (`0x0050F730`) whether view 1 is hidden (its fade not above 0.9999), and when it is not hidden
+    /// makes the fade window again from the record's whole wake radius (`wake_word`, `+0x22`, times `grid_scale`,
+    /// `[0x0179C7E8]`) and marks views 0 to 3 changed (`0x466AC7..0x466B03`). Returns the `hidden` argument of the
+    /// `0x0050F730` call, `None` when there is none. Not done: the record's `+0x20` bit 0 and `+0x24..+0x30` (copied from
+    /// the node under visit flag bit 3) and the byte `+0x59` of the key's `0x017BF838` component.
+    pub fn walk_update(&mut self, wake_word: u16, grid_scale: f32) -> Option<bool> {
+        self.visit_flags &= !0x8;
+        if self.state().changed_views & 2 == 0 || self.flags_before & 0x2000 != 0 {
+            return None;
+        }
+        // `comiss; ja`: a NaN fade is hidden.
+        let shown = self.state().fade[1] > LIGHT_FULL_FADE;
+        if shown {
+            let wake = crate::render_state::wake_radius(wake_word, grid_scale);
+            let (start, span) = crate::render_state::fade_range(wake, self.bounds.radius);
+            let state = self.state_mut();
+            state.changed_views |= 0xF;
+            state.fade_start = start;
+            state.fade_span = span;
+        }
+        Some(!shown)
+    }
+
+    /// One record's turn of the per-frame walk `0x00466A00` (called by `0x00466B80` for every RuntimeSceneObject record
+    /// with a render object): [`LightNode::walk_update`], then [`LightNode::register_record`]. A lamp follows its object
+    /// through this: every write to the record raises its counter, and the next walk places the node again.
+    pub fn visit(
+        &mut self,
+        record: &mercs2_core::RuntimeSceneObject,
+        grid_scale: f32,
+        handle: u32,
+        list: &mut LightList,
+        slots: &mut std::collections::BTreeMap<u32, i32>,
+    ) -> bool {
+        if self.walk_update(record.wake_radius, grid_scale).is_some() {
+            static HIBERNATION: std::sync::Once = std::sync::Once::new();
+            HIBERNATION.call_once(|| println!("[unported] 0x0050F730 a light's view-1 fade changed: the hibernation grid is not told"));
+        }
+        self.register_record(record, handle, list, slots)
     }
 }
 
