@@ -1,0 +1,78 @@
+name: "FaceFX actor instance update, stopped and active, on an actor with nodes, 0x7278F0 (port FxActorInstance::update)"
+function: 0x007278f0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# thiscall(ecx = instance, f32 anim_time, f64 clock), ret 0xC. State (+0x4C) 4 and active (+0x0C) set: every node of the
+# actor+0x28 container (+0x2C data, +0x34 count; four a pass, then the tail) gets +0x0C, +0x10, +0x1C = unset; then, unless the
+# group index at actor+0x44 is -1, +0x10 of each node of that 16-byte group of the table at actor+0x38 (+4 data, +0x0C count)
+# = the clock as f32. Returns 2. No registers here (007278f0.vec has them).
+# Cases: 0, 3 (tail only), 4..6 nodes (one pass and a tail); group index -1, 0, 1; group counts 0..5.
+args:
+  - name: self
+    kind: this
+    size: 104
+    fields:
+      - {name: actor, offset: 8, kind: ptr, to: actor}
+      - {name: active, offset: 12, kind: u8, min: 1, max: 1, default: 1, edges: none}
+      - {name: state, offset: 76, kind: int, min: 4, max: 4, default: 4, edges: none}
+  - {name: anim_time, kind: f32}
+  - {name: clock, kind: f64}
+  - name: actor
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: nodearr, offset: 0x2C, kind: ptr, to: nodearr}
+      - {name: nnodes, offset: 0x34, kind: int, min: 3, max: 6, default: 5, edges: bounded}
+      - {name: groups, offset: 0x38, kind: ptr, to: groups}
+      - {name: gindex, offset: 0x44, kind: int, min: -1, max: 1, default: 0, edges: bounded}
+  - name: groups
+    kind: heap
+    size: 32
+    fields:
+      - {name: d0, offset: 4, kind: ptr, to: g0}
+      - {name: c0, offset: 12, kind: int, min: 0, max: 5, default: 1, edges: bounded}
+      - {name: d1, offset: 20, kind: ptr, to: g1}
+      - {name: c1, offset: 28, kind: int, min: 0, max: 5, default: 5, edges: bounded}
+  - name: nodearr
+    kind: heap
+    size: 24
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n0}
+      - {name: p1, offset: 4, kind: ptr, to: n1}
+      - {name: p2, offset: 8, kind: ptr, to: n2}
+      - {name: p3, offset: 12, kind: ptr, to: n3}
+      - {name: p4, offset: 16, kind: ptr, to: n4}
+      - {name: p5, offset: 20, kind: ptr, to: n5}
+  - name: g0
+    kind: heap
+    size: 20
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n2}
+      - {name: p1, offset: 4, kind: ptr, to: n0}
+      - {name: p2, offset: 8, kind: ptr, to: n1}
+      - {name: p3, offset: 12, kind: ptr, to: n2}
+      - {name: p4, offset: 16, kind: ptr, to: n0}
+  - name: g1
+    kind: heap
+    size: 20
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n1}
+      - {name: p1, offset: 4, kind: ptr, to: n2}
+      - {name: p2, offset: 8, kind: ptr, to: n0}
+      - {name: p3, offset: 12, kind: ptr, to: n1}
+      - {name: p4, offset: 16, kind: ptr, to: n2}
+  - {name: n0, kind: inout, size: 84}
+  - {name: n1, kind: inout, size: 84}
+  - {name: n2, kind: inout, size: 84}
+  - {name: n3, kind: inout, size: 84}
+  - {name: n4, kind: inout, size: 84}
+  - {name: n5, kind: inout, size: 84}
+capture: [eax, "out:n0", "out:n1", "out:n2", "out:n3", "out:n4", "out:n5"]
+cases:
+  - {actor: {nnodes: 0, gindex: -1}}
+  - {actor: {nnodes: 3, gindex: 0}, groups: {c0: 0}}
+  - {actor: {nnodes: 4, gindex: 1}, groups: {c1: 4}}
+  - {actor: {nnodes: 6, gindex: 0}, groups: {c0: 5}}
+  - {actor: {nnodes: 5, gindex: -1}}
+generate: {seed: 7278, count: 40, edges: true}
