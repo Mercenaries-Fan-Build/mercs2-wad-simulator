@@ -62,9 +62,11 @@ mod support {
             .filter(|(k, _)| k == "stub")
             .map(|(_, line)| {
                 let at = line.split_whitespace().find_map(|w| w.strip_prefix("at=0x")).expect("stub address");
-                let args = line.split_whitespace().find_map(|w| w.strip_prefix("args=")).expect("stub args");
+                // a stub with no argument has nothing after `args=`
+                let args = line.split_whitespace().find_map(|w| w.strip_prefix("args=")).unwrap_or("");
                 let layout = args
                     .split(',')
+                    .filter(|a| !a.is_empty())
                     .map(|a| match a.split_once(':').expect("name:layout").1 {
                         "word" => 0,
                         n => n.parse().expect("a byte count"),
@@ -131,6 +133,7 @@ struct Host {
     answers: Vec<(u32, u32)>,
     calls: Vec<(u32, Vec<Rec>)>,
     stores: Vec<(u32, u32)>,
+    byte_stores: Vec<(u32, u8)>,
 }
 
 impl NetHost for Host {
@@ -140,6 +143,9 @@ impl NetHost for Host {
     }
     fn store(&mut self, addr: u32, value: u32) {
         self.stores.push((addr, value));
+    }
+    fn store_byte(&mut self, addr: u32, value: u8) {
+        self.byte_stores.push((addr, value));
     }
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32 {
         self.calls.push((target, args.iter().map(Rec::from).collect()));
@@ -170,6 +176,8 @@ fn same_calls(case: u32, exe: &[(u32, Call)], mine: &[(u32, Vec<Rec>)], b: &Base
                 Rec::Manager => panic!("case {case}: no method here passes the manager"),
                 Rec::Transport => assert_eq!(w, b.transport, "case {case}: {target:#x} argument {i} the transport"),
                 Rec::Inner(o) => assert_eq!(w, b.inner + o, "case {case}: {target:#x} argument {i} the inner object + {o:#x}"),
+                // a buffer the callee reads whole
+                Rec::Bytes(v) if v.len() == bytes.len() && !v.is_empty() => assert_eq!(v, bytes, "case {case}: {target:#x} argument {i} buffer"),
                 Rec::Bytes(v) => {
                     assert!(v.len() < bytes.len(), "case {case}: {target:#x} argument {i} is longer than the stub recorded");
                     assert_eq!(&bytes[..v.len()], &v[..], "case {case}: {target:#x} argument {i} string");
@@ -189,6 +197,43 @@ fn same_calls(case: u32, exe: &[(u32, Call)], mine: &[(u32, Vec<Rec>)], b: &Base
             }
         }
     }
+}
+
+/// The exe's calls without those to `0x401860`, the compiler's array-constructor helper that builds an invoke list's
+/// elements (`array`, element size `0x10`, `count`, the element constructor `0x6CEA50`), and the address it built at.
+fn without_array_helper(case: u32, exe: Vec<(u32, Call)>, count: u32) -> (Vec<(u32, Call)>, Option<u32>) {
+    let mut array = None;
+    let exe = exe
+        .into_iter()
+        .filter(|(t, call)| {
+            if *t == 0x40_1860 {
+                assert_eq!(&call.words[1..], &[0x10, count, 0x6C_EA50], "case {case}: the array helper's words");
+                array = Some(call.words[0]);
+            }
+            *t != 0x40_1860
+        })
+        .collect();
+    (exe, array)
+}
+
+/// When a `0x61C550` call of the port's passes a list, compare it with the bytes the exe left at `address` (the list the
+/// vectors file captured: zero wherever the exe writes nothing), and put the address the exe passed in its place. Says
+/// whether there was a list.
+fn match_list(case: u32, mine: &mut [(u32, Vec<Rec>)], captured: &[u8], address: u32) -> bool {
+    for (target, args) in mine.iter_mut() {
+        if *target != 0x61C550 {
+            continue;
+        }
+        let Rec::Record(fields) = args[0].clone() else { continue };
+        let mut list = vec![0u8; captured.len()];
+        for (off, width, val) in fields {
+            list[off as usize..(off + u32::from(width)) as usize].copy_from_slice(&val.to_le_bytes()[..usize::from(width)]);
+        }
+        assert_eq!(captured, list, "case {case}: the invoke list");
+        args[0] = Rec::Word(address);
+        return true;
+    }
+    false
 }
 
 /// The transport of a case (`trn` with its up flag at `+9` and the object at `+0x3C`, `stt`, with its state at `+0x24`):
@@ -235,6 +280,250 @@ fn fn_006c8a20_reset_bytes_1bd_and_f18a() {
         assert_eq!((s.transport.phase, s.transport.inner_ready), (0, 0), "the transport's fields");
     }
     assert_eq!(Session::new().lobby.field_f18a, 1);
+}
+
+/// `0x6C8A20`: the byte `+0xF139` and the two blocks `+0xD9C8` and `+0xF149` the reset clears (the exe's `memset`s).
+#[test]
+fn fn_006c8a20_reset_blocks() {
+    let v = load(include_str!("fn_vectors/006c8a20_f139.vec"), "0x006c8a20");
+    for c in all_returned(&v, 2) {
+        let mut s = Session::new();
+        s.lobby.field_f139 = input(&v, c, "g_f139")[0];
+        s.lobby.block_d9c8 = [0xAA; 0x98];
+        s.lobby.name_f149 = [0xAA; 0x40];
+        s.reset();
+        assert_eq!(c.outputs[0], [s.lobby.field_f139], "case {}: +0xF139", c.index);
+        let cleared: Vec<(u32, u32)> = calls(&v, &c.outputs[1]).iter().map(|(_, k)| (k.words[0] - 0x14C_F228, k.words[2])).collect();
+        for (offset, block) in [(0xD9C8, &s.lobby.block_d9c8[..]), (0xF149, &s.lobby.name_f149[..])] {
+            assert!(cleared.contains(&(offset, block.len() as u32)), "case {}: memset of +{offset:#x}", c.index);
+            assert!(block.iter().all(|b| *b == 0), "case {}: the port clears +{offset:#x}", c.index);
+        }
+    }
+}
+
+/// `0x6CCA30`: the byte `+0x1BD` takes the second word's low byte when the guard holds.
+#[test]
+fn fn_006cca30_set_unlock_done() {
+    let v = load(include_str!("fn_vectors/006cca30.vec"), "0x006cca30");
+    let (mut stored, mut kept) = (0, 0);
+    for c in all_returned(&v, 41) {
+        let mut s = Session::new();
+        let before = input(&v, c, "g_byte")[0];
+        s.lobby.field_1bd = before;
+        let mut host = Host { loads: globals(&v, c), ..Host::default() };
+        s.set_unlock_done(&mut host, value(&v, c, "a0"), value(&v, c, "a1"));
+        assert_eq!(c.outputs[0], [s.lobby.field_1bd], "case {}: +0x1BD", c.index);
+        if s.lobby.field_1bd == before { kept += 1 } else { stored += 1 }
+    }
+    assert!(stored > 0 && kept > 0, "both branches: {stored} {kept}");
+}
+
+/// `0x6CCA80`: `+0xF125` read and cleared, the formatted text handed to `0x60A120`, player 2's name cleared.
+#[test]
+fn fn_006cca80_drop_guest() {
+    let v = load(include_str!("fn_vectors/006cca80.vec"), "0x006cca80");
+    let mut lengths = Vec::new();
+    for c in all_returned(&v, 4) {
+        let mut s = Session::new();
+        s.player2_name = "someone".into();
+        s.lobby.field_f125 = input(&v, c, "g_byte")[0];
+        let mut loads = vec![(0xDF_BD78, value(&v, c, "g_on"))];
+        loads.extend(input(&v, c, "g_name").iter().enumerate().map(|(i, b)| (0xED_B1D8 + i as u32, u32::from(*b))));
+        let mut host = Host { loads, ..Host::default() };
+        s.drop_guest(&mut host);
+        assert_eq!(c.outputs[0], [s.lobby.field_f125], "case {}: +0xF125", c.index);
+        let mut exe = calls(&v, &c.outputs[1]);
+        let (target, clear) = exe.pop().expect("the memset");
+        assert_eq!(target, 0x9E_E8D8, "case {}: the memset is last", c.index);
+        assert_eq!(clear.words, [0x14DE30D, 0, 0x40], "case {}: memset(+0xF0E5, 0, 0x40)", c.index);
+        assert_eq!(s.player2_name, "", "case {}: player 2's name", c.index);
+        lengths.push(exe.first().map(|(_, k)| k.bytes[0].iter().position(|b| *b == 0).expect("a NUL")));
+        same_calls(c.index, &exe, &host.calls, &Bases::default());
+    }
+    assert_eq!(lengths, [Some(21), Some(0x7F), Some(13), None],"a short name, a cut one, an empty one, no log");
+}
+
+/// `0x6CC4D0`: the queue entry, or the two bytes.
+#[test]
+fn fn_006cc4d0_post_front_end_message_11() {
+    let v = load(include_str!("fn_vectors/006cc4d0.vec"), "0x006cc4d0");
+    let (mut queued, mut full, mut off) = (0, 0, 0);
+    for c in all_returned(&v, 33) {
+        let flags = value(&v, c, "g_flags");
+        let loads = vec![
+            (0x117_5CDC, flags),
+            (flags.wrapping_add(0x61), u32::from(input(&v, c, "flags")[0x61])),
+            (0x117_5FEC, value(&v, c, "g_count")),
+        ];
+        let mut host = Host { loads, ..Host::default() };
+        Session::post_front_end_message_11(&mut host);
+        let mut count = value(&v, c, "g_count");
+        let mut queue = input(&v, c, "g_queue").to_vec();
+        for (a, val) in &host.stores {
+            if *a == 0x117_5FEC {
+                count = *val;
+            } else {
+                let at = a.checked_sub(0xED_B110).expect("a store into the queue") as usize;
+                queue[at..at + 4].copy_from_slice(&val.to_le_bytes());
+            }
+        }
+        let byte = |addr: u32, name: &str| {
+            host.byte_stores.iter().find(|(a, _)| *a == addr).map_or(input(&v, c, name)[0], |(_, b)| *b)
+        };
+        assert_eq!(c.outputs[0], count.to_le_bytes(), "case {}: the count", c.index);
+        assert_eq!(c.outputs[1], queue, "case {}: the queue", c.index);
+        assert_eq!(c.outputs[2], [byte(0xCF_B58B, "g_b58b")], "case {}: [0xCFB58B]", c.index);
+        assert_eq!(c.outputs[3], [byte(0x117_5FBF, "g_fbf")], "case {}: [0x1175FBF]", c.index);
+        if !host.byte_stores.is_empty() { off += 1 } else if host.stores.is_empty() { full += 1 } else { queued += 1 }
+    }
+    assert!(queued > 0 && full > 0 && off > 0, "the branches: {queued} {full} {off}");
+}
+
+/// `0x6CAB40`: `0x96DAD0`'s object, its slot `+0xC`, and `0x844810` on an answer of 5.
+#[test]
+fn fn_006cab40_check_session_state() {
+    let mut lengths = std::collections::BTreeSet::new();
+    for (text, rows, answer) in [(include_str!("fn_vectors/006cab40.vec"), 7, 5), (include_str!("fn_vectors/006cab40_other.vec"), 1, 4)] {
+        let v = load(text, "0x006cab40");
+        for c in all_returned(&v, rows) {
+            let mut s = Session::new();
+            let b = connect(&v, c, &mut s, value(&v, c, "g_tr"));
+            s.enabled = value(&v, c, "g_en") != 0;
+            let vtable = value(&v, c, "g_obj");
+            let mut loads = globals(&v, c);
+            loads.extend([(0x14D_8000, vtable), (vtable.wrapping_add(0xC), 0x0D20_0010)]);
+            let mut host = Host { loads, answers: vec![(0x96DAD0, 0x14D_8000), (0x0D20_0010, answer)], ..Host::default() };
+            s.check_session_state(&mut host);
+            same_calls(c.index, &calls(&v, &c.outputs[0]), &host.calls, &b);
+            lengths.insert(host.calls.len());
+        }
+    }
+    assert_eq!(lengths.into_iter().collect::<Vec<_>>(), [0, 2, 3]);
+}
+
+/// `0x6CAB90`: the block at `+0xD9C8` filled and handed to `0x8413C0`.
+#[test]
+fn fn_006cab90_publish_session() {
+    let v = load(include_str!("fn_vectors/006cab90.vec"), "0x006cab90");
+    let (mut published, mut quiet) = (0, 0);
+    for c in all_returned(&v, 3) {
+        let mgr = input(&v, c, "mgr");
+        let mut s = Session::new();
+        let b = connect(&v, c, &mut s, word(mgr, 0x144));
+        s.enabled = mgr[0x158] != 0;
+        s.transport.field_7448 = input(&v, c, "trn")[0x7448];
+        s.lobby.block_d9c8.copy_from_slice(&mgr[0xD9C8..0xD9C8 + 0x98]);
+        s.lobby.name_f149.copy_from_slice(&mgr[0xF149..0xF149 + 0x40]);
+        let game = value(&v, c, "g_game");
+        let mut loads = globals(&v, c);
+        loads.push((0x117_6054, game));
+        loads.extend([0x28, 0x2C, 0x30].map(|at| (game + at, word(input(&v, c, "game"), at as usize))));
+        let mut host = Host { loads, ..Host::default() };
+        s.publish_session(&mut host, value(&v, c, "a0"));
+        let mut after = mgr.to_vec();
+        after[0xD9C8..0xD9C8 + 0x98].copy_from_slice(&s.lobby.block_d9c8);
+        assert_eq!(c.outputs[0], after, "case {}: the manager", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[1]), &host.calls, &b);
+        if host.calls.is_empty() { quiet += 1 } else { published += 1 }
+    }
+    assert!(published > 0 && quiet > 0, "both branches: {published} {quiet}");
+}
+
+/// `0x6CAC70`: the sign-in's two outcomes.
+#[test]
+fn fn_006cac70_sign_in_result() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (text, rows, string, answer) in [
+        (include_str!("fn_vectors/006cac70_yes.vec"), 10, 0x00AB_C123, 1),
+        (include_str!("fn_vectors/006cac70_no.vec"), 2, 0, 0),
+    ] {
+        let v = load(text, "0x006cac70");
+        for c in all_returned(&v, rows) {
+            let pointer = value(&v, c, "g_tr");
+            let trn = input(&v, c, "trn");
+            let mut s = Session::new();
+            let mut b = Bases::default();
+            if pointer != 0 {
+                s.connection = Some(Connection { mode: 1, up: true, state: 0 });
+                s.transport.phase = word(trn, 0x1C);
+                s.transport.inner_ready = input(&v, c, "stt")[8];
+                b.transport = pointer;
+            }
+            s.enabled = input(&v, c, "g_en")[0] != 0;
+            s.lobby.flag_15c = input(&v, c, "g_15c")[0];
+            s.lobby.field_f139 = input(&v, c, "g_f139")[0];
+            let loads = vec![
+                (0x17C0BC8, value(&v, c, "g_mode")),
+                (0xDF_BD8A, value(&v, c, "g_8a")),
+                (0x117_5FB0, value(&v, c, "g_world")),
+                (0x14D_81E8, value(&v, c, "g_obj")),
+            ];
+            let answers = vec![(0x464230, string), (0x609940, 0x14D_8000), (0x615680, answer)];
+            let mut host = Host { loads, answers, ..Host::default() };
+            s.sign_in_result(&mut host, input(&v, c, "a0")[0]);
+            // the bytes the exe did not reach keep their input
+            assert_eq!(c.outputs[0], [u8::from(s.enabled)], "case {}: +0x158", c.index);
+            assert_eq!(c.outputs[1], [s.lobby.flag_15c], "case {}: +0x15C", c.index);
+            assert_eq!(c.outputs[2], [s.lobby.field_f139], "case {}: +0xF139", c.index);
+            assert_eq!(c.outputs[3], result_word(input(&v, c, "g_res"), &host), "case {}: [0x1175FE4]", c.index);
+            if pointer != 0 {
+                let mut after = trn.to_vec();
+                after[0x1C..0x20].copy_from_slice(&s.transport.phase.to_le_bytes());
+                assert_eq!(c.outputs[4], after, "case {}: the transport", c.index);
+            }
+            let mut mine = host.calls.clone();
+            let listed = match_list(c.index, &mut mine, &c.outputs[5], 0x0F0E_FFE8);
+            same_calls(c.index, &calls(&v, &c.outputs[6]), &mine, &b);
+            seen.insert((mine.iter().map(|c| c.0).collect::<Vec<_>>(), listed, host.stores.len()));
+        }
+    }
+    assert!(seen.iter().any(|s| s.1) && seen.iter().any(|s| s.0.is_empty()) && seen.len() >= 7, "the branches: {}", seen.len());
+}
+
+/// `0x6CC1A0`: `pleaseWaitStop`, then `ViewEATerms` for a set first word.
+#[test]
+fn fn_006cc1a0_view_terms() {
+    let v = load(include_str!("fn_vectors/006cc1a0.vec"), "0x006cc1a0");
+    let mut seen = std::collections::BTreeSet::new();
+    for c in all_returned(&v, 42) {
+        let loads = vec![(0x117_5FB0, value(&v, c, "g_world")), (0x14D_81E8, value(&v, c, "g_obj"))];
+        let mut host = Host { loads, answers: vec![(0x609940, 0x14D_8000)], ..Host::default() };
+        Session::view_terms(&mut host, value(&v, c, "a0"), value(&v, c, "a1"));
+        let (exe, array) = without_array_helper(c.index, calls(&v, &c.outputs[1]), 2);
+        let mut mine = host.calls.clone();
+        if match_list(c.index, &mut mine, &c.outputs[0], 0x0F0E_FFE0) {
+            assert_eq!(array, Some(0x0F0E_FFE0), "case {}: the list's array", c.index);
+        }
+        same_calls(c.index, &exe, &mine, &Bases::default());
+        seen.insert(mine.len());
+    }
+    // state not 3 with and without a0; state 3 with and without a0
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 4]);
+}
+
+/// `0x6CC920`: the unlock box and `LTIUnlockableResult`.
+#[test]
+fn fn_006cc920_unlock_result() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (text, rows, answer) in [(include_str!("fn_vectors/006cc920_yes.vec"), 5, 1), (include_str!("fn_vectors/006cc920_no.vec"), 2, 0)] {
+        let v = load(text, "0x006cc920");
+        for c in all_returned(&v, rows) {
+            let mut s = Session::new();
+            s.lobby.field_1bd = input(&v, c, "g_byte")[0];
+            let loads = vec![(0x117_5FB0, value(&v, c, "g_world")), (0x14D_81E8, value(&v, c, "g_obj"))];
+            let mut host = Host { loads, answers: vec![(0x615680, answer), (0x609940, 0x14D_8000)], ..Host::default() };
+            s.unlock_result(&mut host, value(&v, c, "a0"));
+            assert_eq!(c.outputs[0], [s.lobby.field_1bd], "case {}: +0x1BD", c.index);
+            assert_eq!(c.outputs[1], result_word(input(&v, c, "g_res"), &host), "case {}: [0x1175FE4]", c.index);
+            let (exe, array) = without_array_helper(c.index, calls(&v, &c.outputs[3]), 1);
+            assert_eq!(array, Some(0x0F0E_FFF0), "case {}: the list's array", c.index);
+            let mut mine = host.calls.clone();
+            let listed = match_list(c.index, &mut mine, &c.outputs[2], 0x0F0E_FFF0);
+            same_calls(c.index, &exe, &mine, &Bases::default());
+            seen.insert((s.lobby.field_1bd, listed, host.stores.len()));
+        }
+    }
+    assert!(seen.len() >= 6, "the branches: {seen:?}");
 }
 
 /// `0x6CC520`: the two events' posts, and the byte at `+0xF18A` set to 1.
@@ -494,29 +783,10 @@ fn fn_006ca880_request_leaderboard_page() {
         after[0x1BC] = s.lobby.field_1bc;
         assert_eq!(c.outputs[0], after, "case {}: the manager", c.index);
         let exe = calls(&v, &c.outputs[2]);
-        // 0x401860 builds the array the list is written into: the compiler's array-constructor helper, not a call of the port's
-        let mut array = None;
-        let exe: Vec<(u32, Call)> = exe
-            .into_iter()
-            .filter(|(t, call)| {
-                if *t == 0x40_1860 {
-                    assert_eq!(&call.words[1..], &[0x10, 2, 0x6C_EA50], "case {}: two arguments of 0x10 bytes", c.index);
-                    array = Some(call.words[0]);
-                }
-                *t != 0x40_1860
-            })
-            .collect();
+        let (exe, array) = without_array_helper(c.index, exe, 2);
         let mut mine = host.calls.clone();
-        if let Some(address) = array {
-            assert_eq!(address, 0x0F0E_FFD8, "case {}: where the spec reads the list", c.index);
-            let at = mine.iter().position(|c| c.0 == 0x61C550).expect("the list invoke");
-            let Rec::Record(fields) = mine[at].1[0].clone() else { panic!("case {}: the first invoke takes the list", c.index) };
-            let mut list = [0u8; 0x20];
-            for (off, width, val) in fields {
-                list[off as usize..(off + u32::from(width)) as usize].copy_from_slice(&val.to_le_bytes()[..usize::from(width)]);
-            }
-            assert_eq!(c.outputs[1], list, "case {}: the invoke list", c.index);
-            mine[at].1[0] = Rec::Word(address);
+        if match_list(c.index, &mut mine, &c.outputs[1], 0x0F0E_FFD8) {
+            assert_eq!(array, Some(0x0F0E_FFD8), "case {}: the list's array", c.index);
             listed += 1;
         } else if mine.len() > 1 {
             plain += 1;
