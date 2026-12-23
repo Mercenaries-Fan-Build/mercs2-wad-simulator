@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x006b15e0
 # name: fn_006b15e0_joins
-# spec_sha256: 3a5b9f7ca374e68e368cc7486fa410efcaa6dde1301270496ec7d67041beb1b5
+# spec_sha256: 56b8d2eab91b207bc2b551ae7ab0727a5f15fa25bf5cb622ab7588bec486ea76
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
