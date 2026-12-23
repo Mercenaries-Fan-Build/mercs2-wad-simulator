@@ -1,0 +1,113 @@
+# 0x4F07E0 Chatter::cut_off (post.rs). Stack (ret 4): the byte "remark". 0x4B2230(eax = 1; out, [0x14C6AA8]) takes the
+# next record of the first event channel (out +0 = a guid), 0 when there is none. For each: the line that guid is saying
+# (looked for when the guid is above 0 as a signed word) has +4 = 0.0, is stopped (0x5150D0) and released (0x4F1670); then, when remark is set, the
+# guid's row of the table 0x17BD498 ([0x17BD4A0] bit 3 clear: 0x649C00), the handler of the asset type 0xFA0B8DBC in
+# the table at [0x1176630]+0x408 (0x100 keys) and its vtable +8 on {voice, type} for the asset, a message {guid,
+# 0x8AE3D3BD, guid, 0, 0, voice 0, radius [0xB984AC]}, 0x45CEA0(esi = asset; message, out) for the rows and
+# 0x4F1230(message, 0, count, rows).
+# Replaced: 0x4B2230 by code giving the guids at 0x17C9000 ([0x17C9100] of them, cursor 0x17C9104, ret 8); 0x649C00
+# by code giving &[0x17C9200 + 4 * guid] for a guid up to 4 (as unsigned), else 0; the handler's vtable +8 is
+# 0x4B23A0, replaced by code that answers the voice itself for 0x101 and 0x102, else 0; 0x45CEA0 by code that logs esi
+# at 0x17C9300 + 4 * [0x17C9110] and answers [0x17C9114]. 0x5150D0 and 0x4F1230 are recording stubs. Branches: no
+# record, a speaker saying nothing, one saying a line, remark 0, no row, no asset, the remark made.
+name: fn_004f07e0
+function: 0x004f07e0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+poke:
+  - {address: 0x0244F410, bytes: "26F15600"}
+  - {address: 0x01175DBC, bytes: "0DF0AD0B"}
+  - {address: 0x017BD4A0, bytes: "00000000"}
+  - {address: 0x01176630, bytes: "00A07C01"}
+  - {address: 0x004B2230, bytes: "A104917C013B0500917C017D1B8B0C8500907C018B542404890AFF0504917C01B801000000C2080031C0C20800"}
+  - {address: 0x00649C00, bytes: "83F80477088D048500927C01C331C0C3"}
+  - {address: 0x0045CEA0, bytes: "A110917C0189348500937C01FF0510917C01A114917C01C20800"}
+  - {address: 0x004B23A0, bytes: "8B4424048B008D88FFFEFFFF83F9017703C2040031C0C20400"}
+stubs:
+  - {name: stop, convention: stdcall, args: [{name: mgr}, {name: speaker}, {name: line}], returns: 0, at: 0x005150D0}
+  - {name: say, convention: stdcall, args: [{name: message, bytes: 48}, {name: here}, {name: count}, {name: rows}], returns: 0, at: 0x004F1230}
+args:
+  - {name: remark, kind: int, min: 0, max: 1, default: 1, edges: none}
+  - name: guids
+    kind: global
+    address: 0x017C9000
+    size: 16
+    fields:
+      - {name: q0, offset: 0, kind: int, min: -1, max: 6, default: 1, edges: none}
+      - {name: q1, offset: 4, kind: int, min: -1, max: 6, default: 3, edges: none}
+      - {name: q2, offset: 8, kind: int, min: -1, max: 6, default: 2, edges: none}
+      - {name: q3, offset: 12, kind: int, min: -1, max: 6, default: 0, edges: none}
+  - {name: waiting, kind: global, address: 0x017C9100, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 4, default: 2, edges: none}]}
+  - {name: cursor, kind: global, address: 0x017C9104, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: counts
+    kind: global
+    address: 0x017C9110
+    size: 8
+    fields:
+      - {name: logged, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: rows, offset: 4, kind: int, min: 0, max: 3, default: 1, edges: none}
+  - name: voices
+    kind: global
+    address: 0x017C9200
+    size: 20
+    fields:
+      - {name: v0, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: v1, offset: 4, kind: int, min: 0x101, max: 0x103, default: 0x101, edges: none}
+      - {name: v2, offset: 8, kind: int, min: 0x101, max: 0x103, default: 0x102, edges: none}
+      - {name: v3, offset: 12, kind: int, min: 0x101, max: 0x103, default: 0x103, edges: none}
+      - {name: v4, offset: 16, kind: int, min: 0x101, max: 0x103, default: 0x101, edges: none}
+  - name: assets
+    kind: global
+    address: 0x017CA000
+    size: 0x808
+    fields:
+      - {name: handler, offset: 0x2F8, kind: int, min: 0x017CB000, max: 0x017CB000, default: 0x017CB000, edges: none}
+      - {name: type, offset: 0x6F8, kind: int, min: 0xFA0B8DBC, max: 0xFA0B8DBC, default: 0xFA0B8DBC, edges: none}
+  - name: entries
+    kind: global
+    address: 0x017CB000
+    size: 0x50
+    fields:
+      - {name: table, offset: 0x00, kind: int, min: 0x017CB040, max: 0x017CB040, default: 0x017CB040, edges: none}
+      - {name: get, offset: 0x48, kind: int, min: 0x004B23A0, max: 0x004B23A0, default: 0x004B23A0, edges: none}
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB8
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x014C6B6C, max: 0x014C6B6C, default: 0x014C6B6C, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x014C6B90, max: 0x014C6B90, default: 0x014C6B90, edges: none}
+      - {name: a2, offset: 0x08, kind: int, min: 0x014C6BB4, max: 0x014C6BB4, default: 0x014C6BB4, edges: none}
+      - {name: a3, offset: 0x0C, kind: int, min: 0x014C6BD8, max: 0x014C6BD8, default: 0x014C6BD8, edges: none}
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 16, default: 0, edges: none}
+      - {name: fcap, offset: 0xB4, kind: int, min: 20, max: 20, default: 20, edges: none}
+  - name: records
+    kind: global
+    address: 0x014C6B6C
+    size: 0x90
+    fields:
+      - {name: g0, offset: 0x00, kind: int, min: -1, max: 6, default: 1, edges: none}
+      - {name: l0, offset: 0x08, kind: int, default: 0x51, edges: none}
+      - {name: g1, offset: 0x24, kind: int, min: -1, max: 6, default: 4, edges: none}
+      - {name: l1, offset: 0x2C, kind: int, default: 0x52, edges: none}
+      - {name: g2, offset: 0x48, kind: int, min: -1, max: 6, default: 2, edges: none}
+      - {name: l2, offset: 0x50, kind: int, default: 0x53, edges: none}
+      - {name: g3, offset: 0x6C, kind: int, min: -1, max: 6, default: 0, edges: none}
+capture: [calls, "mem:0x014C6AB4:0xB8", "mem:0x014C6B6C:0x90", "mem:0x017C9300:0x20", "mem:0x017C9110:4"]
+cases:
+  - {}
+  - {waiting: {n: 0}}
+  - {waiting: {n: 4}}
+  - {remark: 0}
+  - {guids: {q0: 5, q1: 6}}
+  - {guids: {q0: 0, q1: -1}}
+  - {guids: {q0: 3, q1: 3}}
+  - {lists: {count: 0}}
+  - {counts: {rows: 0}}
+generate: {seed: 130, count: 100, edges: false}
