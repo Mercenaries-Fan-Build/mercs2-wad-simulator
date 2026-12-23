@@ -65,6 +65,7 @@ impl EngineHost for TestHost {
         true
     }
     fn render_state(&mut self) -> Option<&mut mercs2_core::RenderSettings> {
+        self.log.borrow_mut().push(("render_state", Vec::new()));
         Some(&mut self.live)
     }
     fn render_state_ref(&self) -> Option<&mercs2_core::RenderSettings> {
@@ -401,13 +402,14 @@ fn fn_005afee0_set_shot() {
 /// `0x005B03B0`: nothing for three numbers, one nil otherwise, and no gamma stored.
 #[test]
 fn fn_005b03b0_set_gamma() {
-    let (sh, _) = probed_host();
+    let (sh, log) = probed_host();
     let (mut read, mut refused) = (0, 0);
     for c in cases(include_str!("fn_vectors/005b03b0.vec"), "0x005b03b0") {
         match call(&sh, "Graphics", "SetGamma", &c, 3) {
             None => read += 1,
             Some(_) => refused += 1,
         }
+        assert!(took(&log).is_empty(), "case {}: the host's render state is not asked for", c.index);
     }
     assert_eq!((read, refused), (2, 3));
 }
