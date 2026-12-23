@@ -583,9 +583,11 @@ impl GroupContext<'_> {
 
 /// What `0x6F9B50` calls outside this file, past [`ChannelHost`].
 pub trait DispatchHost: ChannelHost {
-    /// `0x6C76D0` (`eax` = the character, `esi` = the table), after the revive of a kind-4 message.
+    /// `0x6C76D0` (`eax` = the character, `esi` = the table), after the revive of a kind-4 message. The inputs are INFERRED
+    /// from the callers: the body is a SecuROM stub in every dump.
     fn after_revive(&mut self, character: u32, table: &mut NetStateTable);
-    /// `0x6C7740` (`eax` = the character, `esi` = the table): the server's handler of a kind-5 message.
+    /// `0x6C7740` (`eax` = the character, `esi` = the table): the server's handler of a kind-5 message. The inputs are
+    /// INFERRED from the callers: the body is a SecuROM stub in every dump.
     fn serve_kind_5(&mut self, character: u32, table: &mut NetStateTable);
 }
 
@@ -709,7 +711,8 @@ pub struct BitStream {
 pub trait StreamHost {
     /// `0x6F4430` (`eax` = the stream, the record pushed): the record's first word.
     fn serialize_key(&mut self, stream: &mut BitStream, key: &mut u32);
-    /// `0x6B6620` (`eax` = the word, `esi` = the stream).
+    /// `0x6B6620` (`eax` = the word's address, `esi` = the stream). The inputs are INFERRED from the callers: the body is a
+    /// SecuROM stub in every dump.
     fn serialize_handle(&mut self, stream: &mut BitStream, handle: &mut u32);
     /// `0x840A80(value, bits)` into the buffer.
     fn write_bits(&mut self, value: u32, bits: u32);
