@@ -136,6 +136,7 @@ struct Host {
     writes: Vec<Writes>,
     calls: Vec<(u32, Vec<Rec>)>,
     stores: Vec<(u32, u32)>,
+    byte_stores: Vec<(u32, u8)>,
     /// What `0x844060` leaves at `[inner+0x140]`.
     field_140: Option<u32>,
     /// What `0x96D3A0` answers.
@@ -149,6 +150,9 @@ impl NetHost for Host {
     }
     fn store(&mut self, addr: u32, value: u32) {
         self.stores.push((addr, value));
+    }
+    fn store_byte(&mut self, addr: u32, value: u8) {
+        self.byte_stores.push((addr, value));
     }
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32 {
         self.calls.push((target, args.iter().map(Rec::from).collect()));
@@ -351,7 +355,8 @@ fn same_calls(case: u32, exe: &[(u32, support::Call)], mine: &[(u32, Vec<Rec>)],
                 Rec::Word(v) if low_byte.contains(&(*target, i)) => assert_eq!(*v, w & 0xFF, "case {case}: {target:#x} argument {i} low byte"),
                 Rec::Word(v) => assert_eq!(*v, w, "case {case}: {target:#x} argument {i}"),
                 Rec::Transport => assert_eq!(w, transport, "case {case}: {target:#x} argument {i} the transport"),
-                Rec::Manager | Rec::Inner(_) => panic!("case {case}: {target:#x} argument {i}: compared by the test itself"),
+                Rec::Manager => assert_eq!(w, 0x014C_F228, "case {case}: {target:#x} argument {i} the manager"),
+                Rec::Inner(_) => panic!("case {case}: {target:#x} argument {i}: compared by the test itself"),
                 Rec::Record(fields) => {
                     for (off, width, val) in fields {
                         let (o, n) = (*off as usize, *width as usize);
@@ -529,6 +534,71 @@ fn fn_006cbc40_add_leaderboard_row() {
     }
     assert!(listed > 0 && shown > 0 && quiet > 0 && before > 0, "branches {listed} {shown} {quiet} {before}");
     assert_eq!(kinds.into_iter().collect::<Vec<_>>(), [(0, 0), (2, 0), (2, 1)], "the boolean's three forms");
+}
+
+/// `0x6CB1B0`: the flags it clears, `+0x15A`, `+0xDA64` and every call, the log's text from the exe's `sprintf`.
+#[test]
+fn fn_006cb1b0_connection_ended() {
+    let v = load(include_str!("fn_vectors/006cb1b0.vec"), "0x006cb1b0");
+    let (mut told, mut shut, mut shown, mut quiet) = (0, 0, 0, 0);
+    for c in all_returned(&v, 14) {
+        let trn = input(&v, c, "trn");
+        let global = input(&v, c, "g_a");
+        let pointer = word(global, 0);
+        let endpoint = word(trn, 0x24);
+        let peer = word(trn, 0x28);
+        let mut s = Session::new();
+        s.lobby.flag_15a = global[0x16];
+        s.lobby.field_da64 = input(&v, c, "g_da")[0];
+        s.connection = Some(Connection { up: true, state: 2 });
+        s.transport.endpoint_24 = endpoint;
+        s.transport.peer_7c = if peer == 0 { 0 } else { word(input(&v, c, "peer"), 0x7C) };
+        let screen = value(&v, c, "g_scr");
+        let holder = value(&v, c, "g_hl");
+        let object = word(input(&v, c, "holder"), 0x24);
+        let vtable = word(input(&v, c, "ep"), 0);
+        let slot = word(input(&v, c, "vtb"), 0x20);
+        let flags = input(&v, c, "g_fbc");
+        let mut loads = vec![
+            (0xDF_BD8A, value(&v, c, "g_8a")),
+            (0xDF_BD78, value(&v, c, "g_78")),
+            (0xDF_BD75, value(&v, c, "g_75")),
+            (0xDF_BD77, value(&v, c, "g_77")),
+            (0x117_5C7C, screen),
+            (0x117_5FB0, value(&v, c, "g_ui")),
+            (0x14D_81E8, value(&v, c, "movie")),
+            (0x117_5FBE, u32::from(flags[2])),
+            (0x117_6184, holder),
+            (holder + 0x24, object),
+            (endpoint, vtable),
+            (vtable.wrapping_add(0x20), slot),
+        ];
+        if screen != 0 {
+            loads.push((screen + 4, word(input(&v, c, "scr"), 4)));
+        }
+        let mut host = Host { loads, answers: vec![(0x609940, 0x014D_8000), (0x464230, 0x00AB_C123)], ..Host::default() };
+        s.connection_ended(&mut host);
+        let exe = calls(&v, &c.outputs[6]);
+        same_calls(c.index, &exe, &host.calls, pointer, &[]);
+        let mut after = global.to_vec();
+        after[0x16] = s.lobby.flag_15a;
+        assert_eq!(after, c.outputs[0], "case {}: +0x15A", c.index);
+        assert_eq!(s.lobby.field_da64, c.outputs[1][0], "case {}: +0xDA64", c.index);
+        for (output, name, base) in [(2, "g_ffe", 0x117_5FFC), (3, "g_fbc", 0x117_5FBC), (4, "g_198", 0xED_B198), (5, "g_158", 0xED_B158)] {
+            let mut bytes = input(&v, c, name).to_vec();
+            for (addr, val) in &host.byte_stores {
+                if *addr >= base && *addr < base + 4 {
+                    bytes[(*addr - base) as usize] = *val;
+                }
+            }
+            assert_eq!(bytes, c.outputs[output], "case {}: the bytes at {base:#x}", c.index);
+        }
+        if host.calls.iter().any(|k| k.0 == 0x60A120) { told += 1 }
+        if host.calls.iter().any(|k| k.0 == 0x6CCE70) { shut += 1 }
+        if host.calls.iter().any(|k| k.0 == 0x6158C0) { shown += 1 }
+        if host.calls.len() <= 4 { quiet += 1 }
+    }
+    assert!(told > 0 && shut > 0 && shown > 0 && quiet > 0, "branches {told} {shut} {shown} {quiet}");
 }
 
 /// `0x6C9B00` with the exe's own `0x6C8EE0`: the byte `+9` it leaves is what the method tests next.
