@@ -1,0 +1,28 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00410870
+# name: 0x410870: no wake for an entity without a PhysicsActor
+# spec_sha256: 196eeba338cb2dc98e7a5b77a300dad8fb345991c7b5a7a24a187f7e3304037a
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: row:this48,pool_row:global4@0x00dfe000
+# captures: calls
+# cases: 1
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 physics_row at=0x005857e0 args=
+# stub: 1 link at=0x00433690 args=id:word
+# stub: 2 activate at=0x008dda50 args=body:4
+# stub: 3 deactivator at=0x008d52d0 args=body:4,value:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# stub_args: 0 physics_row unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x005857e0 does not say how many arguments its callers push
+# stub_args: 1 link unchecked the exe's code at 0x00433690 does not settle it: an indirect jump at 0x00433690: where it goes is not in the code
+# stub_args: 2 activate checked ret=0 at=0x008dda50
+# stub_args: 3 deactivator checked ret=4 at=0x008d52d0
+# via: 0 | slot 0x024587E4 -> 0x0246F8D0 (dump chris-jacobs-mid-mission, 0 bytes of body differ from the file)
+# via: 0 | stub physics_rowx1
+0	returned	-	010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00000000	0100000000000000eaf84602
