@@ -43,7 +43,7 @@ mod support {
     }
 }
 
-use mercs2_ai::reactor::{gather, Actor, Behaviour, Behaviours, Drained, Gathered, Reactor, WeaponEvent};
+use mercs2_ai::reactor::{gather, Actor, Behaviour, Behaviours, Drained, Gathered, HitRows, Reactor, WeaponEvent};
 use support::{load, pool, returned, word};
 
 /// The behaviours of the person in a `0x59B4E0`-shaped case: container keys `k`, values `v` and miss word `c + 0x8C`, pointing to
@@ -54,7 +54,7 @@ fn behaviours(k: &[u8], v: &[u8], c: &[u8], at: &[u32], f: [&[u8]; 2]) -> Behavi
         keys: (0..8).map(|i| word(k, 4 * i)).collect(),
         values: (0..8).map(|i| to(word(v, 4 * i))).collect(),
         missing: to(word(c, 0x8C)),
-        all: f.iter().map(|b| Behaviour { at_70: word(b, 0x70), at_74: word(b, 0x74) }).collect(),
+        all: f.iter().map(|b| Behaviour { at_70: word(b, 0x70), at_74: word(b, 0x74), ..Behaviour::default() }).collect(),
     }
 }
 
@@ -80,7 +80,7 @@ fn world_reactor(count: i32, f: [&[u8]; 3], clock: u32, cooldown: u32) -> Reacto
                 keys: vec![0; 8],
                 values: vec![None; 8],
                 missing: Some(0),
-                all: vec![Behaviour { at_70: word(f[i], 0x70), at_74: word(f[i], 0x74) }],
+                all: vec![Behaviour { at_70: word(f[i], 0x70), at_74: word(f[i], 0x74), ..Behaviour::default() }],
             },
             ..Actor::default()
         })
@@ -146,7 +146,7 @@ fn fn_0059be00_react_damage() {
                         keys: (0..8).map(|k| if k == 1 { flee } else { 0 }).collect(),
                         values: (0..8).map(|k| (k == 1).then_some(0)).collect(),
                         missing: None,
-                        all: vec![Behaviour { at_70: word(&c.inputs[i], 0x70), at_74: 0 }],
+                        all: vec![Behaviour { at_70: word(&c.inputs[i], 0x70), ..Behaviour::default() }],
                     },
                     ..Actor::default()
                 })
@@ -157,7 +157,9 @@ fn fn_0059be00_react_damage() {
         };
         let positions = world_positions(&c.inputs[21]);
         r.client = c.inputs[3][0] != 0;
-        let reacted = r.react(&Drained { hits: &[], weapon: &[], damage: &[slot], destroyed: &[] }, &positions);
+        let none = |_| None;
+        let rows = HitRows { projectile_74: &none, weapon_18: &none };
+        let reacted = r.react(&Drained { hits: &[], weapon: &[], damage: &[slot], destroyed: &[] }, rows, &positions);
         // The attacker arm's call of 0x432740 is not captured from the exe (its effect on the empty object pool is not visible), so
         // its row is checked against the instruction bytes: `comiss [0xDFD67C]=2.0, amount; jbe skip` at 0x59C08C (the amount, +8,
         // on both paths), for a struck person (guid 1..3), and nothing at all on a client (`cmp [0xDFBD77],0 ; jnz` at 0x59BE0C).
