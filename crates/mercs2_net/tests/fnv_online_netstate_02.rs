@@ -563,7 +563,12 @@ impl PumpHost for PumpStubs<'_> {
         self.sends += 1;
         answer(self.a.send, n) != 0
     }
-    fn object_word(&mut self, queued: u32) -> u32 {
+    fn object_word(&mut self, queued: u32, local: &mut u32) -> u32 {
+        // a file without the stub's words ran `0x6D3A10` itself: its answer is what that function alone leaves
+        if !self.v.header("args").is_some_and(|l| l.split(',').any(|x| x.split(':').next() == Some("words"))) {
+            *local = callee_word(queued, *local);
+            return *local;
+        }
         self.note("word", &[queued]);
         let n = self.words;
         self.words += 1;
@@ -614,6 +619,9 @@ impl PumpHost for PumpStubs<'_> {
     fn call_700650(&mut self, value: u32) -> bool {
         self.note("end", &[value]);
         self.a.end != 0
+    }
+    fn script_state(&mut self) -> u32 {
+        word(arg(self.v, self.c, "gobj"), 0x18)
     }
     fn post_event(&mut self, hash: u32, value: u32) {
         let state = word(arg(self.v, self.c, "gobj"), 0x18);
@@ -700,7 +708,8 @@ fn check_pump(text: &str, a: Answers) -> Vec<[u8; 4]> {
             client: gates[3] != 0,
             flag_1176190: has("f190") && arg(&v, c, "f190")[0] != 0,
         };
-        table.pump(flags, &mut host);
+        // the harness's stack is zero where the pump's local lies
+        table.pump(flags, 0, &mut host);
 
         let exe: Vec<Call> = calls(&v, c.outputs.last().expect("the calls"))
             .into_iter()
@@ -750,13 +759,23 @@ fn fn_006c78e0_srv_pump() {
     assert_eq!(states.len(), 7);
 }
 
-// OPEN 0x6C78E0: the local `0x6D3A10` reads and writes.
-// The pump hands `0x6D3A10` the same local `[esp+0x10]` for every queued word (`lea esi,[esp+0x10]`, `0x6C7994` and
-// `0x6C7C9E`), and `0x6D3A10` keeps that local's bit 31 for a word with both top bits clear (`0x6D3A2B..0x6D3A3B`).
-// `PumpHost::object_word` takes the queued word alone, so the pump does not carry the local.
-// Vectors: `fn_vectors/006c78e0_carry.vec` (`0x6D3A10` as it is). Case 0, a server, queued words `0x80000005` and
-// `0x00000055`: the exe's second message has word_0 `0x80000055`; the port, with a host that answers from the word it is
-// handed, sends `0x00000055`.
+/// What `0x6D3A10` leaves in the local for (`word`, `local`), from the vectors of that function run alone.
+fn callee_word(queued: u32, local: u32) -> u32 {
+    let v = load(include_str!("fn_vectors/006d3a10.vec"), "0x006d3a10");
+    returned(&v)
+        .iter()
+        .find(|c| c.input_u32(0) == queued && word(&c.inputs[1], 0) == local)
+        .map(|c| word(&c.outputs[0], 0))
+        .unwrap_or_else(|| panic!("006d3a10.vec has no case for word 0x{queued:08X}, local 0x{local:08X}"))
+}
+
+/// `0x6C78E0` on a server with `0x6D3A10` run as it is: the local it is handed carries bit 31 from one queued word to the
+/// next, so a plain word sent after one with the bit set goes out with it.
+#[test]
+fn fn_006c78e0_carry_pump() {
+    let states = check_pump(include_str!("fn_vectors/006c78e0_carry.vec"), SENT);
+    assert_eq!(states.len(), 3);
+}
 
 /// `0x6C78E0` on a server whose sends are refused.
 #[test]
