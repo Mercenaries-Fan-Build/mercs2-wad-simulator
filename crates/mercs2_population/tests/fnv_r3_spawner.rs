@@ -49,7 +49,7 @@ mod support {
     }
 }
 
-use mercs2_population::runtime_spawner::{EffectTransform, RuntimeSpawner, SpawnOwner, SpawnTransform, StampedTransform};
+use mercs2_population::runtime_spawner::{EffectTransform, RespawnArray,RuntimeSpawner, SpawnOwner, SpawnTransform, SpawnerUnits, StampedTransform};
 use support::{float, load, rows, same_f32, signalling, word};
 
 /// The RuntimeSpawner block the exe's functions take (0x94 bytes), mapped to the port's fields.
@@ -181,4 +181,209 @@ fn fn_004e3cd0_spawn_transform() {
     }
     assert!(payloads <= 3, "NaN words compared by NaN-ness only: {payloads}");
     assert!(no_owner > 0 && path > 0 && ignore > 0 && missing > 0 && built > 0, "{no_owner} {path} {ignore} {missing} {built}");
+}
+
+/// One call of a stubbed callee: the stub's index in the spec, its plain argument words and the bytes behind its pointer
+/// argument.
+type Call = (u32, Vec<u32>, Vec<u8>);
+
+/// The calls a `calls` capture holds. `layout[stub]` says, per argument, how many bytes follow the argument's word; an
+/// argument with bytes is a pointer, whose own word is the emulator's address and is dropped.
+fn calls(bytes: &[u8], layout: &[&[usize]]) -> Vec<Call> {
+    let n = word(bytes, 0) as usize;
+    let mut at = 4;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let stub = word(bytes, at);
+        at += 8;
+        let (mut words, mut behind) = (Vec::new(), Vec::new());
+        for &len in layout[stub as usize] {
+            if len == 0 {
+                words.push(word(bytes, at));
+            }
+            behind.extend_from_slice(&bytes[at + 4..at + 4 + len]);
+            at += 4 + len;
+        }
+        out.push((stub, words, behind));
+    }
+    assert_eq!(at, bytes.len(), "the calls capture is read to its end");
+    out
+}
+
+/// The link event record `0x4239F0` is handed: the zero position, the kind, the object, the target, two zero words and
+/// two zero bytes.
+fn record(kind: u32, object: u32, target: u32) -> Vec<u8> {
+    let mut b: Vec<u8> = [0, 0, 0, kind, object, target, 0, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    b.extend_from_slice(&[0, 0]);
+    b
+}
+
+/// The callees of the release path as the specs stub them, recording each call with the spec's stub index.
+struct Release {
+    /// `0x648D80`'s slot, the two table words the exe then reads give the seat.
+    seat: i32,
+    entrance: u32,
+    /// The stub index of `0x648D80`, `0x535A30`, `0x4239F0`, the container's virtual and `0x5087E0` in the spec.
+    ids: [u32; 5],
+    calls: Vec<Call>,
+}
+
+impl SpawnerUnits for Release {
+    fn health_cur(&mut self, _handle: u32) -> Option<f32> {
+        unreachable!("the release path asks for no health")
+    }
+    fn rider_seat(&mut self, handle: u32) -> i32 {
+        self.calls.push((self.ids[0], vec![handle, 0x00DF_8458, u32::MAX], Vec::new()));
+        self.seat
+    }
+    fn exit_entrance(&mut self, seat: i32) -> u32 {
+        self.calls.push((self.ids[1], vec![seat as u32], Vec::new()));
+        self.entrance
+    }
+    fn post_link_event(&mut self, kind: u32, object: u32, target: u32) {
+        self.calls.push((self.ids[2], Vec::new(), record(kind, object, target)));
+    }
+    fn erase_exhaustion_bags(&mut self, owner: u32) {
+        self.calls.push((self.ids[3], vec![0x00DF_9710, owner], Vec::new()));
+    }
+    fn unported(&mut self, va: u32, args: &[u32]) {
+        assert_eq!(va, 0x5087E0, "the one unported callee of the release path");
+        self.calls.push((self.ids[4], args.to_vec(), Vec::new()));
+    }
+}
+
+/// `FUN_004E2C10` with `0x648D80`, `0x535A30` and `0x4239F0` stubbed, in the three specs (a seat with an entrance, no
+/// rider slot, no entrance): `RuntimeSpawner::post_released` on every row.
+#[test]
+fn fn_004e2c10_post_released() {
+    let specs: [(&str, &str, i32, u32); 3] = [
+        ("seat", include_str!("fn_vectors/004e2c10_seat.vec"), 2, 0x00AB_C123),
+        ("noseat", include_str!("fn_vectors/004e2c10_noseat.vec"), -1, 0x00AB_C123),
+        ("noentrance", include_str!("fn_vectors/004e2c10_noentrance.vec"), 2, 0),
+    ];
+    let (mut posted, mut no_unit, mut no_seat, mut no_entrance) = (0, 0, 0, 0);
+    for (name, text, slot, entrance) in specs {
+        let v = load(text, "0x004e2c10");
+        for c in rows(&v) {
+            let block = &c.inputs[0];
+            // the seat is `[[0xDF844C] + [[0xDF846C] + slot * 4] * 4]`, 0 when the slot is below 0
+            let seat = if slot < 0 { 0 } else { word(&c.inputs[4], 4 * word(&c.inputs[3], 4 * slot as usize) as usize) as i32 };
+            let mut units = Release { seat, entrance, ids: [0, 1, 2, u32::MAX, u32::MAX], calls: Vec::new() };
+            let mut s = spawner_of(block);
+            s.post_released(&mut units);
+            let mut after = block.clone();
+            after[0x50..0x54].copy_from_slice(&s.released_unit.to_le_bytes());
+            assert_eq!(after, c.outputs[0], "{name} case {}: the block", c.index);
+            assert_eq!(units.calls, calls(&c.outputs[1], &[&[0, 0, 0], &[0], &[34]]), "{name} case {}: the calls", c.index);
+            if word(block, 0x50) == 0 {
+                no_unit += 1;
+            } else if seat == 0 {
+                no_seat += 1;
+            } else if entrance == 0 {
+                no_entrance += 1;
+            } else {
+                posted += 1;
+            }
+        }
+    }
+    assert!(posted > 0 && no_unit > 0 && no_seat > 0 && no_entrance > 0, "{posted} {no_unit} {no_seat} {no_entrance}");
+}
+
+/// `FUN_004E0EB0` with `0x4E2C10` and `0x4E2650` run as the exe's code and their callees and `0x5087E0` stubbed:
+/// `RuntimeSpawner::release_unit` on every row of `004e0eb0.vec`. The exe's null spawner is not given. The spawner's
+/// identity is the address the exe queued; a row whose array is full gets an identity of 0, which is not stored.
+#[test]
+fn fn_004e0eb0_release_unit() {
+    let v = load(include_str!("fn_vectors/004e0eb0.vec"), "0x004e0eb0");
+    let (mut released, mut skipped, mut no_unit, mut queued, mut full, mut traffic, mut array) = (0, 0, 0, 0, 0, 0, 0);
+    for c in rows(&v) {
+        // inputs: spawner, unit slots, count, cap, items, the two table pointers, t1, t2, ...
+        let (block, slots) = (&c.inputs[0], &c.inputs[1]);
+        let (count, cap) = (word(&c.inputs[2], 0), word(&c.inputs[3], 0));
+        let held: Vec<u32> = (0..8usize).map(|i| word(&c.inputs[4], 4 * i)).collect();
+        assert!(count <= 7, "case {}: the count of the spec's eight-word array", c.index);
+        let want_count = word(&c.outputs[2], 0);
+        let id = if want_count > count { word(&c.outputs[3], 4 * count as usize) } else { 0 };
+        let mut respawn = RespawnArray { items: held[..count as usize].to_vec(), cap: cap as i32 };
+        let seat = word(&c.inputs[8], 4 * word(&c.inputs[7], 8) as usize) as i32;
+        let mut units = Release { seat, entrance: 0x00AB_C123, ids: [0, 1, 2, 3, 4], calls: Vec::new() };
+        let mut s = spawner_of(block);
+        let has_array = word(block, 0x44) != 0;
+        let mut path_units = has_array.then(|| std::array::from_fn::<u32, 8, _>(|i| word(slots, 4 * i)));
+        let freed = s.release_unit(id, &mut path_units, &mut units, &mut respawn);
+        let mut after = block.clone();
+        for (off, w) in [(0x40, s.unit), (0x44, 0), (0x50, s.released_unit)] {
+            after[off..off + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        after[0x89] = s.state;
+        assert_eq!(after, c.outputs[1], "case {}: the block", c.index);
+        let exe_slots: [u32; 8] = std::array::from_fn(|i| word(&c.outputs[4], 4 * i));
+        assert_eq!(freed, has_array.then_some(exe_slots), "case {}: the array given back", c.index);
+        assert_eq!(units.calls, calls(&c.outputs[0], &[&[0, 0, 0], &[0], &[34], &[0, 0], &[0]]), "case {}: the calls", c.index);
+        assert_eq!(respawn.items.len() as u32, want_count, "case {}: the respawn count", c.index);
+        for (i, w) in respawn.items.iter().enumerate() {
+            assert_eq!(*w, word(&c.outputs[3], 4 * i), "case {}: respawn word {i}", c.index);
+        }
+        let had = word(block, 0x40) != 0;
+        if had && s.unit == 0 && s.released_unit != word(block, 0x50) || units.calls.iter().any(|c| c.0 == 2) {
+            released += 1;
+        } else if had {
+            skipped += 1;
+        } else {
+            no_unit += 1;
+        }
+        traffic += usize::from(had && s.flags & 8 != 0);
+        array += usize::from(has_array);
+        if want_count > count {
+            queued += 1;
+        } else {
+            full += 1;
+        }
+    }
+    assert!(
+        released > 0 && skipped > 0 && no_unit > 0 && queued > 0 && full > 0 && traffic > 0 && array > 0,
+        "every branch is reached: {released} {skipped} {no_unit} {queued} {full} {traffic} {array}"
+    );
+}
+
+/// `FUN_004E2650` with the exhaustion container's virtual and `0x5087E0` stubbed: `RuntimeSpawner::release_full` on every
+/// row. The free list `0xDCC5E0` (its count and words) is the returned array's home and is not compared.
+#[test]
+fn fn_004e2650_release_full() {
+    let with = load(include_str!("fn_vectors/004e2650.vec"), "0x004e2650");
+    let without = load(include_str!("fn_vectors/004e2650_noarray.vec"), "0x004e2650");
+    let (mut unit_dropped, mut window_kept, mut traffic, mut array, mut no_array) = (0, 0, 0, 0, 0);
+    for c in rows(&with).iter().chain(rows(&without)) {
+        let (block, slots) = (&c.inputs[0], &c.inputs[1]);
+        // `erase` is stub 0 and `despawn` stub 1
+        let mut units = Release { seat: 0, entrance: 0, ids: [u32::MAX, u32::MAX, u32::MAX, 0, 1], calls: Vec::new() };
+        let mut s = spawner_of(block);
+        let has_array = word(block, 0x44) != 0;
+        let mut path_units = has_array.then(|| std::array::from_fn::<u32, 8, _>(|i| word(slots, 4 * i)));
+        let freed = s.release_full(&mut path_units, &mut units);
+        assert_eq!(path_units, None, "case {}: the array left the spawner", c.index);
+        let mut after = block.clone();
+        after[0x40..0x44].copy_from_slice(&s.unit.to_le_bytes());
+        after[0x44..0x48].copy_from_slice(&0u32.to_le_bytes());
+        after[0x89] = s.state;
+        assert_eq!(after, c.outputs[1], "case {}: the block", c.index);
+        let exe_slots: [u32; 8] = std::array::from_fn(|i| word(&c.outputs[2], 4 * i));
+        assert_eq!(freed, has_array.then_some(exe_slots), "case {}: the array given back", c.index);
+        assert_eq!(units.calls, calls(&c.outputs[0], &[&[0, 0], &[0]]), "case {}: the calls", c.index);
+        if word(block, 0x40) != 0 && s.unit == 0 {
+            unit_dropped += 1;
+        } else if s.unit != 0 {
+            window_kept += 1;
+        }
+        traffic += usize::from(s.flags & 8 != 0 && has_array);
+        if has_array {
+            array += 1;
+        } else {
+            no_array += 1;
+        }
+    }
+    assert!(
+        unit_dropped > 0 && window_kept > 0 && traffic > 0 && array > 0 && no_array > 0,
+        "{unit_dropped} {window_kept} {traffic} {array} {no_array}"
+    );
 }
