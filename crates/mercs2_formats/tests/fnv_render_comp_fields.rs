@@ -468,8 +468,8 @@ mod support {
 use mercs2_formats::template_fields as tf;
 
 /// `0x0065ECB0`, `ControllerPlayer` (`CONTROLLER_PLAYER`): two floats and an int; the 12-byte record inserted by `0x64A600`.
-/// All 79 rows returned and compared: every seek, the container (`edi`), the entity and each record word. Not reached: the
-/// counter and `0x665590` notification after a changed container count (the insert is a stub).
+/// All 79 rows returned and compared: every seek, the container (`edi`), the entity and each record word. The insert is
+/// a stub here; `fn_0065ecb0_tail` runs what follows it.
 #[test]
 fn fn_0065ecb0_controller_player() {
     support::check(&tf::CONTROLLER_PLAYER, include_str!("fn_vectors/0065ecb0.vec"), "0x0065ecb0", 79, false);
