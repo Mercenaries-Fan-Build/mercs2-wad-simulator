@@ -733,8 +733,13 @@ pub trait PumpHost {
     fn player_count(&mut self) -> i32;
     /// `0x6BA070` (`edi` = `channel`, one stack argument: the message): whether it was sent.
     fn send(&mut self, channel: u32, message: &PumpMessage) -> bool;
-    /// `0x6D3A10` (`ecx` = `arg`, `esi` = a local; returns a pointer): the word read through it.
-    fn object_word(&mut self, arg: u32) -> u32;
+    /// `0x6D3A10` (`ecx` = `arg`, `esi` = `local`, read and written; returns a pointer, `esi` on every path of its own):
+    /// the word read through the pointer. For a word with both top bits clear it leaves `(arg & 0x3FFFFFFF) |
+    /// (*local & 0x80000000)` in the local (`0x6D3A2B..0x6D3A3B`); for another word whose top nibble is not 4, `arg`.
+    fn object_word(&mut self, arg: u32, local: &mut u32) -> u32;
+    /// The word at `[[0x1175F30]+0x18]` (the script state), which the pump reads at `0x6C7C0F` and stores in the local
+    /// [`PumpHost::object_word`] is handed (`0x6C7C16`).
+    fn script_state(&mut self) -> u32;
     /// The slot's vtable `+0x18` (`0x6F9D70` for the element vtable), `ecx` = the slot.
     fn slot_serve(&mut self, index: u32, slot: &mut ChannelSlot);
     /// The slot's vtable `+0x1C` (`0x6F9DF0`), `ecx` = the slot.
@@ -1014,19 +1019,23 @@ impl NetStateTable {
     /// slot with `+0x14` bit 2 had `+0x12` bit 7; sends the kind-6 message with `+0x5551` as its flag while `+0x5552` is
     /// 0; with `+0x5551` set, `+0x5550` clear and no slot's `+0x14` bit 2 set it ends the restart and posts
     /// [`RESTART_EVENT`]; last sends each unsent word of `+0x54B0` as a kind-5 message and reports each one sent.
-    pub fn pump(&mut self, flags: PumpFlags, host: &mut dyn PumpHost) {
+    ///
+    /// `0x6D3A10` is handed one local, `[esp+0x10]`, for every queued word of the call, and keeps its bit 31 for a plain
+    /// word. `residue` is what that stack word holds on entry: the exe never writes it before the first word, so the
+    /// caller states it. A client that ends a restart stores the script state's address there before its words.
+    pub fn pump(&mut self, flags: PumpFlags, residue: u32, host: &mut dyn PumpHost) {
         if !flags.net {
             return;
         }
         if host.is_server() {
-            self.pump_server(host);
+            self.pump_server(residue, host);
         } else if flags.client {
-            self.pump_client(flags.flag_1176190, host);
+            self.pump_client(flags.flag_1176190, residue, host);
         }
     }
 
     /// `0x6C7901..0x6C7A7E`.
-    fn pump_server(&mut self, host: &mut dyn PumpHost) {
+    fn pump_server(&mut self, mut local: u32, host: &mut dyn PumpHost) {
         if host.player_count() <= 1 {
             return;
         }
@@ -1042,7 +1051,7 @@ impl NetStateTable {
             if word == 0 || self.sent_byte(i) != 0 {
                 continue;
             }
-            let message = PumpMessage { word_0: host.object_word(word), id: 0, flags: 4 };
+            let message = PumpMessage { word_0: host.object_word(word, &mut local), id: 0, flags: 4 };
             let sent = host.player_count() > 1 && host.send(1, &message);
             self.set_sent_byte(i, u8::from(sent));
         }
@@ -1059,7 +1068,7 @@ impl NetStateTable {
     }
 
     /// `0x6C7A8C..0x6C7D44`.
-    fn pump_client(&mut self, flag_1176190: bool, host: &mut dyn PumpHost) {
+    fn pump_client(&mut self, flag_1176190: bool, mut local: u32, host: &mut dyn PumpHost) {
         let first = if flag_1176190 { PUMP_LAST_SLOT } else { PUMP_FIRST_SLOT };
         if let Some(slot) = self.slots.get_mut(first) {
             host.slot_apply(first as u32, slot);
@@ -1106,6 +1115,8 @@ impl NetStateTable {
                 self.flag_5551 = 0;
             }
             self.flag_5552 = 0;
+            // `0x6C7C16`: the event's state local is the one `0x6D3A10` is handed below
+            local = host.script_state();
             host.post_event(RESTART_EVENT, 2);
         }
         for i in 0..QUEUED_WORDS {
@@ -1113,7 +1124,7 @@ impl NetStateTable {
             if word == 0 || self.sent_byte(i) != 0 {
                 continue;
             }
-            let message = PumpMessage { word_0: host.object_word(word), id: 0, flags: 5 };
+            let message = PumpMessage { word_0: host.object_word(word, &mut local), id: 0, flags: 5 };
             let mut players = 0;
             for k in 0..2 {
                 if let Some(player) = host.player_object(k) {
