@@ -1,0 +1,44 @@
+# FUN_006AFD40(world, entity): cdecl; the slot [0x2455280] resolves to 0x4F1653 (`mov esi,[entity+0xB8]`). The entity's world
+# (+0x08) is cleared, 0x8EB530(island, entity) takes it out of the island (a stub here: the port's `Island::remove_entity`),
+# and an island with +0x20 != 0xFFFF, entity count +0x4C == 0 and byte [world+0xB8] != 0 goes through 0x6B0140(island) and
+# its vtable slot 0 with 1 (stubs). Port: `HavokWorld::remove_from_island`.
+function: 0x006afd40
+name: fn_006afd40
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+stubs:
+  - {name: remove, at: 0x008EB530, convention: thiscall, args: [{name: island}, {name: entity}], returns: 0}
+  - {name: unlist, at: 0x006B0140, convention: thiscall, args: [{name: island}], returns: 0}
+  - {name: delete, convention: thiscall, args: [{name: island}, {name: flags}], returns: 0}
+args:
+  - name: w
+    kind: inout
+    size: 0x100
+    fields:
+      - {name: wanted, offset: 0xB8, kind: u8, min: 0, max: 1, edges: bounded}
+  - name: entity
+    kind: inout
+    size: 0x100
+    fields:
+      - {name: world, offset: 8, kind: ptr, to: w}
+      - {name: island, offset: 0xB8, kind: ptr, to: isl}
+  - name: isl
+    kind: inout
+    size: 0x60
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vtable}
+      - {name: index, offset: 0x20, kind: u16, min: 0, max: 65535, edges: bounded}
+      - {name: count, offset: 0x4C, kind: int, min: 0, max: 2, edges: bounded}
+  - name: vtable
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: dtor, offset: 0, kind: stub, to: delete}
+capture: ["out:entity", calls]
+cases:
+  - {w: {wanted: 1}, isl: {index: 0, count: 0}}
+  - {w: {wanted: 0}, isl: {index: 0, count: 0}}
+  - {w: {wanted: 1}, isl: {index: 65535, count: 0}}
+  - {w: {wanted: 1}, isl: {index: 3, count: 1}}
+generate: {seed: 22, count: 30, edges: true}
