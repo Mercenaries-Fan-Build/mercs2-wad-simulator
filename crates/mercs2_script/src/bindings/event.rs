@@ -78,7 +78,7 @@ const KIND_HUMAN_ANIMATION_NEARLY_COMPLETED: i64 = 19;
 const KIND_ANIMATION_EVENT: i64 = 20;
 /// `Event.ObjectHealthLessThan` (factory `0x5F1500`, vtable `0xBBB3BC`).
 const KIND_OBJECT_HEALTH_LESS_THAN: i64 = 22;
-/// `Event.Player` (factory `0x5F4760`, vtable `0xBBB504`, name at `0xBB9890`).
+/// `Event.Player` (factory `0x5F4760`, vtable `0xBBB504`: parse `0x5F46C0`, test `0x5F4730`; name at `0xBB9890`).
 const KIND_PLAYER: i64 = 38;
 /// Kind 14 of the exe's table (factory `0x5F4D90`, vtable `0xBBB554`); the port's id keeps the table's order.
 const KIND_HUMAN_STATE_TRANSITION: i64 = 17;
@@ -927,8 +927,8 @@ struct EventReg {
     // ScriptEvent:
     script_name: Option<String>,
     filter: Option<Function>,
-    // TimerRelative:
-    timer_remaining: Option<f32>,
+    // TimerRelative: the record's elapsed time (`+0x24`) and period (`+0x20`).
+    timer_elapsed: Option<f32>,
     timer_period: Option<f32>,
     // Condition kinds (ObjectDeath/…): the subject GUID the engine fires against.
     subject: Option<u64>,
@@ -941,8 +941,7 @@ struct EventReg {
     // ObjectWinched (kind 27): `{cargo, winch owner, word}`; `subject` holds the cargo, this the owner and the mask
     // (`+0x28`, [`winch_mask_of_word`]) tested against the event kind the winch posts (`0x4463E0`: 1 attach, 2 detach).
     winched: Option<(Option<u64>, u32)>,
-    // AnimationEvent, ObjectTowed, ObjectHealthLessThan, HumanAnimationNearlyCompleted: see [`Rec`]. Player (kind 38)
-    // keeps its two filters in `death_filters[0]` (`+0x20`) and `death_filters[1]` (`+0x24`).
+    // AnimationEvent, ObjectTowed, ObjectHealthLessThan, HumanAnimationNearlyCompleted, Player: see [`Rec`].
     rec: Option<Rec>,
     // ObjectDeath: the filters of `{filter, [filter2], [filter3]}`; slot k tests record word k (`0x005F1960`).
     // HumanStateTransition: slot 0 is the person's filter (`+0x20`), tested by `0x5F8390` against the record's guid.
@@ -951,9 +950,9 @@ struct EventReg {
     transition: Option<TransitionFilter>,
     // ObjectDeath: set once the registration logged that one of its filter handles was freed.
     death_logged: bool,
-    // GameStateChange: the `(stateName, phase)` this handler waits for (e.g. `("WaitForStreaming",
-    // "exit")`), fired by the engine's state machine via `fire_game_state_change`.
-    state_match: Option<(String, String)>,
+    // GameStateChange: the state and phase name hashes (`+0x20`, `+0x24`) this handler waits for, fired by the engine's
+    // state machine via `fire_game_state_change`.
+    state_match: Option<(u32, u32)>,
     // GUI kinds with a checker: the record the checker last posted (the exe's per-registration state).
     gui_state: Option<Vec<u32>>,
     // Boundary: the exe's record (parse, test and fire in `crate::boundary`), polled by the category-7 walk.
@@ -1083,7 +1082,7 @@ pub enum FilterSlot {
     At24,
 }
 
-/// The test of an `Event.Player` registration (`0x5F47D0`, vtable `0xBBB504`): the filter at `+0x24` on the message's word 1
+/// The test of an `Event.ContextAction` registration (`0x5F47D0`, vtable `0xBBB518`): the filter at `+0x24` on the message's word 1
 /// (`0x5F47D6`, `0x5F47DC`), then the filter at `+0x20` on word 0 (`0x5F47EE`, `0x5F47F0`). `filter(slot, word index)` is
 /// the answer of `0x5F8390` for that slot's filter on that message word.
 pub fn pair_matches(mut filter: impl FnMut(FilterSlot, usize) -> bool) -> bool {
@@ -1115,6 +1114,34 @@ pub fn health_less_than_matches(guid: u32, threshold: f32, message_guid: u32, he
     health.is_none_or(|h| threshold > h)
 }
 
+/// The test of an `Event.Player` registration (`0x5F4730`): the message's word 0 is the registration's subject (`+0x20`,
+/// 0 is any), word 1 its first name (`+0x24`), and word 2 its second name (`+0x28`, 0 is any).
+pub fn player_event_matches(subject: u32, first: u32, second: u32, message: [u32; 3]) -> bool {
+    (subject == 0 || subject == message[0]) && first == message[1] && (second == 0 || second == message[2])
+}
+
+/// The test of an `Event.GameStateChange` registration (`0x5F4660`): the message's word 1 is the registration's state
+/// (`+0x20`), word 2 its phase (`+0x24`, 0 is any), and word 0 is 0.
+pub fn game_state_matches(state: u32, phase: u32, message: [u32; 3]) -> bool {
+    message[1] == state && (phase == 0 || message[2] == phase) && message[0] == 0
+}
+
+/// One step of an `Event.TimerRelative` registration's test (`0x5F4590`): the step is added to the elapsed time (`+0x24`),
+/// and the timer is due when that is not below the period (`+0x20`; `comiss` then `JB`, so a NaN is never due). The exe
+/// steps by one of two clocks, chosen by the registration's flag byte (`+0x28`): `[0xD26394]` when set, else
+/// `[0x1175A90]`; the port steps both by the one time it is pumped with.
+pub fn timer_relative_elapses(elapsed: &mut f32, step: f32, period: f32) -> bool {
+    let sum = step + *elapsed;
+    *elapsed = sum;
+    sum >= period
+}
+
+/// What a `TimerRelative` registration that fired and stays keeps (`0x5F45D0`): the elapsed time less the period, so
+/// the overshoot counts towards the next period.
+pub fn timer_relative_rearm(elapsed: f32, period: f32) -> f32 {
+    elapsed - period
+}
+
 /// The name argument at `index` as `0x59FB00` reads it: the C string of a string (or a number's text), hashed by `0x824270`
 /// (`pandemic_hash_m2`, the bytes up to the first NUL). `None` for a value that is not a string or number, and for a hash
 /// of 0: the exe's reader returns false for both.
@@ -1143,6 +1170,9 @@ enum Rec {
     HealthLessThan { guid: u32, threshold: f32 },
     /// `Event.HumanAnimationNearlyCompleted` (parse `0x5F4DC0`): `+0x20` the guid, `+0x24` the fraction.
     NearlyCompleted { guid: u32, fraction: f32 },
+    /// `Event.Player` (parse `0x5F46C0`): `+0x20` the subject (0 = any), `+0x24` the first name's hash, `+0x28` the
+    /// second's (0 = any).
+    Player { subject: u32, first: u32, second: u32 },
 }
 
 /// One filter slot of an `Event.ObjectDeath` registration (the exe's `+0x20`, `+0x24`, `+0x28`).
@@ -1294,13 +1324,13 @@ fn make(
     let mut health: Option<HealthCondition> = None;
     let mut button: Option<ButtonCondition> = None;
     let mut ready: Option<ReadyCondition> = None;
-    let (script_name, filter, timer_remaining, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
+    let (script_name, filter, timer_elapsed, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
         // params = { name, [filter_fn] }
         (params.get::<String>(1).ok(), params.get::<Option<Function>>(2)?, None, None, None, None)
     } else if kind == KIND_TIMER_RELATIVE {
-        // params = { seconds }
+        // params = { seconds, [flag] } — the parse `0x5F4540`: the elapsed time starts at 0.
         let secs: f32 = params.get(1).unwrap_or(0.0);
-        (None, None, Some(secs), Some(secs), None, None)
+        (None, None, Some(0.0), Some(secs), None, None)
     } else if kind == KIND_OBJECT_DEATH {
         // params = { filter, [filter2], [filter3] } — fired when a dying object passes them (`fire_object_death`).
         // A guid is a filter whose object set holds it, so `{guid}` is the old by-guid form.
@@ -1381,13 +1411,20 @@ fn make(
         death_filters[0] = Some(person);
         (None, None, None, None, None, None)
     } else if kind == KIND_GAME_STATE_CHANGE {
-        // params = { stateName, phase } — fired by the engine's state machine (e.g. {"WaitForStreaming","exit"}).
-        let st = params.get::<String>(1).ok();
-        let ph = params.get::<String>(2).ok();
-        (None, None, None, None, None, st.map(|s| (s, ph.unwrap_or_default())))
+        // params = { stateName, [phase] } — the parse `0x5F4620`: both names hashed (`0x59FB00`); no readable state makes
+        // the parse false, no readable phase is 0 (any). Fired by the engine's state machine
+        // (e.g. {"WaitForStreaming","exit"}).
+        let Some(state) = name_hash_arg(&params, 1)? else { return Ok(None) };
+        let phase = name_hash_arg(&params, 2)?.unwrap_or(0);
+        (None, None, None, None, None, Some((state, phase)))
     } else if kind == KIND_CONTEXT_ACTION {
         // params = { player, object } (`collectable.lua:27`): fired by `fire_context_action` when the player uses the
-        // action the chooser shows for that object. A missing guid is a wildcard.
+        // action the chooser shows for that object. The parse `0x5F4790` reads both through the filter coercion `0x5A00A0`
+        // and is false when either is absent (`params` is [`unpacked_params`]). A guid of 0, and any value that is not a
+        // guid, is read here as a wildcard.
+        if params.len() < 2 {
+            return Ok(None);
+        }
         context_object = params.get::<Guid>(2).unwrap_or(Guid::NONE).opt();
         (None, None, None, None, params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(), None)
     } else if kind == KIND_OBJECT_WINCHED {
@@ -1449,28 +1486,17 @@ fn make(
         rec = Some(Rec::NearlyCompleted { guid, fraction });
         (None, None, None, None, None, None)
     } else if kind == KIND_PLAYER {
-        // params = { filter, filter } — the parse `0x5F4790`: two filters (`0x5A00A0`), the first into `+0x20` (tested on
-        // message word 0), the second into `+0x24` (word 1), both required. A script's later arguments (`"Enter"`) are not read.
-        // Both reads must answer 1 or more (`0x5F47A6`, `0x5F47BE`): an absent argument makes the parse false, so `Create`
-        // answers nil. `params` is [`unpacked_params`], so "absent" is fewer than two values.
-        if params.len() < 2 {
-            return Ok(None);
-        }
-        // The coercion `0x5F79F0` returns a filter for every value: the number 0 is one that passes everything (`+0x22 |=
-        // 0xC0`, no slot here), and a zero guid one with nothing in it.
-        let filter = |index: usize| -> LuaResult<Option<DeathFilter>> {
-            if matches!(params.get::<Value>(index)?, Value::Number(n) if n == 0.0) {
-                return Ok(None);
-            }
-            Ok(Some(death_filter(&params, index, host)?.unwrap_or_else(|| owned_death_filter(host, None, None))))
+        // params = { subject, "name", ["name"] } (`mrxutil.lua:275`: `{uPlayer, "Human", "Enter"}`) — the parse `0x5F46C0`:
+        // the subject through `0x5A01A0` into `+0x20` (a light userdata, or the number 0; anything else makes the parse
+        // false), then the two names hashed (`0x59FB00`): the first required, the second 0 when there is none. `params` is
+        // [`unpacked_params`].
+        let subject = match params.get::<Value>(1)? {
+            Value::LightUserData(_) => record_word(params.get::<Guid>(1)?.raw()).map_err(mercs2_luac::rt::Error::RuntimeError)?,
+            _ if matches!(params.get::<f32>(1), Ok(n) if n == 0.0) => 0,
+            _ => return Ok(None),
         };
-        let first = filter(1)?;
-        death_filters[1] = filter(2).inspect_err(|_| {
-            if let Some(f) = first.filter(|f| f.owned) {
-                host.borrow_mut().object_filter_gc(f.handle);
-            }
-        })?;
-        death_filters[0] = first;
+        let Some(first) = name_hash_arg(&params, 2)? else { return Ok(None) };
+        rec = Some(Rec::Player { subject, first, second: name_hash_arg(&params, 3)?.unwrap_or(0) });
         (None, None, None, None, None, None)
     } else if GuiEvent::of_kind(kind).is_some() {
         // params = { uOwnerGuid } (`mrxguibase.lua:533`): the character the checker watches.
@@ -1521,7 +1547,7 @@ fn make(
             cbargs,
             script_name,
             filter,
-            timer_remaining,
+            timer_elapsed,
             timer_period,
             subject,
             hibernation,
@@ -1845,15 +1871,15 @@ fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
 }
 
 /// `Event.__pump(dt)` body (engine-driven, not a game cfunc): advance `TimerRelative` handlers and
-/// fire the due ones. One-shot timers are removed; persistent ones re-arm to their period.
+/// fire the due ones ([`timer_relative_elapses`]). One-shot timers are removed; persistent ones re-arm
+/// ([`timer_relative_rearm`]).
 fn pump(mgr: &Mgr, dt: f32) -> LuaResult<()> {
     let due: Vec<(i64, Function, Vec<Value>, bool)> = {
         let mut m = mgr.borrow_mut();
         let mut due = Vec::new();
         for (h, r) in m.regs.iter_mut() {
-            if let Some(rem) = r.timer_remaining.as_mut() {
-                *rem -= dt;
-                if *rem <= 0.0 {
+            if let (Some(elapsed), Some(period)) = (r.timer_elapsed.as_mut(), r.timer_period) {
+                if timer_relative_elapses(elapsed, dt, period) {
                     due.push((*h, r.callback.clone(), r.cbargs.clone(), r.persistent));
                 }
             }
@@ -1865,7 +1891,9 @@ fn pump(mgr: &Mgr, dt: f32) -> LuaResult<()> {
         let mut m = mgr.borrow_mut();
         if persistent {
             if let Some(r) = m.regs.get_mut(&h) {
-                r.timer_remaining = r.timer_period;
+                if let (Some(elapsed), Some(period)) = (r.timer_elapsed, r.timer_period) {
+                    r.timer_elapsed = Some(timer_relative_rearm(elapsed, period));
+                }
             }
         } else {
             m.regs.remove(&h);
@@ -1910,7 +1938,7 @@ fn create(
         _ => None,
     };
     let params = match kind {
-        KIND_PLAYER | KIND_OBJECT_WINCHED | KIND_OBJECT_TOWED => unpacked_params(lua, &params)?,
+        KIND_PLAYER | KIND_CONTEXT_ACTION | KIND_OBJECT_WINCHED | KIND_OBJECT_TOWED => unpacked_params(lua, &params)?,
         _ => params,
     };
     make(mgr, host, kind, params, callback, cbargs, persistent)
@@ -2022,16 +2050,16 @@ pub fn fire_game_state_change(lua: &Lua, state: &str, phase: &str) -> LuaResult<
         Some(m) => (*m).clone(),
         None => return Ok(()),
     };
+    // The message the test `0x5F4660` reads: word 0 is 0 (the registration is answered only for that), then the two name
+    // hashes. The hash is without case: the shipped scripts wait on `{"Loading", "Exit"}`, `{"Pause", "exit"}` and
+    // `{"unloading", "enter"}` alike.
+    let message = [0, mercs2_formats::hash::pandemic_hash_m2(state), mercs2_formats::hash::pandemic_hash_m2(phase)];
     let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
         let m = mgr.borrow();
         m.regs
             .iter()
             .filter(|(_, r)| {
-                // Without case: the engine hashes a state's name without it (`Sys.RequestGameState`,
-                // `0x005E4AF0`), and the shipped scripts wait on `{"Loading", "Exit"}`,
-                // `{"Pause", "exit"}` and `{"unloading", "enter"}` alike.
-                r.kind == KIND_GAME_STATE_CHANGE
-                    && r.state_match.as_ref().is_some_and(|(s, p)| s.eq_ignore_ascii_case(state) && p.eq_ignore_ascii_case(phase))
+                r.kind == KIND_GAME_STATE_CHANGE && r.state_match.is_some_and(|(s, p)| game_state_matches(s, p, message))
             })
             .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
             .collect()
@@ -2524,7 +2552,7 @@ fn fire_kind(
     for (h, callback, cbargs, persistent) in fired {
         call_handler(&callback, Variadic::from_iter(cbargs), label);
         if !persistent {
-            remove_registration(&mgr, h);
+            mgr.borrow_mut().regs.remove(&h);
         }
     }
     Ok(n)
@@ -2554,15 +2582,12 @@ pub fn fire_object_towed(lua: &Lua, word0: u64, word1: u64, kind: u32) -> LuaRes
     })
 }
 
-/// Fire every `Event.Player` handler whose test `0x5F47D0` accepts the message `[word0, word1]`: the filter at `+0x24`
-/// on `word1`, then the filter at `+0x20` on `word0`. The handler gets its own arguments only.
-pub fn fire_player_event(lua: &Lua, word0: u64, word1: u64) -> LuaResult<usize> {
-    fire_kind(lua, KIND_PLAYER, "Event.Player", |r, host| {
-        pair_matches(|slot, word| {
-            // `death_filters[0]` is the filter at `+0x20`, `[1]` the one at `+0x24`.
-            let k = usize::from(slot == FilterSlot::At24);
-            death_slot_passes(host, r, k, [word0, word1][word])
-        })
+/// Fire every `Event.Player` handler whose test `0x5F4730` accepts the message `[subject, first, second]` (a player's
+/// guid and two name hashes). The handler gets its own arguments only.
+pub fn fire_player_event(lua: &Lua, subject: u32, first: u32, second: u32) -> LuaResult<usize> {
+    fire_kind(lua, KIND_PLAYER, "Event.Player", |r, _| {
+        matches!(r.rec, Some(Rec::Player { subject: s, first: a, second: b })
+            if player_event_matches(s, a, b, [subject, first, second]))
     })
 }
 
@@ -2809,8 +2834,7 @@ mod fn_vectors_script_event {
     /// A guid [`NoHost`] has no object for.
     const NO_OBJECT: u64 = 0x4000_0666;
 
-    /// The host the registrations run on; a freed filter is marked, and the health queries keep the trait's defaults (no
-    /// health record, no nodes).
+    /// The host the registrations run on; the health queries keep the trait's defaults (no health record, no nodes).
     struct NoHost {
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
         /// The guid each object filter holds; a filter's handle is its index plus 1.
@@ -2826,13 +2850,10 @@ mod fn_vectors_script_event {
             self.filters[handle as usize - 1] = guid;
         }
         fn object_filter_live(&self, handle: u64) -> bool {
-            handle >= 1 && handle <= self.filters.len() as u64 && self.filters[handle as usize - 1] != u64::MAX
+            handle >= 1 && handle <= self.filters.len() as u64
         }
         fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
             self.filters[handle as usize - 1] == guid
-        }
-        fn object_filter_gc(&mut self, handle: u64) {
-            self.filters[handle as usize - 1] = u64::MAX;
         }
         /// [`NO_OBJECT`] is the one guid that names nothing.
         fn object_is_valid(&self, guid: u64) -> bool {
@@ -3058,19 +3079,71 @@ mod fn_vectors_script_event {
         assert!(made >= 8 && skipped <= 12, "{made} made, {skipped} skipped");
     }
 
-    /// `0x005F4790`: the `Event.Player` parse on two guids: the exe answers 1 (its filter reader is a stub) and the port
-    /// registers.
+    /// `0x005F4790`: the `Event.ContextAction` parse on two guids: the exe answers 1 (its filter reader is a stub) and the
+    /// port registers.
     #[test]
-    fn fn_005f4790_player_parse_registers_two_filters() {
+    fn fn_005f4790_context_action_parse_registers_two_filters() {
         let v = load(include_str!("../../tests/fn_vectors/005f4790.vec"), "0x005f4790");
         assert_eq!(v.cases.len(), 1);
         assert_eq!(v.cases[0].output_u32(0) & 0xFF, 1);
-        let (mgr, got) = register(KIND_PLAYER, |_| Some(vec![guid(0x4000_0010), guid(0x4000_0020)])).expect("two guids");
+        let (mgr, got) =
+            register(KIND_CONTEXT_ACTION, |_| Some(vec![guid(0x4000_0010), guid(0x4000_0020)])).expect("two guids");
         assert!(got);
-        assert_eq!(only_reg(&mgr).0, KIND_PLAYER);
+        assert_eq!(only_reg(&mgr).0, KIND_CONTEXT_ACTION);
         // The second filter is required (`0x5F47BE`, `0x5F47C2`: the answer is its read's `>= 1`); read, not in the vectors.
-        let (_, one) = register(KIND_PLAYER, |_| Some(vec![guid(0x4000_0010)])).expect("one guid");
+        let (_, one) = register(KIND_CONTEXT_ACTION, |_| Some(vec![guid(0x4000_0010)])).expect("one guid");
         assert!(!one);
+    }
+
+    /// `0x005F46C0`: the `Event.Player` parse: the subject at `+0x20`, the two name hashes at `+0x24` and `+0x28`, and the
+    /// answer. Rows whose subject tag the port is never handed (a full userdata) are skipped.
+    #[test]
+    fn fn_005f46c0_player_parse_agrees() {
+        let v = load(include_str!("../../tests/fn_vectors/005f46c0.vec"), "0x005f46c0");
+        let (mut made, mut skipped) = (0, 0);
+        for case in &v.cases {
+            let row = register(KIND_PLAYER, |lua| {
+                let strings = [None, Some(case.inputs[4].as_slice()), Some(case.inputs[5].as_slice())];
+                (0..3).map(|i| slot_value(lua, &case.inputs[3], i, strings[i])).collect()
+            });
+            let Some((mgr, got)) = row else {
+                skipped += 1;
+                continue;
+            };
+            assert_eq!(got, case.output_u32(0) & 0xFF == 1, "row {}: answer", case.index);
+            if got {
+                made += 1;
+                let Some(Rec::Player { subject, first, second }) = only_reg(&mgr).1 else { panic!("a Player record") };
+                assert_eq!(
+                    [subject, first, second],
+                    [word(&case.outputs[1], 0x20), word(&case.outputs[1], 0x24), word(&case.outputs[1], 0x28)],
+                    "row {}: record",
+                    case.index
+                );
+            }
+        }
+        assert!(made >= 8 && skipped <= 1, "{made} made, {skipped} skipped");
+    }
+
+    /// `0x005F4620`: the `Event.GameStateChange` parse: the state and phase hashes at `+0x20` and `+0x24`, and the answer.
+    #[test]
+    fn fn_005f4620_game_state_parse_agrees() {
+        let v = load(include_str!("../../tests/fn_vectors/005f4620.vec"), "0x005f4620");
+        let mut made = 0;
+        for case in &v.cases {
+            let (mgr, got) = register(KIND_GAME_STATE_CHANGE, |lua| {
+                let strings = [case.inputs[4].as_slice(), case.inputs[5].as_slice()];
+                (0..2).map(|i| slot_value(lua, &case.inputs[3], i, Some(strings[i]))).collect()
+            })
+            .expect("tags the port is handed");
+            assert_eq!(got, case.output_u32(0) & 0xFF == 1, "row {}: answer", case.index);
+            if got {
+                made += 1;
+                let held = mgr.borrow().regs.values().next().and_then(|r| r.state_match);
+                assert_eq!(held, Some((word(&case.outputs[1], 0x20), word(&case.outputs[1], 0x24))), "row {}", case.index);
+            }
+        }
+        assert!(made >= 5, "{made} rows made a registration");
     }
 
     /// How many handlers each post in `posts` fires for one persistent registration of `kind` on `items`.
@@ -3150,10 +3223,6 @@ mod fn_vectors_script_event {
         Value::String(lua.create_string(s).expect("a string"))
     }
 
-    fn zero() -> Value {
-        guid(0)
-    }
-
     /// The parse of `Event.ObjectWinched` and `Event.ObjectTowed` sees the values `lua_next` yields (`0x5F692D`): a nil
     /// filter argument leaves the third read with nothing, so nothing is registered; the number 0 is a value.
     #[test]
@@ -3178,57 +3247,53 @@ mod fn_vectors_script_event {
         assert_eq!(fire_object_winched(&lua, 0x4000_0077, a as u64, 1).expect("fires"), 1);
     }
 
-    /// `Event.Player` (`0x5F4790`): fewer than two values answer nil; a nil entry is no value, so the ones after it move
-    /// down.
+    /// `Event.ContextAction` (`0x5F4790`): fewer than two values answer nil; a nil entry is no value. The shipped
+    /// `{0, object}` registers and fires for any player.
     #[test]
-    fn player_reads_two_values_past_nil_entries() {
+    fn context_action_needs_both_values() {
         let lua = Lua::new().expect("a Lua state");
-        let (a, b) = (0x4000_0010, 0x4000_0020);
+        let a = 0x4000_0010;
         for items in [&[guid(a)][..], &[guid(a), Value::Nil], &[Value::Nil, guid(a)]] {
-            let (_, _, made) = created(KIND_PLAYER, items, false, &lua);
+            let (_, _, made) = created(KIND_CONTEXT_ACTION, items, false, &lua);
             assert_eq!(made.expect("no error"), None, "{items:?}");
         }
-        let (_, _, made) = created(KIND_PLAYER, &[Value::Nil, guid(a), guid(b)], true, &lua);
+        let (_, _, made) = created(KIND_CONTEXT_ACTION, &[Value::Number(0.0), guid(a)], true, &lua);
         assert!(made.expect("no error").is_some());
-        assert_eq!(fire_player_event(&lua, a as u64, b as u64).expect("fires"), 1);
-        assert_eq!(fire_player_event(&lua, b as u64, a as u64).expect("fires"), 0);
+        assert_eq!(fire_context_action(&lua, 0x4000_0099, a as u64).expect("fires"), 1);
     }
 
-    /// The coercion `0x5F79F0` answers a filter for every value: the number 0 passes everything (`0x5F7BB1`..`0x5F7BC4`),
-    /// a zero guid is registered and no post's word passes it.
+    /// `mrxutil.lua:275`: `{uPlayer, "Human", "Enter"}` registers and takes its own message only.
     #[test]
-    fn player_number_zero_is_any_and_a_zero_guid_registers() {
+    fn player_takes_the_guid_and_the_two_names() {
         let lua = Lua::new().expect("a Lua state");
         let a = 0x4000_0010;
-        let (_, _, made) = created(KIND_PLAYER, &[guid(a), Value::Number(0.0)], true, &lua);
+        let hash = mercs2_formats::hash::pandemic_hash_m2;
+        let items = [guid(a), text(&lua, "Human"), text(&lua, "Enter")];
+        let (_, _, made) = created(KIND_PLAYER, &items, true, &lua);
         assert!(made.expect("no error").is_some());
-        assert_eq!(fire_player_event(&lua, a as u64, 0x4000_0099).expect("fires"), 1);
-        assert_eq!(fire_player_event(&lua, 0x4000_0099, a as u64).expect("fires"), 0);
-        let (_, _, made) = created(KIND_PLAYER, &[Value::Number(0.0), guid(a)], true, &lua);
-        assert!(made.expect("no error").is_some());
-        assert_eq!(fire_player_event(&lua, 0x4000_0099, a as u64).expect("fires"), 1);
-        for items in [[guid(a), zero()], [zero(), guid(a)]] {
-            let (_, _, made) = created(KIND_PLAYER, &items, true, &lua);
-            assert!(made.expect("no error").is_some(), "{items:?}");
-            assert_eq!(fire_player_event(&lua, a as u64, a as u64).expect("fires"), 0, "{items:?}");
-        }
+        let fire = |who, x, y| fire_player_event(&lua, who, hash(x), hash(y)).expect("fires");
+        assert_eq!(fire(a as u32, "human", "enter"), 1);
+        assert_eq!(fire(a as u32, "enter", "human"), 0);
+        assert_eq!(fire(a as u32 + 1, "human", "enter"), 0);
+        // A nil entry is no value: the names move up, and `"Human"` is no subject (`0x5A01A0`).
+        let (_, _, made) = created(KIND_PLAYER, &[Value::Nil, text(&lua, "Human"), text(&lua, "Enter")], true, &lua);
+        assert_eq!(made.expect("no error"), None);
     }
 
-    /// A label the second argument does not parse as frees the first argument's filter; a one-shot that fired and a
-    /// refused registration free theirs.
+    /// The persistent timer keeps the overshoot (`0x5F45D0`): after a step of 1.5 periods the next one is due half a
+    /// period later.
     #[test]
-    fn player_filters_are_freed() {
+    fn a_persistent_timer_rearms_with_the_overshoot() {
         let lua = Lua::new().expect("a Lua state");
-        let a = 0x4000_0010;
-        let (host, _, made) = created(KIND_PLAYER, &[guid(a), text(&lua, "((")], false, &lua);
-        assert!(made.is_err(), "the label does not parse");
-        assert!(!host.borrow().object_filter_live(1), "the first filter is freed");
-        let (host, mgr, made) = created(KIND_PLAYER, &[guid(a), guid(a)], false, &lua);
-        assert!(made.expect("no error").is_some());
-        assert!(host.borrow().object_filter_live(1) && host.borrow().object_filter_live(2));
-        assert_eq!(fire_player_event(&lua, a as u64, a as u64).expect("fires"), 1);
-        assert!(mgr.borrow().regs.is_empty());
-        assert!(!host.borrow().object_filter_live(1) && !host.borrow().object_filter_live(2));
+        let (_, mgr, made) = created(KIND_TIMER_RELATIVE, &[Value::Number(1.0)], true, &lua);
+        let h = made.expect("no error").expect("registered");
+        let elapsed = |mgr: &Mgr| mgr.borrow().regs[&h].timer_elapsed;
+        pump(&mgr, 1.5).expect("pumps");
+        assert_eq!(elapsed(&mgr), Some(0.5));
+        pump(&mgr, 0.25).expect("pumps");
+        assert_eq!(elapsed(&mgr), Some(0.75));
+        pump(&mgr, 0.25).expect("pumps");
+        assert_eq!(elapsed(&mgr), Some(0.0));
     }
 
     /// `0x005F1530`'s three checks: the object table for every guid (`0x5F15FA`), the NodeHealth node for a named one
@@ -3249,20 +3314,5 @@ mod fn_vectors_script_event {
         let (host, mgr, got) = created(KIND_OBJECT_HEALTH, &less(a), false, &lua);
         let h = got.expect("no error").expect("registered");
         assert!(test_cat7(&mgr, &host, h).expect("the test runs").is_none());
-    }
-
-    /// Argument 1 of `Event.Player` is tested on message word 0 and argument 2 on word 1 (`0x5F47D6`, `0x5F47EE`).
-    #[test]
-    fn fire_player_event_gives_each_filter_its_message_word() {
-        let (a, b) = (0x4000_0010, 0x4000_0020);
-        let got = fired_per_post(
-            KIND_PLAYER,
-            |_| vec![guid(a), guid(b)],
-            &[
-                &|lua| _ = fire_player_event(lua, b as u64, a as u64).expect("fires"),
-                &|lua| _ = fire_player_event(lua, a as u64, b as u64).expect("fires"),
-            ],
-        );
-        assert_eq!(got, [0, 1]);
     }
 }
