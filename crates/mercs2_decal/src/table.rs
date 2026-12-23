@@ -16,6 +16,7 @@
 //! categories with per-category look-tuning parameters (`DecalDef::for_category`) so the mechanism is exercisable —
 //! it does **not** claim those numbers are the retail values.
 
+use mercs2_core::x86::cvttss2si;
 use mercs2_formats::hash::pandemic_hash_m2;
 
 /// `decaltable` ASET type-class hash — `FUN_004cb1b0` returns this (code map §1/§5).
@@ -423,10 +424,24 @@ pub struct EffectRow {
     pub words: [u32; 4],
 }
 
+/// The values a mark takes from its effect row ([`EffectTable::mark_row`]). No row word is a lifetime or a fade time, and
+/// the constructor reads none; a mark goes when the list's limits trim it (`0x004996D0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkRow {
+    /// The material's textures 0 and 1 (`0x0084EAB0`): the row's `+0x0C` and `+0x14`.
+    pub textures: [u32; 2],
+    /// Mark `+0x510`: the row's `+0x08`.
+    pub depth: f32,
+    /// Mark `+0x514`: 1.0 when the row has a second texture, else 0.0.
+    pub second: f32,
+    /// Mark `+0x540`: the row's `+0x04`.
+    pub height: f32,
+}
+
 /// The `decaltable` asset (type `0x3B0AABF8`) as the exe's resident effect table holds it: `INFO` is `{u16 1, u16 count}` and
 /// `DECL` holds records of `{u32 key, EffectRow}` (0x24 bytes), the first `count` used (the shipped `DECL` carries one
-/// zero record more); the exe places each in a `count.next_power_of_two()`-slot
-/// open-addressed set by [`hash_probe`]'s walk, and a lookup answers the row of the key's slot.
+/// zero record more); the resource's load `0x0045DBB0` places each record of a key other than 0 in an open-addressed set of
+/// [`effect_set_size`] slots (`0x0045DDE0`), and a lookup answers the row of the key's slot.
 #[derive(Clone, Debug, Default)]
 pub struct EffectTable {
     size: u32,
@@ -435,6 +450,14 @@ pub struct EffectTable {
 }
 
 const EFFECT_RECORD: usize = 0x24;
+
+/// `0x0045DC63`..`0x0045DCAA`: the slots of the set of `count` records, `1 << n` with `n` the truncation of
+/// `(f32)ln(2·count) / (f32)ln(2) + 0.5` (the base is `[0x00BEAB60]` = 2.0).
+pub fn effect_set_size(count: i16) -> u32 {
+    let ln = |x: f64| x.ln() as f32;
+    let n = ln(f64::from((2 * i32::from(count)) as f32)) / ln(2.0) + 0.5;
+    1u32.wrapping_shl(cvttss2si(n) as u32)
+}
 
 impl EffectTable {
     /// Read a `decaltable` UCFX container.
@@ -451,14 +474,19 @@ impl EffectTable {
         let info = rows.iter().find(|r| &r.tag == b"INFO").ok_or("decaltable: no INFO row")?;
         let istart = data_area + info.rel_off as usize;
         let ib = container.get(istart..istart + 4).ok_or("decaltable: short INFO")?;
-        let count = u16::from_le_bytes([ib[2], ib[3]]) as usize;
-        let words = |rec: &[u8], k: usize| u32::from_le_bytes([rec[4 * k], rec[4 * k + 1], rec[4 * k + 2], rec[4 * k + 3]]);
-        let size = (count as u32).next_power_of_two().max(1);
+        // `0x0045DC53`..`0x0045DC5D`: the count is a signed 16-bit word.
+        let count = i16::from_le_bytes([ib[2], ib[3]]);
+        let words =|rec: &[u8], k: usize| u32::from_le_bytes([rec[4 * k], rec[4 * k + 1], rec[4 * k + 2], rec[4 * k + 3]]);
+        let size = effect_set_size(count);
         let mut t = EffectTable { size, keys: vec![0; size as usize], rows: vec![None; size as usize] };
-        for i in 0..count {
+        for i in 0..count.max(0) as usize {
             let rec = body.get(i * EFFECT_RECORD..(i + 1) * EFFECT_RECORD).ok_or_else(|| format!("decaltable: record {i} exceeds DECL"))?;
             let key = words(rec, 0);
-            let row = EffectRow {
+            // `0x0045DD80`: a record of key 0 is read and not inserted.
+            if key == 0 {
+                continue;
+            }
+            let row= EffectRow {
                 width: f32::from_bits(words(rec, 1)),
                 height: f32::from_bits(words(rec, 2)),
                 depth: f32::from_bits(words(rec, 3)),
@@ -477,6 +505,18 @@ impl EffectTable {
     /// default row, which carries no decal.
     pub fn row(&self, key: u32) -> Option<&EffectRow> {
         hash_probe(&self.keys, self.size, key).and_then(|s| self.rows[s].as_ref())
+    }
+
+    /// What the mark's constructor `0x0049A080` takes from the row of `key` (`0x0049A198`..`0x0049A2EC`). `None` for key
+    /// 0 or a key the table does not hold, where the exe reads through a null row: its callers ask only for keys the table
+    /// holds.
+    pub fn mark_row(&self, key: u32) -> Option<MarkRow> {
+        self.row(key).map(|r| MarkRow {
+            textures: [r.decal, r.words[1]],
+            depth: r.depth,
+            second: if r.words[1] == 0 { 0.0 } else { 1.0 },
+            height: r.height,
+        })
     }
 
     /// The slot of `key`, as `FUN_008242B0` returns it.
@@ -594,6 +634,105 @@ pub fn effect_for<'a>(matrix: &DecalMatrix, table: &'a EffectTable, surface: u32
         return None;
     }
     table.row(cell[0])
+}
+
+/// The decaltable resource's load and the mark constructor's read of a row against the exe's own bytes
+/// (`tests/fn_vectors/<va>.vec`).
+#[cfg(test)]
+mod fn_vectors_decal_fit {
+    use super::{EffectRow, EffectTable};
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        v
+    }
+
+    fn word(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes(b[o..o + 4].try_into().expect("four bytes"))
+    }
+
+    fn row(b: &[u8], at: usize) -> EffectRow {
+        let w = |k: usize| word(b, at + 4 * k);
+        EffectRow {
+            width: f32::from_bits(w(0)),
+            height: f32::from_bits(w(1)),
+            depth: f32::from_bits(w(2)),
+            decal: w(3),
+            words: [w(4), w(5), w(6), w(7)],
+        }
+    }
+
+    fn row_bytes(r: Option<&EffectRow>) -> Vec<u8> {
+        let Some(r) = r else { return vec![0; 0x20] };
+        [r.width.to_bits(), r.height.to_bits(), r.depth.to_bits(), r.decal].into_iter().chain(r.words).flat_map(u32::to_le_bytes).collect()
+    }
+
+    /// `0x0045DBB0(this, _, container, _, _)`: the container goes to [`EffectTable::parse`]. The set's size (`+0x18`),
+    /// its keys (`+0x24`) and its rows (`+0x20`), cleared slots included, are compared with what the exe left, and the
+    /// count of records put in (`+0x1C`) with the slots in use. The resource's other words are not the set.
+    #[test]
+    fn fn_0045dbb0_decaltable_load() {
+        let v = load(include_str!("../tests/fn_vectors/0045dbb0.vec"), "0x0045dbb0");
+        /// The address of the bump allocator's first block.
+        const HEAP: u32 = 0x0C00_0000;
+        for c in &v.cases {
+            let table = EffectTable::parse(&c.inputs[2]).unwrap_or_else(|e| panic!("case {}: {e}", c.index));
+            let (this, heap) = (&c.outputs[0], &c.outputs[1]);
+            assert_eq!(table.size, word(this, 0x18), "case {} the set's size", c.index);
+            let used = table.keys.iter().filter(|&&k| k != 0).count();
+            assert_eq!(used as u32, word(this, 0x1C), "case {} the records put in", c.index);
+            let (rows, keys) = ((word(this, 0x20) - HEAP) as usize, (word(this, 0x24) - HEAP) as usize);
+            for s in 0..table.size as usize {
+                assert_eq!(table.keys[s], word(heap, keys + 4 * s), "case {} key of slot {s}", c.index);
+                assert_eq!(row_bytes(table.rows[s].as_ref()), heap[rows + 0x20 * s..rows + 0x20 * s + 0x20], "case {} row of slot {s}", c.index);
+            }
+        }
+    }
+
+    /// `0x0049A080(mark, key, _, _)`: what [`EffectTable::mark_row`] gives against the two `0x84EAB0` calls (texture and
+    /// slot) and the mark's `+0x510`, `+0x514` and `+0x540`. The rest of the mark is the object's own set-up.
+    #[test]
+    fn fn_0049a080_mark_reads_its_row() {
+        let v = load(include_str!("../tests/fn_vectors/0049a080.vec"), "0x0049a080");
+        for (n, c) in v.cases.iter().enumerate() {
+            let (keys, rows) = (&c.inputs[2], &c.inputs[3]);
+            let table = EffectTable {
+                size: 8,
+                keys: (0..8).map(|s| word(keys, 4 * s)).collect(),
+                rows: (0..8).map(|s| (word(keys, 4 * s) != 0).then(|| row(rows, 0x20 * s))).collect(),
+            };
+            let key = word(&c.inputs[5], 0);
+            let got = table.mark_row(key).unwrap_or_else(|| panic!("case {}: no row of key {key}", c.index));
+            let mark = &c.outputs[0];
+            assert_eq!(got.depth.to_bits(), word(mark, 0x510), "case {} +0x510", c.index);
+            assert_eq!(got.second.to_bits(), word(mark, 0x514), "case {} +0x514", c.index);
+            assert_eq!(got.height.to_bits(), word(mark, 0x540), "case {} +0x540", c.index);
+            textures(&v, n, c, got.textures);
+        }
+    }
+
+    fn textures(v: &Vectors, n: usize, c: &Case, want: [u32; 2]) {
+        let calls = v.calls(n, 1).expect("calls");
+        let asked: Vec<(u32, u32)> = calls
+            .iter()
+            .filter(|k| k.stub == "texture")
+            .map(|k| {
+                let arg = |name: &str| k.args.iter().find(|a| a.name == name).expect("a declared argument").word;
+                (arg("slot"), arg("hash"))
+            })
+            .collect();
+        assert_eq!(asked, [(0, want[0]), (1, want[1])], "case {} the textures bound", c.index);
+    }
 }
 
 #[cfg(test)]
