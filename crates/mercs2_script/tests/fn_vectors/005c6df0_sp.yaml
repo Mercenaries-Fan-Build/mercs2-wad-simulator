@@ -5,7 +5,7 @@
 # is non-zero and 0x4BDFF0 (run as code: +0x30 != -1 and byte +0x58 != 0) answers 1: builds the 0x11-byte record with
 # 0x5C6630 (run as code; the texture hashed by 0x824270, run as code) and, when 0x6CDAC0 answers more than 1 and
 # [[0x1176184]+0x24] is non-zero, calls 0x6BB4C0(eax = object +0x2C; [[that+0x5EC4]+0x6C], record). Pushes true.
-# Here 0x6CDAC0 answers 2; 005c6df0_sp.yaml answers 1; 005c6df0_noargs.yaml has no argument.
+# This is the one-player variant of 005c6df0.yaml: 0x6CDAC0 answers 1, so 0x6BB4C0 is not reached.
 # 0x423DC0, 0x6CDAC0 and 0x6BB4C0 belong to other areas; stubbed.
 function: 0x005c6df0
 name: fn_005c6df0
