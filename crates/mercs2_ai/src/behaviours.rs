@@ -1111,15 +1111,6 @@ impl Tree for Running<'_> {
             0x0059_78D0 => flee_enter(&mut self.reactor.actors[self.who].behaviours.all[node], self.rng),
             0x0059_74F0 => run_in_dir_enter(self, node),
             0x0059_4A60 => path_enter(&mut self.actor().path),
-            // "WalkTheSidewalks"'s entry and body, which lay the walker's next path, are not ported: the path left of a
-            // run is emptied here, so that "PathFollower" stops him instead of walking him at what is left of it for
-            // ever (a wall in the way).
-            0x0059_A170 => {
-                self.missing(0x0059_A170, name, "what it does on entering: the path left of a run is emptied");
-                let path = &mut self.actor().path;
-                path.count = 0;
-                path.cursor = 0;
-            }
             other => self.missing(other, name, "what it does on entering"),
         }
     }
