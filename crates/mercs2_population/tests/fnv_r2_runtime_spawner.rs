@@ -56,7 +56,7 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::MarkKind;
-use mercs2_population::runtime_spawner::{RuntimeSpawner, SpawnerUnits};
+use mercs2_population::runtime_spawner::{RuntimeSpawner, SpawnTransform, SpawnerUnits};
 use support::{calls, float, load, returned, word, Call};
 
 /// The RuntimeSpawner block the exe's functions take (0x94 bytes), mapped to the port's fields.
@@ -70,7 +70,10 @@ fn spawner_of(b: &[u8]) -> RuntimeSpawner {
         unit_list: word(b, 0x2C),
         door: word(b, 0x30),
         squad_name: word(b, 0x34),
+        path: word(b, 0x38),
         wakeup_effect: word(b, 0x3C),
+        unit_array: None,
+        window_prop: word(b, 0x54),
         unit: word(b, 0x40),
         released_unit: word(b, 0x50),
         unit_timer: float(b, 0x58),
@@ -117,6 +120,8 @@ fn spawner_block(s: &RuntimeSpawner, base: &[u8]) -> Vec<u8> {
     put(&mut b, 0x2C, s.unit_list);
     put(&mut b, 0x30, s.door);
     put(&mut b, 0x34, s.squad_name);
+    put(&mut b, 0x38, s.path);
+    put(&mut b, 0x54, s.window_prop);
     put(&mut b, 0x3C, s.wakeup_effect);
     put(&mut b, 0x40, s.unit);
     put(&mut b, 0x50, s.released_unit);
@@ -506,7 +511,7 @@ fn fn_004e0ca0_play_wakeup_effect() {
     let (mut hits, mut spawns, mut skipped_marker, mut idle, mut owners, mut nan_rows) = (0, 0, 0, 0, 0, 0);
     let mut missing = 0;
     let mut compared = 0;
-    let mut open_sums = 0;
+    let mut by_listing = 0;
     for (name, text, marker, given) in specs {
         let v = load(text, "0x004e0ca0");
         let (rows, other) = returned(&v);
@@ -549,6 +554,14 @@ fn fn_004e0ca0_play_wakeup_effect() {
                 }
             }
             assert_eq!(world.calls.len(), exe.len(), "{name} case {}: the number of calls {:?} vs {:?}", c.index, world.calls, exe);
+            // the transform block's position: the one given, else `0x4E3CD0`'s
+            let block_position = at.map_or_else(
+                || match s.spawn_transform(0, &mut Wakeup { marker, calls: Vec::new(), owner, log: [0; 3] }) {
+                    SpawnTransform::NoOwner => [0.0; 3],
+                    SpawnTransform::NoHardPoint(t) | SpawnTransform::Built(t) => t.at.position,
+                },
+                |t| t.position,
+            );
             let mut nan = false;
             for (p, e) in world.calls.iter().zip(&exe) {
                 match (p, e) {
@@ -556,15 +569,21 @@ fn fn_004e0ca0_play_wakeup_effect() {
                         assert_eq!(po, eo, "{name} case {}: hit owner", c.index);
                         for (i, (a, b)) in pp.iter().chain(pn).zip(ep.iter().chain(en)).enumerate() {
                             nan |= f32::from_bits(*b).is_nan();
-                            // OPEN 0x004E0CA0: the hit position's sums (`0x4E0DDC`, `0x4E0DEE`, `0x4E0E14`) have the block's
-                            // position as their destination (`MOVSS XMM0,[position]; ADDSS XMM0,[offset]`), so of two NaNs
-                            // the processor keeps the position's; `play_wakeup_effect` puts the offset first and keeps the
-                            // offset's. Case 63, hit word 0: position 0x7FC00000, offset 0x7FE00000; the listing gives
-                            // 0x7FC00000, the port 0x7FE00000. The vectors hold the emulator's choice on these rows
-                            // (`sse-two-nans` marks), so their NaN position words are not compared.
-                            if i < 3 && f32::from_bits(*b).is_nan() && marked(&[0x004E_0DDC, 0x004E_0DEE, 0x004E_0E14]) {
-                                assert!(f32::from_bits(*a).is_nan(), "{name} case {}: hit word {i}: exe {b:#x} port {a:#x}", c.index);
-                                open_sums += 1;
+                            // The hit position's sums (`0x4E0DDC`, `0x4E0DEE`, `0x4E0E14`) have the block's position as
+                            // their destination (`MOVSS XMM0,[position]; ADDSS XMM0,[offset]`), so of two NaNs the
+                            // processor keeps the position's. A row marked at one of them holds the emulator's choice, the
+                            // offset's, so that word is compared with the listing's answer.
+                            // A row marked at the transform's multiplies with the local y NaN: the block's position is
+                            // that y by the listing (see the spawn words below), and the sum keeps it.
+                            let y = word(block, 4);
+                            if i < 3 && !given && f32::from_bits(y).is_nan() && marked(&[0x6CC9_F638, 0x6CC9_F645, 0x6CC9_F658]) {
+                                assert_eq!(*a, y | 0x0040_0000, "{name} case {}: hit word {i}: exe {b:#x}", c.index);
+                                continue;
+                            }
+                            if i < 3 && marked(&[[0x004E_0DDC, 0x004E_0DEE, 0x004E_0E14][i]]) {
+                                let kept = block_position[i].to_bits() | 0x0040_0000;
+                                assert_eq!(*a, kept, "{name} case {}: hit word {i}: exe {b:#x}", c.index);
+                                by_listing += 1;
                                 continue;
                             }
                             assert!(same_f32_bits(*b, *a), "{name} case {}: hit float exe {b:#x} port {a:#x}", c.index);
@@ -599,7 +618,7 @@ fn fn_004e0ca0_play_wakeup_effect() {
     }
     assert!(compared > 150, "rows compared: {compared}");
     // the four marked rows, three words each at most
-    assert!(open_sums <= 12, "hit position words left open: {open_sums}");
+    assert!(by_listing > 0 && by_listing <= 12, "hit position words compared with the listing: {by_listing}");
     assert!(
         hits > 0 && spawns > 0 && skipped_marker > 0 && idle > 0 && owners > 0 && missing > 0,
         "every branch is reached: {hits} {spawns} {skipped_marker} {idle} {owners} {missing}"
