@@ -1,0 +1,191 @@
+# `Array.prototype.sortOn` whole (cdecl, one argument: the call {+4 result, +8 this's object interface (array + 0x10),
+#   +0x18 environment, +0x1C argument count, +0x20 the script-stack index of the first argument}). Read (disassembly
+#   0x78CDE0..0x78D54B): no argument answers undefined; the first argument is an array of names (each through ToString,
+#   0x760AC0) or one name; the second is an array of options (ftol of ToNumber for i < min(its size, names), the others
+#   left 0) or one number for every name, and only that number reaches the UNIQUESORT and RETURNINDEXEDARRAY tests
+#   (0x78D0E1 writes the word 0x78D1E4 and 0x78D218 read). A temporary array of the element pointers is sorted by
+#   0x78F130 with the comparison 0x78BBA0, which calls 0x78B760 once per field.
+# Built here: the array of two elements, each an array of three numbers, so that the names "0", "1", "2" are members
+#   (0x78DB90). 0x78B760 is a stub that answers 0, so every field of a comparison is reached and each call records the
+#   field's comparator (+4: its options). 0x771620 (the new array) is a stub that answers the address of a word holding
+#   the temporary array; it leaves the caller's [ESP+0x2C] as it was, which is the last name's string node, so that
+#   node's +8 is a table whose +4 is the release stub. The game's allocator ([0xCFB25C]: +4 alloc, +8 free, +0xC
+#   realloc) is the harness's bump allocator.
+# Cases, in order: scalar options 0, 16, 18, 1, 4 (UNIQUESORT: the two compare equal, answer 0), 8
+#   (RETURNINDEXEDARRAY), 12, NaN; no options argument; no argument; arrays of options of the same length, shorter,
+#   empty, longer than the names, and holding 4 and 8, which do nothing there; one name and two names.
+function: 0x0078CDE0
+name: fn_0078cde0_sort_on
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: call
+    kind: in
+    size: 0x24
+    fields:
+      - {name: result, offset: 4, kind: ptr, to: result}
+      - {name: this, offset: 8, kind: ptr, to: arr, at: 0x10}
+      - {name: env, offset: 0x18, kind: ptr, to: env}
+      - {name: nargs, offset: 0x1c, kind: int, default: 2, min: 0, max: 2, edges: none}
+      - {name: first, offset: 0x20, kind: int, default: 1, min: 1, max: 1, edges: none}
+  - {name: result, kind: heap, size: 16}
+  - name: env
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stack, at: 16}
+      - {name: page, offset: 0xc, kind: ptr, to: stack}
+      - {name: pages, offset: 0x18, kind: ptr, to: pages}
+      - {name: npages, offset: 0x1c, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: gc, offset: 0x78, kind: ptr, to: gc}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stack}]}
+  - name: stack
+    kind: heap
+    size: 32
+    fields:
+      - {name: opt_t, offset: 0, kind: u8, default: 3, min: 3, max: 5, edges: none}
+      - {name: opt_p, offset: 4, kind: ptr, to: opts}
+      - {name: opt_n, offset: 8, kind: f64, default: 0, min: 0, max: 31}
+      - {name: names_t, offset: 16, kind: u8, default: 5, min: 4, max: 5, edges: none}
+      - {name: names_p, offset: 20, kind: ptr, to: names}
+  - name: gc
+    kind: heap
+    size: 0xa0
+    fields:
+      - {name: node, offset: 0x10, kind: ptr, to: gnode}
+      - {name: empty, offset: 0x98, kind: ptr, to: gnode}
+  - {name: gnode, kind: heap, size: 0x20, fields: [{name: s, offset: 0, kind: ptr, to: c0}, {name: rc, offset: 0xc, kind: int, default: 1000, min: 1000, max: 1000, edges: none}]}
+  # the array sorted
+  - name: arr
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: ref, offset: 8, kind: ptr, to: refvt}
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: data, offset: 0x34, kind: ptr, to: data}
+      - {name: n, offset: 0x38, kind: int, default: 2, min: 2, max: 2, edges: none}
+      - {name: cap, offset: 0x3c, kind: int, default: 2, min: 2, max: 2, edges: none}
+  - {name: data, kind: heap, size: 8, fields: [{name: p0, offset: 0, kind: ptr, to: e0}, {name: p1, offset: 4, kind: ptr, to: e1}]}
+  - {name: e0, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 5, min: 5, max: 5, edges: none}, {name: p, offset: 4, kind: ptr, to: o0}]}
+  - {name: e1, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 5, min: 5, max: 5, edges: none}, {name: p, offset: 4, kind: ptr, to: o1}]}
+  - name: o0
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: ref, offset: 8, kind: ptr, to: refvt}
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: data, offset: 0x34, kind: ptr, to: d}
+      - {name: n, offset: 0x38, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - name: o1
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: ref, offset: 8, kind: ptr, to: refvt}
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: data, offset: 0x34, kind: ptr, to: d}
+      - {name: n, offset: 0x38, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - {name: d, kind: heap, size: 12, fields: [{name: a, offset: 0, kind: ptr, to: num}, {name: b, offset: 4, kind: ptr, to: num}, {name: c, offset: 8, kind: ptr, to: num}]}
+  - {name: num, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: n, offset: 8, kind: f64, default: 1, min: 1, max: 1, edges: none}]}
+  # the names: an array of string values. With names_t 4 the same buffer is read as one string's node (+0 the
+  # characters, +8 the table, +0xC the count), so the one name is "0"
+  - name: names
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: s, offset: 0, kind: ptr, to: c0}
+      - {name: low, offset: 8, kind: ptr, to: relvt}
+      - {name: rc, offset: 0xc, kind: int, default: 1000, min: 1000, max: 1000, edges: none}
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: data, offset: 0x34, kind: ptr, to: namedata}
+      - {name: n, offset: 0x38, kind: int, default: 3, min: 1, max: 3, edges: none}
+  - {name: namedata, kind: heap, size: 12, fields: [{name: a, offset: 0, kind: ptr, to: s0}, {name: b, offset: 4, kind: ptr, to: s1}, {name: c, offset: 8, kind: ptr, to: s2}]}
+  - {name: s0, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 4, min: 4, max: 4, edges: none}, {name: p, offset: 4, kind: ptr, to: n0}]}
+  - {name: s1, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 4, min: 4, max: 4, edges: none}, {name: p, offset: 4, kind: ptr, to: n1}]}
+  - {name: s2, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 4, min: 4, max: 4, edges: none}, {name: p, offset: 4, kind: ptr, to: n2}]}
+  - {name: n0, kind: heap, size: 0x20, fields: [{name: s, offset: 0, kind: ptr, to: c0}, {name: low, offset: 8, kind: ptr, to: relvt}, {name: rc, offset: 0xc, kind: int, default: 1000, min: 1000, max: 1000, edges: none}]}
+  - {name: n1, kind: heap, size: 0x20, fields: [{name: s, offset: 0, kind: ptr, to: c1}, {name: low, offset: 8, kind: ptr, to: relvt}, {name: rc, offset: 0xc, kind: int, default: 1000, min: 1000, max: 1000, edges: none}]}
+  - {name: n2, kind: heap, size: 0x20, fields: [{name: s, offset: 0, kind: ptr, to: c2}, {name: low, offset: 8, kind: ptr, to: relvt}, {name: rc, offset: 0xc, kind: int, default: 1000, min: 1000, max: 1000, edges: none}]}
+  - {name: c0, kind: heap, size: 4, fields: [{name: ch, offset: 0, kind: u8, default: 0x30, min: 0x30, max: 0x30, edges: none}]}
+  - {name: c1, kind: heap, size: 4, fields: [{name: ch, offset: 0, kind: u8, default: 0x31, min: 0x31, max: 0x31, edges: none}]}
+  - {name: c2, kind: heap, size: 4, fields: [{name: ch, offset: 0, kind: u8, default: 0x32, min: 0x32, max: 0x32, edges: none}]}
+  # the options, when they are an array
+  - name: opts
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: data, offset: 0x34, kind: ptr, to: optdata}
+      - {name: n, offset: 0x38, kind: int, default: 3, min: 0, max: 4, edges: none}
+  - {name: optdata, kind: heap, size: 16, fields: [{name: a, offset: 0, kind: ptr, to: v0}, {name: b, offset: 4, kind: ptr, to: v1}, {name: c, offset: 8, kind: ptr, to: v2}, {name: d, offset: 12, kind: ptr, to: v3}]}
+  - {name: v0, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: n, offset: 8, kind: f64, default: 16, min: 0, max: 31}]}
+  - {name: v1, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: n, offset: 8, kind: f64, default: 18, min: 0, max: 31}]}
+  - {name: v2, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: n, offset: 8, kind: f64, default: 17, min: 0, max: 31}]}
+  - {name: v3, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: n, offset: 8, kind: f64, default: 1, min: 0, max: 31}]}
+  # the temporary array and its reference table
+  - {name: holder, kind: global, address: 0x00CFB260, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: tmp}]}
+  - name: tmp
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: ref, offset: 8, kind: ptr, to: refvt}
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+  - {name: refvt, kind: heap, size: 8, fields: [{name: add, offset: 0, kind: stub, to: addref}, {name: rel, offset: 4, kind: stub, to: release}]}
+  - {name: relvt, kind: heap, size: 8, fields: [{name: add, offset: 0, kind: stub, to: addref}, {name: rel, offset: 4, kind: stub, to: release}]}
+  - {name: heapg, kind: global, address: 0x00CFB25C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: heapobj}]}
+  - {name: heapobj, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: heapvt}]}
+  - name: heapvt
+    kind: heap
+    size: 16
+    fields:
+      - {name: alloc, offset: 4, kind: int, default: 0x0078C4C0, min: 0x0078C4C0, max: 0x0078C4C0, edges: none}
+      - {name: free, offset: 8, kind: int, default: 0x0078C5D0, min: 0x0078C5D0, max: 0x0078C5D0, edges: none}
+      - {name: realloc, offset: 12, kind: int, default: 0x0078C6F0, min: 0x0078C6F0, max: 0x0078C6F0, edges: none}
+poke:
+  # the capacity mask the array resize reads in its splice (`and edx,[0x245D6EC]`, 0x4BEA8C), as the game had it
+  - {address: 0x0245D6EC, bytes: "ffffff3f"}
+  # The field comparators' vector shrinks to nothing as the sort ends (0x78EADB, `jmp [0x24552D0]`, a SecuROM VM
+  # body the harness cannot run). The word is pointed at that function's own epilogue (0x78EBC8): the comparators are
+  # not torn down, which nothing captured here reads.
+  - {address: 0x024552D0, bytes: "c8eb7800"}
+  # the array resize (0x7C3650, `jmp [0x2455888]`) goes to the body the game had there
+  - {address: 0x02455888, bytes: "8cea4b00"}
+stubs:
+  - {name: compare, convention: stdcall, args: [{name: ctx, bytes: 28}, {name: x}, {name: y, reg: eax}], returns: 0, at: 0x0078B760}
+  - {name: newarray, convention: stdcall, args: [{name: proto}, {name: a}, {name: b}], returns: 0x00CFB260, at: 0x00771620}
+  - {name: addref, convention: thiscall, args: [{name: self}], returns: 0}
+  - {name: release, convention: thiscall, args: [{name: self}], returns: 0}
+capture: ["calls:compare", "out:result"]
+cases:
+  - {stack: {opt_n: 0}}
+  - {stack: {opt_n: 16}}
+  - {stack: {opt_n: 18}}
+  - {stack: {opt_n: 1}}
+  - {stack: {opt_n: 4}}
+  - {stack: {opt_n: 8}}
+  - {stack: {opt_n: 12}}
+  - {stack: {opt_n: "nan"}}
+  - {call: {nargs: 1}}
+  - {call: {nargs: 0}}
+  - {stack: {opt_t: 5}}
+  - {stack: {opt_t: 5}, opts: {n: 1}}
+  - {stack: {opt_t: 5}, opts: {n: 2}}
+  - {stack: {opt_t: 5}, opts: {n: 0}}
+  - {stack: {opt_t: 5}, opts: {n: 4}}
+  - {stack: {opt_t: 5}, v0: {n: 4}, v1: {n: 8}, v2: {n: 12}}
+  - {stack: {opt_t: 5}, v0: {n: "nan"}, v1: {n: -1}, v2: {n: 2.9}}
+  - {stack: {opt_t: 5}, names: {n: 1}}
+  - {stack: {opt_t: 5}, names: {n: 2}, opts: {n: 1}}
+  - {stack: {opt_n: 18}, names: {n: 1}}
+  - {stack: {opt_n: 4}, names: {n: 2}}
+  - {stack: {names_t: 4, opt_n: 18}}
+  - {stack: {names_t: 4, opt_t: 5}}
+allocator:
+  kind: bump
+  entries:
+    # the three addresses are other natives of the same Array table, which nothing here calls
+    - {at: 0x0078C4C0, op: alloc, size: "stack:0", pops: 4}
+    - {at: 0x0078C5D0, op: free, ptr: "stack:0", pops: 4}
+    - {at: 0x0078C6F0, op: realloc, ptr: "stack:0", size: "stack:1", pops: 8}
+libraries: [msvcr80.dll]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
