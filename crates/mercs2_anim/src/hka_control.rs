@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use crate::graph::BonePose;
-use crate::pose::{ld, quat_normalize, quat_set_mul, st};
+use crate::graph::{event_window, AnimAsset, BonePose, BoneTable, ClipEventQueue};
+use crate::pose::{ld, quat_normalize, quat_set_mul, st, HkaPose};
 
 /// `[0xB11FF8]`: the double the byte track weights are scaled by, the float `1/255` widened.
 const BYTE_WEIGHT: f64 = f32::from_bits(0x3B80_8081) as f64;
@@ -94,6 +94,19 @@ impl HkaAnimationControl {
             binding,
             listeners: Vec::new(),
             motion_track_weight: 1.0,
+        }
+    }
+
+    /// `0x885ED0`, the destructor's work that is not a free: tell every listener the control is going, by
+    /// calling `on_deleted` with the control and the listener (listener slot 0). The exe reads the list
+    /// again after each call, so a listener that takes itself out moves the last one into its place, and
+    /// that one is skipped.
+    pub fn destroy(&mut self, on_deleted: &mut dyn FnMut(&mut Self, u32)) {
+        let mut i = 0;
+        while i < self.listeners.len() {
+            let listener = self.listeners[i];
+            on_deleted(self, listener);
+            i += 1;
         }
     }
 
@@ -335,6 +348,284 @@ fn ease_curve_value(c: [f32; 4], t: f32) -> f32 {
     st(cubic + square + linear + c0)
 }
 
+/// `[0xB977F8]`, the float 0.0001: a blend time at or below it is no blend, and a bone, or a control fading
+/// out, counts for nothing at or below it as a weight.
+const CONTROL_SMALL: f32 = f32::from_bits(0x38D1_B717);
+/// The allocation size `0x67B320` puts in a control's `+0x04` (`0x67B4C3`).
+const GAME_CONTROL_SIZE: u16 = 0xB0;
+
+/// The game's subclass of the default control (vtable `0xBCD3A0`, `0xB0` bytes): one clip playing on one
+/// object. `+0x90` is the binding, which is `base.base.binding` here.
+#[derive(Clone)]
+pub struct GameAnimationControl {
+    pub base: HkaDefaultAnimationControl,
+    /// `+0x94`: the clip asset (class `0xBCD310`), for its events (`+0x24`, `+0x28`) and duration.
+    pub asset: Arc<AnimAsset>,
+    /// `+0x98`: the object, queued with each clip event.
+    pub object: u32,
+    /// `+0x9C`: stop on the last frame instead of looping.
+    pub hold: bool,
+    /// `+0x9D`: the time passed the end in the last update.
+    pub finished: bool,
+    /// `+0x9E`: drop the control once its weight has faded out ([`GameAnimationController::apply_pose`]).
+    pub remove_when_faded: bool,
+    /// `+0xA0`: the token a later clip ends this one by; 0 is none.
+    pub token: u32,
+}
+
+impl HkaControl for GameAnimationControl {
+    fn default_control(&self) -> &HkaDefaultAnimationControl {
+        &self.base
+    }
+
+    fn default_control_mut(&mut self) -> &mut HkaDefaultAnimationControl {
+        &mut self.base
+    }
+}
+
+impl GameAnimationControl {
+    /// `0x67B0F0` (native at `0x515860`): a default control, eased in, that loops for ever
+    /// (`0x883460` with `-1` cycles), neither held, finished nor fading. The exe leaves `+0xA0` to the
+    /// builder; it is 0 here.
+    pub fn new(asset: Arc<AnimAsset>, binding: HkaAnimationBinding, object: u32) -> Self {
+        GameAnimationControl {
+            base: HkaDefaultAnimationControl::new(Some(binding), true, -1),
+            asset,
+            object,
+            hold: false,
+            finished: false,
+            remove_when_faded: false,
+            token: 0,
+        }
+    }
+
+    /// `0x67B1E0` (vtable `+0x0C`): queue the clip events the step passes over ([`event_window`],
+    /// `0x67AF20`, with `dt` itself, not scaled by the playback speed), then the default update; a held
+    /// clip that has passed its end is put back on the last frame. An error where the exe's event scan
+    /// never ends (a clip with events and no positive duration).
+    pub fn update(&mut self, dt: f32, queue: &mut ClipEventQueue, on_event: &mut dyn FnMut(u32, HkaControlEvent)) -> Result<(), String> {
+        self.finished = false;
+        let clip = &self.asset.clip;
+        for event in event_window(&clip.events, clip.duration, self.base.base.local_time, dt, !self.hold)? {
+            queue.push(event.a, event.b, self.object);
+        }
+        let before = self.base.overflow_count as i32;
+        self.base.update(dt, on_event);
+        if self.hold && self.base.overflow_count != 0 {
+            if let Some(binding) = &self.base.base.binding {
+                self.base.base.local_time = st(ld(binding.animation.duration()));
+            }
+        }
+        if self.base.overflow_count as i32 > before {
+            self.finished = true;
+        }
+        Ok(())
+    }
+}
+
+/// What a caller of `0x67B320` passes besides the object's model and the clip.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClipStart {
+    /// The object the clip plays on (the guid queued with its events).
+    pub object: u32,
+    /// Stop on the last frame (`Object.PlayAnimation`'s third argument false).
+    pub hold: bool,
+    /// The hash of the token (`"hijack"`); earlier clips with it are ended. 0 is none.
+    pub token: u32,
+    /// The seconds the clip eases in over, and the ended ones ease out over. At `0.0001` or below there is
+    /// no easing: the new clip is at full weight and the ended ones are removed at once.
+    pub blend: f32,
+    /// The local time to start at, when not 0: the exe passes a flag and reads the float at `0x1175A90`
+    /// (which `0x4C16E0` writes each frame).
+    pub start_time: Option<f32>,
+}
+
+/// The game's `AnimationController` (vtable `0xBCD358`, `0x18` bytes): the animated skeleton that plays
+/// the clips of one object.
+#[derive(Clone, Default)]
+pub struct GameAnimationController {
+    /// `+0x14`, made by the first clip.
+    pub skeleton: Option<HkaAnimatedSkeleton<GameAnimationControl>>,
+    /// The id the next control gets (the exe tells controls apart by address).
+    pub next_id: u32,
+}
+
+impl GameAnimationController {
+    /// `0x67B320`: start a clip. `model` is the object's skeleton and its bone table (`None` when the
+    /// object has no model, `0x649F00`); `clip` is the asset the anim hash names (`None` when there is
+    /// none, `0x43D200`) with its animation. Returns whether the clip started: it needs a model and an
+    /// asset of type 2. The animated skeleton is made, with its reference pose threshold at 0, even when
+    /// the clip then fails. An error for an asset with fewer bone hashes than its animation has tracks,
+    /// which the exe reads past.
+    pub fn play(
+        &mut self,
+        start: ClipStart,
+        model: Option<(&Arc<HkaSkeletonRef>, &BoneTable)>,
+        clip: Option<(Arc<AnimAsset>, Arc<dyn HkaSkeletalAnimation + Send + Sync>)>,
+    ) -> Result<bool, String> {
+        let Some((skeleton, bones)) = model else { return Ok(false) };
+        // Unordered (a NaN) is kept.
+        let blend = if 0.0 > start.blend { 0.0 } else { start.blend };
+        self.skeleton.get_or_insert_with(|| HkaAnimatedSkeleton {
+            reference_count: 1,
+            listener_id: 0,
+            controls: Vec::new(),
+            skeleton: skeleton.clone(),
+            reference_pose_weight_threshold: 0.0,
+        });
+        let Some((asset, animation)) = clip else { return Ok(false) };
+        if asset.kind != 2 {
+            return Ok(false);
+        }
+        if start.token != 0 {
+            self.end_clips_with_token(start.token, blend);
+        }
+        let tracks = animation.num_transform_tracks();
+        let Some(hashes) = asset.clip.track_bones.get(..tracks) else {
+            return Err(format!("0x67b320: clip 0x{:08X} has {} bone hashes for {tracks} tracks", asset.clip.hash, asset.clip.track_bones.len()));
+        };
+        // 0x67B48B: the low word of the table's value, a miss included.
+        let map = hashes.iter().map(|&h| bones.lookup(h) as u16 as i16).collect();
+        let binding = HkaAnimationBinding { animation, transform_track_to_bone: Some(map), float_track_to_slot: None, blend_hint: 0 };
+        let mut control = GameAnimationControl::new(asset, binding, start.object);
+        control.base.base.mem_size = GAME_CONTROL_SIZE;
+        control.hold = start.hold;
+        control.token = start.token;
+        // The exe then tests the time against `FLT_EPSILON` as well, which it has already passed.
+        if blend > CONTROL_SMALL {
+            control.base.ease_inv_duration = 1.0 / blend;
+            control.base.ease_status = ease_status::EASING_IN;
+            control.base.ease_t = 0.0;
+        }
+        if let Some(time) = start.start_time {
+            control.base.base.local_time = time;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        if let Some(skeleton) = &mut self.skeleton {
+            skeleton.add_animation_control(id, control);
+            // The builder gives up its own reference; the skeleton's stays (`0x67B55B..0x67B578`).
+            if let Some((_, control)) = skeleton.controls.last_mut() {
+                control.base.base.remove_reference();
+            }
+        }
+        Ok(true)
+    }
+
+    /// `0x67BC10`: end every clip started with `token`. With a blend above `0.0001` each eases out over it, from
+    /// where its ease in had got to, and is dropped once faded; otherwise it is removed at once.
+    pub fn end_clips_with_token(&mut self, token: u32, blend: f32) {
+        let Some(skeleton) = &mut self.skeleton else { return };
+        let ids: Vec<u32> = skeleton.controls.iter().filter(|(_, c)| c.token == token).map(|(id, _)| *id).collect();
+        for id in ids {
+            if blend > CONTROL_SMALL {
+                if let Some((_, c)) = skeleton.controls.iter_mut().find(|(i, _)| *i == id) {
+                    let t = c.base.ease_t;
+                    c.base.ease_t = if c.base.ease_status == ease_status::EASING_IN && t != 0.0 { 1.0 - t } else { 0.0 };
+                    c.base.ease_inv_duration = 1.0 / blend;
+                    c.base.ease_status = ease_status::EASING_OUT;
+                    c.remove_when_faded = true;
+                    c.token = 0;
+                }
+            } else {
+                skeleton.remove_animation_control(id);
+            }
+        }
+    }
+
+    /// `0x67B5A0` (vtable slot 2): step every clip by `dt`, in order ([`GameAnimationControl::update`]).
+    pub fn step(&mut self, dt: f32, queue: &mut ClipEventQueue, on_event: &mut dyn FnMut(u32, HkaControlEvent)) -> Result<(), String> {
+        let Some(skeleton) = &mut self.skeleton else { return Ok(()) };
+        for (_, control) in &mut skeleton.controls {
+            control.update(dt, queue, on_event)?;
+        }
+        Ok(())
+    }
+
+    /// `0x67B5C0` (vtable slot 5): write the clips' blended pose onto the object's pose.
+    ///
+    /// The whole skeleton is sampled and combined; a bone is written only when the tracks mapped to it,
+    /// each its byte weight times its control's weight, add up to more than `0.0001`, so the bones no
+    /// clip animates keep what `pose` holds (their sampled values are not numbers). A control that is
+    /// fading out and has reached that weight is then removed. An error without a clip ever started (the
+    /// exe reads through a null pointer), for a track map that names a bone outside the skeleton, and for
+    /// a pose smaller than the skeleton.
+    pub fn apply_pose(&mut self, pose: &mut HkaPose) -> Result<(), String> {
+        let skeleton = self.skeleton.as_mut().ok_or("0x67b5c0: no animated skeleton")?;
+        let (bones, slots) = (skeleton.skeleton.num_bones, skeleton.skeleton.num_float_slots);
+        let mut sampled = vec![ZERO_POSE; bones];
+        let mut floats = vec![0.0f32; slots];
+        skeleton.sample_and_combine_animations(&mut sampled, &mut floats)?;
+
+        let mut weights = vec![0.0f32; bones];
+        let mut faded = Vec::new();
+        for (id, control) in &skeleton.controls {
+            let base = &control.base.base;
+            let Some(map) = base.binding.as_ref().and_then(|b| b.transform_track_to_bone.as_ref()) else {
+                return Err(format!("0x67b5c0: control {id} has no track map"));
+            };
+            for (&bone, &byte) in map.iter().zip(&base.transform_track_weights) {
+                if bone < 0 {
+                    continue;
+                }
+                let Some(sum) = weights.get_mut(bone as usize) else {
+                    return Err(format!("0x67b5c0: control {id} maps a track to bone {bone} of {bones}"));
+                };
+                // SSE: `cvtsi2ss; mulss; addss` (`0x67B7E5..0x67B7F2`); the byte is not divided by 255.
+                *sum += f32::from(byte) * base.weight;
+            }
+            if control.remove_when_faded && CONTROL_SMALL > base.weight {
+                faded.push(*id);
+            }
+        }
+        for (bone, (record, &weight)) in sampled.iter().zip(&weights).enumerate() {
+            if weight > CONTROL_SMALL {
+                write_bone_local(pose, bone, record)?;
+            }
+        }
+        for id in faded {
+            skeleton.remove_animation_control(id);
+        }
+        Ok(())
+    }
+}
+
+/// The write of one bone's local record, inline in `0x67B5C0` (`0x67B8A9..0x67BA48`): the bones below it
+/// keep their local records (a stale one is composed first, with the SSE compose `0x440B50`) and become
+/// MODEL_DIRTY; the bone takes `record` and becomes MODEL_DIRTY.
+fn write_bone_local(pose: &mut HkaPose, bone: usize, record: &BonePose) -> Result<(), String> {
+    /// Flag bit 2, the walk's own mark.
+    const MARK: u32 = 4;
+    let n = pose.flags.len();
+    if bone >= n || pose.parents.len() != n || pose.local.len() != n {
+        return Err(format!("0x67b5c0: bone {bone} of a {n}-bone pose"));
+    }
+    pose.flags[bone] |= MARK;
+    for below in bone + 1..n {
+        let parent = pose.parents[below];
+        if parent < 0 {
+            return Err(format!("0x67b5c0: root bone {below} after bone {bone}; the exe reads the flags word at index -1"));
+        }
+        if pose.flags[parent as usize] & MARK == 0 {
+            continue;
+        }
+        pose.bring_local_up_to_date(below)?;
+        pose.flags[below] |= MARK;
+        pose.model_in_sync = false;
+    }
+    for flags in &mut pose.flags[bone + 1..] {
+        if *flags & MARK != 0 {
+            *flags = (*flags & !MARK) | HkaPose::MODEL_DIRTY;
+        }
+    }
+    // The record is copied through the x87 stack.
+    let copy = |v: [f32; 4]| v.map(|x| st(ld(x)));
+    pose.local[bone] = BonePose { translation: copy(record.translation), rotation: copy(record.rotation), scale: copy(record.scale) };
+    pose.flags[bone] = HkaPose::MODEL_DIRTY;
+    pose.model_in_sync = false;
+    Ok(())
+}
+
 /// `0x887680`: the highest transform (or float) track that blends into one of `num_slots`: without a map, the
 /// lower of the two counts less one; with one, the last track mapped inside the slots with a weight above 0,
 /// or -1. `map` and `weights` hold `num_tracks` entries.
@@ -522,16 +813,32 @@ pub struct HkaSkeletonRef {
     pub num_float_slots: usize,
 }
 
+/// A control an animated skeleton can hold: a default control, or a subclass with one inside it.
+pub trait HkaControl {
+    fn default_control(&self) -> &HkaDefaultAnimationControl;
+    fn default_control_mut(&mut self) -> &mut HkaDefaultAnimationControl;
+}
+
+impl HkaControl for HkaDefaultAnimationControl {
+    fn default_control(&self) -> &HkaDefaultAnimationControl {
+        self
+    }
+
+    fn default_control_mut(&mut self) -> &mut HkaDefaultAnimationControl {
+        self
+    }
+}
+
 /// `hkaAnimatedSkeleton`: the controls whose weighted samples make one pose of a skeleton. It owns its
 /// controls here; the exe holds a counted reference to each.
 #[derive(Clone)]
-pub struct HkaAnimatedSkeleton {
+pub struct HkaAnimatedSkeleton<C: HkaControl = HkaDefaultAnimationControl> {
     /// `+0x06`.
     pub reference_count: i16,
     /// The id the skeleton registers on its controls (the exe's: its own `+0x08`).
     pub listener_id: u32,
     /// `+0x10`: in the exe's order, each with the caller's id for it.
-    pub controls: Vec<(u32, HkaDefaultAnimationControl)>,
+    pub controls: Vec<(u32, C)>,
     /// `+0x1C`.
     pub skeleton: Arc<HkaSkeletonRef>,
     /// `+0x20`: a bone whose weights add up to no more than this is filled in from the reference pose.
@@ -550,52 +857,57 @@ impl HkaAnimatedSkeleton {
         }
     }
 
+    /// `0x8836F0` (vtable slot 3): update every control by `dt`, in order. The exe calls each control's own
+    /// update (vtable `+0x0C`); [`GameAnimationController::step`] does that for the game's controls.
+    pub fn step_delta_time(&mut self, dt: f32, on_event: &mut dyn FnMut(u32, HkaControlEvent)) {
+        for (_, control) in &mut self.controls {
+            control.update(dt, on_event);
+        }
+    }
+}
+
+impl<C: HkaControl> HkaAnimatedSkeleton<C> {
     /// `0x884130`: take a reference to `control`, append it and listen to it.
-    pub fn add_animation_control(&mut self, id: u32, mut control: HkaDefaultAnimationControl) {
-        control.base.add_reference();
-        control.base.add_listener(self.listener_id);
+    pub fn add_animation_control(&mut self, id: u32, mut control: C) {
+        let base = &mut control.default_control_mut().base;
+        base.add_reference();
+        base.add_listener(self.listener_id);
         self.controls.push((id, control));
     }
 
     /// Take control `id` out of the list, the last one moving into its place, and stop listening to it.
-    fn detach(&mut self, id: u32) -> Option<HkaDefaultAnimationControl> {
+    fn detach(&mut self, id: u32) -> Option<C> {
         let i = self.controls.iter().position(|(c, _)| *c == id)?;
         let (_, mut control) = self.controls.swap_remove(i);
-        control.base.remove_listener(self.listener_id);
+        control.default_control_mut().base.remove_listener(self.listener_id);
         Some(control)
     }
 
     /// `0x883D00`: detach control `id` and release the reference. The flag says the release was the last one.
-    pub fn remove_animation_control(&mut self, id: u32) -> Option<(HkaDefaultAnimationControl, bool)> {
+    pub fn remove_animation_control(&mut self, id: u32) -> Option<(C, bool)> {
         let mut control = self.detach(id)?;
-        let last = control.base.remove_reference();
+        let last = control.default_control_mut().base.remove_reference();
         Some((control, last))
     }
 
     /// `0x883D80` (listener slot 0 of vtable `0xB11FA4`): a control that is going away is detached, with no
     /// reference released.
-    pub fn control_deleted(&mut self, id: u32) -> Option<HkaDefaultAnimationControl> {
+    pub fn control_deleted(&mut self, id: u32) -> Option<C> {
         self.detach(id)
     }
 
     /// The body of the destructor `0x8841D0`: stop listening to every control and release each, in order.
     /// The flags say which releases were the last.
-    pub fn release_controls(&mut self) -> Vec<(u32, HkaDefaultAnimationControl, bool)> {
+    pub fn release_controls(&mut self) -> Vec<(u32, C, bool)> {
         std::mem::take(&mut self.controls)
             .into_iter()
             .map(|(id, mut control)| {
-                control.base.remove_listener(self.listener_id);
-                let last = control.base.remove_reference();
+                let base = &mut control.default_control_mut().base;
+                base.remove_listener(self.listener_id);
+                let last = base.remove_reference();
                 (id, control, last)
             })
             .collect()
-    }
-
-    /// `0x8836F0` (vtable slot 3): update every control by `dt`, in order.
-    pub fn step_delta_time(&mut self, dt: f32, on_event: &mut dyn FnMut(u32, HkaControlEvent)) {
-        for (_, control) in &mut self.controls {
-            control.update(dt, on_event);
-        }
     }
 
     /// `0x885C20` (vtable slot 4): sample and combine every track into the skeleton's own count of bones and
@@ -629,7 +941,7 @@ impl HkaAnimatedSkeleton {
 
         for hint in 0..2i8 {
             for (id, control) in &self.controls {
-                let base = &control.base;
+                let base = &control.default_control().base;
                 let importance = st(ld(base.motion_track_weight) * ld(base.weight));
                 if importance < FLT_EPSILON {
                     continue;
