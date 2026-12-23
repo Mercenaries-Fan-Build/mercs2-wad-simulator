@@ -177,6 +177,23 @@ fn word(block: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
 }
 
+/// The masks the exe's calls of the seat test `0x5F1AE0` were given, from a row's recorded calls: a count, then each
+/// call as its stub's index, a second word, and its argument words (stubs 0 and 1 and 3 take one word, stub 2 two).
+fn seat_tests(calls: &[u8]) -> Vec<u32> {
+    let count = word(calls, 0);
+    assert!(count <= 8, "the test makes few calls");
+    let (mut at, mut masks) = (4, Vec::new());
+    for _ in 0..count {
+        let stub = word(calls, at);
+        if stub == 0 {
+            masks.push(word(calls, at + 8) & 0xFF);
+        }
+        at += 8 + if stub == 2 { 8 } else { 4 };
+    }
+    assert_eq!(at, calls.len(), "the recorded calls' layout");
+    masks
+}
+
 #[test]
 fn fn_005f1b40_in_seat_parse_agrees_on_the_letter_masks() {
     let v = vectors(include_str!("fn_vectors/005f1b40.vec"), "0x005f1b40");
@@ -205,10 +222,17 @@ fn fn_005f1cc0_in_seat_test_agrees_on_the_action_and_the_seat() {
         let v = vectors(text, "0x005f1cc0");
         for case in &v.cases {
             let (rec, msg) = (&case.inputs[0], &case.inputs[2]);
+            // The seat mask each seat test is asked with, one per seat the message has.
+            let mut asked = Vec::new();
             let got = in_seat_action_passes(rec[0x29], word(msg, 0x0C), rec[0x35] != 0, |entered| {
-                word(msg, if entered { 0x18 } else { 0x1C }) != 0 && in_mask
+                let present = word(msg, if entered { 0x18 } else { 0x1C }) != 0;
+                if present {
+                    asked.push(u32::from(rec[0x28]));
+                }
+                present && in_mask
             });
             assert_eq!(u32::from(got), case.output_u32(0) & 0xFF, "row {} (seat in mask: {in_mask})", case.index);
+            assert_eq!(asked, seat_tests(&case.outputs[1]), "row {}: the seats tested", case.index);
             rows[usize::from(got)] += 1;
         }
     }
