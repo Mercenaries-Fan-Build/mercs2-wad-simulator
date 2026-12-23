@@ -1,0 +1,39 @@
+# 0x00857A90 (with 0x00857C00 for its eight corners): a box against a view. esi = the matrix, eax = the box (min +0x0,
+# max +0xC), stack = the view record and the occluder mask, ret 8. It puts the eight corners through the matrix
+# (D3DXVec3TransformCoord) and calls 0x857C00(view, corners, 8, mask): AL = 0 when all eight lie behind one of the six
+# planes (strict: 0 > n.v + d), else 1, and bit i of the mask is cleared when all eight lie behind one plane of occluder
+# pair i. The view record's offsets are those of 00858150.yaml. SSE only; fpu_cw 0x007F, the worker's.
+# 0x857C00 is also called by the shadow caster pass (0x466D40) with its own points; only the eight-point form is run here.
+function: 0x00857a90
+name: fn_00857a90
+convention: stdcall
+pops: 8
+fpu_cw: 0x007F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+args:
+  - name: view
+    kind: in
+    size: 0x218
+    fields: [{name: d0, offset: 0xb4, kind: f32, default: 5.0, min: -2, max: 9}, {name: d1, offset: 0xb8, kind: f32, default: 5.0, min: -2, max: 9}, {name: d2, offset: 0xbc, kind: f32, default: 5.0, min: -2, max: 9}, {name: d3, offset: 0xc0, kind: f32, default: 5.0, min: -2, max: 9}, {name: d4, offset: 0xc4, kind: f32, default: 5.0, min: -2, max: 9}, {name: d5, offset: 0xc8, kind: f32, default: 5.0, min: -2, max: 9}, {name: p0x, offset: 0xcc, kind: f32, default: 1.0, min: -1, max: 1}, {name: p0y, offset: 0xd0, kind: f32, default: 0.0, min: -1, max: 1}, {name: p0z, offset: 0xd4, kind: f32, default: 0.0, min: -1, max: 1}, {name: p1x, offset: 0xd8, kind: f32, default: -1.0, min: -1, max: 1}, {name: p1y, offset: 0xdc, kind: f32, default: 0.0, min: -1, max: 1}, {name: p1z, offset: 0xe0, kind: f32, default: 0.0, min: -1, max: 1}, {name: p2x, offset: 0xe4, kind: f32, default: 0.0, min: -1, max: 1}, {name: p2y, offset: 0xe8, kind: f32, default: 1.0, min: -1, max: 1}, {name: p2z, offset: 0xec, kind: f32, default: 0.0, min: -1, max: 1}, {name: p3x, offset: 0xf0, kind: f32, default: 0.0, min: -1, max: 1}, {name: p3y, offset: 0xf4, kind: f32, default: -1.0, min: -1, max: 1}, {name: p3z, offset: 0xf8, kind: f32, default: 0.0, min: -1, max: 1}, {name: p4x, offset: 0xfc, kind: f32, default: 0.0, min: -1, max: 1}, {name: p4y, offset: 0x100, kind: f32, default: 0.0, min: -1, max: 1}, {name: p4z, offset: 0x104, kind: f32, default: 1.0, min: -1, max: 1}, {name: p5x, offset: 0x108, kind: f32, default: 0.0, min: -1, max: 1}, {name: p5y, offset: 0x10c, kind: f32, default: 0.0, min: -1, max: 1}, {name: p5z, offset: 0x110, kind: f32, default: -1.0, min: -1, max: 1}, {name: count, offset: 0x214, kind: int, default: 0, min: 0, max: 8, edges: bounded}]
+  - name: matrix
+    kind: in
+    size: 64
+    reg: esi
+    fields: [{name: m0, offset: 0, kind: f32, default: 1.0, min: -1.5, max: 1.5}, {name: m1, offset: 4, kind: f32, default: 0.0, min: -1, max: 1}, {name: m2, offset: 8, kind: f32, default: 0.0, min: -1, max: 1}, {name: m3, offset: 12, kind: f32, default: 0.0, min: 0, max: 0}, {name: m4, offset: 16, kind: f32, default: 0.0, min: -1, max: 1}, {name: m5, offset: 20, kind: f32, default: 1.0, min: -1.5, max: 1.5}, {name: m6, offset: 24, kind: f32, default: 0.0, min: -1, max: 1}, {name: m7, offset: 28, kind: f32, default: 0.0, min: 0, max: 0}, {name: m8, offset: 32, kind: f32, default: 0.0, min: -1, max: 1}, {name: m9, offset: 36, kind: f32, default: 0.0, min: -1, max: 1}, {name: m10, offset: 40, kind: f32, default: 1.0, min: -1.5, max: 1.5}, {name: m11, offset: 44, kind: f32, default: 0.0, min: 0, max: 0}, {name: m12, offset: 48, kind: f32, default: 0.0, min: -5, max: 5}, {name: m13, offset: 52, kind: f32, default: 0.0, min: -5, max: 5}, {name: m14, offset: 56, kind: f32, default: 0.0, min: -5, max: 5}, {name: m15, offset: 60, kind: f32, default: 1.0, min: 1, max: 1}]
+  - name: box
+    kind: in
+    size: 24
+    reg: eax
+    fields: [{name: x0, offset: 0, kind: f32, default: -1.0, min: -3, max: 0}, {name: y0, offset: 4, kind: f32, default: -1.0, min: -3, max: 0}, {name: z0, offset: 8, kind: f32, default: -1.0, min: -3, max: 0}, {name: x1, offset: 12, kind: f32, default: 1.0, min: 0, max: 3}, {name: y1, offset: 16, kind: f32, default: 1.0, min: 0, max: 3}, {name: z1, offset: 20, kind: f32, default: 1.0, min: 0, max: 3}]
+  - {name: mask, kind: inout, size: 4, fields: [{name: m, offset: 0, kind: int, default: 0xff, min: 0, max: 0xff}]}
+capture: [eax, "out:mask"]
+cases:
+  - {}
+  - {matrix: {m12: 6.0}}
+  - {matrix: {m12: 6.000001}}
+  - {box: {x1: .nan}, matrix: {m12: 60.0}}
+  - {view: {count: 1}}
+  - {view: {count: 8}}
+  - {view: {count: -1}}
+generate: {seed: 14, count: 60, edges: false}
