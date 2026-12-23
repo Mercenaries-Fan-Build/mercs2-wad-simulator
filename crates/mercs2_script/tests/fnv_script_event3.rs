@@ -18,7 +18,11 @@ mod support {
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
         pub world: Rc<RefCell<PlayerWorld>>,
         filters: ObjectFilterRegistry,
+        places: Places,
     }
+
+    /// Where the objects are; an object with no entry has no transform and no physics owner.
+    pub type Places = Rc<RefCell<std::collections::HashMap<u64, [f32; 3]>>>;
 
     impl EngineHost for Host {
         fn player_world(&mut self) -> Option<std::cell::RefMut<'_, PlayerWorld>> {
@@ -45,9 +49,6 @@ mod support {
         }
         fn object_ai_agent_live(&self, _guid: u64) -> bool {
             false
-        }
-        fn object_physics_owner_links(&self, _guid: u64) -> Option<usize> {
-            None
         }
         fn object_hibernation_distance(&self, _guid: u64) -> f32 {
             -1.0
@@ -97,6 +98,15 @@ mod support {
         fn object_filter_live(&self, handle: u64) -> bool {
             self.filters.get(handle).is_some()
         }
+        fn object_filter_coop_player_guid(&self, handle: u64) -> Option<u64> {
+            self.filters.get(handle).and_then(|f| f.coop_player_guid())
+        }
+        fn boundary_transform(&self, guid: u64) -> Option<[f32; 3]> {
+            self.places.borrow().get(&guid).copied()
+        }
+        fn object_physics_owner_links(&self, guid: u64) -> Option<usize> {
+            self.places.borrow().contains_key(&guid).then_some(1)
+        }
         fn object_filter_gc(&mut self, handle: u64) {
             self.filters.remove(handle);
         }
@@ -113,6 +123,13 @@ mod support {
     /// A script host over [`Host`] that reads the shipped scripts. `HERO` is the player's character, `A`, `B`, `C` plain
     /// objects.
     pub fn host() -> (ScriptHost, Rc<RefCell<PlayerWorld>>) {
+        let (sh, world, _) = placed_host();
+        (sh, world)
+    }
+
+    /// [`host`] with the objects' places.
+    pub fn placed_host() -> (ScriptHost, Rc<RefCell<PlayerWorld>>, Places) {
+        let places = Places::default();
         let mut world = PlayerWorld::single_player(0x4000_1234);
         world.roster.get_mut(0).expect("player 0").character = HERO;
         let world = Rc::new(RefCell::new(world));
@@ -120,6 +137,7 @@ mod support {
             guids: Rc::default(),
             world: world.clone(),
             filters: ObjectFilterRegistry::new(),
+            places: places.clone(),
         }));
         let roots = mercs2_script::corpus::roots();
         assert!(!roots.is_empty(), "{}", mercs2_script::corpus::skip_notice("fnv_script_event3"));
@@ -128,7 +146,7 @@ mod support {
         for (name, guid) in [("HERO", HERO), ("A", 0x4000_000A), ("B", 0x4000_000B), ("C", 0x4000_000C)] {
             name_guid(&sh, name, guid);
         }
-        (sh, world)
+        (sh, world, places)
     }
 
     /// Make the module `name` the global `M`.
@@ -286,6 +304,149 @@ fn in_seat_words_filters_and_arguments() {
         "check",
     )
     .expect("the pushed arguments");
+}
+
+// ===== Event.ObjectProximity =====
+
+const A: u64 = 0x4000_000A;
+const B: u64 = 0x4000_000B;
+const C: u64 = 0x4000_000C;
+
+/// Put `guid` at `x`, `z`.
+fn place(places: &support::Places, guid: u64, x: f32, z: f32) {
+    places.borrow_mut().insert(guid, [x, 0.0, z]);
+}
+
+/// Three polls; how many times the Lua global `n` rose in them.
+fn polls(sh: &mercs2_script::ScriptHost, n: &str) -> i64 {
+    let count = || sh.eval::<i64>(&format!("return {n}")).expect("a count");
+    let before = count();
+    for _ in 0..3 {
+        sh.pump_events(0.1).expect("pumps");
+    }
+    count() - before
+}
+
+/// `resident/mrxtaskobjectivedeliver.lua`: the shipped `_TargetLeftDestination` and `_TargetAtDestination` hand an
+/// object delivery back and forth with `{uGuid, vDestLoc, "<" / ">", fDist, ..}`: arriving calls once, staying calls
+/// nothing, leaving calls once.
+#[test]
+fn a_delivery_arrives_and_leaves_once_each() {
+    let (sh, _, places) = support::placed_host();
+    place(&places, A, 0.0, 0.0);
+    place(&places, B, 100.0, 0.0);
+    module(&sh, "mrxtaskobjectivedeliver");
+    sh.exec(
+        r#"
+        arrived, left = 0, 0
+        local at, gone = M._TargetAtDestination, M._TargetLeftDestination
+        M._TargetAtDestination = function(...) arrived = arrived + 1 return at(...) end
+        M._TargetLeftDestination = function(...) left = left + 1 return gone(...) end
+        objective = setmetatable({ _tTargets = { [B] = { tEvents = {} } } }, { __index = M })
+        objective.GetConfig = function() return { vDestLoc = A, fDist = 5, bStop = false, bXZOnly = false } end
+        objective._DeliveryCheck = function() end
+        gone(objective, B)
+        "#,
+        "setup",
+    )
+    .expect("the shipped function registers");
+    assert_eq!((polls(&sh, "arrived"), polls(&sh, "left")), (0, 0), "outside");
+    place(&places, B, 3.0, 0.0);
+    assert_eq!(polls(&sh, "arrived"), 1, "arriving");
+    assert_eq!(polls(&sh, "left"), 0, "staying");
+    place(&places, B, 6.0, 0.0);
+    assert_eq!(polls(&sh, "left"), 1, "leaving");
+    assert_eq!(polls(&sh, "arrived"), 0, "outside again");
+}
+
+/// `resident/mrxtaskobjectivedeliver.lua` `_PlayerDeliveryCreate`: reaching a place (`vDestLoc`, any character) calls
+/// `_TargetDelivered` once, when the player gets within `fDist`; the height counts unless `bXZOnly`.
+#[test]
+fn reaching_a_place_completes_once() {
+    for (flat, high_reaches) in [(false, false), (true, true)] {
+        let (sh, _, places) = support::placed_host();
+        place(&places, A, 0.0, 0.0);
+        places.borrow_mut().insert(HERO, [0.0, 40.0, 0.0]);
+        module(&sh, "mrxtaskobjectivedeliver");
+        sh.exec(
+            &format!(
+                r#"
+                delivered = 0
+                M._TargetDelivered = function(_, uGuid) assert(uGuid == Player.GetAnyCharacter()) delivered = delivered + 1 end
+                objective = setmetatable({{}}, {{ __index = M }})
+                objective.GetConfig = function() return {{ vDestLoc = A, fDist = 5, bStop = true, bXZOnly = {flat} }} end
+                objective.EnableDestinationBlip = function() end
+                objective:_PlayerDeliveryCreate(Player.GetAnyCharacter())
+                "#
+            ),
+            "setup",
+        )
+        .expect("the shipped function registers");
+        assert_eq!(polls(&sh, "delivered"), i64::from(high_reaches), "40 m above, flat {flat}");
+        place(&places, HERO, 3.0, 4.0);
+        assert_eq!(polls(&sh, "delivered"), 0, "at the distance is not within, and a one-shot is gone");
+        place(&places, HERO, 2.0, 2.0);
+        assert_eq!(polls(&sh, "delivered"), i64::from(!high_reaches), "within, flat {flat}");
+    }
+}
+
+/// Who, which way, and when: the players' path asks the current state at every test, a filter of objects remembers for
+/// `>`, and what cannot be asked lists nothing.
+#[test]
+fn proximity_paths() {
+    let (sh, world, places) = support::placed_host();
+    let friend = 0x4000_0078;
+    {
+        let mut w = world.borrow_mut();
+        w.roster.create(1, || 0x4000_1235);
+        let p = w.roster.get_mut(1).expect("player 1");
+        p.viewport = 1;
+        p.character = friend;
+    }
+    place(&places, A, 0.0, 0.0);
+    place(&places, B, 100.0, 0.0);
+    place(&places, HERO, 1.0, 0.0);
+    place(&places, friend, 100.0, 0.0);
+    sh.exec(
+        r#"
+        any, all, far, gone, near, still, nowhere, list = 0, 0, 0, 0, 0, 0, 0, 0
+        local function count(name) return function() _G[name] = _G[name] + 1 end end
+        Event.CreatePersistent(Event.ObjectProximity, { Player.GetAnyCharacter(), A, "<=", 5 }, count("any"))
+        Event.CreatePersistent(Event.ObjectProximity, { Player.GetAllCharacters(), A, "<", 5 }, count("all"))
+        Event.CreatePersistent(Event.ObjectProximity, { Player.GetAllCharacters(), A, "> ", 500 }, count("far"))
+        Event.CreatePersistent(Event.ObjectProximity, { B, A, ">", 5 }, count("gone"))
+        Event.CreatePersistent(Event.ObjectProximity, { B, 0, 0, 1, "<", 5 }, function(t)
+            assert(#t == 1 and t[1] == B)
+            near = near + 1
+        end)
+        Event.CreatePersistent(Event.ObjectProximity, { B, A, "<", 5, true }, count("still"))
+        Event.CreatePersistent(Event.ObjectProximity, { B, C, "<", 500 }, count("nowhere"))
+        assert(Event.Create(Event.ObjectProximity, { B, "<", 5 }, count("any")) == nil, "no target")
+        assert(Event.Create(Event.ObjectProximity, { B, Player.GetAnyCharacter(), "<", 5 }, count("any")) == nil, "a sentinel target")
+        assert(Event.Create(Event.ObjectProximity, { B, A, "<" }, count("any")) == nil, "no distance")
+        Event.CreatePersistent(Event.ObjectProximity, { Player.GetAllCharacters(), B, ">", 2 }, function(t) list = #t end)
+        "#,
+        "register",
+    )
+    .expect("registers");
+    let all = |sh: &mercs2_script::ScriptHost| ["any", "all", "far", "gone", "near", "still", "nowhere"].map(|n| {
+        sh.eval::<i64>(&format!("return {n}")).expect("a count")
+    });
+    // One player within 5 of A, one 100 off. B starts 100 away: `>` has never seen it within.
+    assert_eq!((polls(&sh, "any"), all(&sh)), (3, [3, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(sh.eval::<i64>("return list").expect("list"), 0, "one of two is beyond 2 of B: not all");
+    place(&places, friend, 0.0, 1.0);
+    assert_eq!(polls(&sh, "all"), 3, "every joined player within");
+    assert_eq!(sh.eval::<i64>("return list").expect("list"), 2, "both are beyond 2 of B");
+    place(&places, B, 0.0, 1.0);
+    assert_eq!(polls(&sh, "gone"), 0, "within");
+    assert_eq!(polls(&sh, "near"), 3, "a `<` lists at every test");
+    assert_eq!(polls(&sh, "still"), 0, "stationary cannot be asked");
+    place(&places, B, 100.0, 0.0);
+    assert_eq!(polls(&sh, "gone"), 1, "once, when it leaves");
+    assert_eq!(polls(&sh, "nowhere"), 0, "the target has no transform");
+    place(&places, C, 100.0, 0.0);
+    assert_eq!(polls(&sh, "nowhere"), 3);
 }
 
 /// `resident/mrxtaskobjectiveaction.lua`: the shipped `Activated` registers `{0, self._uTgtObjFilter}`, and the fire
