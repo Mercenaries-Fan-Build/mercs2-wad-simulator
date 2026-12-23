@@ -77,6 +77,12 @@ fn fn_008e5d80_hinge_new() {
     }
 }
 
+// OPEN 0x008DFC70: `LimitedHinge::set_in_world_space` against `fn_vectors/008dfc70.vec` (515 returned rows) has no
+// test here. 513 rows agree bit for bit, the outpost gate's yaws among them. Rows 380 and 381 (axis (0, +inf, 0) and
+// (0, -inf, 0), both transforms zero but for py 150, pivot (0, 150, 0)) differ in 12 words, NaN signs only: the exe
+// has `0x7FC00000` where the port on arm64 has `0xFFC00000` (the invalid operation's NaN after the perpendicular's
+// sign change, the reverse of the one pair the comparison may let through).
+
 #[test]
 fn fn_008e5960_hinge_set_in_body_space() {
     let v = load(include_str!("fn_vectors/008e5960.vec"), "0x008e5960");
