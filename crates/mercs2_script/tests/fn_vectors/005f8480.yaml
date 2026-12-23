@@ -1,0 +1,29 @@
+# 0x005F8480 (pc-v10), the ObjectFilter add primitive: a jump through the slot at 0x0245EF98 to 0x02462FA0 (in the dump).
+# edi = the filter, stack: guid, exclude flag; `ret 8`. A guid already held gets its bit rewritten in place, a new one is
+# appended. Only rows that do not grow the array (count below the capacity (+0x1E >> 5) * 8, or count 0 with an array).
+function: 0x005f8480
+name: fn_005f8480
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+# The constant 1 the body shifts into the mask, written at run time (dump chris-jacobs-mid-mission).
+poke:
+  - {address: 0x0245ff44, bytes: "01000000"}
+args:
+  - {name: obj, kind: this, reg: edi, size: 36, fields: [{name: arr, offset: 0, kind: ptr, to: arr}, {name: mask, offset: 4, kind: int, default: 0}, {name: count, offset: 0x1E, kind: u8, default: 0x20}, {name: flag, offset: 0x22, kind: u8, default: 0}]}
+  - {name: guid, kind: int, default: 0}
+  - {name: exclude, kind: int, default: 0}
+  - {name: arr, kind: heap, size: 32, fields: [{name: a0, offset: 0, kind: int, default: 10}, {name: a1, offset: 4, kind: int, default: 11}, {name: a2, offset: 8, kind: int, default: 12}, {name: a3, offset: 12, kind: int, default: 13}]}
+capture: ["this", "out:arr"]
+cases:
+  - {obj: {count: 0x20, mask: 0}, guid: 20, exclude: 0}
+  - {obj: {count: 0x20, mask: 1}, guid: 20, exclude: 1}
+  - {obj: {count: 0x23, mask: 7}, guid: 20, exclude: 0}
+  - {obj: {count: 0x23, mask: 7}, guid: 20, exclude: 1}
+  - {obj: {count: 0x23, mask: 0}, guid: 10, exclude: 0}
+  - {obj: {count: 0x23, mask: 7}, guid: 10, exclude: 1}
+  - {obj: {count: 0x23, mask: 7}, guid: 12, exclude: 1}
+  - {obj: {count: 0x23, mask: 5}, guid: 11, exclude: 0}
+  - {obj: {count: 0x23, mask: 0x18}, guid: 11, exclude: 1}
+  - {obj: {count: 0x24, mask: 0xA}, guid: 13, exclude: 0x100}
