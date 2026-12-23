@@ -2492,7 +2492,7 @@ pub(crate) mod tests {
             seat_link: false,
             vehicle: 0,
             way: None,
-            weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held, empty: false, low: false }),
+            weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held, empty: false, low: false, unseen: false }),
             thrown: None,
             action: 0xB4DA_003B,
             stance: stance::UPRIGHT,
@@ -2864,7 +2864,7 @@ pub(crate) mod tests {
         let mut m = Mind::default();
         let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let mut own = soldier(false);
-        let gun = WeaponFacts { guid: 7, hint: RIFLE, held: false, empty: false, low: false };
+        let gun = WeaponFacts { guid: 7, hint: RIFLE, held: false, empty: false, low: false, unseen: false };
         let (mut asked, mut pressed, mut reload_until) = (Vec::new(), Vec::new(), 0.0);
         for i in 0..(12.0 / DT) as u32 {
             let now = i as f32 * DT;
