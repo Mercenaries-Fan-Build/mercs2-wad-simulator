@@ -1,0 +1,48 @@
+# FUN_005CB370 (pc-v10, 0x5CB370..0x5CB44F): `Net.SetBriefingCheapCinematic(a, b)`. With [0xDFBD74] or [0xDFBD78] zero it
+# pushes true and reads nothing. Else it reads two integers (0x59F820; 0 on failure, the second from the argument the
+# first did not take) and, with [0x117618C] non-zero, calls the method at slot +0x14 of the member at +0xB0 with a
+# pointer to the two low bytes; true is pushed. The method (0x4CA1F0 in the mid-mission dump's vtable) is another
+# area's; stubbed. The struct's other bytes are uninitialised stack: two bytes are captured.
+function: 0x005cb370
+name: fn_005cb370
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: cinematic
+    convention: thiscall
+    args:
+      - {name: this}
+      - {name: value, bytes: 2}
+    returns: 0
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - {name: slot, kind: global, address: 0x0117618c, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0xC0, fields: [{name: vt, offset: 0xB0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: m, offset: 0x14, kind: stub, to: cinematic}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: f32, default: 3.0}
+      - {name: t1, offset: 4, kind: int, default: 3, edges: none}
+      - {name: v2, offset: 8, kind: f32, default: 9.0}
+      - {name: t2, offset: 12, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b78: 0}}
+  - {}
+  - {gate: {b74: 255, b78: 2}, stk: {v1: 257.9, v2: -1.0}}
+  - {stk: {t1: 1}}
+  - {stk: {t2: 1}}
+  - {stk: {t1: 0, t2: 0}}
