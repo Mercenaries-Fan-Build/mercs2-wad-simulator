@@ -1,0 +1,18 @@
+name: view EA terms, 0x6CC1A0, no shell movie at either lookup (Session::view_terms)
+function: 0x006cc1a0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# As 006cc1a0.yaml with 0x609940 answering 0.
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+  - {name: ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: fn}], returns: 0, at: 0x00401860}
+args:
+  - {name: a0, kind: int, default: 1}
+  - {name: a1, kind: int, default: 0x1234}
+  - {name: a2, kind: int, edges: none}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+capture: [calls]
+cases:
+  - {}
+  - {a0: 0}
