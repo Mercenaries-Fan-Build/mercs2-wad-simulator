@@ -1,0 +1,25 @@
+# 0x841450: accept an invite. eax = the object, one stack word, ret 4. al = 0 unless inner +8 is set and inner +0x24 == 2.
+# Then, when the object 0x96DAC0 answers (`[0x00E74EC0]`) gives non-zero from its virtual +0x40: 0x846D00 (word, 0). al = 1.
+# Branches: the virtual answers 1 (this file) and 0 (00841450_no.yaml); state 1, 0; up clear.
+function: 0x00841450
+name: fn_00841450
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: present, convention: thiscall, args: [{name: self}], returns: 1}
+  - {name: invite, convention: stdcall, at: 0x00846D00, args: [{name: a}, {name: b}], returns: 0}
+args:
+  - {name: self, kind: ptr, to: obj, reg: eax}
+  - {name: a, kind: int, default: 0x11111111}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: sdk, kind: global, address: 0x00E74EC0, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D0C00}]}
+  - {name: sobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x40, kind: stub, to: present}]}
+capture: [eax, calls]
+cases:
+  - {}
+  - {inner: {state: 1}}
+  - {inner: {state: 0}}
+  - {inner: {up: 0}}
