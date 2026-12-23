@@ -1,0 +1,16 @@
+# 0x841C60: vtable 0xBE2718 +0x44. With a handler at object +0x34 (ecx = the object +4), tail-jumps to its virtual +0x5C.
+function: 0x00841C60
+name: fn_00841c60
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, at: 4, reg: ecx}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x5C, kind: stub, to: h}]}
+capture: ["out:obj", calls]
+cases:
+  - {}
+  - {obj: {h: 0}}
