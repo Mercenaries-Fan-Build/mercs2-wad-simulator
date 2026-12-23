@@ -1,0 +1,14 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00758e10
+# spec_sha256: 2eb7336ab4a1d1a1d63d9bee23f8ff9a004e01e5be7ba455165e1c4c61213220
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: obj:global28@0x017d3f90
+# captures: eax,mem:0x017D3F90:0x1c,mem:0x00BD7350:9
+# cases: 1
+0	returned	-	cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd	903f7d01,f873bd005073bd004345525007000000000000001000000000000000,646973706c61790050
