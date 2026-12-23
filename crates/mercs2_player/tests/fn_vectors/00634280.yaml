@@ -3,7 +3,7 @@
 # +0xA87C and [0x01175FDC]. 0x634170 (profile name to the movie), 0x634FA0 (manager state, eax = 3) and 0x6366C0 are stubs.
 # The port's item is `mercs2_player::profile::PlayerProfile::select_save`.
 # Branches: slot -1 with and without loading allowed; slot over 199; entry without a save; held slot loaded; held slot with
-# loading not allowed; another slot (pending); no buffer table.
+# loading not allowed; another slot (pending). No buffer table: 00634280_null.yaml.
 function: 0x00634280
 convention: cdecl
 fpu_cw: 0x027F
@@ -52,5 +52,3 @@ cases:
   # Over 199 (unsigned), with the byte the next entry would have set.
   - {slot: 200, mgr: {held2: 1}, flags: {may: 1}}
   - {slot: -2, mgr: {held2: 1}, flags: {may: 1}}
-  # No buffer table: the held slot goes to pending.
-  - {slot: 2, mgr: {table: 0, held2: 1, held: 2}, flags: {may: 1}}
