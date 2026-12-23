@@ -1,0 +1,26 @@
+# 0x592AE0: the +0x18 of a node with children, a jump to 0x592210 (`behaviours::enter_node`). World as 00592210.yaml.
+function: 0x00592AE0
+name: fn_00592ae0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175E52, bytes: "00"}
+  - {address: 0x011A4F80, bytes: "8b1500501a01c704d504501a010b000000890cd508501a01ff0500501a01c3"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields: [{name: hook, offset: 0x20, kind: int, edges: none, min: 0x011A4F80, max: 0x011A4F80, default: 0x011A4F80}]
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: since, offset: 0x28, kind: f32, min: -10, max: 10, default: 1}
+      - {name: stime, offset: 0x54, kind: f32, min: 0, max: 5, default: 2}
+  - {name: clock, kind: global, address: 0x01175E6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 5}]}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x14, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: ["out:p", "mem:0x011A5000:0x14"]
+generate: {seed: 43, count: 12, edges: true}
