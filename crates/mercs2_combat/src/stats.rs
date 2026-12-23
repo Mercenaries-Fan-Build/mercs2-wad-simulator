@@ -939,6 +939,18 @@ pub struct HomingStats {
     pub detonation_distance: f32,
 }
 
+/// `HomingProjectile` (container `0x017BE668`): what an ammo gives the guided round a weapon fires. The exe's loader
+/// is `FUN_0065DA40`; [`crate::homing::add_lock_row`] reads the record.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HomingProjectileRecord {
+    /// `+0x00` `TurnSpeed`, degrees a second.
+    pub turn_speed: f32,
+    /// `+0x04` `MaxAngle`, degrees.
+    pub max_angle: f32,
+    /// `+0x08` `DetonationDistance`, metres.
+    pub detonation_distance: f32,
+}
+
 /// `HomingTarget` (container `0x017BE6B8`): what a thing offers a lock-on. The exe's loader is `FUN_0065DB10`,
 /// which reads each field by name with a default.
 #[derive(Clone, Copy, Debug, PartialEq)]
