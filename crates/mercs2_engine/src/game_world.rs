@@ -10818,12 +10818,13 @@ impl StreamingWorld {
             .iter()
         {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a car's model is not in the animation store", mref.model))?;
-            // The clips (priority 8) first, the wheels (10) over them.
+            // The roof guns (priority 1), the clips (8) over them, the wheels (10) over both.
             let mut local = crate::pose::bind_qs(&ma.rig);
+            let mut turrets = turrets.map_or(&[][..], |t| t.0.as_slice());
             if let Some(c) = clips {
-                local = self.object_anims.overlay(c, mref.model, &ma.rig, local);
+                (local, turrets) = self.object_anims.overlay(c, mref.model, &ma.rig, local, turrets);
             }
-            let posed = crate::pose::pose_wheels_and_turrets(&ma.rig, &local, &wheels.0, turrets.map_or(&[], |t| t.0.as_slice()));
+            let posed = crate::pose::pose_wheels_and_turrets(&ma.rig, &local, &wheels.0, turrets);
             palette.mats = posed.palette;
             let key = self.guids.borrow().key_of(entity);
             if let Some(key) = key {
@@ -10844,9 +10845,11 @@ impl StreamingWorld {
             // The pose is sampled before this tick's step: the captured node matrices are the clip's at
             // the control's local time minus one 60 Hz tick (tests/prop_pose_retail.rs, G4 and G4b).
             let posed = rt.layers(ma).map(|l| {
-                let local = self.object_anims.layered(clips, mref.model, &ma.rig, &l);
+                // Without wheels the roof guns are not shown here.
+                let turrets = turrets.filter(|_| wheels.is_some()).map_or(&[][..], |t| t.0.as_slice());
+                let (local, turrets) = self.object_anims.layered(clips, mref.model, &ma.rig, &l, turrets);
                 match wheels {
-                    Some(w) => crate::pose::pose_wheels_and_turrets(&ma.rig, &local, &w.0, turrets.map_or(&[], |t| t.0.as_slice())),
+                    Some(w) => crate::pose::pose_wheels_and_turrets(&ma.rig, &local, &w.0, turrets),
                     None => crate::pose::compose(&ma.rig, &local),
                 }
             });
