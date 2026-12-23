@@ -1,0 +1,86 @@
+# FUN_006AFE70(world, entity, list): cdecl. Each action of the entity (+0x1F8, u16 count +0x1FC) writes its entities into one
+# local hkArray through its vtbl[+0x10]; when every entity then in it has motion type 7 or is this entity, the action is
+# listed, referenced, taken off the entity's island (0x8EB590) and the island gets +0x25 = (b & 0xDF) | 0x10 and, off the dirty
+# list (+0x22 = 0xFFFF), the next dirty slot of the world (+0x40/+0x44).
+# The actions are the exe's own classes: a0 and a2 hkpUnaryAction (vtable 0xB598D0, getEntities 0x8E8410 appends +0x18), a1 a
+# chain's (vtable 0xB59994, getEntities 0x8FC3E0 copies [[+0x18]+0x2C] over the list). a0 is on partner p0, a1 on p1 and p3,
+# a2 on the entity itself. Port: `HavokWorld::take_lone_actions`.
+function: 0x006afe70
+name: fn_006afe70
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+args:
+  - name: w
+    kind: inout
+    size: 0x60
+    fields:
+      - {name: dirty, offset: 0x40, kind: ptr, to: darr}
+      - {name: ndirty, offset: 0x44, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: cap, offset: 0x48, kind: int, min: 8, max: 8, edges: none}
+  - name: entity
+    kind: in
+    size: 0x200
+    fields:
+      - {name: type, offset: 0xD8, kind: u8, min: 4, max: 4, edges: none}
+      - {name: island, offset: 0xB8, kind: ptr, to: isl}
+      - {name: actions, offset: 0x1F8, kind: ptr, to: acts}
+      - {name: n, offset: 0x1FC, kind: u16, min: 0, max: 3, edges: bounded}
+  - name: list
+    kind: inout
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: larr}
+      - {name: count, offset: 4, kind: int, min: 0, max: 0, edges: none}
+      - {name: cap, offset: 8, kind: int, min: 8, max: 8, edges: none}
+  - {name: larr, kind: inout, size: 32, fill: 0}
+  - {name: darr, kind: inout, size: 32, fill: 0}
+  - name: isl
+    kind: inout
+    size: 0x60
+    fields:
+      - {name: dirty, offset: 0x22, kind: u16, min: 0, max: 65535, edges: bounded}
+      - {name: flags, offset: 0x25, kind: u8, min: 0, max: 255}
+      - {name: actions, offset: 0x38, kind: ptr, to: iacts}
+      - {name: n, offset: 0x3C, kind: int, min: 3, max: 3, edges: none}
+  - name: acts
+    kind: heap
+    size: 12
+    fields:
+      - {name: a0, offset: 0, kind: ptr, to: a0}
+      - {name: a1, offset: 4, kind: ptr, to: a1}
+      - {name: a2, offset: 8, kind: ptr, to: a2}
+  - name: iacts
+    kind: inout
+    size: 12
+    fields:
+      - {name: a0, offset: 0, kind: ptr, to: a0}
+      - {name: a1, offset: 4, kind: ptr, to: a1}
+      - {name: a2, offset: 8, kind: ptr, to: a2}
+  - {name: a0, kind: inout, size: 0x20, fields: [{name: vt, offset: 0, kind: int, min: 0x00B598D0, max: 0x00B598D0, edges: none}, {name: size, offset: 4, kind: u16, min: 0, max: 1, edges: bounded}, {name: refs, offset: 6, kind: u16, min: 1, max: 5, edges: bounded}, {name: island, offset: 0xC, kind: ptr, to: isl}, {name: ent, offset: 0x18, kind: ptr, to: p0}]}
+  - {name: a1, kind: inout, size: 0x20, fields: [{name: vt, offset: 0, kind: int, min: 0x00B59994, max: 0x00B59994, edges: none}, {name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 1, max: 5, edges: bounded}, {name: island, offset: 0xC, kind: ptr, to: isl}, {name: inst, offset: 0x18, kind: ptr, to: inst}]}
+  - {name: a2, kind: inout, size: 0x20, fields: [{name: vt, offset: 0, kind: int, min: 0x00B598D0, max: 0x00B598D0, edges: none}, {name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 1, max: 5, edges: bounded}, {name: island, offset: 0xC, kind: ptr, to: isl}, {name: ent, offset: 0x18, kind: ptr, to: entity}]}
+  - name: inst
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: data, offset: 0x2C, kind: ptr, to: cents}
+      - {name: n, offset: 0x30, kind: int, min: 1, max: 2, edges: bounded}
+  - name: cents
+    kind: heap
+    size: 8
+    fields:
+      - {name: e0, offset: 0, kind: ptr, to: p1}
+      - {name: e1, offset: 4, kind: ptr, to: p3}
+  - {name: p0, kind: heap, size: 0x100, fields: [{name: type, offset: 0xD8, kind: u8, min: 6, max: 7, edges: bounded}]}
+  - {name: p1, kind: heap, size: 0x100, fields: [{name: type, offset: 0xD8, kind: u8, min: 6, max: 7, edges: bounded}]}
+  - {name: p3, kind: heap, size: 0x100, fields: [{name: type, offset: 0xD8, kind: u8, min: 6, max: 7, edges: bounded}]}
+capture: ["out:w", "out:isl", "out:iacts", "out:list", "out:larr", "out:darr", "out:a0", "out:a1", "out:a2"]
+cases:
+  # p0 moving: a0 is left; the chain's copy then empties the list of p0.
+  - {entity: {n: 3}, p0: {type: 6}, p1: {type: 7}, p3: {type: 7}, isl: {dirty: 65535}}
+  # p0 fixed, the chain's partner moving: a1 and a2 are left.
+  - {entity: {n: 3}, p0: {type: 7}, p1: {type: 6}, p3: {type: 7}, inst: {n: 1}, isl: {dirty: 65535}}
+  - {entity: {n: 3}, p0: {type: 7}, p1: {type: 7}, p3: {type: 7}, isl: {dirty: 2}}
+  - {entity: {n: 0}}
+generate: {seed: 24, count: 50, edges: true}
