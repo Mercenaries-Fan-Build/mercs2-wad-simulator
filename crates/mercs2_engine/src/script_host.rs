@@ -2800,6 +2800,19 @@ impl GameScriptHost {
         Ok(())
     }
 
+    /// The viewers the AI asks who is looked at (`0x58E3F0`, filled each AI update): for the player of index 0 and of
+    /// index 1 (`+0x2C`), one that has joined (`+0x30` not -1) gives the pose of his camera, owner 0 for a local player
+    /// and owner index + 3 for a remote one (`+0x58` set, `0x58E449`..`0x58E47A`). A camera owner with no published pose
+    /// gives no viewer; with none at all `0x591A60` answers no, as it does to a count of 0 (`0x591A71`).
+    pub fn viewers(&self) -> Vec<crate::ai::fight::Viewer> {
+        let player = self.player.borrow();
+        (0..2u8)
+            .filter_map(|index| player.roster.iter().find(|p| p.slot == index && p.viewport != -1))
+            .filter_map(|p| self.camera_poses[if p.remote { usize::from(p.slot) + 3 } else { 0 }])
+            .map(|pose| crate::ai::fight::Viewer { pos: pose.pos.into(), quat: pose.quat })
+            .collect()
+    }
+
     /// The camera slot a character reads: `FUN_006A39E0` is `FUN_00481C00` (PROVEN, `handoff/parity/ws-drop2/ledger.md`),
     /// which takes the slot from the character object's fields. The port models one gameplay camera, owner 0, and the
     /// character's fields are not read here (INFERRED: every character reads slot 0).
