@@ -1,0 +1,159 @@
+name: "FUN_00815C60: stroke every path of one line style with the triangle stroker (GStroker)"
+function: 0x00815c60
+convention: stdcall
+pops: 12
+# The main thread runs `Display` (x87 at 53 bits).
+fpu_cw: 0x027F
+# Arguments (PROVEN: 0x815C63..0x815CAC, `ret 0xC` at 0x815FD8; the call at 0x8080A6): the stroker, the compound shape of
+# the style's paths, the style to stroke (-1: every path).
+#
+# Stroker fields read (0x815C70..0x815E4C, 0x815650, 0x8154C0): +0x00 join (0 miter, 3 round, 4 bevel; `0x807F6D`..
+# `0x807FC0`), +0x04/+0x08 start/end cap (0 none, 1 square, 2 round; `0x807F44`..`0x807F99`), +0x0C miter limit,
+# +0x10/+0x14 the two edge colours, +0x18/+0x1C the half widths, +0x20/+0x24 the edge anti-aliasing widths (0: off),
+# +0x28 the curve tolerance word, +0x2C.. the point list (+0x30 blocks, +0x38 block table, 64 points of 12 bytes each),
+# +0x44.. the vertex list (+0x48 blocks, +0x50 table, 64 of {x, y, colour}), +0x58.. the triangle list (+0x5C blocks,
+# +0x64 table, 64 of 3 indices). The block tables are given enough blocks that the grow `0x821000` is never called.
+# Compound shape: +0x1C path count, +0x28 a table of blocks of 24-byte path records {vertex store, point count, first
+# point, .., +0x14 style}; the store's +0x14 is a table of blocks of 256 points of 8 bytes.
+args:
+  - name: stroker
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: join, offset: 0x00, kind: int, default: 0}
+      - {name: cap0, offset: 0x04, kind: int, default: 0}
+      - {name: cap1, offset: 0x08, kind: int, default: 0}
+      - {name: miter, offset: 0x0C, kind: f32, default: 3.0}
+      - {name: colour0, offset: 0x10, kind: int, default: 1}
+      - {name: colour1, offset: 0x14, kind: int, default: 2}
+      - {name: wl, offset: 0x18, kind: f32, default: 30.0}
+      - {name: wr, offset: 0x1C, kind: f32, default: 30.0}
+      - {name: tol, offset: 0x28, kind: f32, default: 1.0}
+      - {name: pblocks, offset: 0x30, kind: int, default: 1}
+      - {name: ptable, offset: 0x38, kind: ptr, to: ptbl}
+      - {name: vblocks, offset: 0x48, kind: int, default: 2}
+      - {name: vtable, offset: 0x50, kind: ptr, to: vtbl}
+      - {name: tblocks, offset: 0x5C, kind: int, default: 2}
+      - {name: ttable, offset: 0x64, kind: ptr, to: ttbl}
+  - name: path
+    kind: in
+    size: 0x40
+    fields:
+      - {name: paths, offset: 0x1C, kind: int, default: 1}
+      - {name: table, offset: 0x28, kind: ptr, to: rtbl}
+  - {name: style, kind: int, default: -1}
+  - {name: rtbl, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: rec}]}
+  - name: rec
+    kind: heap
+    size: 24
+    fields:
+      - {name: store, offset: 0, kind: ptr, to: store}
+      - {name: n, offset: 4, kind: int, default: 2}
+      - {name: first, offset: 8, kind: int, default: 0}
+  - {name: store, kind: heap, size: 0x20, fields: [{name: table, offset: 0x14, kind: ptr, to: stbl}]}
+  - {name: stbl, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: xy}]}
+  - name: xy
+    kind: heap
+    size: 64
+    fields:
+      - {name: x0, offset: 0, kind: f32}
+      - {name: y0, offset: 4, kind: f32}
+      - {name: x1, offset: 8, kind: f32}
+      - {name: y1, offset: 12, kind: f32}
+      - {name: x2, offset: 16, kind: f32}
+      - {name: y2, offset: 20, kind: f32}
+      - {name: x3, offset: 24, kind: f32}
+      - {name: y3, offset: 28, kind: f32}
+      - {name: x4, offset: 32, kind: f32}
+      - {name: y4, offset: 36, kind: f32}
+      - {name: x5, offset: 40, kind: f32}
+      - {name: y5, offset: 44, kind: f32}
+  - {name: ptbl, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: points}]}
+  - {name: points, kind: heap, size: 768}
+  - name: vtbl
+    kind: heap
+    size: 8
+    fields:
+      - {name: b0, offset: 0, kind: ptr, to: verts}
+      - {name: b1, offset: 4, kind: ptr, to: verts, at: 768}
+  - {name: verts, kind: heap, size: 1536}
+  - name: ttbl
+    kind: heap
+    size: 8
+    fields:
+      - {name: b0, offset: 0, kind: ptr, to: tris}
+      - {name: b1, offset: 4, kind: ptr, to: tris, at: 768}
+  - {name: tris, kind: heap, size: 1536}
+capture: ["out:stroker", "out:verts", "out:tris"]
+libraries: [msvcr80.dll]
+imports: auto
+slots: auto
+cases:
+  # one segment, each cap
+  - {xy: {x1: 100.0}}
+  - {stroker: {cap0: 1, cap1: 1}, xy: {x0: 10.0, y0: 20.0, x1: 310.0, y1: 420.0}}
+  - {stroker: {cap0: 2, cap1: 2}, xy: {x0: 10.0, y0: 20.0, x1: 310.0, y1: 420.0}}
+  - {stroker: {cap0: 2, cap1: 0, tol: 10.370834}, xy: {x1: 200.0, y1: 70.0}}
+  # miter: a 90 degree turn under limit 3 (tip kept) and limit 1 (cut), both turn directions
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 300.0, y2: 300.0}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 300.0, y2: 300.0}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 300.0, y2: -300.0}}
+  # a turn of 138 degrees (sharper than limit 1 and than limit 2.79)
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 3}, xy: {x1: 500.0, x2: 128.4, y2: 334.6}}
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 500.0, x2: 128.4, y2: 334.6}}
+  # just under and just over the limit 3 (tip distance 30 / sin of half the inner angle = 90 at 141.06 degrees)
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 500.0, x2: 112.0, y2: 315.0}}
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 500.0, x2: 108.0, y2: 308.0}}
+  # reversal: collinear back, limit 1 and limit 3
+  - {stroker: {join: 0, miter: 1.0, cap0: 1, cap1: 1}, rec: {n: 3}, xy: {x1: -300.0, x2: 600.0}}
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 100.0}}
+  # the minimap's draw 26: a 1 twip edge between a turn and a reversal
+  - {stroker: {join: 0, miter: 1.0, cap0: 1, cap1: 1}, rec: {n: 4}, xy: {x0: -14314.0, y0: -5128.0, x1: -14314.0, y1: -4720.0, x2: -14315.0, y2: -4720.0, x3: -13259.0, y3: -4720.0}}
+  - {stroker: {join: 3, cap0: 1, cap1: 1}, rec: {n: 4}, xy: {x0: -14314.0, y0: -5128.0, x1: -14314.0, y1: -4720.0, x2: -14315.0, y2: -4720.0, x3: -13259.0, y3: -4720.0}}
+  # repeated points are merged, A B A is not closed
+  - {stroker: {join: 0, miter: 3.0, cap0: 2, cap1: 2}, rec: {n: 4}, xy: {x1: 200.0, x2: 200.0, x3: 200.0, y3: 150.0}}
+  - {stroker: {join: 0, miter: 3.0, cap0: 1, cap1: 1}, rec: {n: 3}, xy: {x1: 200.0, y1: 50.0}}
+  - {stroker: {join: 0, cap0: 2, cap1: 2}, rec: {n: 2}, xy: {x0: 5.0, y0: 5.0, x1: 5.0, y1: 5.0}}
+  # closed square and closed triangle
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 5}, xy: {x1: 300.0, x2: 300.0, y2: 300.0, y3: 300.0}}
+  - {stroker: {join: 3}, rec: {n: 4}, xy: {x1: 400.0, x2: 100.0, y2: 250.0}}
+  - {stroker: {join: 4}, rec: {n: 4}, xy: {x1: 400.0, x2: 100.0, y2: 250.0}}
+  # round and bevel joins, both turn directions, shallow and reversed
+  - {stroker: {join: 3}, rec: {n: 3}, xy: {x1: 300.0, x2: 300.0, y2: 300.0}}
+  - {stroker: {join: 3, tol: 10.370834}, rec: {n: 3}, xy: {x1: 300.0, x2: 60.0, y2: -180.0}}
+  - {stroker: {join: 3}, rec: {n: 3}, xy: {x1: 300.0, x2: 600.0, y2: 8.0}}
+  - {stroker: {join: 3}, rec: {n: 3}, xy: {x1: 300.0, x2: 600.0, y2: 80.0}}
+  - {stroker: {join: 4}, rec: {n: 3}, xy: {x1: 300.0, x2: 300.0, y2: 300.0}}
+  - {stroker: {join: 4}, rec: {n: 3}, xy: {x1: 300.0, x2: 300.0, y2: -300.0}}
+  - {stroker: {join: 4}, rec: {n: 3}, xy: {x1: 300.0, x2: 100.0}}
+  # a short first and a short last segment before a sharp turn (the minimap's draw 21)
+  - {stroker: {join: 0, miter: 1.0, cap0: 1, cap1: 1}, rec: {n: 3}, xy: {x0: -4650.0, y0: 13452.0, x1: -4660.0, y1: 13452.0, x2: -4605.5557, y2: 13498.667}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 3}, xy: {x0: -4605.5557, y0: 13498.667, x1: -4660.0, y1: 13452.0, x2: -4650.0, y2: 13452.0}}
+  # straight on, with segments of unequal length
+  - {stroker: {join: 0, miter: 3.0, cap0: 1, cap1: 1}, rec: {n: 3}, xy: {x1: 100.0, x2: 500.0}}
+  - {stroker: {join: 3}, rec: {n: 4}, xy: {x1: 100.0, x2: 500.0, x3: 500.0, y3: 200.0}}
+  # zigzags of segments about as short as the half width
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 6}, xy: {x1: 40.0, x2: 40.0, y2: 25.0, x3: 70.0, y3: 25.0, x4: 70.0, y4: 60.0, x5: 140.0, y5: 60.0}}
+  - {stroker: {join: 3, cap0: 2, cap1: 2}, rec: {n: 6}, xy: {x1: 35.0, y1: 20.0, x2: 70.0, x3: 105.0, y3: 20.0, x4: 112.0, y4: 25.0, x5: 118.0, y5: 90.0}}
+  - {stroker: {join: 4, cap0: 1}, rec: {n: 6}, xy: {x1: 12.0, y1: 1.0, x2: 3.0, y2: 9.0, x3: 80.0, y3: 30.0, x4: 82.0, y4: -40.0, x5: 0.0, y5: -35.0}}
+  # a near reversal, turning each way
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 40.0, y2: 0.25}}
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 3}, xy: {x1: 300.0, x2: 40.0, y2: -0.25}}
+  - {stroker: {join: 3}, rec: {n: 3}, xy: {x1: 300.0, x2: 40.0, y2: -0.25}}
+  # an exact reversal with round and bevel joins, along a slope
+  - {stroker: {join: 3}, rec: {n: 3}, xy: {x1: 300.0, y1: 200.0, x2: 150.0, y2: 100.0}}
+  - {stroker: {join: 4}, rec: {n: 3}, xy: {x1: 300.0, y1: 200.0, x2: 150.0, y2: 100.0}}
+  # a closed run with a short side, and one through fractional coordinates
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 6}, xy: {x1: 200.0, x2: 210.0, y2: 8.0, x3: 200.0, y3: 150.0, x4: 0.0, y4: 150.0}}
+  - {stroker: {join: 0, miter: 3.0, wl: 80.0, wr: 80.0}, rec: {n: 6}, xy: {x0: 5236.48, y0: -8600.881, x1: 5282.0, y1: -8575.5, x2: 5323.6797, y2: -8544.4795, x3: 5361.52, y3: -8507.82, x4: 5395.52, y4: -8465.52, x5: 5420.0, y5: -8420.25}}
+  # gentle turns at miter limit 1, as the minimap's flattened road curves give them
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 6}, xy: {x0: 12616.0, y0: -12143.0, x1: 12556.0, y1: -12204.0, x2: 12486.0, y2: -12281.223, x3: 12417.334, y3: -12363.556, x4: 12350.0, y4: -12451.0, x5: 12310.194, y5: -12504.667}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 6}, xy: {x0: -10546.96, y0: 4893.52, x1: -10527.641, y1: 4883.08, x2: -10514.0, y2: 4870.0, x3: -10493.5, y3: 4845.625, x4: -10468.0, y4: 4820.5, x5: -10437.5, y5: 4794.625}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 6}, xy: {x0: -10941.5, y0: 5114.5, x1: -10915.11, y1: 5089.3335, x2: -10885.944, y2: 5059.1665, x3: -10854.0, y3: 5024.0, x4: -10749.0, y4: 4910.0, x5: -10639.0, y5: 4909.0}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 6}, xy: {x0: 10756.4795, y0: 10774.399, x1: 10768.92, y1: 10795.801, x2: 10780.0, y2: 10812.0, x3: 10792.625, y3: 10831.3125, x4: 10805.5, y4: 10855.25, x5: 10818.625, y5: 10883.8125}}
+  # more of the same curves
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 6}, xy: {x0: 12583.0, y0: -13484.1875, x1: 12637.0, y1: -13496.0, x2: 12723.04, y2: -13510.918, x3: 12801.734, y3: -13526.53, x4: 12873.081, y4: -13542.836, x5: 12937.082, y5: -13559.837}}
+  - {stroker: {join: 0, miter: 1.0}, rec: {n: 6}, xy: {x0: 12149.388, y0: -13148.939, x1: 12161.388, y1: -13188.652, x2: 12176.489, y2: -13222.734, x3: 12194.694, y3: -13251.184, x4: 12216.0, y4: -13274.0, x5: 12272.556, y5: -13320.111}}
+  - {stroker: {join: 0, miter: 1.0, cap0: 1, cap1: 1}, rec: {n: 6}, xy: {x0: -12384.0, y0: 7861.0, x1: -12336.3125, y1: 7839.672, x2: -12294.75, y2: 7820.6875, x3: -12259.3125, y3: 7804.047, x4: -12230.0, y4: 7789.75, x5: -12206.8125, y5: 7777.797}}
+  # short segments, shorter than the half width
+  - {stroker: {join: 0, miter: 3.0}, rec: {n: 4}, xy: {x1: 100.0, x2: 110.0, y2: 8.0, x3: 108.0, y3: 90.0}}
