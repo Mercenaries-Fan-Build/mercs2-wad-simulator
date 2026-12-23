@@ -1,0 +1,78 @@
+# 0x589560 stimulus::accuse: one countdown of a guid's Suspect row is set. Read before writing: eax = the kind (-1: none), [esp+4] = the guid
+#   (the caller cleans); the jump at 0x58956E to 0x526C46 loads ecx = [0x245D8B8] (= the container 0x17C05A8) and 0x5857E0 looks the guid up
+#   (container +8 bit 3 = [0x17C05B0] = 0x18: only this table; 0x64A090 with slots [+8], multiplier [+0x14], keys [+0x1C]). A held guid: the
+#   row's countdown [kind] = [0xB9B694 + 4 kind] (fld, fstp), nothing for -1. Else a zeroed 32 byte row, the countdown set in it the same way,
+#   goes to 0x64A600 (edi = 0x17C05C0; guid, row; ret 8), and when [0x17C05C4] changed [0x17C05F0] + 1 and, with [0xCFB58A], 0x665590.
+# 0x64A600 is stubbed: its calls are the record of what was inserted, and [0x17C05C4] stays, so the change count and 0x665590 are not reached.
+# The durations at 0xB9B694: 1, 2, 6, 6, 2, 15, 1, 3.
+# The table here: 8 slots in one page, multiplier 0x9E3779B9 (a key's home slot is key mod 8).
+# Cases that reach each branch: a held guid with each kind and -1; a guid found after another in its run; a guid not held (each kind and -1);
+#   a table of no slots; guid 0 (not held).
+name: fn_00589560_accuse
+function: 0x00589560
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+poke:
+  - {address: 0x0245D8B8, bytes: "A8057C01"}
+  - {address: 0x017C05B0, bytes: "18000000"}
+stubs:
+  - {name: insert, convention: stdcall, args: [{name: guid}, {name: row, bytes: 32}], returns: 0, at: 0x0064A600}
+args:
+  - {name: kind, kind: int, reg: eax, min: 0, max: 7, edges: none, default: 0}
+  - {name: guid, kind: int, min: 0, max: 0x7FFFFFFF, edges: none, default: 3}
+  - name: cont
+    kind: global
+    address: 0x017C05C0
+    size: 0x28
+    fields:
+      - {name: count, offset: 0x04, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: slots, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: stride, offset: 0x0C, kind: u16, min: 32, max: 32, default: 32, edges: none}
+      - {name: shift, offset: 0x0E, kind: u8, min: 3, max: 3, default: 3, edges: none}
+      - {name: page, offset: 0x10, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: mul, offset: 0x14, kind: int, min: -1640531527, max: -1640531527, default: -1640531527, edges: none}
+      - {name: keys, offset: 0x1C, kind: ptr, to: keys}
+      - {name: pages, offset: 0x20, kind: ptr, to: pages}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: rows}]}
+  # guid 3 at its home slot 3, guid 11 (home 3) behind it in slot 4
+  - name: keys
+    kind: heap
+    size: 36
+    fields:
+      - {name: k0, offset: 0x00, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k1, offset: 0x04, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k2, offset: 0x08, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k3, offset: 0x0C, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: k4, offset: 0x10, kind: int, min: 11, max: 11, default: 11, edges: none}
+      - {name: k5, offset: 0x14, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k6, offset: 0x18, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k7, offset: 0x1C, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k8, offset: 0x20, kind: int, min: -1, max: -1, default: -1, edges: none}
+  - {name: rows, kind: heap, size: 256}
+capture: ["out:rows", "mem:0x017C05F0:4", calls]
+cases:
+  - {kind: 0}
+  - {kind: 1}
+  - {kind: 2}
+  - {kind: 3}
+  - {kind: 4}
+  - {kind: 5}
+  - {kind: 6}
+  - {kind: 7}
+  - {kind: -1}
+  - {kind: 2, guid: 11}
+  - {kind: -1, guid: 11}
+  - {kind: 0, guid: 19}
+  - {kind: 1, guid: 4}
+  - {kind: 2, guid: 5}
+  - {kind: 3, guid: 6}
+  - {kind: 4, guid: 7}
+  - {kind: 5, guid: 8}
+  - {kind: 6, guid: 9}
+  - {kind: 7, guid: 10}
+  - {kind: -1, guid: 10}
+  - {kind: 5, guid: 0}
+  - {kind: 5, guid: 3, cont: {slots: 0}}
+generate: {seed: 62, count: 30, edges: false}
