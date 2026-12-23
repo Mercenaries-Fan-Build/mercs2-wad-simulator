@@ -86,7 +86,7 @@ fn port_slots(t: &AssetRequests<u32>) -> Vec<Option<(u32, u32, u8, u32)>> {
 }
 
 fn exe_slots(records: &[u8]) -> Vec<Option<(u32, u32, u8, u32)>> {
-    records.chunks_exact(RECORD).map(|r| (word(r, 0) != 0).then(|| (word(r, 4), word(r, 8), r[0x20], word(r, 0x18)))).collect()
+    records.as_chunks::<RECORD>().0.iter().map(|r| (word(r, 0) != 0).then(|| (word(r, 4), word(r, 8), r[0x20], word(r, 0x18)))).collect()
 }
 
 fn asset(obj: &[u8]) -> AssetState {
