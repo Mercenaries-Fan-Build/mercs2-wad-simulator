@@ -20,7 +20,7 @@ mod support {
     }
 
     pub fn words(b: &[u8]) -> Vec<u32> {
-        b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
     }
 
     /// The index of the argument `name` in the header's `args:` line.
@@ -135,7 +135,7 @@ fn fn_00589470_run_down() {
         let mut table = Table { keys: keys.clone(), rows };
         if slots == 0 {
             // the exe's table of no slots has nothing to walk; its memory stays
-            table.keys.truncate(0);
+            table.keys.clear();
         }
         run_down_suspects(&mut table, dt);
         let want_keys = output_words(&v, c, "out:keys");
