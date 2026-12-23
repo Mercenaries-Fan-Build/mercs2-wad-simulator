@@ -122,6 +122,84 @@ pub fn read(
     Outcome::Cue { cue, force, keys: (round_key, object_key) }
 }
 
+/// `[0xB9B664]` and `[0xB9B700]`: the first float of the post `0x005FCF80` makes is `ONE - OFFSET / (f38 + OFFSET)`.
+const CONTACT_ONE: f32 = 1.0;
+const CONTACT_OFFSET: f32 = 5.0;
+
+/// The record `0x005FCF80` reads: two objects and, for each, the words its key is looked up with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactRecord {
+    /// `+0x04`: the first object's guid; the post is made under it.
+    pub a: u32,
+    /// `+0x08`: the second object's guid.
+    pub b: u32,
+    /// `+0x0C` and `+0x10`: the word of each side.
+    pub word_a: u32,
+    pub word_b: u32,
+    /// `+0x14` and `+0x1A`: six bytes of each side, a `u32` and a `u16`.
+    pub part_a: (u32, u16),
+    pub part_b: (u32, u16),
+    /// `+0x38`.
+    pub f38: f32,
+    /// `+0x3C` and `+0x40`: the column and row keys of the table `0x00632360`.
+    pub column_key: u32,
+    pub row_key: u32,
+}
+
+/// What `0x005FCF80` calls on one of the two objects: its virtual `+0x60` (a float) and `+0xE0` (a kind).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactObject {
+    pub force: f32,
+    pub kind: u32,
+}
+
+/// The calls of `0x005FCF80` into code the port does not have.
+pub trait ContactSource {
+    /// `0x00432740`: the object of a guid, if there is one.
+    fn object(&mut self, guid: u32) -> Option<ContactObject>;
+    /// `0x005FD210`: the key of one side.
+    fn key(&mut self, object: Option<ContactObject>, guid: u32, part: (u32, u16), word: u32) -> u32;
+    /// The row and column counts of the table, `[0x017BBD30]` and `[0x017BBD34]`.
+    fn table_counts(&self) -> (u32, u32);
+    /// `0x00632360`: the table's float for a pair of keys.
+    fn table_value(&mut self, row_key: u32, column_key: u32) -> f32;
+    /// `0x005FCD80`: whether the pair is not yet in the translator's set at `+0x8BC`.
+    fn first_contact(&mut self, a: u32, b: u32) -> bool;
+    /// `0x005FD360`: start the cue of the two keys; 0 when none starts.
+    fn start(&mut self, key_a: u32, key_b: u32, above_zero: bool) -> u32;
+}
+
+impl HitSoundList {
+    /// `FUN_005FCF80`: sound one record naming two objects, the translator's arm on the queue it pops through `0x00520730`
+    /// (`0x005FDA10`). The sum of the two objects' floats (0.0 for one that is not there)
+    /// must be above the list's tracked minimum. A pair with an object of kind 1 (`0x005FD440`) sounds only on its first contact.
+    /// The cue the two keys start is posted to the list as `{a, cue, 1 - 5 / (f38 + 5), sum}`. `at` is the port's [`SlotEntry::at`].
+    pub fn contact(&mut self, record: &ContactRecord, at: [f32; 3], source: &mut dyn ContactSource) {
+        let a = source.object(record.a);
+        let b = source.object(record.b);
+        let force_a = a.map_or(0.0, |o| o.force);
+        let force_b = b.map_or(0.0, |o| o.force);
+        let sum = force_b + force_a;
+        // `comiss; jbe`: an unordered sum leaves too.
+        if sum.partial_cmp(&self.min) != Some(std::cmp::Ordering::Greater) {
+            return;
+        }
+        let key_a = source.key(a, record.a, record.part_a, record.word_a);
+        let key_b = source.key(b, record.b, record.part_b, record.word_b);
+        let (rows, columns) = source.table_counts();
+        let value = if columns != 0 && rows != 0 { source.table_value(record.row_key, record.column_key) } else { 0.0 };
+        let kind_1 = |o: Option<ContactObject>| o.is_some_and(|o| o.kind == 1);
+        if (kind_1(a) || kind_1(b)) && !source.first_contact(record.a, record.b) {
+            return;
+        }
+        let cue = source.start(key_a, key_b, value > 0.0);
+        if cue != 0 {
+            let first = CONTACT_ONE - CONTACT_OFFSET / (record.f38 + CONTACT_OFFSET);
+            self.post(SlotEntry { guid: record.a, word: cue, first, second: sum, at });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +301,214 @@ mod fn_vectors {
             want[0x38..0x3C].copy_from_slice(&(l.min_index as u32).to_le_bytes());
             assert_eq!(c.outputs[0], want, "case {}", c.index);
         }
+    }
+}
+
+/// The exe's bytes of `FUN_005FCF80` against [`HitSoundList::contact`], from `tests/fn_vectors/005fcf80*.yaml`. The exe's calls
+/// into code the port lacks are recording stubs; the source here answers as they did and notes each call, and the calls (their
+/// order and the words the function chose) and the translator block's list are compared. `0x005FD440` and `0x005FF9A0` ran as the
+/// exe's code.
+#[cfg(test)]
+mod fn_vectors_w_sound {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// Where the specs put the two objects.
+    const OBJECT_A: u32 = 0x0122_D000;
+    const OBJECT_B: u32 = 0x0122_D100;
+    const KEY_A: u32 = 0x4B45_5941;
+    const KEY_B: u32 = 0x4B45_5942;
+    const CUE: u32 = 0x4355_4531;
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    }
+
+    fn half(b: &[u8], at: usize) -> u16 {
+        u16::from_le_bytes([b[at], b[at + 1]])
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Call {
+        Lookup(u32),
+        Key { object: u32, guid: u32, low: u32, high: u16, word: u32 },
+        Table { row: u32, column: u32 },
+        Filter(u32, u32),
+        Start { a: u32, b: u32, above_zero: bool },
+    }
+
+    struct Stubbed {
+        guids: (u32, u32),
+        a: Option<ContactObject>,
+        b: Option<ContactObject>,
+        counts: (u32, u32),
+        value: f32,
+        first: bool,
+        cue: u32,
+        lookups: usize,
+        keys: usize,
+        calls: Vec<Call>,
+    }
+
+    impl ContactSource for Stubbed {
+        fn object(&mut self, guid: u32) -> Option<ContactObject> {
+            self.calls.push(Call::Lookup(guid));
+            self.lookups += 1;
+            if self.lookups == 1 {
+                self.a
+            } else {
+                self.b
+            }
+        }
+        fn key(&mut self, object: Option<ContactObject>, guid: u32, part: (u32, u16), word: u32) -> u32 {
+            self.keys += 1;
+            let (address, key) = if self.keys == 1 { (OBJECT_A, KEY_A) } else { (OBJECT_B, KEY_B) };
+            assert_eq!(guid, if self.keys == 1 { self.guids.0 } else { self.guids.1 });
+            self.calls.push(Call::Key { object: object.map_or(0, |_| address), guid, low: part.0, high: part.1, word });
+            key
+        }
+        fn table_counts(&self) -> (u32, u32) {
+            self.counts
+        }
+        fn table_value(&mut self, row_key: u32, column_key: u32) -> f32 {
+            self.calls.push(Call::Table { row: row_key, column: column_key });
+            self.value
+        }
+        fn first_contact(&mut self, a: u32, b: u32) -> bool {
+            self.calls.push(Call::Filter(a, b));
+            self.first
+        }
+        fn start(&mut self, key_a: u32, key_b: u32, above_zero: bool) -> u32 {
+            self.calls.push(Call::Start { a: key_a, b: key_b, above_zero });
+            self.cue
+        }
+    }
+
+    /// The stubs' record: `u32 count`, then per call the stub's index, the return address and its argument words.
+    fn exe_calls(out: &[u8]) -> Vec<Call> {
+        let mut at = 4;
+        (0..word(out, 0))
+            .map(|_| {
+                let stub = word(out, at);
+                let args = [1, 6, 2, 3, 4][stub as usize];
+                let w: Vec<u32> = (0..args).map(|i| word(out, at + 8 + 4 * i)).collect();
+                at += 8 + 4 * args;
+                match stub {
+                    0 => Call::Lookup(w[0]),
+                    // w[1] is the translator's argument, passed through; the high half of the u16 is stack residue
+                    1 => Call::Key { object: w[0], guid: w[2], low: w[3], high: w[4] as u16, word: w[5] },
+                    2 => Call::Table { row: w[0], column: w[1] },
+                    3 => Call::Filter(w[1], w[2]),
+                    // the flag is a byte in a word of residue
+                    _ => Call::Start { a: w[1], b: w[2], above_zero: w[3] & 0xFF != 0 },
+                }
+            })
+            .collect()
+    }
+
+    /// The translator block's list: count `+0x10`, three entries from `+0x14`, minimum `+0x44`, index `+0x48`.
+    fn list_of(block: &[u8]) -> HitSoundList {
+        let entries = (0..word(block, 0x10) as usize)
+            .take(3)
+            .map(|i| {
+                let o = 0x14 + 16 * i;
+                SlotEntry { guid: word(block, o), word: word(block, o + 4), first: f32::from_bits(word(block, o + 8)), second: f32::from_bits(word(block, o + 12)), at: [0.0; 3] }
+            })
+            .collect();
+        HitSoundList { entries, min: f32::from_bits(word(block, 0x44)), min_index: word(block, 0x48) as usize }
+    }
+
+    fn block_of(mut block: Vec<u8>, list: &HitSoundList) -> Vec<u8> {
+        block[0x10..0x14].copy_from_slice(&(list.entries.len() as u32).to_le_bytes());
+        for (i, s) in list.entries.iter().enumerate() {
+            for (j, w) in [s.guid, s.word, s.first.to_bits(), s.second.to_bits()].iter().enumerate() {
+                let o = 0x14 + 16 * i + 4 * j;
+                block[o..o + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        block[0x44..0x48].copy_from_slice(&list.min.to_bits().to_le_bytes());
+        block[0x48..0x4C].copy_from_slice(&(list.min_index as u32).to_le_bytes());
+        block
+    }
+
+    /// One vectors file. `a` and `b` say which objects its lookup stub finds, `first` and `cue` what its filter and start stubs
+    /// answer. The objects are the inputs after the block, then the vtable (when there is an object), the table's float, the row
+    /// and column counts and the block. Returns the number of rows that posted.
+    fn run(text: &str, name: &str, cases: usize, a: bool, b: bool, first: bool, cue: u32) -> usize {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x005fcf80"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.header("name"), Some(name), "vectors file is for another spec");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), cases, "{name}");
+        let mut posted = 0;
+        for c in &v.cases {
+            let rec = c.inputs[1].as_slice();
+            let n = c.inputs.len();
+            let object = |i: usize| ContactObject { kind: word(&c.inputs[i], 4), force: f32::from_bits(word(&c.inputs[i], 8)) };
+            let record = ContactRecord {
+                a: word(rec, 0x04),
+                b: word(rec, 0x08),
+                word_a: word(rec, 0x0C),
+                word_b: word(rec, 0x10),
+                part_a: (word(rec, 0x14), half(rec, 0x18)),
+                part_b: (word(rec, 0x1A), half(rec, 0x1E)),
+                f38: f32::from_bits(word(rec, 0x38)),
+                column_key: word(rec, 0x3C),
+                row_key: word(rec, 0x40),
+            };
+            let block = c.inputs[n - 1].clone();
+            let mut source = Stubbed {
+                guids: (record.a, record.b),
+                a: a.then(|| object(3)),
+                b: b.then(|| object(if a { 4 } else { 3 })),
+                counts: (word(&c.inputs[n - 3], 0), word(&c.inputs[n - 2], 0)),
+                value: f32::from_bits(word(&c.inputs[n - 4], 0)),
+                first,
+                cue,
+                lookups: 0,
+                keys: 0,
+                calls: Vec::new(),
+            };
+            let mut list = list_of(&block);
+            let before = list.clone();
+            list.contact(&record, [0.0; 3], &mut source);
+            assert_eq!(source.calls, exe_calls(&c.outputs[0]), "{name} case {}: the calls", c.index);
+            assert_eq!(c.outputs[1], block_of(block, &list), "{name} case {}: the list", c.index);
+            posted += usize::from(list != before);
+        }
+        posted
+    }
+
+    #[test]
+    fn fn_005fcf80_contact() {
+        let posted = run(include_str!("../tests/fn_vectors/005fcf80.vec"), "fn_005fcf80_both", 83, true, true, true, CUE);
+        assert!(posted >= 20, "rows that changed the list: {posted}");
+    }
+
+    #[test]
+    fn fn_005fcf80_filtered_contact() {
+        assert_eq!(run(include_str!("../tests/fn_vectors/005fcf80_filtered.vec"), "fn_005fcf80_filtered", 5, true, true, false, CUE), 2);
+    }
+
+    #[test]
+    fn fn_005fcf80_silent_contact() {
+        assert_eq!(run(include_str!("../tests/fn_vectors/005fcf80_silent.vec"), "fn_005fcf80_silent", 2, true, true, true, 0), 0);
+    }
+
+    #[test]
+    fn fn_005fcf80_no_a_contact() {
+        assert_eq!(run(include_str!("../tests/fn_vectors/005fcf80_no_a.vec"), "fn_005fcf80_no_a", 3, false, true, true, CUE), 2);
+    }
+
+    #[test]
+    fn fn_005fcf80_no_b_contact() {
+        assert_eq!(run(include_str!("../tests/fn_vectors/005fcf80_no_b.vec"), "fn_005fcf80_no_b", 3, true, false, true, CUE), 2);
+    }
+
+    #[test]
+    fn fn_005fcf80_none_contact() {
+        assert_eq!(run(include_str!("../tests/fn_vectors/005fcf80_none.vec"), "fn_005fcf80_none", 2, false, false, true, CUE), 1);
     }
 }
