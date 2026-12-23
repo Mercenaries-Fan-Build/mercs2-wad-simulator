@@ -1,0 +1,31 @@
+# FUN_00634280 with no buffer table (`[manager+8]` 0, `0x6342C0`): the held slot goes to pending. The spec of the other
+# branches is 00634280.yaml; here `+8` is a plain zero word (a case cannot clear that spec's pointer field).
+function: 0x00634280
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: show_name, convention: cdecl, args: [], returns: 0, at: 0x00634170}
+  - {name: state, convention: stdcall, args: [{name: p}], returns: 0, at: 0x00634fa0}
+  - {name: apply, convention: cdecl, args: [], returns: 0, at: 0x006366c0}
+args:
+  - name: mgr
+    kind: inout
+    reg: eax
+    size: 0xA888
+    fields:
+      - {name: table, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: none}
+      - {name: held2, offset: 0x3940, kind: u8}
+      - {name: held, offset: 0xA880, kind: int}
+  - {name: slot, kind: int, reg: edi}
+  - {name: table, kind: heap, size: 0x320}
+  - {name: buf, kind: heap, size: 0x3460}
+  - {name: flags, kind: heap, size: 0x70, fields: [{name: may, offset: 0x61, kind: u8}]}
+  - name: flags_ptr
+    kind: global
+    address: 0x01175CDC
+    size: 4
+    fields: [{name: p, offset: 0, kind: ptr, to: flags}]
+capture: ["out:mgr", calls]
+cases:
+  - {slot: 2, mgr: {held2: 1, held: 2}, flags: {may: 1}}
