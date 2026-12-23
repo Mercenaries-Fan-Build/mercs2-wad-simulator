@@ -10209,6 +10209,20 @@ impl StreamingWorld {
         self.sampler_of(guid, model, handle, &lookup)
     }
 
+    /// `0x43D200(clip)` for the human `guid`: the animation asset of that name hash bound to a sampler at rate 1.0
+    /// (`0x745860`), with the bone table of his model; `None` for a name the archive does not hold. DEPARTURE: the exe's
+    /// lookup (`0x4E7B60` -> `0x874150` with the type hash of `animation`) answers only for a resident asset, which a
+    /// script makes so with `Pg.LoadAsset(name, "animation")`; the port reads the archive on first use.
+    pub fn asset_clip(&mut self, guid: u32, clip: u32) -> Result<Option<crate::spawn::ActionClip>, String> {
+        let model = self.catalog.get(guid).and_then(|o| o.model).ok_or_else(|| format!("human 0x{guid:08X}: no ModelName"))?;
+        let Some(asset) = soldier_clip(&mut self.wad, &mut self.clip_assets, &mut self.clip_anims, clip)? else { return Ok(None) };
+        let Some(anim) = self.soldier_clip_anim(clip) else { return Ok(None) };
+        let mut sampler = mercs2_anim::graph::Sampler::new();
+        sampler.owner = guid;
+        sampler.set_asset(Some(asset), |_, _| {}, |_, _| {})?;
+        Ok(Some((sampler, anim, self.skeleton_table(model)?)))
+    }
+
     /// The clip a rider's action plays in his seat's vehicle: `0x743F20` over the VehicleAnimationLookup, keyed by the vehicle's
     /// `VehicleAnimationSet` (`identity`) and the rider's seat (`seat_name`), on a sampler bound to it. [`RiderClip::Placeholder`] when
     /// no row survives (the exe then plays `0x9D886544`, which no animgroup holds); `None` for a clip the archive does not hold.
