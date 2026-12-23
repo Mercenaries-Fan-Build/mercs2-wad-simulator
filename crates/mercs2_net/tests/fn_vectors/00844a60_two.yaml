@@ -1,0 +1,33 @@
+name: "0x844A60: the state is not 5 but slot 0x10 answers 2, and the core has no slot 0x3C object"
+function: 0x00844a60
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: xdad0, convention: cdecl, args: [], returns: 0x017D0C80, at: 0x0096DAD0}
+  - {name: x8457d0, convention: stdcall, args: [{name: a}], returns: 0, at: 0x008457D0}
+  - {name: s0C_0C80, convention: thiscall, args: [{name: this}], returns: 4}
+  - {name: s10_0C80, convention: thiscall, args: [{name: this}], returns: 2}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s08_0D00, convention: thiscall, args: [{name: this}, {name: lob}], returns: 0}
+  - {name: s00_4000, convention: thiscall, args: [{name: this}, {name: flags}], returns: 0}
+  - {name: s3C_0C00, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: self, kind: int, reg: eax, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: r, offset: 0x128, kind: int, min: 0x017D4000, max: 0x017D4000, edges: bounded, default: 0x017D4000}]}
+  - {name: flags, kind: global, address: 0x01176458, size: 2, fields: [{name: f, offset: 0, kind: u8, edges: none}, {name: g, offset: 1, kind: u8, edges: none}]}
+  - {name: b0, kind: global, address: 0x00FF44B0, size: 4}
+  - {name: b8, kind: global, address: 0x00FF44B8, size: 4}
+  - {name: sock, kind: global, address: 0x00CE8E98, size: 4}
+  - {name: instance, kind: global, address: 0x0117645C, size: 4}
+  - {name: rec, kind: global, address: 0x017D4000, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2A00, max: 0x017D2A00, edges: bounded, default: 0x017D2A00}]}
+  - {name: vt_rec, kind: global, address: 0x017D2A00, size: 4, fields: [{name: f, offset: 0, kind: stub, to: s00_4000}]}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}, {name: g, offset: 0x3C, kind: stub, to: s3C_0C00}]}
+  - {name: obj_alt, kind: global, address: 0x017D0C80, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2800, max: 0x017D2800, edges: bounded, default: 0x017D2800}]}
+  - {name: vt_alt, kind: global, address: 0x017D2800, size: 0x20, fields: [{name: f, offset: 0x0C, kind: stub, to: s0C_0C80}, {name: g, offset: 0x10, kind: stub, to: s10_0C80}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 8, kind: stub, to: s08_0D00}]}
+capture: [calls, "mem:0x017D0000:0x200", "mem:0x01176458:2", "mem:0x00FF44B0:4", "mem:0x00FF44B8:4", "mem:0x0117645C:4"]
+cases:
+  - {flags: {f: 0, g: 0}, instance: "00007d01"}
