@@ -120,28 +120,72 @@ pub struct PcmSource {
     freq: Option<u32>,
     /// The mixer rate the frequency was given against (`None` for a source built at the mixer rate).
     dst_rate: Option<u32>,
-    /// Wave loops left (the wave's `+0xBC`).
-    loops: u32,
-    /// The Doppler factor the mix multiplies the frequency by (wave `+0xA8`).
-    doppler: f32,
+    /// The wave object's words. The mix reads the loops left (`+0xBC`) and the Doppler factor (`+0xA8`).
+    base: Box<WaveBase>,
     /// The wave stopped at its end.
     finished: bool,
-    /// Wave `+0x38` / `+0x3C`, the two words `0x00839290` writes; start `[0, 0]` (`0x0083D8E7`).
-    words_38: [u32; 2],
-    /// Wave `+0x40` / `+0x44`, the two words `0x008393B0` writes; start `[0, 0]` (`0x0083D8ED`).
-    words_40: [u32; 2],
-    /// Wave `+0x50` / `+0x54`, the two words `0x008392C0` writes; start `[0, 0]` (`0x0083D8F6`).
-    words_50: [u32; 2],
-    /// Wave `+0xB0`, the float `0x008392F0` writes; start 1.0 (`0x0083D953`).
-    value_b0: f32,
-    /// Wave `+0xB4`, the float `0x00839320` writes; start 1.0 (`0x0083D95B`).
-    value_b4: f32,
 }
 
 /// The fields of the wave object the port holds, at the values the base constructor `0x0083D8C0` writes (called per
 /// pooled object from `0x00833E80`, which then sets the wave vtable `0x00BE2240`).
+///
+/// Three vtables serve it: `0x00BE2658` (the abstract base, whose destructor is `0x0083D890`), `0x00BE24D0` (the wave,
+/// which this constructor sets) and `0x00BE2240` (the DirectSound wave, `PalSoundWaveDX8`, which overrides the open
+/// slot `+0x10` and adds the streaming slots). A slot offset named below is an offset into the last two.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaveBase {
+    /// `+0x14`: the third word of [`WaveBase::init`].
+    pub word_14: u32,
+    /// `+0x18`: the wave data object (its word `+0x04` counts the holders in bits 2 to 15); 0 when there is none.
+    pub data: u32,
+    /// `+0x1C`: the word slot `+0x134` (`0x00839270`) writes.
+    pub word_1c: u32,
+    /// `+0x20` / `+0x24` / `+0x28`: the three stream buffer records ([`StreamRecord`]); 0 when empty.
+    pub buffers: [u32; 3],
+    /// `+0x2C`.
+    pub word_2c: u32,
+    /// `+0x30`: an object the release deletes through its vtable `+0x00`; 0 when there is none.
+    pub filter: u32,
+    /// `+0x48`: the word slot `+0x13C` (`0x00974E00`) writes.
+    pub word_48: u32,
+    /// `+0x58`: the sample offset [`WaveBase::seek_seconds`] writes.
+    pub word_58: u32,
+    /// `+0x60` to `+0x70`: five floats, 1.0 but for `+0x64`, the float at `0x00BEA9B0` (10000.0).
+    pub floats_60: [f32; 5],
+    /// `+0x74` to `+0x83`: the wave's format block; `+0x78` (the second word) is its sample rate.
+    pub format: [u32; 4],
+    /// `+0x9C`: the playback frequency, a copy of `+0x78` until slot `+0xFC` (`0x008391A0`) writes it.
+    pub rate: u32,
+    /// `+0xA0`: a factor of the master volume (`0x0083E1D0`).
+    pub volume_a0: f32,
+    /// `+0xA4`: a factor of the master volume (`0x0083E1D0`).
+    pub volume_a4: f32,
+    /// `+0xAC`: a factor of the master volume (`0x0083E1D0`), the distance volume.
+    pub volume_ac: f32,
+    /// `+0xB8`.
+    pub word_b8: u32,
+    /// `+0xC0` / `+0xC4`: -1.
+    pub words_c0: [u32; 2],
+    /// `+0xC8`.
+    pub word_c8: u32,
+    /// `+0xCC`: the buffer's play cursor in samples (slot `+0x84` reads it).
+    pub cursor: u32,
+    /// `+0xD0`, a 16-bit word.
+    pub word_d0: u16,
+    /// `+0xD4`: the volume `0x0083E1D0` multiplies into every output.
+    pub volume_d4: f32,
+    /// `+0xD8` to `+0xEC`: the six output-channel multipliers.
+    pub channels: [f32; 6],
+    /// `+0xF0`: the wave's state, written through slot `+0xB4` (`0x0083E7B0`): 0 to 5.
+    pub state: u32,
+    /// Bytes `+0xF4` to `+0xF7`.
+    pub flags: [u8; 4],
+    /// Byte `+0xF8`: a volume changed since `0x0083E1D0` last computed the mix volumes.
+    pub dirty: bool,
+    /// `+0xFC`: the float at `0x00BEA9AC` (`f32::MAX`).
+    pub value_fc: f32,
+    /// `+0x100` to `+0x118`: seven floats at 1.0.
+    pub floats_100: [f32; 7],
     /// `+0x38` / `+0x3C`: 0, 0.
     pub words_38: [u32; 2],
     /// `+0x40` / `+0x44`: 0, 0.
@@ -163,28 +207,408 @@ impl WaveBase {
     pub fn construct() -> WaveBase {
         /// The float at `0x00B9B664`.
         const ONE: f32 = 1.0;
-        WaveBase { words_38: [0, 0], words_40: [0, 0], words_50: [0, 0], doppler: ONE, value_b0: ONE, value_b4: ONE, loops: 0 }
+        /// The float at `0x00BEA9B0`.
+        const TEN_THOUSAND: f32 = 10000.0;
+        WaveBase {
+            words_38: [0, 0],
+            words_40: [0, 0],
+            words_50: [0, 0],
+            doppler: ONE,
+            value_b0: ONE,
+            value_b4: ONE,
+            loops: 0,
+            word_14: 0,
+            data: 0,
+            word_1c: 0,
+            buffers: [0; 3],
+            word_2c: 0,
+            filter: 0,
+            word_48: 0,
+            word_58: 0,
+            floats_60: [ONE, TEN_THOUSAND, ONE, ONE, ONE],
+            format: [0; 4],
+            rate: 0,
+            volume_a0: ONE,
+            volume_a4: ONE,
+            volume_ac: ONE,
+            word_b8: 0,
+            words_c0: [u32::MAX; 2],
+            word_c8: 0,
+            cursor: 0,
+            word_d0: 0,
+            volume_d4: ONE,
+            channels: [ONE; 6],
+            state: 0,
+            flags: [0; 4],
+            dirty: false,
+            value_fc: f32::MAX,
+            floats_100: [ONE; 7],
+        }
     }
+
+    /// Slot `+0x04`, `0x0083DAE0`: start the object over for a wave of `format` played `loops` extra times. `word_14`
+    /// goes to `+0x14` and `flag_f6` to byte `+0xF6`. `+0x34`, `+0x5C`, the play cursor `+0xCC` and `+0x100` to
+    /// `+0x118` keep what they held.
+    pub fn init(&mut self, format: [u32; 4], loops: u32, word_14: u32, flag_f6: u8) {
+        let built = WaveBase::construct();
+        *self = WaveBase {
+            word_14,
+            loops,
+            format,
+            rate: format[1],
+            flags: [0, 0, flag_f6, 1],
+            dirty: true,
+            cursor: self.cursor,
+            floats_100: self.floats_100,
+            ..built
+        };
+    }
+
+    /// The test every float setter makes before it stores: the dirty byte stays set once set, and is set when the old
+    /// and new values differ by more than the float at `0x00B92958` (bits `0x3B03126F`, 0.002). A NaN difference does
+    /// not set it (`COMISS` / `JA`).
+    fn mark_change(&mut self, old: f32, new: f32) {
+        const EPSILON: f32 = f32::from_bits(0x3B03_126F);
+        self.dirty = self.dirty || (old - new).abs() > EPSILON;
+    }
+
+    /// Slot `+0xCC`, `0x00838FF0`: write the volume factor at `+0xA0`, marking a change.
+    pub fn set_volume_a0(&mut self, v: f32) {
+        self.mark_change(self.volume_a0, v);
+        self.volume_a0 = v;
+    }
+
+    /// Slot `+0xD4`, `0x00839060`: write the volume factor at `+0xA4`, marking a change.
+    pub fn set_volume_a4(&mut self, v: f32) {
+        self.mark_change(self.volume_a4, v);
+        self.volume_a4 = v;
+    }
+
+    /// Slot `+0xEC`, `0x00839120`: write the volume factor at `+0xAC`, marking a change.
+    pub fn set_volume_ac(&mut self, v: f32) {
+        self.mark_change(self.volume_ac, v);
+        self.volume_ac = v;
+    }
+
+    /// Slot `+0x104`, `0x0083DE50`: write the volume at `+0xD4`, marking a change.
+    pub fn set_volume_d4(&mut self, v: f32) {
+        self.mark_change(self.volume_d4, v);
+        self.volume_d4 = v;
+    }
+
+    /// Slot `+0x10C`, `0x008391D0`: write output channel `index`'s multiplier at `+0xD8 + 4 * index`, marking a
+    /// change. The exe does not check the index (6 would be the state word `+0xF0`); its caller, the instance update
+    /// `0x00836C70`, passes 0 to 5. `false`, with nothing written, for an index past 5.
+    pub fn set_channel(&mut self, index: usize, v: f32) -> bool {
+        let Some(&old) = self.channels.get(index) else {
+            return false;
+        };
+        self.mark_change(old, v);
+        self.channels[index] = v;
+        true
+    }
+
+    /// Slot `+0xE4`, `0x008390F0`: write the Doppler factor at `+0xA8`. It marks no change.
+    pub fn set_doppler(&mut self, factor: f32) {
+        self.doppler = factor;
+    }
+
+    /// Slot `+0x128`, `0x00974D50`: the word at `+0x18`. Other classes' vtables hold the same body.
+    pub fn data(&self) -> u32 {
+        self.data
+    }
+
+    /// Slot `+0x12C`, `0x00974D40`: write the word at `+0x18`. Other classes' vtables hold the same body.
+    pub fn set_data(&mut self, data: u32) {
+        self.data = data;
+    }
+
+    /// Slot `+0x13C`, `0x00974E00`: write the word at `+0x48`. Other classes' vtables hold the same body.
+    pub fn set_word_48(&mut self, v: u32) {
+        self.word_48 = v;
+    }
+
+    /// Slot `+0xB4`, `0x0083E7B0`: write the state word at `+0xF0`.
+    pub fn set_state(&mut self, state: u32) {
+        self.state = state;
+    }
+
+    /// Slot `+0x0C`, `0x0083DC40` (which goes on at `0x0083DC72` after a SecuROM splice): give up everything the wave
+    /// holds and return it to state 0. The data object loses one holder and is deleted with the last; the three
+    /// stream buffers are released (reasons `0x12` to `0x14`); the filter is deleted; the volumes `+0x100` to
+    /// `+0x118` return to 1.0 and `+0xFC` to `f32::MAX`. (The exe also calls slot `+0x08`, which is empty in both
+    /// vtables.)
+    pub fn release(&mut self, host: &mut impl WaveHost) {
+        /// The word at `0x0245D99C` (SecuROM data, read from the memory dump): the holder-count bits of the data
+        /// object's word `+0x04`, tested by the instruction of the splice hop `0x00581C6D`.
+        const HOLDERS: u16 = 0xFFFC;
+        if self.data != 0 {
+            let refs = host.data_refs(self.data);
+            *refs = ((*refs >> 2).wrapping_sub(1) << 2) | (*refs & 3);
+            if *refs & HOLDERS == 0 {
+                host.delete_data(self.data);
+            }
+            self.data = 0;
+        }
+        for (slot, reason) in [(0, 0x12), (1, 0x13), (2, 0x14)] {
+            if self.buffers[slot] != 0 {
+                host.release_record(self.buffers[slot], reason);
+                self.buffers[slot] = 0;
+            }
+        }
+        if self.filter != 0 {
+            host.delete_filter(self.filter);
+        }
+        self.filter = 0;
+        self.set_state(0);
+        self.flags[0] = 0;
+        self.flags[3] = 1;
+        self.dirty = true;
+        self.floats_100 = [1.0; 7];
+        self.value_fc = f32::MAX;
+    }
+
+    /// Slot `+0x10` of the wave vtable, `0x0083DD60`: take `data` as the wave to play, unless the wave already has
+    /// one. `bounds` goes to `+0x50`, `word_48` to `+0x48`, `start` to both `+0x40` and `+0x38`, and the state is 0.
+    pub fn open(&mut self, data: u32, bounds: [u32; 2], word_48: u32, start: [u32; 2]) {
+        if self.data() != 0 {
+            return;
+        }
+        self.set_data(data);
+        self.words_50 = bounds;
+        self.words_40 = start;
+        self.words_38 = start;
+        self.set_word_48(word_48);
+        self.set_state(0);
+    }
+
+    /// Slot `+0x14`, `0x0083DE00`: drop the data word, write `+0x1C` and `+0x48`, and set state 3.
+    pub fn open_without_data(&mut self, word_1c: u32, word_48: u32) {
+        self.set_data(0);
+        self.word_1c = word_1c;
+        self.set_word_48(word_48);
+        self.set_state(3);
+    }
+
+    /// The DirectSound wave's slot `+0x10`, `0x00839620`: [`WaveBase::open`], then, if the wave has data, one step of
+    /// [`WaveBase::update_stream`].
+    pub fn open_streaming(&mut self, data: u32, bounds: [u32; 2], word_48: u32, start: [u32; 2], host: &mut impl WaveHost) {
+        self.open(data, bounds, word_48, start);
+        if self.data() != 0 {
+            self.update_stream(host);
+        }
+    }
+
+    /// Slot `+0x54`, `0x0083E140`: step the stream ([`WaveBase::update_stream`], slot `+0x98`) unless the wave has
+    /// failed (state 5, slot `+0x28`, `0x00838E60`). Returns whether it stepped.
+    pub fn service(&mut self, host: &mut impl WaveHost) -> bool {
+        if self.state == 5 {
+            return false;
+        }
+        self.update_stream(host);
+        true
+    }
+
+    /// The DirectSound wave's slot `+0x84`, `0x0083AC00`: the play position in seconds of the wave's own sample rate
+    /// (`+0x78`): the cursor `+0xCC` less the low word of `+0x50`, plus the offset `+0x58`, both unsigned. The exe
+    /// computes it on the x87 stack at the thread's precision, 53 bits here.
+    pub fn position_seconds(&self) -> f64 {
+        let played = f64::from(self.cursor.wrapping_sub(self.words_50[0]));
+        (played + f64::from(self.word_58)) / f64::from(self.format[1] as i32)
+    }
+
+    /// The DirectSound wave's slot `+0x88`, `0x0083AC40`: set the offset `+0x58` to `seconds` of the wave's sample
+    /// rate, moved on to the next multiple of 128 samples (an exact multiple moves on by 128). 0.0 and -0.0 give 0.
+    pub fn seek_seconds(&mut self, seconds: f32) {
+        if seconds == 0.0 {
+            self.word_58 = 0;
+            return;
+        }
+        let samples = f64::from(self.format[1] as i32) * f64::from(seconds);
+        let pad = 0x80 - (fistp_qword(samples) as u32 & 0x7F);
+        self.word_58 = fistp_qword(samples + f64::from(pad as i32)) as u32;
+    }
+
+    /// The DirectSound wave's slot `+0x98`, `0x00839870`: one step of a streamed wave. The state (`+0xF0`) decides:
+    ///
+    /// * 0 asks for the first buffer at the start offset `+0x40` (and, for a looping wave that does not start at 0,
+    ///   the loop buffer at 0), then goes to 1; a wave that starts at 0 and loops keeps its first buffer as its loop
+    ///   buffer too.
+    /// * 1 waits for the first buffer to be filled, then goes to 2.
+    /// * 2 and 3 swap on the first buffer's filled byte.
+    /// * 4 takes the loop buffer as the first and goes to 3.
+    ///
+    /// Then, with no next buffer and reading allowed, it asks for the one after the first; and in state 3, when the
+    /// play offset `+0x38` has left the first buffer, the next one takes its place. A wave with no first buffer, or a
+    /// bad one, fails (state 5).
+    pub fn update_stream(&mut self, host: &mut impl WaveHost) {
+        if self.data == 0 || self.state == 5 {
+            return;
+        }
+        let next_state = match self.state {
+            4 => {
+                if self.buffers[2] == 0 {
+                    self.set_state(5);
+                    return;
+                }
+                host.release_record(self.buffers[0], 0x28);
+                self.buffers[0] = self.buffers[2];
+                host.record(self.buffers[0]).hold(0x26);
+                Some(3)
+            }
+            0 => {
+                let start = wide(self.words_40);
+                if start != 0 {
+                    if self.loops != 0 {
+                        self.buffers[2] = host.read(0);
+                    }
+                    self.buffers[0] = host.read(start);
+                } else {
+                    self.buffers[0] = host.read(0);
+                    if self.buffers[0] != 0 && self.loops != 0 {
+                        self.buffers[2] = self.buffers[0];
+                        host.record(self.buffers[0]).hold(0x27);
+                    }
+                }
+                if self.buffers[0] != 0 && host.record(self.buffers[0]).header.flag_b == 0 {
+                    Some(1)
+                } else {
+                    if self.buffers[2] != 0 {
+                        host.release_record(self.buffers[2], 0x24);
+                        self.buffers[2] = 0;
+                    }
+                    self.set_state(5);
+                    return;
+                }
+            }
+            1 => {
+                let bad = self.buffers[0] == 0 || host.record(self.buffers[0]).header.flag_b != 0;
+                if bad {
+                    self.set_state(5);
+                    return;
+                }
+                if host.record(self.buffers[0]).header.flag_a == 0 {
+                    return;
+                }
+                Some(2)
+            }
+            state @ (2 | 3) => {
+                if self.buffers[0] == 0 {
+                    host.release_buffers(self);
+                    return;
+                }
+                let filled = host.record(self.buffers[0]).header.flag_a != 0;
+                match (state, filled) {
+                    (2, true) => Some(3),
+                    (3, false) => Some(2),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(state) = next_state {
+            self.set_state(state);
+        }
+        // States above 5 reach here with whatever `+0x20` holds; the exe faults on an empty one.
+        if self.buffers[0] == 0 {
+            return;
+        }
+        if self.buffers[1] == 0 && host.may_read_ahead() {
+            let first = host.record(self.buffers[0]);
+            let end = first.offset().wrapping_add(u64::from(first.header.frames));
+            self.buffers[1] = host.read(end.wrapping_sub(wide(self.words_50)));
+        }
+        let first = host.record(self.buffers[0]);
+        let from = first.offset().wrapping_sub(wide(self.words_50));
+        let size = u64::from(first.header.frames);
+        if self.state != 3 {
+            return;
+        }
+        let play = wide(self.words_38);
+        if play < from || from.wrapping_add(size) <= play {
+            host.release_record(self.buffers[0], 0x25);
+            self.buffers[0] = self.buffers[1];
+            self.buffers[1] = 0;
+        }
+    }
+}
+
+/// A 64-bit word the exe holds as low and high halves.
+fn wide(w: [u32; 2]) -> u64 {
+    u64::from(w[0]) | (u64::from(w[1]) << 32)
+}
+
+/// x87 `FISTP qword` with the rounding control set to chop: `i64::MIN` for a NaN and out of range.
+fn fistp_qword(v: f64) -> i64 {
+    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&v) {
+        v as i64
+    } else {
+        i64::MIN
+    }
+}
+
+/// A stream buffer record, what `+0x20` / `+0x24` / `+0x28` of a wave point at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StreamRecord {
+    /// The words `0x008393D0` reads too: `+0x38` (here the low word of the buffer's file offset), `+0x44` (here its
+    /// size in bytes), `+0x48`, the filled byte `+0x4C` and the failed byte `+0x4D`.
+    pub header: ChunkHeader,
+    /// `+0x3C`: the high word of the file offset.
+    pub offset_hi: u32,
+    /// `+0x50`: entries of the log at `+0x54`.
+    pub log_len: u32,
+    /// `+0x54`: who took hold of the buffer.
+    pub log: [u32; 8],
+    /// `+0x98`, a 16-bit holder count.
+    pub refs: u16,
+}
+
+impl StreamRecord {
+    fn offset(&self) -> u64 {
+        wide([self.header.bytes, self.offset_hi])
+    }
+
+    /// Note `who` in the log if it has room, and count one holder more.
+    fn hold(&mut self, who: u32) {
+        if let Some(entry) = self.log.get_mut(self.log_len as usize) {
+            *entry = who;
+            self.log_len += 1;
+        }
+        self.refs = self.refs.wrapping_add(1);
+    }
+}
+
+/// What a wave calls outside itself: the objects its words point at and the streaming code the port does not have.
+pub trait WaveHost {
+    /// The word `+0x04` of the data object `data`.
+    fn data_refs(&mut self, data: u32) -> &mut u16;
+    /// The data object's vtable `+0x04` with argument 1: delete it.
+    fn delete_data(&mut self, data: u32);
+    /// The filter's vtable `+0x00` with argument 1: delete it.
+    fn delete_filter(&mut self, filter: u32);
+    /// The stream buffer record at `record`.
+    fn record(&mut self, record: u32) -> &mut StreamRecord;
+    /// `0x00833380` (`ecx` = the reason, `edi` = the record): let a buffer go.
+    fn release_record(&mut self, record: u32, reason: u32);
+    /// `0x0083E060`: ask for the buffer at `offset` of the wave's data; the record, or 0.
+    fn read(&mut self, offset: u64) -> u32;
+    /// The object `0x00830610` returns, asked through its vtable `+0x20` whether another read may be queued.
+    fn may_read_ahead(&mut self) -> bool;
+    /// The wave's slot `+0x20`, `0x0083E000`: release all three buffers.
+    fn release_buffers(&mut self, wave: &mut WaveBase);
 }
 
 impl PcmSource {
     /// Samples **already at the mixer rate**.
     pub fn new(data: Vec<i16>, channels: usize) -> PcmSource {
-        let base = WaveBase::construct();
         PcmSource {
             data: PcmData::Resident(data),
             channels: channels.max(1),
             pos: 0,
             freq: None,
             dst_rate: None,
-            loops: base.loops,
-            doppler: base.doppler,
+            base: Box::new(WaveBase::construct()),
             finished: false,
-            words_38: base.words_38,
-            words_40: base.words_40,
-            words_50: base.words_50,
-            value_b0: base.value_b0,
-            value_b4: base.value_b4,
         }
     }
 
@@ -199,52 +623,52 @@ impl PcmSource {
 
     /// Wave vtable `+0x144`, `0x00839290`: write the words at `+0x38` and `+0x3C`.
     pub fn set_words_38(&mut self, a: u32, b: u32) {
-        self.words_38 = [a, b];
+        self.base.words_38 = [a, b];
     }
 
     /// The words at `+0x38` / `+0x3C`.
     pub fn words_38(&self) -> [u32; 2] {
-        self.words_38
+        self.base.words_38
     }
 
     /// `0x008393B0`: write the words at `+0x40` and `+0x44`.
     pub fn set_words_40(&mut self, a: u32, b: u32) {
-        self.words_40 = [a, b];
+        self.base.words_40 = [a, b];
     }
 
     /// The words at `+0x40` / `+0x44`.
     pub fn words_40(&self) -> [u32; 2] {
-        self.words_40
+        self.base.words_40
     }
 
     /// `0x008392C0`: write the words at `+0x50` and `+0x54`.
     pub fn set_words_50(&mut self, a: u32, b: u32) {
-        self.words_50 = [a, b];
+        self.base.words_50 = [a, b];
     }
 
     /// The words at `+0x50` / `+0x54`.
     pub fn words_50(&self) -> [u32; 2] {
-        self.words_50
+        self.base.words_50
     }
 
     /// `0x008392F0`: write the float at `+0xB0`.
     pub fn set_value_b0(&mut self, v: f32) {
-        self.value_b0 = v;
+        self.base.value_b0 = v;
     }
 
     /// The float at `+0xB0`.
     pub fn value_b0(&self) -> f32 {
-        self.value_b0
+        self.base.value_b0
     }
 
     /// `0x00839320`: write the float at `+0xB4`.
     pub fn set_value_b4(&mut self, v: f32) {
-        self.value_b4 = v;
+        self.base.value_b4 = v;
     }
 
     /// The float at `+0xB4`.
     pub fn value_b4(&self) -> f32 {
-        self.value_b4
+        self.base.value_b4
     }
 
     /// A streamed clip that plays at `src_rate` Hz into a `dst_rate` mixer.
@@ -259,7 +683,7 @@ impl PcmSource {
     /// start, keeping the overshoot — and, the count being positive, it is set to count − 1 (vtable
     /// `+0x114`, `0x00839230`). `0xFF` is 255 like any other count: 256 plays.
     pub fn with_loops(mut self, loops: u32) -> PcmSource {
-        self.loops = loops;
+        self.base.loops = loops;
         self
     }
 
@@ -298,7 +722,7 @@ impl PcmSource {
         if self.freq.is_none() {
             return Err(MixerError::NoMixerRate);
         }
-        self.doppler = factor;
+        self.base.set_doppler(factor);
         Ok(())
     }
 
@@ -306,7 +730,7 @@ impl PcmSource {
     /// Doppler factor, on the x87 stack (the product of two singles is exact in double), truncated
     /// (`fistp` with the rounding control set to chop) and kept to its low 32 bits.
     fn mixing_freq(&self, f: u32) -> u32 {
-        (f64::from(f as f32) * f64::from(self.doppler)).trunc() as i64 as u32
+        (f64::from(f as f32) * f64::from(self.base.doppler)).trunc() as i64 as u32
     }
 
     fn frames(&self) -> i64 {
@@ -328,13 +752,13 @@ impl PcmSource {
     /// `FUN_00839e90`: at the end of the data, wrap (true) or stop (false).
     fn end_of_data(&mut self) -> bool {
         let len = self.frames();
-        if self.loops == 0 {
+        if self.base.loops == 0 {
             self.pos = len << 32;
             self.finished = true;
             return false;
         }
         self.pos -= len << 32;
-        self.loops -= 1;
+        self.base.loops -= 1;
         true
     }
 
@@ -440,7 +864,7 @@ impl SampleSource for PcmSource {
         written
     }
     fn is_finished(&self) -> bool {
-        self.finished || (self.pos_int() >= self.frames() && self.loops == 0)
+        self.finished || (self.pos_int() >= self.frames() && self.base.loops == 0)
     }
     fn reset(&mut self) {
         self.pos = 0;
