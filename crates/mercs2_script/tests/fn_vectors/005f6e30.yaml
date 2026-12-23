@@ -1,0 +1,28 @@
+# 0x005F6E30, ObjectFilter.ClearFilter on a filter without a token array: true; a non-userdata answers nil.
+function: 0x005f6e30
+name: fn_005f6e30
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x48}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0x40, kind: ptr, to: flt}
+      - {name: t1, offset: 0x44, kind: int, default: 2, edges: none}
+  - {name: flt, kind: heap, size: 0x24}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 3}}
