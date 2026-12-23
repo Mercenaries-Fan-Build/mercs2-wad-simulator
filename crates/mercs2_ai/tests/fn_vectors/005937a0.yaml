@@ -1,0 +1,83 @@
+# 0x5937A0: `behaviours::start_all`, the actor's choice. ECX = the node, stack dt; `ret 4`; AL = the answer.
+# It adds dt to +0x54; while the period +0x44[lod] (lod = actor+0x74) is above the sum it answers the byte +0x58. Else +0x54 = 0 and,
+# for every child (+0x64, then +0x60): clear bit 0 of +0x2C; skip bit 3; skip when lod < (bit9)*2 + bit8; skip bit 10 when the actor's
+# +0x78 is 0; vtable +8 (score, ST0) above [0xB9B690] = 0; vtable +0xC(dt): when true set bit 0. Answers 1 if any, else bit 7 of the node.
+# World: a node `p` with four children c0..c3, one shared vtable, one actor record. The virtual slots are small functions poked into
+# unused image memory that append (tag, value) pairs to a log at 0x011A5000 (count at +0, pairs from +4) and answer from the node:
+# score  (tag 1, this): `fld [ecx+0x90]`;  choose (tag 2, this; tag 3, arg): `mov eax,[ecx+0x94]; ret 4`;
+# update (tag 4, 3): `[ecx+0x98]`;  body (tag 5, 3): `[ecx+0x9C]`;  enter (6), leave (7), unlink (8), +4 (9): `ret`;  +0 (10): `ret 4`.
+# Log, +0x58, +0x54, flags: captured with the whole nodes.
+function: 0x005937A0
+name: fn_005937a0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175E52, bytes: "00"}
+  - {address: 0x011A4C00, bytes: "8b1500501a01c704d504501a0101000000890cd508501a01ff0500501a01d98190000000c3"}
+  - {address: 0x011A4C80, bytes: "8b1500501a01c704d504501a0102000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b8194000000c20400"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: dt, kind: f32, min: 0, max: 0.5, edges: none, default: 0.1}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: score, offset: 0x08, kind: int, edges: none, min: 0x011A4C00, max: 0x011A4C00, default: 0x011A4C00}
+      - {name: choose, offset: 0x0C, kind: int, edges: none, min: 0x011A4C80, max: 0x011A4C80, default: 0x011A4C80}
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - &vt {name: vt, offset: 0, kind: ptr, to: vt}
+      - &name {name: name, offset: 0x24, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - &flags {name: flags, offset: 0x2C, kind: int, edges: none, min: 0, max: 0x7FF, default: 0}
+      - &sp0 {name: sp0, offset: 0x44, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &sp1 {name: sp1, offset: 0x48, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &sp2 {name: sp2, offset: 0x4C, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &sp3 {name: sp3, offset: 0x50, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &stime {name: stime, offset: 0x54, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &ans {name: ans, offset: 0x58, kind: u8, edges: none, min: 0, max: 1, default: 0}
+      - &actor {name: actor, offset: 0x68, kind: ptr, to: a}
+      - &score {name: score, offset: 0x90, kind: f32, edges: none, min: -1, max: 3, default: 1}
+      - &may {name: may, offset: 0x94, kind: int, edges: none, min: 0, max: 1, default: 1}
+      - {name: child, offset: 0x64, kind: ptr, to: c0}
+  - name: c0
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may, {name: sib, offset: 0x60, kind: ptr, to: c1}]
+  - name: c1
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may, {name: sib, offset: 0x60, kind: ptr, to: c2}]
+  - name: c2
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may, {name: sib, offset: 0x60, kind: ptr, to: c3}]
+  - name: c3
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may]
+  - name: a
+    kind: inout
+    size: 0x98
+    fields:
+      - {name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 3, default: 3}
+      - {name: near, offset: 0x78, kind: u8, edges: none, min: 0, max: 1, default: 1}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x204, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: [eax, "out:p", "out:c0", "out:c1", "out:c2", "out:c3", "mem:0x011A5000:0x204"]
+cases:
+  - {}
+  - {p: {sp3: 0.5, ans: 1}}
+  - {p: {sp3: 0.5, ans: 0}}
+  - {dt: 0.25, p: {sp3: 0.25}}
+  - {dt: "nan", p: {sp3: 0.5}}
+  - {p: {sp3: "nan"}}
+  - {p: {flags: 0x80}, c0: {may: 0}, c1: {may: 0}, c2: {may: 0}, c3: {may: 0}}
+  - {p: {flags: 0x80}, c0: {score: 0}, c1: {score: -1}, c2: {score: "nan"}, c3: {score: "-0"}}
+  - {c0: {flags: 9}, c1: {flags: 0x101}, c2: {flags: 0x201}, c3: {flags: 0x301}, a: {lod: 0}}
+  - {c0: {flags: 0x100}, c1: {flags: 0x200}, c2: {flags: 0x300}, c3: {flags: 0x400}, a: {lod: 1, near: 0}}
+  - {c0: {flags: 0x100}, c1: {flags: 0x200}, c2: {flags: 0x300}, c3: {flags: 0x400}, a: {lod: 2}}
+  - {c0: {flags: 0x100}, c1: {flags: 0x200}, c2: {flags: 0x300}, c3: {flags: 0x401}, a: {lod: 3}}
+  - {c0: {flags: 3, score: 0}, c1: {flags: 1}}
+generate: {seed: 37, count: 80, edges: false}
