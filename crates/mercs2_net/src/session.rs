@@ -263,7 +263,7 @@ impl Session {
     /// the session is already at the max-2 cap or the player is already present (the gate never seats a
     /// third peer). Faithful to the max-2 active-slot ceiling.
     pub fn join(&mut self, player: u32) -> Option<usize> {
-        if self.slots.iter().any(|s| *s == Some(player)) {
+        if self.slots.contains(&Some(player)) {
             return None;
         }
         let idx = self.slots.iter().position(|s| s.is_none())?;
