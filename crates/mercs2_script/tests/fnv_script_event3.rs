@@ -1,4 +1,6 @@
-//! Job script_event3: the events that complete objectives, run with the shipped scripts in the port's own VM.
+//! Job script_event3: the events that complete objectives, run with the shipped scripts in the port's own VM, and the
+//! parse and test of `Event.ObjectInSeat` against the exe's own bytes (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`, run
+//! with `mercs2_probe fn-vectors --image <mercs2_unpacked.exe> --dump <mid-mission dump>`).
 
 mod support {
     use std::cell::RefCell;
@@ -83,8 +85,14 @@ mod support {
         fn object_filter_objects(&self, handle: u64) -> Vec<u64> {
             self.filters.get(handle).map(|f| f.include.clone()).unwrap_or_default()
         }
+        /// The engine host's answer: the any-character sentinel in the set passes every player's character
+        /// (`0x005F87F0`'s `0xF0000000` arm).
         fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
-            self.filters.get(handle).is_some_and(|f| f.matches(guid, |_| false))
+            self.filters.get(handle).is_some_and(|f| {
+                let any_player = f.include.contains(&mercs2_player::roster::ANY_CHARACTER_SENTINEL)
+                    && self.world.borrow().roster.by_character(guid).is_some();
+                any_player || f.matches(guid, |_| false)
+            })
         }
         fn object_filter_live(&self, handle: u64) -> bool {
             self.filters.get(handle).is_some()
@@ -130,7 +138,142 @@ mod support {
     }
 }
 
+use mercs2_formats::fn_vectors::{End, Vectors};
+use mercs2_script::bindings::event::{action_letter_mask, in_seat_action_passes, seat_letter_mask};
 use support::{host, module, HERO};
+
+/// Parse a vectors file and check it is for `function`, for the PC v1.0 image, and that every case returned.
+fn vectors(text: &str, function: &str) -> Vectors {
+    let v = Vectors::parse(text).expect("vectors file parses");
+    assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+    assert_eq!(
+        v.header("image_sha256"),
+        Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"),
+        "vectors file was made on another image"
+    );
+    assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row of {function} must return");
+    v
+}
+
+fn word(block: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
+}
+
+#[test]
+fn fn_005f1b40_in_seat_parse_agrees_on_the_letter_masks() {
+    let v = vectors(include_str!("fn_vectors/005f1b40.vec"), "0x005f1b40");
+    let mut compared = 0;
+    for case in &v.cases {
+        let stack = &case.inputs[3];
+        // The two words are compared where both are strings (tag 4) and the parse succeeded.
+        if case.output_u32(0) & 0xFF != 1 || word(stack, 20) != 4 || word(stack, 28) != 4 {
+            continue;
+        }
+        let record = &case.outputs[1];
+        assert_eq!(record[0x28], seat_letter_mask(&case.inputs[4][0x10..]), "row {}: seat", case.index);
+        assert_eq!(record[0x29], action_letter_mask(&case.inputs[5][0x10..]), "row {}: action", case.index);
+        compared += 1;
+    }
+    assert!(compared >= 18, "{compared} rows");
+}
+
+#[test]
+fn fn_005f1cc0_in_seat_test_agrees_on_the_action_and_the_seat() {
+    let mut rows = [0, 0];
+    for (text, in_mask) in [
+        (include_str!("fn_vectors/005f1cc0.vec"), true),
+        (include_str!("fn_vectors/005f1cc0_noseat.vec"), false),
+    ] {
+        let v = vectors(text, "0x005f1cc0");
+        for case in &v.cases {
+            let (rec, msg) = (&case.inputs[0], &case.inputs[2]);
+            let got = in_seat_action_passes(rec[0x29], word(msg, 0x0C), rec[0x35] != 0, |entered| {
+                word(msg, if entered { 0x18 } else { 0x1C }) != 0 && in_mask
+            });
+            assert_eq!(u32::from(got), case.output_u32(0) & 0xFF, "row {} (seat in mask: {in_mask})", case.index);
+            rows[usize::from(got)] += 1;
+        }
+    }
+    assert!(rows[0] > 10 && rows[1] > 10, "{rows:?}");
+}
+
+/// `resident/mrxtaskobjectiveentervehicle.lua`: the shipped `_SetupEvents` registers `{uPlayer, uGuid, sSeat, "ei"}` with
+/// `uPlayer` the default `Player.GetAnyCharacter()`, or, for `Player.GetAllCharacters()` (`pmccon003.lua:94`),
+/// `{GetAnyCharacter(), uGuid, "a", "e"}`: the player's character taking the seat calls `_TargetEntered`, another
+/// character does not.
+#[test]
+fn the_enter_vehicle_objective_takes_any_player_character_only() {
+    for (user, seat) in [("Player.GetAnyCharacter()", "d"), ("Player.GetAllCharacters()", "p")] {
+        let (sh, _) = host();
+        module(&sh, "mrxtaskobjectiveentervehicle");
+        sh.exec(
+            &format!(
+                r#"
+                entered = {{}}
+                M._TargetEntered = function(_, uChar, uVehicle) entered[#entered + 1] = {{ uChar, uVehicle }} end
+                objective = setmetatable({{ _tTargets = {{ [A] = {{}} }} }}, {{ __index = M }})
+                objective.GetConfig = function() return {{ uPlayer = {user} }} end
+                objective:_SetupEvents(A)
+                "#
+            ),
+            "setup",
+        )
+        .expect("the shipped _SetupEvents runs");
+        let count = || sh.eval::<i64>("return #entered").expect("count");
+        sh.fire_object_in_seat(0x4000_000C, 0x4000_000A, seat, "e").expect("fires");
+        assert_eq!(count(), 0, "{user}: another character");
+        sh.fire_object_in_seat(HERO, 0x4000_000B, seat, "e").expect("fires");
+        assert_eq!(count(), 0, "{user}: another vehicle");
+        sh.fire_object_in_seat(HERO, 0x4000_000A, seat, "x").expect("fires");
+        assert_eq!(count(), 0, "{user}: a leave");
+        sh.fire_object_in_seat(HERO, 0x4000_000A, seat, "e").expect("fires");
+        sh.exec("assert(#entered == 1 and entered[1][1] == HERO and entered[1][2] == A)", "check").expect(user);
+    }
+}
+
+/// The letters of the action and seat words, the occupant's strings, a filter as the vehicle (`mecjob.lua:144`) and what
+/// the fire `0x5F1E10` hands the handler.
+#[test]
+fn in_seat_words_filters_and_arguments() {
+    let (sh, _) = host();
+    sh.exec(
+        r#"
+        hits = {}
+        local function on(name) return function(...) hits[#hits + 1] = { name, ... } end end
+        cars = ObjectFilter.Create()
+        ObjectFilter.AddObject(cars, B)
+        Event.CreatePersistent(Event.ObjectInSeat, { 0, cars, "a", "e" }, on("filter"))
+        Event.CreatePersistent(Event.ObjectInSeat, { A, 0, "Gunner", "exit" }, on("exit"))
+        Event.CreatePersistent(Event.ObjectInSeat, { A, 0, "pg", "xo" }, on("xo"))
+        Event.CreatePersistent(Event.ObjectInSeat, { "Hero", 0, "a", "x" }, on("hero"))
+        Event.CreatePersistent(Event.ObjectInSeat, { "Prisoner", 0, "Any", "Enter" }, on("prisoner"))
+        "#,
+        "register",
+    )
+    .expect("registers");
+    let take = |who: u64, vehicle: u64, seat: &str, action: &str| {
+        sh.exec("hits = {}", "clear").expect("clear");
+        sh.fire_object_in_seat(who, vehicle, seat, action).expect("fires");
+        sh.eval::<String>("local n = {} for _, h in ipairs(hits) do n[#n + 1] = h[1] end return table.concat(n, ' ')")
+            .expect("names")
+    };
+    assert_eq!(take(0x4000_000C, 0x4000_000B, "d", "e"), "filter");
+    assert_eq!(take(0x4000_000C, 0x4000_000A, "d", "e"), "", "the vehicle is not in the filter; no prisoner label");
+    assert_eq!(take(0x4000_000A, 0x4000_000C, "g", "e"), "exit", "\"exit\" holds `e`");
+    assert_eq!(take(0x4000_000A, 0x4000_000C, "g", "x"), "exit xo hero");
+    assert_eq!(take(0x4000_000A, 0x4000_000C, "d", "x"), "hero", "the driver seat is neither gunner nor passenger");
+    assert_eq!(take(0x4000_000A, 0x4000_000C, "p", "x"), "xo hero");
+    sh.exec("hits = {}", "clear").expect("clear");
+    sh.fire_object_in_seat(0x4000_000C, 0x4000_000B, "p", "e").expect("fires");
+    sh.exec(
+        r#"
+        local h = hits[1]
+        assert(#hits == 1 and h[2] == C and h[3] == B and h[4] == "passenger" and h[5] == nil and h[6] == "enter")
+        "#,
+        "check",
+    )
+    .expect("the pushed arguments");
+}
 
 /// `resident/mrxtaskobjectiveaction.lua`: the shipped `Activated` registers `{0, self._uTgtObjFilter}`, and the fire
 /// hands `_TargetActioned` the actioner and the object (`0x5F4800`), which takes that target out of the set.
