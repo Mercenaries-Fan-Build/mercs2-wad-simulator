@@ -2721,7 +2721,10 @@ mod fn_vectors_script_net2 {
         let nil: bool = sh.eval("return Net.SendEvent_Fanfare('victory', 3) == nil").expect("eval");
         assert!(nil, "a fanfare with two arguments answers nil");
         // Argument 6 a table, read from the exe's instructions (`0x5C8306`, `0x5C83CB`), not in the vectors.
-        for (lua, want) in [("{}", FanfareLines::Empty), ("{ { sType = 'a' } }", FanfareLines::Rows), ("{ key = 1 }", FanfareLines::Rows)] {
+        // OPEN 0x005C8180: the exe's rows are `t[1]`, `t[2]`, ... up to the first value that is not a table (`0x59F230`,
+        // body `0x3590000` in the mid-mission dump: the index goes to `lua_rawgeti`). For `{ key = 1 }` the exe has no row
+        // and posts the zeroed record (`0x5C83CB`); `read_fanfare` asks for any entry and gives `Rows`.
+        for (lua, want) in [("{}", FanfareLines::Empty), ("{ { sType = 'a' } }", FanfareLines::Rows)] {
             let table: mercs2_luac::rt::Table = sh.eval(&format!("return {lua}")).expect("eval");
             let mut args = vec![mercs2_luac::rt::Value::Nil; 8];
             for slot in args.iter_mut().take(5) {
