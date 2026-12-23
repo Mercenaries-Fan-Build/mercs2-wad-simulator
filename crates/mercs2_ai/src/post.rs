@@ -14,6 +14,8 @@
 
 use std::sync::Once;
 
+use mercs2_formats::shader_registry::pool_find;
+
 /// The seconds from the manager's start during which queue 0 is emptied unread (`[0xBAAFA4]`).
 pub const QUIET_SECONDS: f32 = 8.0;
 
@@ -179,7 +181,7 @@ impl Default for Cooldowns {
 impl Cooldowns {
     /// The seconds left of `key`; 0 when it has no row.
     pub fn seconds_of(&self, key: u32) -> f32 {
-        let row = match slot_of(&self.keys, key) {
+        let row = match pool_find(key, &self.keys) {
             Some(slot) => self.rows.get(slot).copied().unwrap_or(self.miss),
             None => self.miss,
         };
@@ -189,23 +191,6 @@ impl Cooldowns {
             Err(_) => 0.0,
         }
     }
-}
-
-/// `0x8242B0(ecx = key, esi = keys; slots)`: the slot of `key`, probing from `key % slots` to the end and then from the
-/// front, stopping at an empty slot. A key of 0 is never found.
-fn slot_of(keys: &[u32], key: u32) -> Option<usize> {
-    if key == 0 || keys.is_empty() {
-        return None;
-    }
-    let start = key as usize % keys.len();
-    for slot in (start..keys.len()).chain(0..start) {
-        match keys[slot] {
-            k if k == key => return Some(slot),
-            0 => return None,
-            _ => {}
-        }
-    }
-    None
 }
 
 /// What the manager asks of the game.
@@ -595,7 +580,7 @@ impl Chatter {
 
     /// The seconds the duration table gives `kind`.
     pub fn duration_of(&self, kind: u32) -> f32 {
-        slot_of(&self.durations.keys, kind)
+        pool_find(kind, &self.durations.keys)
             .and_then(|slot| self.durations.seconds.get(slot).copied())
             .unwrap_or(self.duration_miss)
     }
