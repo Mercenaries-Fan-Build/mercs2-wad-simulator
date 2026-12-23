@@ -1,0 +1,34 @@
+name: spawner::activate_no_model, FUN_004E4840 (ActivatorB, an IgnoreModel record of an owner that went live), the owner has a tweak and no spawner of the name
+function: 0x004e4840
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+# Main thread (the pending-owner poll of the game-mode Update).
+# 0x4E4840 jumps through slot [0x245EB6C] to 0x2928000. Reads: edi = the record, eax = the owner's SpawnerAdjust or 0, [esp] = the owner.
+# record +0x64 != 1 -> return. g = [+0x58]; g <= [0x245FE6C] (7, unsigned) and a tweak whose mask byte +0 has bit g: on = tweak[5+g] != 0; else on = [+0x50] != 0.
+# Off -> return. 0x4E4AF0(ecx = owner, record) 0 -> return. 0x4E2480(edx = record, esi = tweak) != 0 -> return (runs as the exe's code on the random state
+# [0x00DFCBAC]). (i8)[+0x63] > 0 -> 0x4E4F70(record, owner; eax = tweak); else [+0x54] == 6 -> 0x4E4DC0(record; eax = owner); else 0x4E4E50(record, owner;
+# eax = tweak). The creators and 0x4E4AF0 are stubbed. [0x245FE6C] is poked with the 7 the mid-mission capture holds.
+poke:
+  - {address: 0x0245FE6C, bytes: "07000000"}
+stubs:
+  - {name: unique, convention: cdecl, args: [{name: record}, {name: owner, reg: ecx}], returns: 1, at: 0x004E4AF0}
+  - {name: path, convention: cdecl, args: [{name: record}, {name: owner}, {name: tweak, reg: eax}], returns: 0, at: 0x004E4F70}
+  - {name: once, convention: cdecl, args: [{name: record}, {name: owner, reg: eax}], returns: 0, at: 0x004E4DC0}
+  - {name: plain, convention: cdecl, args: [{name: record}, {name: owner}, {name: tweak, reg: eax}], returns: 0, at: 0x004E4E50}
+args:
+  - {name: owner, kind: int}
+  - {name: record, kind: in, size: 0x70, reg: edi, fields: [{name: list, offset: 0x2C, kind: int, min: 0, max: 1, edges: bounded}, {name: on, offset: 0x50, kind: int, min: 0, max: 1, edges: bounded}, {name: type, offset: 0x54, kind: int, min: 5, max: 7, edges: bounded}, {name: group, offset: 0x58, kind: int, min: 0, max: 9, edges: bounded}, {name: chance, offset: 0x5F, kind: u8}, {name: paths, offset: 0x63, kind: u8}, {name: ignore, offset: 0x64, kind: int, min: 0, max: 2, default: 1, edges: bounded}]}
+  - {name: tweak, kind: in, size: 0x60, reg: eax, fields: [{name: state_mask, offset: 0, kind: u8}, {name: chance_mask, offset: 1, kind: u8}, {name: s0, offset: 5, kind: u8, min: 0, max: 1, edges: bounded}, {name: s3, offset: 8, kind: u8, min: 0, max: 1, edges: bounded}, {name: s7, offset: 12, kind: u8, min: 0, max: 1, edges: bounded}, {name: c0, offset: 0xD, kind: u8}, {name: c3, offset: 0x10, kind: u8}, {name: c7, offset: 0x14, kind: u8}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [calls, "out:rng"]
+cases:
+  - {record: {ignore: 1, list: 1, on: 1, group: 3, paths: 0, type: 0}, tweak: {state_mask: 0, chance_mask: 0}}
+  - {record: {ignore: 1, list: 1, on: 1, group: 3, paths: 2, type: 6}, tweak: {state_mask: 0, chance_mask: 0}}
+  - {record: {ignore: 1, list: 1, on: 1, group: 3, paths: 0x80, type: 6}, tweak: {state_mask: 0, chance_mask: 0}}
+  - {record: {ignore: 1, list: 1, on: 0, group: 3, paths: 0}, tweak: {state_mask: 8, chance_mask: 0, s3: 1}}
+  - {record: {ignore: 1, list: 1, on: 1, group: 3}, tweak: {state_mask: 8, s3: 0}}
+  - {record: {ignore: 1, list: 0, on: 1, group: 3}, tweak: {state_mask: 0}}
+  - {record: {ignore: 1, list: 1, on: 1, group: 8}, tweak: {state_mask: 0xFF, chance_mask: 0xFF}}
+generate: {seed: 71, count: 300, edges: true}
