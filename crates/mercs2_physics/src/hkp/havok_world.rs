@@ -40,13 +40,13 @@ use super::activation::{collapse_motion_state, final_energy_test, set_time_words
 use super::broadphase::{finish_deferred, remove_duplicates, AabbCache, Broadphase, BroadphaseHandle, FloatAabb};
 use super::contact::{chain_callback_flags, ContactPoint};
 use super::entities::{ConstraintLink, Entities, OwnerCall};
-use super::entity::{stamp_world_select_flags, ConstraintRef, RigidBody};
+use super::entity::{is_dynamic_type, stamp_world_select_flags, ConstraintRef, MotionTypeChange, RigidBody};
 use super::input::{AgentConfig, CollisionInput, QualityInputs};
 use super::shape_cast::{world_shape_cast, GameCastCollector, WorldShapeCast, WorldShapeCastHit};
 use super::integrate::integrate_single_object;
 use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcome, NO_INDEX};
 use super::joint::Runtime;
-use super::motion::Motion;
+use super::motion::{Motion, MOTION_FIXED};
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::penetrations::{box_query, capsule_query, sphere_query, BoxQuery, BoxQueryAnswer, CapsuleQuery};
 use super::phantom::{AabbPhantom, CachingShapePhantom, WorldPhantom};
@@ -190,6 +190,9 @@ enum Operation {
     /// 0x14: updateCollisionFilterOnWorld `0x8DBC46`'s (`0x8DBC6B`), with its two argument bytes (`+1`, `+2`, read at
     /// `0x8F90D5`, `0x8F90DB`). The record names no object, so no reference is taken.
     UpdateFilterOnWorld { scan_tracks: bool, collection: u8 },
+    /// 4: setMotionType `0x8D50D0`'s (`0x8D50E3`–`0x8D510A`), with its three argument bytes (`+8` the type, `+9` the
+    /// activation, `+0xA` the filter update's mode, here `full_check`, read at `0x8F8BDC`–`0x8F8BEA`).
+    SetMotionType { entity: usize, motion_type: u8, activation: u32, full_check: bool },
 }
 
 /// The task header of one island's integrate job (`FUN_009001B0` `0x900261`–`0x9002C9`), which its
@@ -240,6 +243,10 @@ pub struct HavokWorld {
     /// the world several times (`0x8DBC83` sets it, `0x8DBD8A` clears it); an unlock that reaches lock count 0 runs
     /// the queue only while it is clear (`0x8DBD82`–`0x8DBD9F`).
     operations_held: bool,
+    /// `+0xB8` wantSimulationIslands, 1 in the captured worlds. With it clear the add-to-island `0x6AF9A0` puts a body
+    /// that is not fixed into the first active island (`0x247EFAB`, `0x247F131`) and the removal `0x6AFD40` deletes no
+    /// emptied island (`0x6AFD6C`).
+    want_simulation_islands: bool,
     /// `+0x7C`: the queue's operations, its deferred merges and its defer flag (`Q + 0x1C`).
     operations: Vec<Operation>,
     deferred_merges: Vec<(usize, usize)>,
@@ -293,6 +300,7 @@ impl HavokWorld {
             phantom_lock_count: 0,
             pending_count: 0,
             operations_held: false,
+            want_simulation_islands: true,
             operations: Vec::new(),
             deferred_merges: Vec::new(),
             defer_merges: false,
@@ -435,7 +443,7 @@ impl HavokWorld {
     fn queue(&mut self, op: Operation) {
         self.pending_count += 1;
         match &op {
-            Operation::AddEntity { entity, .. } | Operation::RemoveEntity { entity } | Operation::ActivateEntity { entity } | Operation::DeactivateEntity { entity } | Operation::UpdateFilterOnEntity { entity, .. } => {
+            Operation::AddEntity { entity, .. } | Operation::RemoveEntity { entity } | Operation::ActivateEntity { entity } | Operation::DeactivateEntity { entity } | Operation::UpdateFilterOnEntity { entity, .. } | Operation::SetMotionType { entity, .. } => {
                 self.entities.bodies[*entity].references += 1
             }
             Operation::AddEntityBatch { entities, .. } => {
@@ -608,6 +616,12 @@ impl HavokWorld {
                 }
                 // Case 0x14 (`0x8F90D5`): the world update again, with the record's two bytes.
                 Operation::UpdateFilterOnWorld { scan_tracks, collection } => self.update_collision_filter_on_world(scan_tracks, collection, l),
+                // Case 4 (`0x8F8BDC`–`0x8F8BFD`): setMotionType again, with the record's three bytes and no test of its
+                // own (`0x8D50D0` takes the no-world path for an entity that has left).
+                Operation::SetMotionType { entity, motion_type, activation, full_check } => {
+                    self.set_motion_type(entity, motion_type, activation, full_check, l);
+                    self.release_entity(entity);
+                }
             }
             if !self.operations.is_empty() {
                 self.execute(l);
@@ -618,7 +632,9 @@ impl HavokWorld {
     // ---- adds ----------------------------------------------------------------------------------
 
     /// The add-to-island `0x6AF9A0(world, entity, activation)` (moved code `0x247EF60`–`0x247F163`):
-    /// the entity's world set; a fixed body (motion type 7) joins the fixed island; any other gets a
+    /// the entity's world set; a fixed body (motion type 7) joins the fixed island; with `+0xB8` clear any
+    /// other joins `active[0]`, whatever `activation` says (`0x247F131`–`0x247F15B`; the exe reads that slot
+    /// without testing the count, and the port makes the island below when the array is empty); else it gets a
     /// new island, in the active array when `activation` is 1 and else in the inactive one, its
     /// place bits and mark both that choice (`0x247F09A`–`0x247F0B3`), its `+0x20` the array's size
     /// and its `+0x24` the low byte of the entity's uid (`0x247F153`).
@@ -631,6 +647,13 @@ impl HavokWorld {
             let f = self.fixed_island;
             self.islands[f].add_entity(f, &mut self.entities, e);
             return;
+        }
+        if !self.want_simulation_islands {
+            if let Some(&first) = self.active.first() {
+                self.islands[first].add_entity(first, &mut self.entities, e);
+                self.islands[first].split_counter = self.entities.bodies[e].uid as u8;
+                return;
+            }
         }
         let want = u8::from(activation == ACTIVATE);
         let mut isl = Island::new();
@@ -1637,16 +1660,23 @@ impl HavokWorld {
         while let Some(&a) = self.entities.bodies[e].actions.first() {
             self.remove_action(a, l);
         }
-        let island = self.island_of(e);
-        self.entities.bodies[e].in_world = false;
-        self.islands[island].remove_entity(&mut self.entities, e);
-        if self.islands[island].storage_index != NO_INDEX && self.islands[island].entities.is_empty() {
-            self.delete_empty_island(island);
-        }
+        self.remove_from_island(e);
         self.narrowphase.body_mut(e).child_aabbs = None;
         self.release_entity(e);
         self.unlock(l);
         true
+    }
+
+    /// `0x6AFD40(world, entity)` (body `0x4F1653`): the entity's world cleared, the island's swap-remove
+    /// (`0x8EB530`), and an island other than the fixed one that is left empty is deleted
+    /// ([`Self::delete_empty_island`]) when `+0xB8` is set (`0x6AFD6C`).
+    fn remove_from_island(&mut self, e: usize) {
+        let island = self.island_of(e);
+        self.entities.bodies[e].in_world = false;
+        self.islands[island].remove_entity(&mut self.entities, e);
+        if self.islands[island].storage_index != NO_INDEX && self.islands[island].entities.is_empty() && self.want_simulation_islands {
+            self.delete_empty_island(island);
+        }
     }
 
     /// `0x6B0140(island, world)` and the deletion that follows it (`0x6AFD77`–`0x6AFD82`): the island
@@ -1670,6 +1700,296 @@ impl HavokWorld {
         if !isl.track.is_empty() || isl.actions.iter().any(Option::is_some) {
             panic!("0x6AFD82: island {island} is deleted with {} agent entries and actions {:?}", isl.track.len(), isl.actions);
         }
+    }
+
+    // ---- the motion type ----------------------------------------------------------------------
+
+    /// setMotionType `0x8D50D0(entity; type, activation, mode)` (`ret 0xC`). For a body in a locked world it is
+    /// queued (operation 4, body `0x501736` behind the slot) and answers [`MotionTypeChange::Queued`]; else
+    /// `0x6B15E0` runs. `activation` is the add-to-island's ([`ACTIVATE`] or not). `full_check` is the collision
+    /// filter update's mode, true for the exe's 0.
+    ///
+    /// `0x6B15E0`: the same type changes nothing (`0x6B15FC`); a dynamic type asked of a fixed or keyframed body
+    /// with no saved motion changes nothing (`0x6B1645`). Else a reference is held over the change (`0x8DC740`,
+    /// `0x8DC750`). A body in no world, or one that stays on its side of type 7, has its motion swapped
+    /// ([`Self::swap_motion_of`]) and, in a world, its collision filter updated
+    /// ([`Self::update_collision_filter_on_entity`], `0x6B19E6`). A body in a world that crosses type 7 changes
+    /// island ([`Self::cross_fixed`]).
+    pub fn set_motion_type(&mut self, e: usize, new_type: u8, activation: u32, full_check: bool, l: &mut dyn EntityListener) -> MotionTypeChange {
+        if self.entities.bodies[e].in_world && self.lock_count != 0 {
+            self.queue(Operation::SetMotionType { entity: e, motion_type: new_type, activation, full_check });
+            return MotionTypeChange::Queued;
+        }
+        let body = &self.entities.bodies[e];
+        let old_type = body.motion.motion_type;
+        if old_type == new_type || (is_dynamic_type(new_type) && !is_dynamic_type(old_type) && body.saved_motion.is_none()) {
+            return MotionTypeChange::Unchanged;
+        }
+        let in_world = body.in_world;
+        self.add_reference(e);
+        let change = if in_world && (old_type == MOTION_FIXED) != (new_type == MOTION_FIXED) {
+            self.cross_fixed(e, new_type, activation, full_check, l)
+        } else {
+            let change = self.swap_motion_of(e, new_type, in_world);
+            if in_world {
+                self.update_collision_filter_on_entity(e, full_check, true, l);
+            }
+            change
+        };
+        self.release_entity(e);
+        change
+    }
+
+    /// `0x6B2140` on entity `e` ([`RigidBody::swap_motion`]), with this world as its fourth argument when
+    /// `with_world`: then a motion that was saved or restored re-makes the child boxes, `0x8DD7D0` (`0x6B21FF`,
+    /// `0x6B2536`): the array freed and, for a shape that is a collection, a new one with the invalid record
+    /// (`[+0x30]` = 1, `[+0x40]` = 0; `0x8DD82C`, `0x8DD887`). A convex shape or none gets neither. The port's
+    /// current time (`0x8D60F0`, simulation `+0x14`) is the world's current psi time, the value both hold between
+    /// steps in the capture; a change asked during a step is queued and runs at the finish's unlock, before the
+    /// time advances.
+    fn swap_motion_of(&mut self, e: usize, new_type: u8, with_world: bool) -> MotionTypeChange {
+        let HavokWorld { entities, narrowphase, world, .. } = self;
+        let body = &mut entities.bodies[e];
+        let had_saved = body.saved_motion.is_some();
+        let was_dynamic = is_dynamic_type(body.motion.motion_type);
+        let collidable = narrowphase.body_mut(e);
+        let change = body.swap_motion(&mut collidable.quality_type, new_type, with_world.then_some((&world.solver_info, world.current_psi_time)));
+        let saved_now = was_dynamic && !is_dynamic_type(new_type);
+        let restored = !was_dynamic && is_dynamic_type(new_type) && had_saved;
+        if with_world && (saved_now || restored) {
+            collidable.child_aabbs = None;
+            if matches!(collidable.shape, Some(RootShape::List(_))) {
+                if let Some(record) = &mut collidable.entity_aabb {
+                    record.invalidate();
+                }
+            }
+        }
+        change
+    }
+
+    /// The path of `0x6B15E0` for a body in a world whose change crosses type 7 (`0x6B167D`–`0x6B1917`), with
+    /// `+0x8C` set (the queue held back to the end):
+    ///
+    /// 1. the body's constraints off their island (`0x6B1A00`, [`Self::take_constraints`]);
+    /// 2. its actions off theirs: leaving type 7 those on the fixed island (`0x6AFD90`), becoming fixed those
+    ///    with no moving partner (`0x6AFE70`);
+    /// 3. its agent entries onto a track of their own (`0x6B1BA0`, [`Self::take_tracks`]);
+    /// 4. leaving a type other than 7, the split request when its island holds more than 2 (`0x6B173A`);
+    /// 5. out of the island (`0x6AFD40`), the motion swapped, into the island of the new type (`0x6AF9A0`);
+    /// 6. the actions onto that island (`0x6AFFE0`), the constraints added again (`0x8E1030`, each under the
+    ///    lock);
+    /// 7. becoming moving, its island merged with each moving partner's (`0x6B1200`);
+    /// 8. the track of step 3 merged into the island it is in now (`0x909B50`);
+    /// 9. becoming fixed, under the lock: the motion collapsed at the step's start (`0x8978E0`,
+    ///    `[world+0x190]`), the simulation's reset of its collision information (vtable `+0x20` `0x92C660`),
+    ///    the boxes and pairs recalculated (`0x8F3A50`), the listeners of `world+0x138` (`0x8EB070`, none
+    ///    registered: the captured array is empty);
+    /// 10. the collision filter update (`0x8D9FE0`), `+0x8C` cleared and the queue run.
+    fn cross_fixed(&mut self, e: usize, new_type: u8, activation: u32, full_check: bool, l: &mut dyn EntityListener) -> MotionTypeChange {
+        let old_type = self.entities.bodies[e].motion.motion_type;
+        self.operations_held = true;
+        let constraints = self.take_constraints(e);
+        let actions = if new_type == MOTION_FIXED { self.take_lone_actions(e) } else { self.take_fixed_island_actions(e) };
+        let mut track = self.take_tracks(e, new_type);
+        if old_type != MOTION_FIXED {
+            let island = self.island_of(e);
+            if self.islands[island].entities.len() > 2 {
+                self.islands[island].request_split();
+            }
+        }
+        self.remove_from_island(e);
+        let change = self.swap_motion_of(e, new_type, true);
+        self.add_entity_to_island(e, activation);
+        self.readd_actions(e, &actions, l);
+        for c in constraints {
+            self.lock_count += 1;
+            self.add_constraint(c, l);
+            self.unlock(l);
+        }
+        if new_type != MOTION_FIXED {
+            let mut k = 0;
+            while k < self.narrowphase.body(e).collision_entries.len() {
+                let other = self.narrowphase.body(e).collision_entries[k].1;
+                if !self.fixed(e) && !self.fixed(other) && self.entities.bodies[e].island != self.entities.bodies[other].island {
+                    self.merge_request(e, other, l);
+                }
+                k += 1;
+            }
+        }
+        let island = self.island_of(e);
+        merge_tracks(&mut self.islands[island].track, &mut track);
+        if new_type == MOTION_FIXED {
+            collapse_motion_state(self.narrowphase.input.step_info.start_time, &mut self.entities.bodies[e].motion);
+            self.lock_count += 1;
+            self.reset_collision_information(e);
+            self.recalc_aabbs(&[e], l);
+            self.lock_count -= 1;
+        }
+        self.update_collision_filter_on_entity(e, full_check, true, l);
+        self.operations_held = false;
+        if self.lock_count == 0 {
+            self.run_pending(l);
+        }
+        change
+    }
+
+    /// `0x6B1A00` (`edi` = the list, `(entity)`): the master records from the last to the first, then the slave
+    /// list from its end, each taken off its island ([`Self::remove_constraint`], which requests the split) and
+    /// listed in that order. The exe holds a reference on each until it is added again.
+    fn take_constraints(&mut self, e: usize) -> Vec<ConstraintRef> {
+        let mut taken = Vec::new();
+        for k in (0..self.entities.bodies[e].constraints_master.len()).rev() {
+            let c = self.entities.bodies[e].constraints_master[k];
+            self.remove_constraint(c);
+            taken.push(c);
+        }
+        for k in (0..self.entities.bodies[e].constraints_slave.len()).rev() {
+            let c = self.entities.bodies[e].constraints_slave[k];
+            self.remove_constraint(c);
+            taken.push(c);
+        }
+        taken
+    }
+
+    /// One action taken off island `island` for a change of motion type: a reference held, its slot nulled
+    /// (`0x8EB590`: `+0x25` = `(b & 0xDD) | 0x11`), then `+0x25` = `(b & 0xDF) | 0x10` and the island onto the
+    /// dirty list (`0x519123`–`0x519171`).
+    fn take_action(&mut self, action: usize, island: usize) {
+        self.actions[action].references += 1;
+        let isl = &mut self.islands[island];
+        match isl.actions.iter().position(|&a| a == Some(action)) {
+            Some(k) => isl.actions[k] = None,
+            None => eprintln!("[havok] 0x008EB590: action {action} is not in the list of island {island}; the exe writes slot -1"),
+        }
+        isl.flags25 = (((isl.flags25 & 0xDD) | 0x11) & 0xDF) | 0x10;
+        self.actions[action].island = None;
+        self.push_dirty(island);
+    }
+
+    /// `0x6AFD90` (body `0x519090`; `edi` = the world): each of the entity's actions, in list order, whose island
+    /// is the fixed one, taken off it.
+    fn take_fixed_island_actions(&mut self, e: usize) -> Vec<usize> {
+        let fixed = self.fixed_island;
+        let mut taken = Vec::new();
+        for k in 0..self.entities.bodies[e].actions.len() {
+            let action = self.entities.bodies[e].actions[k];
+            if self.actions[action].island == Some(fixed) {
+                taken.push(action);
+                self.take_action(action, fixed);
+            }
+        }
+        taken
+    }
+
+    /// `0x6AFE70(world, entity, list)`: each of the entity's actions, in list order, taken off the entity's island
+    /// when every entity listed so far is fixed or is this one. The entity list (`vtbl[+0x10]` appends to it) is
+    /// not cleared between actions (`0x6AFE9B` sets its count once), so after an action with a moving partner no
+    /// later one is taken.
+    fn take_lone_actions(&mut self, e: usize) -> Vec<usize> {
+        let island = self.island_of(e);
+        let mut listed = Vec::new();
+        let mut taken = Vec::new();
+        for k in 0..self.entities.bodies[e].actions.len() {
+            let action = self.entities.bodies[e].actions[k];
+            listed.extend_from_slice(&self.actions[action].entities);
+            if listed.iter().all(|&other| other == e || self.fixed(other)) {
+                taken.push(action);
+                self.take_action(action, island);
+            }
+        }
+        taken
+    }
+
+    /// `0x6AFFE0` (`edi` = the entity; `(world, list)`): each taken action onto the entity's island
+    /// (`0x8EB8C0`) and its reference dropped; on an island other than the fixed one, the entity's island is then
+    /// merged with that of each of the action's other moving entities (`0x6B00B6`). The exe reads the entity's
+    /// island once, before the loop; the port reads it for each action, so a merge never leaves it adding to a
+    /// deleted island.
+    fn readd_actions(&mut self, e: usize, actions: &[usize], l: &mut dyn EntityListener) {
+        for &action in actions {
+            let island = self.island_of(e);
+            self.islands[island].actions.push(Some(action));
+            self.actions[action].island = Some(island);
+            self.release_action(action);
+            if island == self.fixed_island {
+                continue;
+            }
+            for other in self.actions[action].entities.clone() {
+                if !self.fixed(other) && other != e && !self.fixed(e) && self.entities.bodies[other].island != self.entities.bodies[e].island {
+                    self.merge_request(other, e, l);
+                }
+            }
+        }
+    }
+
+    /// `0x6B1BA0(track, entity, list, type)` (body `0x2476230`), before the motion is swapped: of the entity's
+    /// agent entries, in its own list's order, those with a fixed partner go onto the returned track
+    /// (`0x9093D0`, then `0x909230`: the source's last entry takes the place); when the entity is becoming fixed,
+    /// one with a moving partner that the entity's island holds (`0x8EB140`) goes onto the partner's island's
+    /// track. The others stay.
+    fn take_tracks(&mut self, e: usize, new_type: u8) -> Vec<AgentEntry> {
+        let src = self.island_of(e);
+        let mut taken = Vec::new();
+        for (id, other) in self.narrowphase.body(e).collision_entries.clone() {
+            let fixed_partner = self.fixed(other);
+            let dst = self.island_of(other);
+            if !fixed_partner && (new_type != MOTION_FIXED || dst == src) {
+                // A partner in the same island: the move to the end of the same track and the removal that brings it
+                // back leave the order as it was.
+                continue;
+            }
+            let Some(k) = self.islands[src].track.iter().position(|x| x.id == id) else {
+                if fixed_partner {
+                    eprintln!("[havok] 0x00909230: agent entry {id} of entity {e} with a fixed partner is not on its island's track");
+                }
+                continue;
+            };
+            let entry = self.islands[src].track.swap_remove(k);
+            if fixed_partner {
+                taken.push(entry);
+            } else {
+                self.islands[dst].track.push(entry);
+            }
+        }
+        taken
+    }
+
+    /// The simulation's reset of one entity's collision information (vtable `+0x20` `0x92C660(entities, 1, world,
+    /// 0)`): each of its agents' times invalidated (`0x8F3050` with `0x8F2300` → `0x908C60`, not ported) and its
+    /// bounding-volume record made invalid (`0x8EF4F0`). Its events of the continuous step (`0x92B740`) have no
+    /// counterpart: the port keeps none.
+    fn reset_collision_information(&mut self, e: usize) {
+        let body = self.narrowphase.body_mut(e);
+        if !body.collision_entries.is_empty() {
+            println!("[unported] 0x00908C60 the agents of a body made fixed keep their times: {} of entity {e}", body.collision_entries.len());
+        }
+        if let Some(record) = &mut body.entity_aabb {
+            record.invalidate();
+        }
+    }
+
+    /// `0x8F3A50(entities, n, world)` (body `0x4C0CA4`): each entity's expanded record, one that is invalid written
+    /// first (`0x8EF520`), in entity order; the broadphase's update; removeDuplicates `0x8CD850`; removePairs, then
+    /// addPairs. The broadphase job [`Self::broadphase_job`] does the same for an island. Neither has a shape test:
+    /// for a body without a shape the exe faults in `0x8EF520`; here it is passed over, having no record and no
+    /// broadphase node.
+    fn recalc_aabbs(&mut self, entities: &[usize], l: &mut dyn EntityListener) {
+        let mut objects: Vec<(BroadphaseHandle, Aabb32)> = Vec::with_capacity(entities.len());
+        for &e in entities {
+            if !self.has_shape(e) {
+                continue;
+            }
+            if self.narrowphase.body(e).entity_aabb.is_none_or(|r| r.needs_update()) {
+                let motion = self.entities.bodies[e].motion.clone();
+                self.narrowphase.update_aabb(e, &motion);
+            }
+            let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
+            objects.push((BroadphaseHandle::Entity(e), record.expanded()));
+        }
+        let (mut new, mut del) = self.broadphase.update(&objects);
+        remove_duplicates(&mut new, &mut del);
+        self.remove_pairs(&del, l);
+        self.add_pairs(&new, l);
     }
 
     // ---- phantoms -----------------------------------------------------------------------------
@@ -2284,22 +2604,7 @@ impl HavokWorld {
             self.request_deactivation(island);
         }
         let entities = self.islands[island].entities.clone();
-        let mut objects: Vec<(BroadphaseHandle, Aabb32)> = Vec::with_capacity(entities.len());
-        for &e in &entities {
-            if !self.has_shape(e) {
-                continue;
-            }
-            if self.narrowphase.body(e).entity_aabb.is_none_or(|r| r.needs_update()) {
-                let motion = self.entities.bodies[e].motion.clone();
-                self.narrowphase.update_aabb(e, &motion);
-            }
-            let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
-            objects.push((BroadphaseHandle::Entity(e), record.expanded()));
-        }
-        let (mut new, mut del) = self.broadphase.update(&objects);
-        remove_duplicates(&mut new, &mut del);
-        self.remove_pairs(&del, l);
-        self.add_pairs(&new, l);
+        self.recalc_aabbs(&entities, l);
     }
 
     /// The narrowphase job `FUN_008FDA80` over `island`'s track in order (one job or several of
@@ -2455,6 +2760,299 @@ impl HavokWorld {
         }
         self.step_finish(l);
         outcomes
+    }
+}
+
+#[cfg(test)]
+mod settype_a_scenes {
+    //! setMotionType `0x8D50D0` / `0x6B15E0` on a world: a body changes its type while it has a contact, a joint and
+    //! actions, the world steps, and it changes back. No capture holds such a change, so these are not exe gates:
+    //! each expectation is what the exe's functions, cited at [`HavokWorld::cross_fixed`], give. The functions' own
+    //! runs of the exe's bytes are `tests/fnv_settype_a.rs` and the modules `fn_vectors_settype_a`.
+
+    use super::*;
+    use crate::hkp::entity::{Deactivator, MotionTypeChange, RigidBody};
+    use crate::hkp::input::{CollisionInput, QualityInputs};
+    use crate::hkp::joint::{JointData, RagdollLimits};
+    use crate::hkp::motion::{Motion, MOTION_FIXED, MOTION_KEYFRAMED};
+    use crate::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+    use crate::hkp::narrowphase_scenes::{box_hull, material};
+    use crate::hkp::shape::{Convex, RootShape};
+
+    const DT: f32 = 1.0 / 60.0;
+    /// The cubes' filter info: layer 0x15, which collides with the floor's 0x0B.
+    const CUBE_FILTER: u32 = 0x0063_0015;
+
+    struct Scene {
+        w: HavokWorld,
+        floor: usize,
+        a: usize,
+        b: usize,
+        joint: usize,
+        /// On A alone.
+        lone: usize,
+        /// On A and B.
+        pair: usize,
+    }
+
+    fn cube(w: &mut HavokWorld, x: f32) -> usize {
+        let mut m = Motion::new([x, 0.95, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+        m.set_mass(100.0);
+        m.set_inertia_local([100.0 / 6.0; 3]);
+        let mut body = RigidBody::new(m, material(), 0xFFFF_FFFF, 0);
+        body.set_deactivator(Deactivator::Spatial, None);
+        let c = w.create_entity(body, RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], [0.5; 3]))), CUBE_FILTER, 3);
+        assert!(w.add_entity(c, ACTIVATE, &mut NoListener));
+        c
+    }
+
+    /// A floor, two cubes lying on it (their contacts made by two steps), a limits joint between the cubes, and two
+    /// actions: `first_pair` adds the action on both before the action on A alone.
+    fn scene(first_pair: bool) -> Scene {
+        scene_at(first_pair, 1.02)
+    }
+
+    /// [`scene`] with the second cube's centre at `x`.
+    fn scene_at(first_pair: bool, x: f32) -> Scene {
+        let filter = GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE };
+        let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), filter, Broadphase::opening_level());
+        let floor = w.create_entity(RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material(), 2, 0xFFFF), RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], [4.0, 0.5, 4.0]))), 0x000B_0003, 1);
+        assert!(w.add_entity(floor, DO_NOT_ACTIVATE, &mut NoListener));
+        let a = cube(&mut w, 0.0);
+        let b = cube(&mut w, x);
+        let joint = w.entities.create_joint(a, b, JointData::RagdollLimits(RagdollLimits::new()), 1);
+        assert!(w.add_joint(joint, &mut NoListener));
+        let (lone, pair);
+        if first_pair {
+            pair = w.create_action(vec![a, b]);
+            assert!(w.add_action(pair, &mut NoListener));
+            lone = w.create_action(vec![a]);
+            assert!(w.add_action(lone, &mut NoListener));
+        } else {
+            lone = w.create_action(vec![a]);
+            assert!(w.add_action(lone, &mut NoListener));
+            pair = w.create_action(vec![a, b]);
+            assert!(w.add_action(pair, &mut NoListener));
+        }
+        let mut s = Scene { w, floor, a, b, joint, lone, pair };
+        s.step(2);
+        assert!(s.contact_with_floor(s.a) && s.contact_with_floor(s.b), "both cubes have their contact constraint");
+        s.check();
+        s
+    }
+
+    impl Scene {
+        fn step(&mut self, n: usize) {
+            for _ in 0..n {
+                self.w.step(DT, &mut NoListener, &mut |_, _, _| {});
+            }
+        }
+
+        fn island(&self, e: usize) -> usize {
+            self.w.entities.bodies[e].island.expect("in an island")
+        }
+
+        fn contact_with_floor(&self, e: usize) -> bool {
+            let b = &self.w.entities.bodies[e];
+            b.constraints_master.iter().chain(&b.constraints_slave).any(|&c| matches!(c, ConstraintRef::Contact(_)) && {
+                let l = self.w.entities.link(c);
+                l.body_a == self.floor || l.body_b == self.floor
+            })
+        }
+
+        /// The invariants every change and step leaves: each body in its island's array at its storage index, each
+        /// island at its array index, each constraint owned by its master's island and counted there, each agent
+        /// entry on the track of an island of one of its two bodies and on one track only, nothing queued or held.
+        fn check(&self) {
+            let w = &self.w;
+            assert_eq!((w.lock_count, w.pending_count, w.operations_held, w.operations.len()), (0, 0, false, 0));
+            for e in [self.floor, self.a, self.b] {
+                let body = &w.entities.bodies[e];
+                if !body.in_world {
+                    continue;
+                }
+                let i = self.island(e);
+                assert_eq!(w.islands[i].entities[usize::from(body.storage_index)], e, "body {e} at its storage index");
+                assert_eq!(body.is_fixed(), i == w.fixed_island, "body {e} is in the fixed island exactly when fixed");
+                for &c in &body.constraints_master {
+                    assert_eq!(w.entities.link(c).island, Some(i), "constraint {c:?} is owned by its master's island");
+                }
+            }
+            for (arr, active) in [(&w.active, true), (&w.inactive, false)] {
+                for (k, &i) in arr.iter().enumerate() {
+                    assert_eq!((usize::from(w.islands[i].storage_index), w.islands[i].is_active()), (k, active), "island {i}");
+                }
+            }
+            let mut counts = std::collections::HashMap::new();
+            for e in [self.floor, self.a, self.b] {
+                let i = w.entities.bodies[e].island;
+                if let Some(i) = i {
+                    *counts.entry(i).or_insert(0) += w.entities.bodies[e].constraints_master.len() as i32;
+                }
+            }
+            for (i, n) in counts {
+                assert_eq!(w.islands[i].num_constraints, n, "island {i} counts its master records");
+            }
+            let tracks: Vec<usize> = w.islands.iter().flat_map(|(i, isl)| isl.track.iter().map(move |x| (i, x))).map(|(i, x)| {
+                assert!([x.a, x.b].iter().any(|&e| w.entities.bodies[e].island == Some(i)), "agent ({}, {}) is on island {i}, which holds neither body", x.a, x.b);
+                x.id as usize
+            }).collect();
+            let mut named: Vec<usize> = [self.floor, self.a, self.b].iter().flat_map(|&e| w.narrowphase.body(e).collision_entries.iter().map(|&(id, _)| id as usize)).collect();
+            named.sort_unstable();
+            named.dedup();
+            let mut on_tracks = tracks.clone();
+            on_tracks.sort_unstable();
+            assert_eq!(on_tracks, named, "every collision entry is on exactly one track");
+        }
+
+        fn set(&mut self, e: usize, t: u8) -> MotionTypeChange {
+            self.w.set_motion_type(e, t, ACTIVATE, true, &mut NoListener)
+        }
+    }
+
+    /// Box inertia, the cubes' type.
+    fn box_type(s: &Scene) -> u8 {
+        s.w.motion(s.a).motion_type
+    }
+
+    /// Dynamic to fixed and back. Fixed: A on the fixed island; its contact with the floor gone (both fixed, quality
+    /// 0); the joint kept, now mastered by B and on B's island; the action on A alone moved with A, the one on both
+    /// left on B's island (`0x6AFE70`); the velocities zero. Back: A with B again in one island, both actions on it,
+    /// the velocities the saved ones, the floor contact made again by the steps.
+    #[test]
+    fn a_body_made_fixed_and_dynamic_again() {
+        let mut s = scene(false);
+        let dynamic = box_type(&s);
+        assert_eq!(s.island(s.a), s.island(s.b), "the joint holds them in one island");
+        s.w.motion_mut(s.a).set_linear_velocity([0.0, 0.0, 0.25, 0.0]);
+        let before = s.w.motion(s.a).linear_velocity;
+        let quality = s.w.narrowphase.body(s.a).quality_type;
+        let (uid, refs) = (s.w.entities.bodies[s.a].uid, s.w.entities.bodies[s.a].references);
+
+        assert_eq!(s.set(s.a, MOTION_FIXED), MotionTypeChange::Changed);
+        s.check();
+        assert_eq!(s.island(s.a), s.w.fixed_island);
+        assert_eq!(s.w.motion(s.a).motion_type, MOTION_FIXED);
+        assert_eq!((s.w.motion(s.a).linear_velocity, s.w.motion(s.a).angular_velocity), ([0.0; 4], [0.0; 4]));
+        assert_eq!(s.w.narrowphase.body(s.a).quality_type, 1);
+        assert_eq!((s.w.entities.bodies[s.a].uid, s.w.entities.bodies[s.a].references), (uid, refs), "no new uid, the reference returned");
+        assert!(s.w.entities.bodies[s.a].saved_motion.is_some());
+        assert!(!s.contact_with_floor(s.a) && s.w.narrowphase.find_entry(s.a, s.floor).is_none(), "fixed on fixed has no agent");
+        assert_eq!(s.w.entities.joints[s.joint].island, Some(s.island(s.b)));
+        assert!(s.w.entities.joints[s.joint].master_is_b);
+        assert_eq!(s.w.action(s.lone).island(), Some(s.w.fixed_island));
+        assert_eq!(s.w.action(s.pair).island(), Some(s.island(s.b)));
+        s.step(3);
+        s.check();
+        assert_eq!(s.island(s.a), s.w.fixed_island, "a fixed body stays where it is");
+
+        assert_eq!(s.set(s.a, dynamic), MotionTypeChange::Changed);
+        s.check();
+        assert_ne!(s.island(s.a), s.w.fixed_island);
+        assert_eq!(s.island(s.a), s.island(s.b), "the joint merged the islands again");
+        assert_eq!(s.w.action(s.lone).island(), Some(s.island(s.a)));
+        assert_eq!(s.w.action(s.pair).island(), Some(s.island(s.a)));
+        assert_eq!(s.w.motion(s.a).linear_velocity, before, "the saved motion's velocity is back");
+        assert_eq!(s.w.narrowphase.body(s.a).quality_type, quality);
+        assert!(s.w.entities.bodies[s.a].saved_motion.is_none());
+        assert!(s.w.narrowphase.find_entry(s.a, s.floor).is_some(), "the filter update's re-query made the agent again");
+        s.step(3);
+        s.check();
+        assert!(s.contact_with_floor(s.a));
+    }
+
+    /// `0x6AFE70` does not clear its entity list between actions: after the action on both (a moving partner), the
+    /// action on A alone is not taken either and stays on the island A leaves.
+    #[test]
+    fn an_action_after_one_with_a_moving_partner_stays() {
+        let mut s = scene(true);
+        assert_eq!(s.set(s.a, MOTION_FIXED), MotionTypeChange::Changed);
+        assert_eq!(s.w.action(s.pair).island(), Some(s.island(s.b)));
+        assert_eq!(s.w.action(s.lone).island(), Some(s.island(s.b)));
+        s.check();
+        s.step(2);
+        s.check();
+    }
+
+    /// Box inertia to keyframed and back stays off type 7: the same island, the same tracks, the filter update only.
+    /// The world is not stepped while the body is keyframed: the port's integrators do not take motion type 6
+    /// (`FUN_008EC5B0` case `0x8ED256`, `FUN_008EDCF0` case `0x8EE1EE`, both in `integrate.rs`).
+    #[test]
+    fn a_body_made_keyframed_stays_in_its_island() {
+        let mut s = scene_at(false, 3.0);
+        let dynamic = box_type(&s);
+        let island = s.island(s.a);
+        assert_eq!(s.set(s.a, MOTION_KEYFRAMED), MotionTypeChange::Changed);
+        s.check();
+        assert_eq!((s.island(s.a), s.w.motion(s.a).motion_type, s.w.narrowphase.body(s.a).quality_type), (island, MOTION_KEYFRAMED, 2));
+        assert_eq!(s.w.entities.joints[s.joint].island, Some(island));
+        // The filter update drops the pair with the floor: a keyframed body on a fixed one has quality 0.
+        assert_eq!(s.w.narrowphase.pair_quality(s.a, s.floor), 0);
+        assert!(!s.contact_with_floor(s.a) && s.w.narrowphase.find_entry(s.a, s.floor).is_none());
+        assert_eq!(s.set(s.a, dynamic), MotionTypeChange::Changed);
+        s.check();
+        assert_eq!(s.w.motion(s.a).motion_type, dynamic);
+        assert!(s.w.narrowphase.find_entry(s.a, s.floor).is_some(), "the re-query makes the pair again");
+        assert_eq!(s.set(s.a, dynamic), MotionTypeChange::Unchanged);
+        s.step(3);
+        s.check();
+    }
+
+    /// Under the world lock the call is queued (operation 4) with a reference and runs at the unlock.
+    #[test]
+    fn a_change_under_the_lock_is_queued() {
+        let mut s = scene(false);
+        let refs = s.w.entities.bodies[s.a].references;
+        s.w.lock_count = 1;
+        assert_eq!(s.set(s.a, MOTION_FIXED), MotionTypeChange::Queued);
+        assert_eq!((s.w.pending_count, s.w.entities.bodies[s.a].references), (1, refs + 1));
+        assert_eq!(s.w.operations, vec![Operation::SetMotionType { entity: s.a, motion_type: MOTION_FIXED, activation: ACTIVATE, full_check: true }]);
+        assert_ne!(s.island(s.a), s.w.fixed_island);
+        s.w.unlock(&mut NoListener);
+        assert_eq!(s.island(s.a), s.w.fixed_island);
+        assert_eq!(s.w.entities.bodies[s.a].references, refs);
+        s.check();
+    }
+
+    /// A fixed body without a shape (a prop's part with no geometry) made keyframed, without activation, and fixed
+    /// again. It is not stepped while it moves: the exe faults there (`0x8EF56D`).
+    #[test]
+    fn a_body_without_a_shape_changes_island() {
+        let mut s = scene(false);
+        let body = RigidBody::new(Motion::new_fixed([9.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material(), 2, 0xFFFF);
+        let n = s.w.create_entity(body, None, 0, 1);
+        assert!(s.w.add_entity(n, DO_NOT_ACTIVATE, &mut NoListener));
+        // No motion is saved on a body made fixed by its constructor, so a dynamic type is refused and keyframed is not.
+        assert_eq!(s.w.set_motion_type(n, 4, DO_NOT_ACTIVATE, true, &mut NoListener), MotionTypeChange::Unchanged);
+        assert_eq!(s.w.set_motion_type(n, MOTION_KEYFRAMED, DO_NOT_ACTIVATE, true, &mut NoListener), MotionTypeChange::Changed);
+        let island = s.island(n);
+        assert_ne!(island, s.w.fixed_island);
+        assert!(!s.w.islands[island].is_active() && s.w.inactive.contains(&island));
+        assert_eq!(s.w.motion(n).motion_type, MOTION_KEYFRAMED);
+        assert!(s.w.narrowphase.body(n).collision_entries.is_empty());
+        s.step(2);
+        s.check();
+        // Fixed again: the exe would fault writing its box (`0x8F3A50` has no shape test); the port passes it over.
+        assert_eq!(s.w.set_motion_type(n, MOTION_FIXED, DO_NOT_ACTIVATE, true, &mut NoListener), MotionTypeChange::Changed);
+        assert_eq!(s.island(n), s.w.fixed_island);
+        assert!(!s.w.inactive.contains(&island), "the emptied island is deleted");
+        s.check();
+    }
+
+    /// With `+0xB8` clear the removal deletes no emptied island (`0x6AFD6C`) and an add takes `active[0]`
+    /// (`0x247F131`).
+    #[test]
+    fn without_simulation_islands_an_emptied_island_stays() {
+        let mut s = scene(false);
+        s.w.want_simulation_islands = false;
+        let lone = cube(&mut s.w, -3.0);
+        assert_eq!(s.island(lone), s.w.active[0]);
+        let mut w = scene(false).w;
+        let c = cube(&mut w, -3.0);
+        let island = w.entities.bodies[c].island.expect("its own island");
+        w.want_simulation_islands = false;
+        assert!(w.remove_entity(c, &mut NoListener));
+        assert!(w.active.contains(&island) && w.islands[island].entities.is_empty());
     }
 }
 
