@@ -654,6 +654,113 @@ impl Known {
     }
 }
 
+/// One of the two players' records in the AI manager (`[0x1175E54] + 0x414 + 0x54·i`, their count at `+0x4BC`), as far as
+/// `0x591950` reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlayerSlot {
+    /// `+0x00`, `+0x48`: the two guids it is found by.
+    pub guid: u32,
+    pub second: u32,
+    /// `+0x50`
+    pub flags: u32,
+}
+
+/// `0x591950(esi = [0x1175E54], edi = guid)`: bit 0 of `+0x50` of the first player's record with that guid; false when
+/// none has it.
+pub fn player_flag(players: &[PlayerSlot], guid: u32) -> bool {
+    players.iter().find(|p| p.guid == guid || p.second == guid).is_some_and(|p| p.flags & 1 != 0)
+}
+
+/// `[0xD2D838]`, `[0xB97EEC]`: from this much in `+0xAC` an entry counts, with and without bit 0 of `+0xE8`.
+const COUNTS_FROM: f32 = 0.99;
+const COUNTS_FROM_HINTED: f32 = 0.01;
+/// `[0xBEAADC]`, `[0xBEAAD8]`: the limits of the three standings `0x56B1E0` tells apart.
+const STANDING_LOW: f32 = -33.0;
+const STANDING_HIGH: f32 = 33.0;
+/// `[0xBEAAE8]`, `[0xB92870]`: what `0x56E260` holds a feeling between.
+const FEELING_LEAST: f32 = -100.0;
+const FEELING_MOST: f32 = 100.0;
+
+/// `0x56B1E0(who, new; xmm0 = old)`: `0x56DDF0` is given `who` when a feeling passes from one standing to another: below
+/// -33, above 33, between. `quiet` is `[0xDFBD77]` not 0: then nobody is told.
+pub fn tell_standing(who: u32, old: f32, new: f32, quiet: bool, post: impl FnOnce(u32)) {
+    // a NaN stands between
+    let standing = |x: f32| {
+        if STANDING_LOW > x {
+            0
+        } else if x > STANDING_HIGH {
+            2
+        } else {
+            1
+        }
+    };
+    if !quiet && standing(old) != standing(new) {
+        post(who);
+    }
+}
+
+impl Known {
+    /// `0x56E340(entry)` (`ret 4`): whether what he feels about it counts. True from 0.99 in `+0xAC`, or from 0.01 with
+    /// bit 0 of `+0xE8`; true as well for a player `0x591950` does not flag whose entry has `flags & 0x1F` equal to 2 (or 0x22
+    /// and the like: bit 0 clear, `flags & 0x1E` equal to 2) and something behind it. `flagged` is `0x591950`.
+    pub fn counts(&self, flagged: impl FnOnce(u32) -> bool) -> bool {
+        let followed = is_players(self.flags2) && !flagged(self.guid) && self.flags & 1 == 0 && self.flags & 0x1E == 2 && self.source != 0;
+        followed || self.at_ac >= COUNTS_FROM || (self.flags_e8 & 1 != 0 && self.at_ac >= COUNTS_FROM_HINTED)
+    }
+
+    /// `0x5679F0(entry)` (`ret 4`): how he feels about what an entry stands for: 0 while it does not count
+    /// ([`Known::counts`]), `+0xA4` for a player `0x591950` flags, else [`Known::feeling`].
+    pub fn felt(&self, mut flagged: impl FnMut(u32) -> bool) -> f32 {
+        if !self.counts(&mut flagged) {
+            0.0
+        } else if self.is_flagged_player(flagged) {
+            self.at_a4
+        } else {
+            self.feeling()
+        }
+    }
+
+    /// `0x589430(edx = entry)`: a player's entry that `0x591950` flags.
+    pub fn is_flagged_player(&self, flagged: impl FnOnce(u32) -> bool) -> bool {
+        is_players(self.flags2) && flagged(self.guid)
+    }
+
+    /// `0x56EBB0(esi = entry; who, value)` (`ret 8`): his feeling about it (`+0xE4`) becomes `value`; for a player whose
+    /// value changes, [`tell_standing`] hears of it first.
+    pub fn set_feeling(&mut self, value: f32, who: u32, quiet: bool, post: impl FnOnce(u32)) {
+        // `0x56EBCD`: a NaN is unequal to everything
+        if is_players(self.flags2) && self.at_e4 != value {
+            tell_standing(who, self.at_e4, value, quiet, post);
+        }
+        self.at_e4 = value;
+    }
+
+    /// `0x56E7D0(esi = entry; who, value)` (`ret 8`): how the two sides stand (`+0xA0`) and his feeling (`+0xE4`,
+    /// [`Known::set_feeling`]) both become `value`.
+    pub fn set_relation(&mut self, value: f32, who: u32, quiet: bool, post: impl FnOnce(u32)) {
+        self.relation = value;
+        self.set_feeling(value, who, quiet, post);
+    }
+
+    /// `0x56E260(entry, who, delta)` (`ret 0xC`): for a player's entry that `0x591950` does not flag, `delta` is added to
+    /// his feeling, held between -100 and 100. Any other entry is left alone.
+    pub fn change_feeling(&mut self, delta: f32, who: u32, flagged: impl FnOnce(u32) -> bool, quiet: bool, post: impl FnOnce(u32)) {
+        if !is_players(self.flags2) || flagged(self.guid) {
+            return;
+        }
+        let sum = self.at_e4 + delta;
+        // a NaN passes both limits
+        let held = if FEELING_LEAST > sum {
+            FEELING_LEAST
+        } else if sum > FEELING_MOST {
+            FEELING_MOST
+        } else {
+            sum
+        };
+        self.set_feeling(held, who, quiet, post);
+    }
+}
+
 impl Known {
     /// `0x580490(eax = eyes, esi = entry)`: the way from the eyes to the entry's place (`+0x50`), how far it is (`+0x5C`)
     /// and how far on the ground (`+0x60`).
@@ -1851,6 +1958,8 @@ impl Mind {
             clearness: clearness(sight, distance),
             unseen: 0.0,
             relation: p.relation,
+            // `0x56E7D0`: a new entry has both
+            at_e4: p.relation,
             threat: 0.0,
             ..Known::default()
         };
@@ -1983,6 +2092,8 @@ impl Mind {
             clearness: 0.0,
             unseen: 0.0,
             relation: p.relation,
+            // `0x56E7D0`: a new entry has both
+            at_e4: p.relation,
             threat: 0.0,
             ..Known::default()
         });
@@ -4012,6 +4123,37 @@ mod fn_vectors_i1_mind_b {
             for (i, w) in r.iter().enumerate() {
                 assert_eq!(word(&c.outputs[0], 4 * i), *w, "case {} word {i}", c.index);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_r7_react {
+    use super::tests::own;
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The entry the game's own two makers of entries give him: `0x56E7D0` (`0x56EF8F`) leaves in `+0xA0` and `+0xE4` what
+    /// each row of the vectors leaves there, the one value.
+    #[test]
+    fn fn_0056e7d0_a_new_entry_has_the_feeling() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/0056e7d0.vec")).expect("vectors parse");
+        assert_eq!(v.header("function"), Some("0x0056e7d0"));
+        let out = v.header("captures").expect("captures").split(',').position(|c| c == "out:k").expect("out:k");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let k = &c.outputs[out];
+            assert_eq!(k[0xA0..0xA4], k[0xE4..0xE8], "case {}", c.index);
+        }
+        let person = Person { guid: 0x201, pos: Vec3::new(0.0, 1.0, 5.0), velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, relation: -71.0, visibility: 90.0, audibility: 5.0, looked_at: true, in_view: true, dead: false };
+        let own = own();
+        let mut seen = Mind::default();
+        seen.notice(&own, &person, 1.0);
+        let mut told = Mind::default();
+        assert!(told.learn_of(&own, &[person], person.guid));
+        for mind in [&seen, &told] {
+            assert_eq!(mind.known()[0].relation, -71.0);
+            assert_eq!(mind.known()[0].at_e4, -71.0);
         }
     }
 }
