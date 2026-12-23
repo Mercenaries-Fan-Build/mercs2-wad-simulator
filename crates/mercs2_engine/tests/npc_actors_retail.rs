@@ -2719,3 +2719,84 @@ fn a_crouched_person_gets_the_crouched_node_through_the_per_frame_pass() {
     let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
     assert!(matches!(&c.node, Some(StanceNode::Soldier(p)) if p.node.pooled && p.node.class == SoldierClass::Upright));
 }
+
+/// The face through the real per-frame pass: the hero with its briefing set bound plays one of the set's anims, and the
+/// jaw of the skin palette [`mercs2_engine::spawn::update_human_controllers`] writes leaves its place on the head. Past
+/// the anim's end the player still holds the anim (`0x728EC0` does not stop it there). Unbinding the set while the jaw
+/// is off the head (`0x5ADC10`, whose `0x7265B0` stops the players of that set) puts it back, as before the message.
+#[test]
+fn a_face_anim_moves_the_drawn_jaw_through_the_per_frame_pass_until_its_set_is_unbound() {
+    use std::{cell::RefCell, rc::Rc};
+    use mercs2_formats::hash::pandemic_hash_m2;
+    const MATTIAS: u32 = 0x8000_0003;
+    const SET: &str = "Global_Job_Briefing_mattias";
+    const DT: f32 = 1.0 / 30.0;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let assets = RefCell::new(assets);
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let ops = sw.take_human_ops();
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+    let e = guids.borrow().entity_of(hero).expect("bound");
+    give_palette(&ecs, e);
+    let sk = sw.soldier_skeleton(hero).unwrap_or_else(|e| panic!("{e}"));
+    let rig = |name: &str| sk.rig.iter().position(|b| b.name_hash == pandemic_hash_m2(name)).unwrap_or_else(|| panic!("the skin has no {name}"));
+    let (head, jaw) = (rig("bone_head"), rig("bone_jaw"));
+
+    let mut rng = mercs2_core::random::Lcg::game();
+    // One pass, then the drawn jaw's skin matrix in the drawn head's: the same while the jaw keeps its bind place on
+    // the head, however the head moves.
+    let mut frame = || {
+        mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, DT, &mut rng, &mut PassReads { sw: &mut sw, guids: &guids, player: None })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let w = ecs.borrow();
+        let skin = w.get::<&mercs2_core::SkinPalette>(e).expect("the palette");
+        let m = |b: usize| glam::Mat4::from_cols_array_2d(&skin.mats[b]);
+        (m(head).inverse() * m(jaw)).to_cols_array()
+    };
+    let off = |a: &[f32; 16], b: &[f32; 16]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+    const STILL: f32 = 1e-4;
+
+    let settled: Vec<[f32; 16]> = (0..30).map(|_| frame()).collect();
+    let rest = settled[29];
+    assert!(settled[10..].iter().all(|m| off(m, &rest) < STILL), "control: the clip leaves the jaw on the head");
+
+    let faces = mercs2_engine::faces::Host { world: Some(&ecs), guids: &guids, assets: Some(&assets) };
+    assert!(faces.bind(u64::from(hero), SET, true), "the hero's actor and {SET} load");
+    let set = mercs2_engine::faces::with(&ecs.borrow(), |f| f.load_set(&mut assets.borrow_mut(), SET))
+        .expect("the world's faces")
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect("the set");
+    let anim = set.group.anims.first().expect("an anim");
+    let (first, last) = anim.bounds();
+    faces.message(u64::from(hero), pandemic_hash_m2(&anim.name));
+    assert_eq!(faces.current(u64::from(hero)), anim.name);
+    let frames = ((last - first.min(0.0)) / DT) as usize + 30;
+    let played: Vec<f32> = (0..frames).map(|_| off(&frame(), &rest)).collect();
+    let most = played.iter().copied().fold(0.0f32, f32::max);
+    let moving = played.iter().filter(|&&d| d > 10.0 * STILL).count();
+    println!("[face-pass] {} ({first:.3}..{last:.3} s): jaw on head off by at most {most:.5}, {moving} of {frames} frames; at the end {:.5}", anim.name, played[frames - 1]);
+    assert!(moving > 10, "the drawn jaw moves: at most {most} in {moving} frames");
+
+    assert_eq!(faces.current(u64::from(hero)), anim.name, "past its end the anim is still the player's");
+
+    // Again, unbound while the jaw is off the head.
+    faces.message(u64::from(hero), pandemic_hash_m2(&anim.name));
+    assert!((0..frames).any(|_| off(&frame(), &rest) > 10.0 * STILL), "the jaw moves again");
+    assert!(faces.bind(u64::from(hero), SET, false), "the unbind");
+    assert_eq!(faces.current(u64::from(hero)), "", "the unbind stops the player");
+    let after = frame();
+    assert!(off(&after, &rest) < STILL, "back on the head: off by {}", off(&after, &rest));
+}
