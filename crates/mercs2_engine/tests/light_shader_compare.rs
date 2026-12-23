@@ -10,7 +10,8 @@
 //! fog none (exe multiplier 1 and add 0, port `lex` 1 and `lin` 0), no tone map or bloom (neither pass runs),
 //! camera-distance light fade 1, terrain layers off (vertex colour 0, detail off: the albedo is the global map).
 //!
-//! Families: `PgDiffSpecNormFP` (objects) and `PgTerrainMeshFP` (ground), each with `_pl`, `_sl`, `_pl_sl`.
+//! Families: `PgDiffSpecNormFP` (objects), `PgDiffSpecSSSNormFP` (skin) and `PgTerrainMeshFP` (ground), each
+//! with `_pl`, `_sl`, `_pl_sl`. The read formulas cover the object and ground families, not the skin's wrap.
 //!
 //! Game-gated: built by the `retail` feature. The game is `MERCS2_GAME_DIR` (or `VZ_WAD`) when set, else
 //! the `vz_wad` of `.mercs2-local.toml`; without it every test here fails. `LIGHT_COMPARE_OUT` names the
@@ -100,6 +101,28 @@ const PORT_TOLERANCE: &[(&str, Family, Bound)] = &[
     ("points and spots", Family::Terrain, Bound::Today(0.986)),
     ("points and spots by day", Family::Object, Bound::Today(0.249)),
     ("points and spots by day", Family::Terrain, Bound::Today(0.986)),
+    ("no light at all", Family::Skin, Bound::Rounding),
+    ("sun alone", Family::Skin, Bound::Rounding),
+    ("sun and ambient", Family::Skin, Bound::Rounding),
+    ("sun and ambient, tilted normal map", Family::Skin, Bound::Rounding),
+    ("point: curve", Family::Skin, Bound::Today(0.093)),
+    ("point: inside near", Family::Skin, Bound::Today(0.152)),
+    ("point: grid near 1 far 9", Family::Skin, Bound::Today(0.363)),
+    ("point: grid near 1 far 16", Family::Skin, Bound::Today(0.086)),
+    ("point: grid strong", Family::Skin, Bound::Today(0.543)),
+    ("point: grid small near", Family::Skin, Bound::Today(0.072)),
+    ("points: two", Family::Skin, Bound::Today(0.080)),
+    ("points: three", Family::Skin, Bound::Today(0.080)),
+    ("points: five", Family::Skin, Bound::Today(0.193)),
+    ("spot: cone across", Family::Skin, Bound::Today(1.008)),
+    ("spot: grid near 0", Family::Skin, Bound::Today(1.238)),
+    ("spot: grid near 2.5", Family::Skin, Bound::Today(0.944)),
+    ("spot: grid inner above half the outer", Family::Skin, Bound::Today(2.239)),
+    ("spot: grid inner half the outer", Family::Skin, Bound::Today(8.125)),
+    ("spots: two", Family::Skin, Bound::Today(0.459)),
+    ("spots: three", Family::Skin, Bound::Today(0.459)),
+    ("points and spots", Family::Skin, Bound::Today(0.307)),
+    ("points and spots by day", Family::Skin, Bound::Today(0.243)),
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -108,10 +131,13 @@ const PORT_TOLERANCE: &[(&str, Family, Bound)] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Family {
     Object,
+    Skin,
     Terrain,
 }
 
-const FAMILIES: [Family; 2] = [Family::Object, Family::Terrain];
+const FAMILIES: [Family; 3] = [Family::Object, Family::Skin, Family::Terrain];
+/// The families [`formula`] evaluates.
+const FORMULA_FAMILIES: [Family; 2] = [Family::Object, Family::Terrain];
 /// The pixel shader's record suffix by the packet's light class.
 const CLASS_SUFFIX: [&str; 4] = ["", "_pl", "_sl", "_pl_sl"];
 
@@ -119,6 +145,7 @@ impl Family {
     fn stem(self) -> &'static str {
         match self {
             Family::Object => "PgDiffSpecNormFP",
+            Family::Skin => "PgDiffSpecSSSNormFP",
             Family::Terrain => "PgTerrainMeshFP",
         }
     }
@@ -143,7 +170,7 @@ const MATERIAL: [[f32; 4]; 6] = [
     [1.0, 1.0, 1.0, 1.0],
     [1.0, 1.0, 1.0, 0.0],
     [0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0],
+    [0.5, 0.25, 0.125, 0.5], // subsurface: only the skin's shader reads it
     [0.0, 1.0, 16.0, 1.0],
 ];
 
@@ -387,12 +414,18 @@ impl Game {
         row
     }
 
-    fn material(&self) -> port::Material {
-        let key = pandemic_hash_m2(Family::Object.stem());
-        port::Material {
-            terms: self.samplers.light_terms(key).unwrap_or_else(|e| panic!("{e}")),
-            output_alpha: self.samplers.output_alpha(key).unwrap_or_else(|e| panic!("{e}")),
-        }
+    /// Each model family's lighting terms and output alpha, as the engine reads them off the shader.
+    fn materials(&self) -> BTreeMap<Family, port::Material> {
+        [Family::Object, Family::Skin, Family::Terrain]
+            .into_iter()
+            .map(|f| {
+                // The ground's draw has no material: the port reads neither for it.
+                let key = pandemic_hash_m2(if f == Family::Terrain { Family::Object.stem() } else { f.stem() });
+                let terms = self.samplers.light_terms(key).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(terms.subsurface, f == Family::Skin, "{f:?}");
+                (f, port::Material { terms, output_alpha: self.samplers.output_alpha(key).unwrap_or_else(|e| panic!("{e}")) })
+            })
+            .collect()
     }
 
     fn program(&self, stem: &str) -> sm3::Program {
@@ -534,7 +567,7 @@ fn run_exe(family: Family, program: &sm3::Program, u: &sm3::Uniforms, samples: &
         .map(|s| {
             let inputs: BTreeMap<&str, [f32; 4]> = match family {
                 // uv (z = view depth, w = shadow fade), tangent, bitangent, normal, fog, fog add, position.
-                Family::Object => [
+                Family::Object | Family::Skin => [
                     ("texcoord", [0.5, 0.5, 1.0, 0.0]),
                     ("texcoord1", v(s.t, 0.0)),
                     ("texcoord2", v(s.b, 0.0)),
@@ -566,7 +599,8 @@ fn exe_case(programs: &BTreeMap<Family, Vec<sm3::Program>>, family: Family, case
     run_exe(family, &programs[&family][packet.class as usize], &uniforms(&case.scene, &packet), &case.samples)
 }
 
-fn port_case(port: &port::Port, material: &port::Material, family: Family, case: &Case) -> Vec<[f32; 4]> {
+fn port_case(port: &port::Port, materials: &BTreeMap<Family, port::Material>, family: Family, case: &Case) -> Vec<[f32; 4]> {
+    let material = &materials[&family];
     let lamps = placed_lights_to_gpu(&case.lamps);
     let spots = placed_spot_lights_to_gpu(&case.lamps);
     assert_eq!(lamps.len() + spots.len(), case.lamps.len(), "{}: the port dropped a lamp", case.name);
@@ -584,9 +618,10 @@ enum Falloff {
 }
 
 fn formula(family: Family, scene: &Scene, packet: &DrawLightPacket, s: &Sample, falloff: Falloff) -> [f32; 4] {
+    assert!(FORMULA_FAMILIES.contains(&family), "no formula for {family:?}");
     let texels = scene.texels;
     let n = match family {
-        Family::Object => {
+        Family::Object | Family::Skin => {
             let x = 2.0 * (texels.normal[3] - 0.5);
             let y = 2.0 * (texels.normal[1] - 0.5);
             let z = (1.0 - x * x - 2.0 * y).abs().sqrt();
@@ -638,7 +673,7 @@ fn formula(family: Family, scene: &Scene, packet: &DrawLightPacket, s: &Sample, 
             let c: [f32; 3] = std::array::from_fn(|i| clamp((diffuse[i] + s.ambient[i]) * albedo[i]));
             [c[0], c[1], c[2], 1.0]
         }
-        Family::Object => {
+        Family::Object | Family::Skin => {
             let m = scene.material;
             let ambient = scene.ambient(n);
             let lit_specular: [f32; 3] = std::array::from_fn(|i| specular[i] * texels.specular[i] * m[1][i]);
@@ -851,7 +886,7 @@ fn the_interpreter_names_what_it_does_not_know() {
 fn the_exe_shaders_agree_with_the_read_formulas() {
     let game = Game::load();
     let programs = game.programs();
-    for family in FAMILIES {
+    for family in FORMULA_FAMILIES {
         let mut worst = 0.0f32;
         for case in all_cases(&game) {
             let packet = packet(&case.lamps, case.scene.camera);
@@ -891,12 +926,12 @@ fn the_shipped_point_falloff_is_linear() {
 #[test]
 fn without_a_lamp_the_exe_and_the_port_agree() {
     let game = Game::load();
-    let (programs, material) = (game.programs(), game.material());
+    let (programs, materials) = (game.programs(), game.materials());
     let port = port::Port::new(&port::geometry_source());
     let mut failed = Vec::new();
     for family in FAMILIES {
         for case in lamp_free_cases() {
-            let d = Difference::of(&port_case(&port, &material, family, &case), &exe_case(&programs, family, &case), &case.samples);
+            let d = Difference::of(&port_case(&port, &materials, family, &case), &exe_case(&programs, family, &case), &case.samples);
             println!("{family:?} `{}` ({} samples): {}", case.name, case.samples.len(), d.line());
             if d.rounding > 1.0 {
                 failed.push(format!("{family:?} `{}`: {}", case.name, d.line()));
@@ -910,7 +945,7 @@ fn without_a_lamp_the_exe_and_the_port_agree() {
 #[test]
 fn a_wrong_falloff_shows() {
     let game = Game::load();
-    let (programs, material) = (game.programs(), game.material());
+    let (programs, materials) = (game.programs(), game.materials());
     let cases = lamp_cases(&game);
     let case = cases.iter().find(|c| c.name == "point: curve").expect("the curve case");
     let packet = packet(&case.lamps, case.scene.camera);
@@ -923,8 +958,8 @@ fn a_wrong_falloff_shows() {
     let source = port::geometry_source();
     let line = "let att = atten * atten;";
     assert_eq!(source.matches(line).count(), 1, "the point falloff line");
-    let today = port_case(&port::Port::new(&source), &material, Family::Terrain, case);
-    let wrong = port_case(&port::Port::new(&source.replace(line, "let att = atten * atten * atten;")), &material, Family::Terrain, case);
+    let today = port_case(&port::Port::new(&source), &materials, Family::Terrain, case);
+    let wrong = port_case(&port::Port::new(&source.replace(line, "let att = atten * atten * atten;")), &materials, Family::Terrain, case);
     let d = Difference::of(&wrong, &today, &case.samples);
     println!("the port with a changed falloff against itself: {}", d.line());
     assert!(d.max() > 0.01);
@@ -937,12 +972,12 @@ fn a_wrong_falloff_shows() {
 #[test]
 fn the_port_against_the_exe_shaders() {
     let game = Game::load();
-    let (programs, material) = (game.programs(), game.material());
+    let (programs, materials) = (game.programs(), game.materials());
     let port = port::Port::new(&port::geometry_source());
     let mut failed = Vec::new();
     for case in all_cases(&game) {
         for family in FAMILIES {
-            let d = Difference::of(&port_case(&port, &material, family, &case), &exe_case(&programs, family, &case), &case.samples);
+            let d = Difference::of(&port_case(&port, &materials, family, &case), &exe_case(&programs, family, &case), &case.samples);
             println!("{family:?} `{}` ({} samples, {} lamps): {}", case.name, case.samples.len(), case.lamps.len(), d.line());
             println!("ROW\t{}\t{family:?}\t{:.6}\t{:.3}", case.name, d.max(), d.rounding);
             match PORT_TOLERANCE.iter().find(|t| t.0 == case.name && t.1 == family) {
@@ -964,7 +999,7 @@ fn the_port_against_the_exe_shaders() {
 fn pictures_of_a_lit_ground() {
     const SIDE: usize = 256;
     let game = Game::load();
-    let (programs, material) = (game.programs(), game.material());
+    let (programs, materials) = (game.programs(), game.materials());
     let port = port::Port::new(&port::geometry_source());
     let out = std::env::var_os("LIGHT_COMPARE_OUT").map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
@@ -975,7 +1010,7 @@ fn pictures_of_a_lit_ground() {
     for (family, label) in [(Family::Terrain, "terrain"), (Family::Object, "object")] {
         let exe = exe_case(&programs, family, &case);
         let lamps = placed_lights_to_gpu(&case.lamps);
-        let ours = port.draw(family, &case.scene, &case.samples, (&lamps, &[]), &material, SIDE as u32);
+        let ours = port.draw(family, &case.scene, &case.samples, (&lamps, &[]), &materials[&family], SIDE as u32);
         let rgb = |v: &[[f32; 4]]| v.iter().map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>();
         let difference: Vec<[f32; 3]> = ours.iter().zip(&exe).map(|(a, b)| std::array::from_fn(|i| (a[i] - b[i]).abs() * 4.0)).collect();
         for (name, pixels) in [("exe", rgb(&exe)), ("port", rgb(&ours)), ("difference_x4", difference)] {
