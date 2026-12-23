@@ -1,0 +1,33 @@
+# 0x6107A0: AL = 1 when a view point (0x17BBB08 + k*12, k < count-1) is inside the squared radius XMM3 of the
+# point EDI; DL != 0 leaves height out. count is the u16 at views+0x2B90. Branches: count <= 1 (no loop), both
+# DL paths, the hit and the miss, a NaN.
+function: 0x006107a0
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00DFC2F8, bytes: "00009001"}]
+args:
+  - {name: radius, kind: f32, reg: xmm3, min: 0, max: 400}
+  - {name: p, kind: in, reg: edi, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -12, max: 12}, {name: y, offset: 4, kind: f32, min: -12, max: 12}, {name: z, offset: 8, kind: f32, min: -12, max: 12}]}
+  - {name: flat, kind: int, reg: edx, min: 0, max: 1, edges: bounded}
+  - {name: n, kind: global, address: 0x01902B90, size: 2, fields: [{name: count, offset: 0, kind: u16, min: 0, max: 4, edges: bounded}]}
+  - name: points
+    kind: global
+    address: 0x017BBB08
+    size: 36
+    fields:
+      - {name: x0, offset: 0, kind: f32, min: -12, max: 12}
+      - {name: y0, offset: 4, kind: f32, min: -12, max: 12}
+      - {name: z0, offset: 8, kind: f32, min: -12, max: 12}
+      - {name: x1, offset: 12, kind: f32, min: -12, max: 12}
+      - {name: y1, offset: 16, kind: f32, min: -12, max: 12}
+      - {name: z1, offset: 20, kind: f32, min: -12, max: 12}
+      - {name: x2, offset: 24, kind: f32, min: -12, max: 12}
+      - {name: y2, offset: 28, kind: f32, min: -12, max: 12}
+      - {name: z2, offset: 32, kind: f32, min: -12, max: 12}
+capture: [eax]
+cases:
+  - {radius: 26, p: {x: 1, y: 5, z: 0}, flat: 1, n: {count: 2}}
+  - {radius: 26, p: {x: 1, y: 5, z: 0}, flat: 0, n: {count: 2}}
+  - {radius: 1, p: {x: 1, y: 0, z: 0}, flat: 0, n: {count: 2}}
+  - {radius: "nan", p: {x: 0}, flat: 0, n: {count: 4}}
+generate: {seed: 62, count: 150, edges: true}
