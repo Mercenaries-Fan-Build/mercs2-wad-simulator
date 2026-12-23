@@ -152,6 +152,248 @@ fn stream_the_wave(eng: &mut AudioEngine) {
     eng.register_wavebank(Wavebank { self_hash: m2(BANK), stream_name: Some("speech".into()), clips: vec![clip] });
 }
 
+// ---- the shipped banks, thousands of random calls --------------------------------------------------
+
+/// Game-gated: the install is the one the repo-root `.mercs2-local.toml` or `MERCS2_GAME_DIR` names.
+#[cfg(feature = "retail")]
+mod soak {
+    use std::fs::File;
+
+    use mercs2_audio::decks::MusicCues;
+    use mercs2_audio::sounddb::{SoundDb, ASSET_TYPE_SOUNDDB};
+    use mercs2_audio::stream::{AUDIO_DIR, REGION_NODES};
+    use mercs2_audio::engine::Held;
+    use mercs2_audio::{AudioEngine, CueHandle, Listener, MixerConfig, VoPriority};
+    use mercs2_core::glam::Vec3;
+    use mercs2_core::random::Lcg;
+    use mercs2_formats::ffcs::load_ffcs_archive;
+    use mercs2_formats::sges::decompress_block;
+    use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK, TYPE_ID_SOUNDBANK, TYPE_ID_WAVEBANK};
+    use mercs2_formats::ucfx::{extract_data_chunk, walk_decompressed_block};
+
+    /// The shipped sound banks of `vz.wad` and `English.wad` with the three stream files open, and every cue's guid.
+    fn shipped() -> (AudioEngine, Vec<u32>) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let vz = mercs2_formats::game_paths::local_config_vz_wad(root).unwrap_or_else(|e| panic!("{e}"));
+        let data = vz.parent().expect("data folder");
+        let mut eng = AudioEngine::new(MixerConfig { sample_rate: 22050, channels: 2 });
+        eng.set_rng_seed(5);
+        let mut catalog = SoundDb::default();
+        for path in [vz.clone(), data.join("English.wad")] {
+            let mut f = File::open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+            let size = f.metadata().expect("wad metadata").len();
+            let arch = load_ffcs_archive(&mut f, size).expect("FFCS archive");
+            let mut blocks: Vec<u16> = arch
+                .aset
+                .iter()
+                .filter(|a| [TYPE_ID_WAVEBANK, TYPE_ID_SOUNDBANK, 13].contains(&a.type_id))
+                .map(|a| a.block_index())
+                .collect();
+            blocks.sort_unstable();
+            blocks.dedup();
+            for b in blocks {
+                let dec = decompress_block(&mut f, &arch.indx, b).unwrap_or_else(|e| panic!("block {b}: {e}"));
+                let (parsed, _) = walk_decompressed_block(&dec, "fnv_e_voice_faults");
+                for (i, e) in parsed.entries.iter().enumerate() {
+                    if ![TYPE_HASH_WAVEBANK, TYPE_HASH_SOUNDBANK, ASSET_TYPE_SOUNDDB].contains(&e.type_hash) {
+                        continue;
+                    }
+                    let body = extract_data_chunk(&parsed.containers[i]).expect("a data chunk");
+                    if e.type_hash == TYPE_HASH_WAVEBANK {
+                        eng.load_wavebank(&body).expect("wavebank loads");
+                    } else if e.type_hash == TYPE_HASH_SOUNDBANK {
+                        eng.load_soundbank(&body).expect("soundbank loads");
+                    } else {
+                        catalog.merge(&SoundDb::parse(&body).expect("sounddb"));
+                    }
+                }
+            }
+        }
+        let cues = catalog.cues.iter().map(|c| c.guid).collect();
+        eng.set_sounddb(catalog);
+        eng.set_game_dir(data.parent().expect("the install folder").to_path_buf());
+        for (file, alias) in [("vo_stream.english.pws", "vo_stream.pws"), ("music.pws", "music.pws"), ("ambience.pws", "ambience.pws")] {
+            eng.open_stream_file(&format!("{AUDIO_DIR}\\{file}"), alias).unwrap_or_else(|e| panic!("{e}"));
+        }
+        (eng, cues)
+    }
+
+    /// The cues of each kind, so that a rare kind is drawn as often as a common one.
+    fn kinds(eng: &AudioEngine, guids: &[u32]) -> Vec<(&'static str, Vec<u32>)> {
+        let names = ["loop", "one shot", "positional", "2D", "streamed", "resident", "single-track", "multi-track", "timed", "several sounds", "several waves"];
+        let mut kinds: Vec<(&'static str, Vec<u32>)> = names.iter().map(|&n| (n, Vec::new())).collect();
+        let db = eng.sounddb.cues.clone();
+        for &guid in guids {
+            let entry = db.iter().find(|c| c.guid == guid).expect("in the catalogue");
+            let Ok(r) = eng.resolve_cue(entry) else { continue };
+            let choices = || r.sounds.iter().flat_map(|s| s.choices.iter());
+            let streamed = r.waves().any(|w| eng.clip(w.wavebank, w.index).is_ok_and(|c| c.stream.is_some()));
+            let looping = choices().any(|c| c.loop_byte == 0xFF)
+                || r.multitrack.as_ref().is_some_and(|m| m.byte_10 == 0xFF || m.tracks.iter().any(|t| t.byte_00 == 0xFF));
+            let positional = choices().any(|c| c.positional);
+            let has = [
+                looping,
+                !looping,
+                positional,
+                !positional,
+                streamed,
+                !streamed,
+                r.multitrack.is_none(),
+                r.multitrack.is_some(),
+                r.sounds.iter().any(|s| s.start_s > 0.0),
+                r.sounds.len() > 1,
+                choices().any(|c| c.waves.len() > 1),
+            ];
+            for (k, _) in has.iter().enumerate().filter(|(_, &h)| h) {
+                kinds[k].1.push(guid);
+            }
+        }
+        kinds
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    /// Every cue of `mine` and every child cue they have running.
+    fn with_children(eng: &AudioEngine, mine: &[CueHandle]) -> Vec<CueHandle> {
+        let mut all = mine.to_vec();
+        let mut at = 0;
+        while at < all.len() {
+            let children = eng.cue_children(all[at]);
+            all.extend(children);
+            at += 1;
+        }
+        all
+    }
+
+    fn step(eng: &mut AudioEngine, lcg: &mut Lcg, gone: u64) {
+        eng.update_object_emitters(0.05, lcg, |o| (o != gone).then(|| Vec3::new(o as f32 * 7.0, 0.0, 0.0)));
+        eng.tick(0.05);
+        eng.render(1103);
+        eng.vo_take_ended();
+    }
+
+    fn run(eng: &mut AudioEngine, kinds: &[(&'static str, Vec<u32>)], seed: u64, steps: usize) {
+        let mut r = Rng(seed);
+        let mut lcg = Lcg::game();
+        let mut mine: Vec<CueHandle> = Vec::new();
+        let (mut started, mut peak) = (0u64, Held::default());
+        for _ in 0..steps {
+            let gone = 1 + r.below(12);
+            for _ in 0..r.below(5) {
+                let (_, list) = &kinds[r.below(kinds.len() as u64) as usize];
+                let guid = list[r.below(list.len() as u64) as usize];
+                let at = (r.below(3) != 0).then(|| Vec3::new(r.below(200) as f32, 0.0, r.below(40) as f32));
+                let h = match r.below(6) {
+                    0 | 1 => eng.cue_sound(guid, at).ok(),
+                    2 | 3 => eng.cue_sound_on_object(1 + r.below(12), at, guid).ok(),
+                    4 => {
+                        let h = MusicCues::start_held(eng, guid);
+                        if let Some(h) = h.filter(|_| r.below(4) != 0) {
+                            MusicCues::release(eng, h);
+                        }
+                        h
+                    }
+                    _ => {
+                        eng.vo_cue(1 + r.below(3), guid, VoPriority(r.below(6) as i64), true, false);
+                        eng.vo.active().and_then(|l| l.playback)
+                    }
+                };
+                if let Some(h) = h {
+                    started += 1;
+                    mine.push(h);
+                }
+            }
+            for _ in 0..r.below(12) {
+                let all = with_children(eng, &mine);
+                if all.is_empty() {
+                    break;
+                }
+                let h = all[r.below(all.len() as u64) as usize];
+                match r.below(8) {
+                    0..=2 => eng.stop_sound(h),
+                    3 => MusicCues::set_paused(eng, h, true),
+                    4 | 5 => MusicCues::set_paused(eng, h, false),
+                    6 => eng.pause_sound(h),
+                    _ => {
+                        // A stop and a pause inside its fade.
+                        eng.stop_sound(h);
+                        step(eng, &mut lcg, gone);
+                        MusicCues::set_paused(eng, h, true);
+                    }
+                }
+            }
+            match r.below(200) {
+                0 => eng.set_game_pause(true),
+                1..=8 => eng.set_game_pause(false),
+                9..=11 => {
+                    let at = Vec3::new(r.below(600) as f32, 0.0, 0.0);
+                    eng.set_listener(0, Listener { active: true, position: at, ..Listener::default() });
+                }
+                12 => eng.stop_and_flush_all_sounds(),
+                13 => eng.stop_object_endless(1 + r.below(12)),
+                14 => eng.toggle_object_cues_held(1 + r.below(12), kinds[0].1[0]),
+                15 => {
+                    eng.vo_cancel_all();
+                }
+                16 => eng.set_system_pause(true),
+                17..=30 => eng.set_system_pause(false),
+                _ => {}
+            }
+            step(eng, &mut lcg, gone);
+            mine.retain(|&h| eng.cue_is_playing(h));
+            let held = eng.held();
+            assert!(held.cues <= AudioEngine::CUE_CAPACITY, "seed {seed}: {held:?}");
+            assert!(held.waves <= 64, "seed {seed}: {held:?}");
+            peak.cues = peak.cues.max(held.cues);
+            peak.voices = peak.voices.max(held.voices);
+            peak.waves = peak.waves.max(held.waves);
+        }
+        println!("seed {seed:#x}: {started} cues started; peak {} cues, {} voices, {} waves", peak.cues, peak.voices, peak.waves);
+        assert!(started > 1000 && peak.waves == 64, "seed {seed}: the run is too quiet: {started} started, {peak:?}");
+
+        // Resume everything and stop everything, again and again for the cues a stop starts; every object leaves.
+        eng.set_system_pause(false);
+        eng.set_game_pause(false);
+        eng.vo_cancel_all();
+        let empty = Held { free_stream_nodes: usize::from(REGION_NODES), ..Held::default() };
+        for round in 0..6000 {
+            if round % 40 == 0 {
+                for h in with_children(eng, &mine) {
+                    MusicCues::set_paused(eng, h, false);
+                    eng.stop_sound(h);
+                }
+            }
+            step(eng, &mut lcg, u64::MAX);
+            eng.update_object_emitters(0.0, &mut lcg, |_| None);
+            if eng.held() == empty {
+                return;
+            }
+        }
+        panic!("seed {seed:#x}: left after every cue was stopped: {:?}", eng.held());
+    }
+
+    #[test]
+    fn thousands_of_random_calls_leave_nothing() {
+        let (mut eng, guids) = shipped();
+        let kinds = kinds(&eng, &guids);
+        for (name, list) in &kinds {
+            println!("{name}: {} cues", list.len());
+            assert!(!list.is_empty(), "no {name} cue in the shipped banks");
+        }
+        for seed in [0x1234_5678_9ABC, 0x0BAD_5EED_77, 0x7777_1111_2222] {
+            run(&mut eng, &kinds, seed, 4000);
+        }
+    }
+}
+
 // ---- the emitters of positional cues ---------------------------------------------------------------
 
 /// The emitters the mixer holds, of those with a key under `keys`.
