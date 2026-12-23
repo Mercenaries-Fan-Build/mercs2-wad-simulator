@@ -1,0 +1,26 @@
+# The descriptor registrar 0x64A770: eax = the descriptor. Bit 3 of [eax+8] clear: the table 0xEDBEC8 gets eax at the
+# word [0x1176058], which goes up by one. Set: the SecuROM slot [0x244F738] (0x4CC62C, then 0x64A782) does the same with
+# the table 0xEDBAC8 and the word [0x117605C]. Both store at [eax+6] the low word of [0x1176058] + [0x117605C].
+# Branches: the flag bit, both ways. The counters are the list lengths, kept under the 16 slots captured.
+function: 0x0064A770
+name: fn_0064a770
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: desc, kind: inout, size: 0x10, reg: eax}
+  - {name: counters, kind: global, address: 0x01176058, size: 8}
+  - {name: table, kind: global, address: 0x00EDBEC8, size: 64}
+  - {name: flagged, kind: global, address: 0x00EDBAC8, size: 64}
+capture: ["out:desc", "mem:0x01176058:8", "mem:0x00EDBEC8:64", "mem:0x00EDBAC8:64"]
+cases:
+  - {desc: "000000000000ffff0000000000000000", counters: "0000000000000000"}
+  - {desc: "000000000000ffff0800000000000000", counters: "0000000000000000"}
+  - {desc: "000000000000ffff1800000000000000", counters: "0300000002000000"}
+  - {desc: "000000000000ffff1000000000000000", counters: "0300000002000000"}
+  - {desc: "000000000000fffff7ffffff00000000", counters: "0700000009000000"}
+  - {desc: "000000000000ffffffffffff00000000", counters: "0700000009000000"}
+  - {desc: "000000000000ffff0700000000000000", counters: "0f0000000f000000"}
+  - {desc: "000000000000ffff0800000000000000", counters: "0f0000000f000000"}
+  - {desc: "aaaaaaaaaaaaaaaa00000000bbbbbbbb", counters: "0100000000000000"}
+  - {desc: "aaaaaaaaaaaaaaaa08000000bbbbbbbb", counters: "0000000001000000"}
