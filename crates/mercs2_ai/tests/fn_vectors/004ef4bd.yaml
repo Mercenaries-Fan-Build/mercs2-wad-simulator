@@ -1,0 +1,26 @@
+# 0x4EF4BD..0x4EF4CD loads_version (post.rs): the version test inside the chatter asset's loader (entry 0x4EF488, woven
+# code). ecx = the asset's version word; it goes on at 0x4EF4D3 for 1, for the word [0x245FB88] (2 in the captures) and
+# for 3, else to 0x4EF740. Run from 0x4EF4BD with 0x4EF4D3 replaced by "mov eax, 1; ret" and 0x4EF740 by
+# "xor eax, eax; ret".
+name: fn_004ef4bd
+function: 0x004ef4bd
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004EF4D3, bytes: "B801000000C3"}
+  - {address: 0x004EF740, bytes: "31C0C3"}
+args:
+  - {name: version, kind: int, reg: ecx, default: 3}
+  - {name: second, kind: global, address: 0x0245FB88, size: 4, fields: [{name: v, offset: 0, kind: int, default: 2}]}
+capture: [eax]
+cases:
+  - {version: 0}
+  - {version: 1}
+  - {version: 2}
+  - {version: 3}
+  - {version: 4}
+  - {version: -1}
+  - {version: 0x01000003}
+  - {version: 7, second: {v: 7}}
+  - {version: 2, second: {v: 7}}
+generate: {seed: 131, count: 30}
