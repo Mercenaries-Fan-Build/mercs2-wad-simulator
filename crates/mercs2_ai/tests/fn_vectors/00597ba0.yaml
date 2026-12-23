@@ -1,0 +1,60 @@
+# 0x597BA0: `Actor::flee_start`. `esi` = the "Flee" node; plain `ret`. The same tree as `00597c00.yaml`.
+function: 0x00597BA0
+name: fn_00597ba0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: ptr, to: flee, reg: esi}
+  - name: flee
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 177, max: 177, default: 177}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 198, max: 198, default: 198}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 31, max: 31, default: 31}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 153, max: 153, default: 153}
+      - {name: child, offset: 0x64, kind: ptr, to: cower}
+      - {name: root, offset: 0x68, kind: ptr, to: root}
+      - {name: at_70, offset: 0x70, kind: int, edges: none, min: 0, max: 0, default: 0}
+  - name: cower
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 247, max: 247, default: 247}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 51, max: 51, default: 51}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 91, max: 91, default: 91}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 30, max: 30, default: 30}
+      - {name: next, offset: 0x60, kind: ptr, to: panic}
+      - {name: at_70, offset: 0x70, kind: f32, min: 0, max: 200, edges: none, default: 0.0}
+  - name: panic
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 106, max: 106, default: 106}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 108, max: 108, default: 108}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 87, max: 87, default: 87}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 229, max: 229, default: 229}
+      - {name: next, offset: 0x60, kind: ptr, to: rundir}
+      - {name: at_84, offset: 0x84, kind: f32, min: 0, max: 200, edges: none, default: 0.0}
+  - name: rundir
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 202, max: 202, default: 202}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 231, max: 231, default: 231}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 237, max: 237, default: 237}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 133, max: 133, default: 133}
+      - {name: at_70, offset: 0x70, kind: int, edges: none, min: 0, max: 0, default: 0}
+  - name: clock
+    kind: global
+    address: 0x01175E6C
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 200, edges: none, default: 50.0}]
+  - {name: root, kind: heap, size: 0x98}
+capture: ["out:flee", "out:cower", "out:panic", "out:rundir"]
+cases:
+  - {}
+  - {cower: {at_70: 100.0}, panic: {at_84: 100.0}}
+  - {cower: {at_70: "nan"}}
+  - {cower: {at_70: 58.0}, clock: {v: 50.0}}
+generate: {seed: 18, count: 60, edges: true}
