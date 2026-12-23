@@ -350,12 +350,8 @@ pub fn sync_send(sent: &mut SyncState, on: bool, level: f32, rate: f32) -> Disgu
 /// seconds on, are [`SYNC_SLACK`] apart (an unordered compare counts as apart).
 pub fn sync_check(sent: &mut SyncState, dt: f32, on: bool, level: f32, rate: f32) -> Option<DisguiseMessage> {
     if on == sent.on {
-        let mut v = sent.rate * dt + sent.level;
-        if 0.0 > v {
-            v = 0.0;
-        } else if v > TOP {
-            v = TOP;
-        }
+        // Both `comiss` are unordered for a NaN, so a NaN passes, as `clamp` passes it.
+        let v = (sent.rate * dt + sent.level).clamp(0.0, TOP);
         sent.level = v;
         let apart = (sent.rate * SYNC_AHEAD + v) - (rate * SYNC_AHEAD + level);
         if SYNC_SLACK > apart.abs() {
