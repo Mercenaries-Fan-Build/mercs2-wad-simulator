@@ -1,0 +1,22 @@
+# 0x1A53CE0, the SecuROM evaluator 0x4F1490 asks whether a line is played here (PLAYED_HERE in post.rs). Two stack words:
+# the expression 0x245C03B and an environment word (ret 8). It calls [0x21FA030] = 0x2CF0000, which jumps to the
+# evaluator 0x1E68C18: a tree of nodes (+0x08 flags, +0x0C and +0x24 operands, +0x20 the operation), xor at the root.
+# The words the tree reads from SecuROM's data are poked with the captured game's values. eax = the byte. The exe's
+# other users of the evaluator are not run here.
+name: fn_01a53ce0
+function: 0x01a53ce0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+poke:
+  - {address: 0x021FA030, bytes: "0000cf02"}
+  - {address: 0x02140238, bytes: "38020000"}
+  - {address: 0x02140208, bytes: "00000000"}
+  - {address: 0x0239C5C8, bytes: "01000000"}
+  - {address: 0x0239C5E4, bytes: "db047003e7047003320570030b057003b0a7e60180cbe60102b8e60113057003"}
+  - {address: 0x025BCB79, bytes: "1e000000"}
+args:
+  - {name: tree, kind: int, default: 0x0245C03B, edges: none, min: 0x0245C03B, max: 0x0245C03B}
+  - {name: env, kind: int, default: 0, edges: none, min: 0, max: 0x7FFFFFFF}
+capture: [eax]
+generate: {seed: 90, count: 8, edges: false}
