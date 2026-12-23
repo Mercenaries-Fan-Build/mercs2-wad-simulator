@@ -84,11 +84,31 @@ fn fn_004a5dc0_box_separating_axis() {
     assert!(seen.iter().all(|&n| n > 0), "every axis separates some row and some rows meet: {seen:?}");
 }
 
-/// `0x00858150`: the sphere test of a view, its result and the occluder mask it writes. 59 rows.
+/// The occluder bits of the masks of a file's rows: how many were cleared and how many of the tested ones stayed.
+#[derive(Default, Debug)]
+struct Occluders {
+    cleared: u32,
+    kept: u32,
+}
+
+impl Occluders {
+    fn count(&mut self, view: &CullView, before: u32, after: u32) {
+        let tested = (1u32 << view.occluders.len()) - 1;
+        self.cleared += (before & !after).count_ones();
+        self.kept += (before & after & tested).count_ones();
+    }
+
+    fn assert_both(&self) {
+        assert!(self.cleared >= 9 && self.kept >= 9, "occluder bits cleared and kept: {self:?}");
+    }
+}
+
+/// `0x00858150`: the sphere test of a view, its result and the occluder mask it writes. 65 rows.
 #[test]
 fn fn_00858150_view_sphere_test() {
-    let v = load(include_str!("fn_vectors/00858150.vec"), "0x00858150", 59);
+    let v = load(include_str!("fn_vectors/00858150.vec"), "0x00858150", 65);
     let mut results = [0usize; 3];
+    let mut occluders = Occluders::default();
     for c in &v.cases {
         let view = cull_view(&c.inputs[0], 0);
         let sphere = &c.inputs[2];
@@ -97,15 +117,18 @@ fn fn_00858150_view_sphere_test() {
         assert_eq!(got, c.output_u32(0), "case {}", c.index);
         assert_eq!(mask, word(&c.outputs[1], 0), "case {} mask", c.index);
         results[got as usize] += 1;
+        occluders.count(&view, word(&c.inputs[3], 0), mask);
     }
     assert!(results.iter().all(|&n| n > 0), "every result occurs: {results:?}");
+    occluders.assert_both();
 }
 
-/// `0x00857A90` and `0x00857C00` with eight points: the box test of a view and the occluder mask it writes. 67 rows.
+/// `0x00857A90` and `0x00857C00` with eight points: the box test of a view and the occluder mask it writes. 74 rows.
 #[test]
 fn fn_00857a90_view_box_test() {
-    let v = load(include_str!("fn_vectors/00857a90.vec"), "0x00857a90", 67);
+    let v = load(include_str!("fn_vectors/00857a90.vec"), "0x00857a90", 74);
     let mut outside = 0;
+    let mut occluders = Occluders::default();
     for c in &v.cases {
         let view = cull_view(&c.inputs[0], 0);
         let corners = &c.inputs[2];
@@ -114,8 +137,10 @@ fn fn_00857a90_view_box_test() {
         assert_eq!(got, c.output_u32(0) & 0xFF != 0, "case {}", c.index);
         assert_eq!(mask, word(&c.outputs[1], 0), "case {} mask", c.index);
         outside += usize::from(!got);
+        occluders.count(&view, word(&c.inputs[3], 0), mask);
     }
     assert!(outside > 0 && outside < v.cases.len(), "both results occur");
+    occluders.assert_both();
 }
 
 /// `0x004A6590`: the visible list of a view, the order of the update calls and the count. 52 rows.
@@ -390,11 +415,12 @@ fn fn_004a68f0_choose_draw_lights_with_sphere() {
 
 /// The light-ring part of `0x00853E00`: the buffer toggled, the packet with no light in rows 0 and 1 and the head at
 /// 2. The rows of the other buffer stay. The rest of the function is not compared. 14 rows: first frames (the packet is
-/// packed from the placeholders) and two later ones (the stored packet is copied).
+/// packed from the placeholders) and six later ones (the stored packet is copied), two of them with a stored packet
+/// that no packing of their placeholders gives.
 #[test]
 fn fn_00853e00_light_ring_reset() {
     let v = load(include_str!("fn_vectors/00853e00.vec"), "0x00853e00", 14);
-    let mut later = 0;
+    let (mut later, mut distinct) = (0, 0);
     for c in &v.cases {
         let empty = placeholders(&c.inputs[4], &c.inputs[5]);
         let mut ring =
@@ -407,7 +433,9 @@ fn fn_00853e00_light_ring_reset() {
         if word(&c.inputs[2], 0) & 1 == 1 {
             // a later frame: the ring holds the packet of its first one (the block's `+0x40`)
             later += 1;
-            ring.empty = Some(packet(&c.inputs[3][0x40..]));
+            let stored = packet(&c.inputs[3][0x40..]);
+            distinct += usize::from(stored.class != 0 && stored.points[0] != empty.point);
+            ring.empty = Some(stored);
         }
         ring.begin_frame(&empty);
         assert_eq!(half(&c.outputs[0], 0), ring.head, "case {} head", c.index);
@@ -420,5 +448,6 @@ fn fn_00853e00_light_ring_reset() {
             }
         }
     }
-    assert_eq!(later, 2);
+    assert_eq!(later, 6);
+    assert!(distinct >= 2, "rows whose stored packet differs from a packed one: {distinct}");
 }
