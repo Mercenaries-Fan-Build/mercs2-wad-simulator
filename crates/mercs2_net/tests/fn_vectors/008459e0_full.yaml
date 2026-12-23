@@ -1,0 +1,35 @@
+name: "0x8459E0 (stack: lobby): kicks the two player ids at +0x9C/+0xA0 and clears +0x9C..+0xA8 (whole path)"
+function: 0x008459e0
+convention: stdcall
+fpu_cw: 0x027F
+# Core C (0x96DAC0 -> 0x017D0C00). C slot 0x40 -> A; A slot 0x44 -> B; B slot 0xC4 -> D; D slot 8 -> own id (0x1111).
+# For each of lobby+0x9C, +0xA0 that is neither 0 nor the own id: C.40, A.44, B.C4 again, D slot 0xC (id). Then +0x9C..+0xA8 = 0.
+# Stub names: s<slot>_<low 16 bits of the object>; `at:` stubs are functions of the exe. Variants _none, _gone, _nob, _noc4
+# take each early exit (a null first C.40 returns without clearing; the three later nulls clear).
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s44_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: sC4_0E00, convention: thiscall, args: [{name: this}], returns: 0x017D0F00}
+  - {name: s08_0F00, convention: thiscall, args: [{name: this}], returns: 0x1111}
+  - {name: s0C_0F00, convention: thiscall, args: [{name: this}, {name: id}], returns: 0}
+args:
+  - {name: lob, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: e0, offset: 0x9C, kind: int}, {name: e1, offset: 0xA0, kind: int}, {name: e2, offset: 0xA4, kind: int}]}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x44, kind: stub, to: s44_0D00}]}
+  - {name: obj_b, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_b, kind: global, address: 0x017D2200, size: 0x100, fields: [{name: f, offset: 0xC4, kind: stub, to: sC4_0E00}]}
+  - {name: obj_d, kind: global, address: 0x017D0F00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2300, max: 0x017D2300, edges: bounded, default: 0x017D2300}]}
+  - {name: vt_d, kind: global, address: 0x017D2300, size: 0x20, fields: [{name: f, offset: 8, kind: stub, to: s08_0F00}, {name: g, offset: 0xC, kind: stub, to: s0C_0F00}]}
+capture: [calls, "mem:0x017D0000:0x200"]
+cases:
+  - {}
+  - {lobby: {e0: 0x1111, e1: 0x2222, e2: 7}}
+  - {lobby: {e0: 0x3333, e1: 0x4444}}
+  - {lobby: {e0: 0, e1: 0x5555}}
+  - {lobby: {e0: -1, e1: 0x1111}}
+  - {lobby: {e0: 0x1111, e1: 0x1111}}
+generate: {seed: 1, count: 12, edges: true}
