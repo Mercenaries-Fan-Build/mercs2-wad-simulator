@@ -1,0 +1,73 @@
+name: layer record apply, 0x6F9DF0 (LayerRecord::apply)
+function: 0x006f9df0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+# ecx = the record: +4 key, +8 id, +0xA flags, +0xC incoming key, +0x10 incoming id, +0x12 incoming flags, +0x14
+# pending. Kinds 0..2 run 0x6F9790 / 0x6F98A0 / 0x6F9960 themselves; kind 3 runs 0x6F9BF0 (id 900) or 0x6F9C90. The
+# stubs are those of the handlers' specs (every answer: stack room, the entry at 0x14A5100) and 0x4BDD10. Players
+# count 0. Stack words the group functions copy, at this call depth: 0x6F9BF0 key 0x0F0EFFE0, event 0x0F0EFFE4, flags
+# 0x0F0EFFE6; 0x6F9C90 key 0x0F0EFFE8, flags 0x0F0EFFEE.
+poke:
+  - {address: 0x005A0970, bytes: "A100504A010500010000A300504A018B4C24048901C20400"}
+stubs:
+  - {name: begin, convention: cdecl, args: [], returns: 0, at: 0x0059DD70}
+  - {name: room, convention: cdecl, args: [{name: state, reg: ecx}, {name: n, reg: eax}], returns: [1, 1, 1, 1], at: 0x0085D5D0}
+  - {name: string, convention: cdecl, args: [{name: text, bytes: 6}], returns: 0, at: 0x0085D9F0}
+  - {name: call, convention: thiscall, args: [{name: this}, {name: object}, {name: module}, {name: a}, {name: b}, {name: mode}, {name: value}, {name: name}], returns: 0, at: 0x005A2550}
+  - {name: find, convention: stdcall, args: [{name: key, bytes: 8}], returns: [0x014A5100, 0x014A5100], at: 0x00874150}
+  - {name: object, convention: cdecl, args: [{name: value, reg: edi}], returns: 0, at: 0x004B1270}
+  - {name: post, convention: cdecl, args: [{name: event, reg: esi, bytes: 16}], returns: 0, at: 0x004BDD10}
+args:
+  - {name: rec, kind: this, size: 0x18, fields: [{name: key, offset: 4, kind: int, default: 0x100, edges: none}, {name: id, offset: 8, kind: u16, default: 3, edges: none}, {name: flags, offset: 0xA, kind: u16, default: 0, edges: none}, {name: ikey, offset: 0xC, kind: int, default: 0x200, edges: none}, {name: iid, offset: 0x10, kind: u16, default: 5, edges: none}, {name: iflags, offset: 0x12, kind: u16, default: 0, edges: none}, {name: pend, offset: 0x14, kind: u8, default: 4, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: cur, kind: global, address: 0x01175C7C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: gamestate}]}
+  - {name: gamestate, kind: heap, size: 8, fields: [{name: hash, offset: 4, kind: int, default: 0x11111111, edges: none}]}
+  - {name: tbl, kind: global, address: 0x01176164, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014F9F48, edges: none}]}
+  - {name: count, kind: global, address: 0x017C0DD0, size: 4}
+  - {name: bkey, kind: global, address: 0x0F0EFFE0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x31, edges: none}]}
+  - {name: bevent, kind: global, address: 0x0F0EFFE4, size: 2, fields: [{name: v, offset: 0, kind: u16, default: 0x32, edges: none}]}
+  - {name: bflags, kind: global, address: 0x0F0EFFE6, size: 2, fields: [{name: v, offset: 0, kind: u16, default: 0x33, edges: none}]}
+  - {name: ekey, kind: global, address: 0x0F0EFFE8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x41, edges: none}]}
+  - {name: eflags, kind: global, address: 0x0F0EFFEE, size: 2, fields: [{name: v, offset: 0, kind: u16, default: 0x43, edges: none}]}
+  - {name: group, kind: global, address: 0x0117618B, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 7, edges: none}]}
+  - {name: group_client, kind: global, address: 0x01176190, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 7, edges: none}]}
+  - {name: slot900, kind: global, address: 0x014FF3C8, size: 0x18}
+  - {name: slot901, kind: global, address: 0x014FF3E0, size: 0x18}
+  - {name: manager, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x20, fields: [{name: state, offset: 0x18, kind: ptr, to: script}]}
+  - {name: script, kind: heap, size: 0x10, fields: [{name: top, offset: 8, kind: ptr, to: stack}]}
+  - {name: stack, kind: heap, size: 0x40, fill: 0xEE}
+  - {name: refs, kind: global, address: 0x014A5000, size: 4}
+  - {name: entry, kind: global, address: 0x014A5100, size: 0x20, fields: [{name: c0, offset: 0xC, kind: u16, default: 1, edges: none}, {name: f, offset: 0x18, kind: u8, default: 0xFE, edges: none}]}
+capture: [this, "out:stack", "mem:0x014A5118:1", "mem:0x0117618B:1", "mem:0x01176190:1", "mem:0x014FF3C8:0x18", "mem:0x014FF3E0:0x18", calls]
+cases:
+  - {}
+  - {server: {v: 1}}
+  - {rec: {pend: 0}}
+  - {rec: {pend: 0xFF}}
+  - {rec: {ikey: 0x100}}
+  - {rec: {ikey: 0x100, flags: 1, iflags: 1}}
+  - {rec: {ikey: 0x100, flags: 2, iflags: 2}}
+  - {rec: {ikey: 0x100, flags: 9, iflags: 1}}
+  - {rec: {ikey: 0x100, flags: 1, iflags: 0}}
+  - {rec: {iflags: 0x10}}
+  - {rec: {iflags: 1}}
+  - {rec: {iflags: 9}}
+  - {rec: {iflags: 2}}
+  - {rec: {iflags: 0x22}}
+  - {rec: {iflags: 2}, entry: {c0: 0}}
+  - {rec: {iflags: 0x22}, entry: {c0: 0}}
+  - {rec: {iflags: 4}}
+  - {rec: {iflags: 0x0D}}
+  - {rec: {iflags: 3, iid: 899}}
+  - {rec: {iflags: 3, iid: 899, pend: 0}}
+  - {rec: {iflags: 3, iid: 900, pend: 0}}
+  - {rec: {iflags: 0x0B, iid: 900, pend: 0}}
+  - {rec: {iflags: 0x0B, iid: 901, pend: 4}}
+  - {rec: {iflags: 0x0B, iid: 900}, client: {v: 0}}
+  - {rec: {iflags: 0x0B, iid: 901}, client: {v: 0}}
+  - {rec: {iflags: 0x0B, iid: 902}}
+  - {rec: {iflags: 8, iid: 901}}
+  - {rec: {iflags: 1, iid: 901}}
