@@ -98,7 +98,7 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::{Case, Vectors};
-use mercs2_net::session::{Connection, NetArg, NetHost, Session};
+use mercs2_net::session::{Connection, NAME_BUFFER_SIZE, NAME_SECOND, NetArg, NetHost, NetHostFill, Session};
 use support::{Call, all_returned, calls, input, load, value, word};
 
 /// An argument a method passed, owned.
@@ -133,6 +133,28 @@ struct Host {
     calls: Vec<(u32, Vec<Rec>)>,
     stores: Vec<(u32, u32)>,
     byte_stores: Vec<(u32, u8)>,
+    /// The strings at `0x17C0BCC` and `0x1175AB8`, for a case whose virtual `+0x28` is `0x6D6B70` itself; without them the
+    /// virtual is a stub that writes nothing.
+    names: Option<(Vec<u8>, Vec<u8>)>,
+    /// A callee that stores `value` at `address` while it runs: `(callee, address, value)`.
+    stores_in: Option<(u32, u32, u32)>,
+}
+
+impl NetHostFill for Host {
+    fn call_fill(&mut self, target: u32, object: u32, buffer: &mut [u8; NAME_BUFFER_SIZE]) {
+        let entry = buffer.split(|b| *b == 0).next().unwrap_or(&[]).to_vec();
+        self.calls.push((target, vec![Rec::Word(object), Rec::Bytes(entry)]));
+        let Some((host_name, level)) = &self.names else { return };
+        assert_eq!(target, 0x6D_6B70, "the virtual whose bytes the names stand for");
+        // 0x6D6B70: strncpy(buffer, 0x17C0BCC, 0x1F), strncpy(buffer+0x20, 0x1175AB8, 0xF), NUL at +0x1F and +0x2F
+        for (at, source, n) in [(0, host_name, 0x1F), (NAME_SECOND, level, 0xF)] {
+            let len = source.iter().take(n).take_while(|b| **b != 0).count();
+            buffer[at..at + n].fill(0);
+            buffer[at..at + len].copy_from_slice(&source[..len]);
+        }
+        buffer[0x1F] = 0;
+        buffer[0x2F] = 0;
+    }
 }
 
 impl NetHost for Host {
@@ -148,6 +170,13 @@ impl NetHost for Host {
     }
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32 {
         self.calls.push((target, args.iter().map(Rec::from).collect()));
+        if let Some((callee, address, value)) = self.stores_in {
+            if callee == target {
+                for load in self.loads.iter_mut().filter(|(a, _)| *a == address) {
+                    load.1 = value;
+                }
+            }
+        }
         self.answers.iter().find(|(t, _)| *t == target).map_or(0, |(_, v)| *v)
     }
 }
@@ -301,12 +330,119 @@ fn fn_006cb3c0_oom_server_created() {
     assert!(early > 0 && made > 0 && failed > 0, "branches {early} {made} {failed}");
 }
 
-// OPEN 0x006cb3c0 and 0x006c98b0: what the object's virtual `+0x28` writes into the buffer is not carried.
-// Every other test of this file stubs that virtual, so it writes nothing and both strings `0x4B8A90` gets are empty. The
-// object at `[[0x1176184]+0x24]` has the vtable `0xBD0950`, whose `+0x28` is `0x6D6B70`: it copies `[0x17C0BCC]` to the
-// buffer and `[0x1175AB8]` to buffer+0x20, and both methods hand buffer+0x20 to `0x4B8A90` as `eax` and as `edx`.
-// Failing case (fn_vectors/006cb3c0_name.vec and 006c98b0_name.vec): `[0x1175AB8]` = "vz"; the exe calls
-// `0x4B8A90("vz", "vz", 2)`, the port (`Session::server_created`, `Session::host_game`) calls it with ("", "", 2).
+/// The port's calls of a `_name` case against the exe's: there the virtual `+0x28` (`0x6D6B70`) ran in the exe, so it is
+/// not among the recorded calls; the port's call of it is checked here and taken out.
+fn same_calls_past_the_virtual(case: u32, exe: &[(u32, Call)], host: &Host, object: u32, transport: u32) {
+    let mut mine = host.calls.clone();
+    let at = mine.iter().position(|c| c.0 == 0x6D_6B70).unwrap_or_else(|| panic!("case {case}: the virtual was not called"));
+    assert_eq!(mine.remove(at).1, [Rec::Word(object), Rec::Bytes(Vec::new())], "case {case}: the virtual's arguments");
+    same_calls(case, exe, &mine, &Bases { transport, ..Bases::default() }, &[]);
+}
+
+fn names(v: &Vectors, c: &Case) -> Option<(Vec<u8>, Vec<u8>)> {
+    Some((input(v, c, "g_host").to_vec(), input(v, c, "g_level").to_vec()))
+}
+
+/// `0x6C98B0` with the object's own virtual `+0x28`: the string it leaves reaches `0x4B8A90` twice.
+#[test]
+fn fn_006c98b0_name_host_game() {
+    let v = load(include_str!("fn_vectors/006c98b0_name.vec"), "0x006c98b0");
+    for c in all_returned(&v, 3) {
+        let record: &[u8; 0xCC] = input(&v, c, "rec").try_into().expect("a 0xCC-byte record");
+        let mut s = Session::new();
+        s.enabled = input(&v, c, "g_m")[0] != 0;
+        let holder = value(&v, c, "g_hl");
+        let object = word(input(&v, c, "hl"), 0x24);
+        let vtable = word(input(&v, c, "obj"), 0);
+        let mut host = Host {
+            loads: vec![
+                (0xDFBD74, value(&v, c, "g_net")),
+                (0x17C0BC8, value(&v, c, "g_mode")),
+                (0x117_6184, holder),
+                (holder + 0x24, object),
+                (object, vtable),
+                (vtable.wrapping_add(0x28), word(input(&v, c, "vtb"), 0x28)),
+            ],
+            answers: vec![(0x6CCB00, 1)],
+            names: names(&v, c),
+            ..Host::default()
+        };
+        s.host_game(&mut host, record);
+        same_calls_past_the_virtual(c.index, &calls(&v, &c.outputs[0]), &host, object, 0);
+    }
+}
+
+/// `0x6CB3C0` with the object's own virtual `+0x28`, on the created path.
+#[test]
+fn fn_006cb3c0_name_server_created() {
+    let v = load(include_str!("fn_vectors/006cb3c0_name.vec"), "0x006cb3c0");
+    for c in all_returned(&v, 3) {
+        let mut s = Session::new();
+        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        let ui_at = value(&v, c, "g_ui");
+        let players = input(&v, c, "players");
+        let players_at = value(&v, c, "g_players");
+        let holder = value(&v, c, "g_holder");
+        let object = word(input(&v, c, "holder"), 0x24);
+        let vtable = word(input(&v, c, "obj"), 0);
+        let mut host = Host {
+            loads: vec![
+                (0x117_6184, holder),
+                (holder + 0x24, object),
+                (object, vtable),
+                (vtable.wrapping_add(0x28), word(input(&v, c, "vtb"), 0x28)),
+                (0x117_5FB0, ui_at),
+                (0xDF_C2F8, players_at),
+                (players_at + 0x2B90, word(players, 0x2B90)),
+                (0x117_634C, value(&v, c, "g_box")),
+                (0x117_5BFE, 0),
+                (0xDF_BD8A, value(&v, c, "g_log")),
+            ],
+            answers: vec![(0x6CCB00, 1)],
+            names: names(&v, c),
+            ..Host::default()
+        };
+        s.server_created(&mut host, input(&v, c, "res")[0]);
+        same_calls_past_the_virtual(c.index, &calls(&v, &c.outputs[0]), &host, object, value(&v, c, "g_tr"));
+    }
+}
+
+/// `0x6C98B0` with `[0x1176054]` changed while `0x841370` runs: which of the block's words come through which pointer.
+#[test]
+fn fn_006c98b0_reload_host_game() {
+    let v = load(include_str!("fn_vectors/006c98b0_reload.vec"), "0x006c98b0");
+    for c in all_returned(&v, 1) {
+        let record: &[u8; 0xCC] = input(&v, c, "rec").try_into().expect("a 0xCC-byte record");
+        let manager = input(&v, c, "mgr");
+        let mut s = Session::new();
+        s.lobby.record_78.copy_from_slice(&manager[0x78..0x144]);
+        s.lobby.block_d9c8.copy_from_slice(&manager[0xD9C8..0xDA60]);
+        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        let first = value(&v, c, "g_gp");
+        // the spec's `game2`, where the code standing at `0x841370` points `[0x1176054]`
+        const SECOND: u32 = 0x017C_0E20;
+        let mut loads = vec![
+            (0xDFBD74, 1),
+            (0x17C0BC8, 1),
+            (0x17C_0DE8, 0),
+            (0xDF_67F4, 0),
+            (0xDF_C365, value(&v, c, "g_c365")),
+            (0x117_6054, first),
+        ];
+        for (base, name) in [(first, "game"), (SECOND, "game2")] {
+            let block = input(&v, c, name);
+            loads.extend([0x28, 0x2C, 0x30].map(|at| (base + at, word(block, at as usize))));
+            loads.extend([0x61, 0xB5].map(|at| (base + at, u32::from(block[at as usize]))));
+        }
+        let mut host = Host { loads, stores_in: Some((0x841370, 0x117_6054, SECOND)), ..Host::default() };
+        s.host_game(&mut host, record);
+        let mut after = manager.to_vec();
+        after[0x78..0x144].copy_from_slice(&s.lobby.record_78);
+        after[0x164..0x168].copy_from_slice(&s.lobby.field_164.to_le_bytes());
+        after[0xD9C8..0xDA60].copy_from_slice(&s.lobby.block_d9c8);
+        assert_eq!(after, c.outputs[0], "case {}: the manager", c.index);
+    }
+}
 
 /// `0x6CB3C0`: `0x6CCB00` answers 0, `0x60EB20` 1, the box 0.
 #[test]
