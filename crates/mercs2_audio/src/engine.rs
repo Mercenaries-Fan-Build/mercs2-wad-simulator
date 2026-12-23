@@ -428,8 +428,12 @@ struct Playback {
 /// The controls a music deck has over its cue ([`MusicCues`]); any other cue keeps the defaults.
 #[derive(Clone, Copy, Debug)]
 struct CueControl {
-    /// Made but not playing yet, or paused (`+0x15E` bit 0): the cue update skips it.
-    held: bool,
+    /// Not yet released (`+0x164` = 0): zero on a new cue (`0x00834AD0`), left by the release (`0x008354E0`) and by
+    /// a stop (`0x00835720`). The cue update makes no instance for it.
+    unreleased: bool,
+    /// Paused (`+0x15E` bit 0): clear on a new cue, written by the pause and resume `0x00835680` alone. The cue
+    /// update (`0x00835060`) skips the cue.
+    paused: bool,
     /// `+0x158`: below 1 it multiplies the cue's volume.
     level: f32,
     /// `+0x14` (a multi-track cue's first track's `+0xBC`): the seconds its first wave starts at.
@@ -438,7 +442,7 @@ struct CueControl {
 
 impl Default for CueControl {
     fn default() -> Self {
-        CueControl { held: false, level: 1.0, start_s: 0.0 }
+        CueControl { unreleased: false, paused: false, level: 1.0, start_s: 0.0 }
     }
 }
 
@@ -1555,6 +1559,8 @@ impl AudioEngine {
         if matches!(pb.state, RunState::Done | RunState::WaitingChild) {
             return;
         }
+        // A stop takes a cue never released out of that state (`+0x164` = 3); a pause stays.
+        pb.control.unreleased = false;
         if let Some(id) = pb.direct {
             self.pool.stop(id, true);
             pb.state = RunState::WaitingChild;
@@ -1617,12 +1623,15 @@ impl AudioEngine {
         }
     }
 
-    /// `Sound.PauseSound(cue)` — pause a started cue's voices.
+    /// `Sound.PauseSound(cue)` — pause a started cue and its voices (`+0x15E` bit 0, as `0x00835680` sets it).
     pub fn pause_sound(&mut self, handle: CueHandle) {
         for id in self.cue_voices(handle) {
             if let Some(v) = self.pool.get_mut(id) {
                 v.state = crate::voice::InstanceState::Paused;
             }
+        }
+        if let Some(c) = self.control_mut(handle) {
+            c.paused = true;
         }
     }
 
@@ -2222,7 +2231,7 @@ impl AudioEngine {
 
     /// `FUN_00835060`: one frame of a started cue.
     fn advance(&mut self, pb: &mut Playback, dt: f32) {
-        if pb.state == RunState::Done || pb.control.held {
+        if pb.state == RunState::Done || pb.control.paused || pb.control.unreleased {
             return;
         }
         if let Some(id) = pb.direct {
@@ -2680,13 +2689,13 @@ impl MusicCues for AudioEngine {
         }
         let handle = self.cue_sound(cue, None).ok()?;
         if let Some(c) = self.control_mut(handle) {
-            c.held = true;
+            c.unreleased = true;
         }
         Some(handle)
     }
     fn release(&mut self, handle: CueHandle) {
         if let Some(c) = self.control_mut(handle) {
-            c.held = false;
+            c.unreleased = false;
         }
     }
     fn is_playing(&self, handle: CueHandle) -> bool {
@@ -2717,11 +2726,10 @@ impl MusicCues for AudioEngine {
             }
         }
         if let Some(c) = self.control_mut(handle) {
-            c.held = paused;
+            c.paused = paused;
         }
     }
     fn stop(&mut self, handle: CueHandle) {
-        MusicCues::release(self, handle);
         self.stop_sound(handle);
     }
 }
@@ -3465,7 +3473,7 @@ mod playback_tests {
         let mut eng = positional_engine();
         let p = Vec3::new(3.0, 1.0, 2.0);
         let before = eng.cue_sound_on_object(7, Some(p), m2("mod_3d")).unwrap();
-        let held = |eng: &AudioEngine, h: CueHandle| eng.playbacks.iter().find(|pb| pb.handle == h).map(|pb| pb.control.held);
+        let held = |eng: &AudioEngine, h: CueHandle| eng.playbacks.iter().find(|pb| pb.handle == h).map(|pb| pb.control.paused);
         eng.set_game_pause(true);
         assert_eq!(held(&eng, before), Some(true));
         let during = eng.cue_sound_on_object(8, Some(p), m2("mod_3d")).unwrap();
@@ -3473,6 +3481,148 @@ mod playback_tests {
         assert_eq!(held(&eng, during), Some(false), "only the change holds");
         eng.set_game_pause(false);
         assert_eq!((held(&eng, before), held(&eng, during), eng.game_paused()), (Some(false), Some(false), false));
+    }
+
+    /// A multi-track and a single-track cue on one engine, the two paths of the cue update (`0x00835060`).
+    fn music_cue_engine() -> (AudioEngine, [u32; 2]) {
+        let multi_body = CueBodySpec::MultiTrack(multi(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0));
+        let single_body = CueBodySpec::SingleTrack { group: 0, unknown_16: 0 };
+        let eng = engine(vec![("mod_music", 1.0, multi_body), ("mod_one", 1.0, single_body)], LONG, 2);
+        (eng, [m2("mod_music"), m2("mod_one")])
+    }
+
+    /// The states of the voices a cue owns.
+    fn voice_states(eng: &AudioEngine, h: CueHandle) -> Vec<crate::voice::InstanceState> {
+        eng.cue_voices(h).iter().map(|v| eng.pool.get(*v).expect("an owned voice").state).collect()
+    }
+
+    /// A cue made held (`+0x164` = 0) stays unstarted through a pause and resume (`0x00835680` writes `+0x15E` bit 0
+    /// alone), and starts on its release (`0x008354E0`).
+    #[test]
+    fn a_held_cue_stays_unstarted_through_pause_and_resume() {
+        let (mut eng, cues) = music_cue_engine();
+        for cue in cues {
+            let h = MusicCues::start_held(&mut eng, cue).unwrap();
+            run(&mut eng, 1, 0.05);
+            assert!(eng.cue_voices(h).is_empty(), "made, not released");
+            MusicCues::set_paused(&mut eng, h, true);
+            run(&mut eng, 1, 0.05);
+            MusicCues::set_paused(&mut eng, h, false);
+            run(&mut eng, 2, 0.05);
+            assert!(eng.cue_voices(h).is_empty(), "cue 0x{cue:08X} started on the resume");
+            assert!(eng.cue_is_playing(h));
+            MusicCues::release(&mut eng, h);
+            run(&mut eng, 1, 0.05);
+            assert_eq!(eng.cue_voices(h).len(), 1, "cue 0x{cue:08X} starts on its release");
+        }
+    }
+
+    /// A release while the cue is paused starts nothing until the resume: the release writes `+0x164`, the cue update
+    /// skips the cue while `+0x15E` bit 0 is set.
+    #[test]
+    fn a_release_while_paused_starts_on_the_resume() {
+        let (mut eng, cues) = music_cue_engine();
+        for cue in cues {
+            let h = MusicCues::start_held(&mut eng, cue).unwrap();
+            MusicCues::set_paused(&mut eng, h, true);
+            MusicCues::release(&mut eng, h);
+            run(&mut eng, 3, 0.05);
+            assert!(eng.cue_voices(h).is_empty(), "cue 0x{cue:08X} started while paused");
+            MusicCues::set_paused(&mut eng, h, false);
+            run(&mut eng, 1, 0.05);
+            assert_eq!(eng.cue_voices(h).len(), 1, "cue 0x{cue:08X} starts on the resume");
+        }
+    }
+
+    /// A playing cue's voice freezes on a pause and goes on at the resume; a sound timed inside the pause fires after it.
+    #[test]
+    fn a_paused_playing_cue_resumes() {
+        use crate::voice::InstanceState::Paused;
+        let (mut eng, id) = one_cue(vec![track(vec![], vec![sound(0.0, 0), sound(0.2, 0)])], vec![], 1.0, LONG);
+        let h = eng.cue_sound(id, None).unwrap();
+        // Three frames: the voice is past its start states and playing.
+        run(&mut eng, 3, 0.05);
+        MusicCues::set_paused(&mut eng, h, true);
+        run(&mut eng, 10, 0.05);
+        assert_eq!(voice_states(&eng, h), [Paused]);
+        MusicCues::set_paused(&mut eng, h, false);
+        assert_ne!(voice_states(&eng, h), [Paused]);
+        run(&mut eng, 5, 0.05);
+        assert_eq!(eng.cue_voices(h).len(), 2);
+    }
+
+    /// `pause_sound` holds the cue as `0x00835680` does: a later sound does not fire while it is paused.
+    #[test]
+    fn pause_sound_holds_the_cue() {
+        let (mut eng, id) = one_cue(vec![track(vec![], vec![sound(0.0, 0), sound(0.2, 0)])], vec![], 1.0, LONG);
+        let h = eng.cue_sound(id, None).unwrap();
+        run(&mut eng, 1, 0.05);
+        eng.pause_sound(h);
+        run(&mut eng, 10, 0.05);
+        assert_eq!(voice_states(&eng, h), [crate::voice::InstanceState::Paused]);
+    }
+
+    /// A stop (`0x00835720`) takes a cue out of the unstarted state (`+0x164` = 3): one never released ends without a
+    /// voice, through the deck's stop or [`AudioEngine::stop_sound`].
+    #[test]
+    fn a_stopped_held_cue_ends_without_a_voice() {
+        let (mut eng, cues) = music_cue_engine();
+        for cue in cues {
+            for deck_stop in [true, false] {
+                let h = MusicCues::start_held(&mut eng, cue).unwrap();
+                if deck_stop {
+                    MusicCues::stop(&mut eng, h);
+                } else {
+                    eng.stop_sound(h);
+                }
+                for _ in 0..3 {
+                    run(&mut eng, 1, 0.05);
+                    assert!(eng.cue_voices(h).is_empty(), "cue 0x{cue:08X}");
+                }
+                assert!(!eng.cue_is_playing(h), "cue 0x{cue:08X}, deck stop {deck_stop}");
+            }
+        }
+    }
+
+    /// A stop does not end a pause (`0x00835720` leaves `+0x15E` bit 0): the cue update goes on skipping the stopped
+    /// cue, so it does not reach done while paused.
+    #[test]
+    fn a_stop_leaves_a_paused_cue_paused() {
+        let (mut eng, cues) = music_cue_engine();
+        for cue in cues {
+            let h = eng.cue_sound(cue, None).unwrap();
+            run(&mut eng, 1, 0.05);
+            MusicCues::set_paused(&mut eng, h, true);
+            MusicCues::stop(&mut eng, h);
+            run(&mut eng, 30, 0.05);
+            assert!(eng.cue_is_playing(h), "cue 0x{cue:08X} advanced while paused");
+        }
+    }
+
+    /// A music change waiting for its exit marker, the decks paused and resumed (`0x006004D0`): the new track waits on.
+    #[test]
+    fn pausing_the_decks_does_not_start_the_waiting_track() {
+        use crate::decks::{CueMarkers, Decks};
+        let body = || CueBodySpec::MultiTrack(multi(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0));
+        let mut eng = engine(vec![("mod_first", 1.0, body()), ("mod_next", 1.0, body())], LONG, 2);
+        let mut decks = Decks::default();
+        let exits = vec![0.0, 100.0];
+        decks.attach(MusicMarkers { cues: vec![CueMarkers { cue: m2("mod_first"), entries: vec![], exits }] });
+        let mut rng = PalRng::new(1);
+        decks.transition(m2("mod_first"), false, &mut eng, &mut rng).unwrap();
+        run(&mut eng, 2, 0.05);
+        decks.update(2.0, &mut eng);
+        let new = decks.transition(m2("mod_next"), false, &mut eng, &mut rng).unwrap();
+        let h = decks.decks()[new].handle.unwrap();
+        decks.set_paused(true, &mut eng);
+        run(&mut eng, 1, 0.05);
+        decks.set_paused(false, &mut eng);
+        for _ in 0..3 {
+            decks.update(0.05, &mut eng);
+            run(&mut eng, 1, 0.05);
+        }
+        assert_eq!(decks.decks()[new].state, crate::DeckState::Held);
+        assert!(eng.cue_voices(h).is_empty(), "the waiting track started");
     }
 
     /// An object that leaves the table (no position) has its for-ever-looping cues stopped
