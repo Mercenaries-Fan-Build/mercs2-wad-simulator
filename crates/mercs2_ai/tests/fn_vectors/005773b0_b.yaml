@@ -15,7 +15,7 @@ poke:
   - {address: 0x0056AF60, bytes: "890d30b07c01a334b07c01f30f110538b07c018b442404a33cb07c018b442408a340b07c018b44240ca344b07c018b442410a348b07c018b442414a34cb07c018b442418a350b07c01ff0554b07c01c3"}
   - {address: 0x0056EDE0, bytes: "8b1560b07c01890c9564b07c01ff0560b07c013b0d04b27c017506a100b27c01c33b0d0cb27c017506a108b27c01c333c0c3"}
   - {address: 0x005679F0, bytes: "8b4424048b4040a380b07c01ff0584b07c01f30f100504b07c01c20400"}
-  - {address: 0x00573940, bytes: "8b4424048b10891590b07c018b5004891594b07c018b5008891598b07c01ff059cb07c01c20400"}
+  - {address: 0x00573940, bytes: "a3b8b07c018b4424048b10891590b07c018b5004891594b07c018b5008891598b07c01ff059cb07c01c20400"}
   - {address: 0x005770A0, bytes: "8b442408a3a0b07c018b44240ca3a4b07c018b442410a3a8b07c018b442414a3acb07c01ff05b0b07c01c21400"}
   - {address: 0x006CDB70, bytes: "3b0508b07c01750333c0c3c1e00cc3"}
   - {address: 0x00537340, bytes: "8b4424048b0d10b27c0189088b0d14b27c018948048b442408a3b4b07c01a118b27c01c3"}
@@ -87,7 +87,7 @@ args:
       - {name: riders, offset: 0x18, kind: int, default: 0}
   - {name: e_owner, kind: heap, size: 0x44, fields: [{name: x, offset: 8, kind: f32, default: 1}, {name: y, offset: 12, kind: f32, default: 2}, {name: z, offset: 16, kind: f32, default: 3}, {name: id, offset: 0x40, kind: int, default: 0x201}]}
   - {name: e_blamed, kind: heap, size: 0x44, fields: [{name: x, offset: 8, kind: f32, default: 4}, {name: y, offset: 12, kind: f32, default: 5}, {name: z, offset: 16, kind: f32, default: 6}, {name: id, offset: 0x40, kind: int, default: 0x202}]}
-capture: [calls, "mem:0x017CB000:0xB8", this, "out:k"]
+capture: [calls, "mem:0x017CB000:0xBC", this, "out:k"]
 cases:
   # a hit
   - {k: {flags: 0x23}}
