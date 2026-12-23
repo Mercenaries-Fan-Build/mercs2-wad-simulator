@@ -323,6 +323,14 @@ impl Gamepad {
         }
     }
 
+    /// A gamepad that is never read: every button is up and every axis at rest, whatever is plugged in. An offscreen
+    /// run ([`crate::app::GameConfig::offscreen`]) takes this one: its input comes from the rig driving it, and a
+    /// controller that happens to be connected to the machine must not steer a test (a pad left on Bluetooth walked
+    /// the hero out of a boat in scene plays on 2026-12-22).
+    pub fn none() -> Self {
+        Gamepad { gilrs: None, active: None }
+    }
+
     /// Pump gilrs events (connect/disconnect) and keep an active pad selected. Call once per frame.
     pub fn update(&mut self) {
         let Some(g) = self.gilrs.as_mut() else { return };
