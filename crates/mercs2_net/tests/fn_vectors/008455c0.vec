@@ -1,0 +1,23 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008455c0
+# name: 0x8455C0 (ecx: object, stack: flags): scalar deleting destructor over 0x96C700
+# spec_sha256: a2d3be375559873f2a001c72b840b64edb67074ca69964d69453d9c0d7b98751
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,flags:int
+# captures: calls
+# cases: 3
+# stub: 0 x96c700 at=0x0096c700 args=this:word
+# stub: 1 x84acd0 at=0x0084acd0 args=
+# stub_args: 0 x96c700 unchecked the exe's code at 0x0096c700 does not settle it: an indirect jump at 0x0096c700: where it goes is not in the code
+# stub_args: 1 x84acd0 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0084acd0 does not say how many arguments its callers push
+# via: 1 | stub x84acd0x1
+# via: 0-2 | stub x96c700x1
+0	returned	-	34120000,00000000	0100000000000000c855840034120000
+1	returned	-	34120000,01000000	0200000000000000c85584003412000001000000d4558400
+2	returned	-	55000000,02010000	0100000000000000c855840055000000
