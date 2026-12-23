@@ -1,0 +1,33 @@
+name: network manager report member, 0x6CAEA0 (Session::report_member)
+function: 0x006caea0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ecx = manager + 0x18 (0x14CF240), stack arg 0 = a record. [0x17C0BC8] == 1, then byte ecx+0xF10D (manager +0xF125) = 0; then
+# [0xDFBD74], byte ecx+0x140 (manager +0x158), transport ecx+0x12C (manager +0x144), its byte +9, [[+0x3C]+0x24] == 2 and the
+# record's byte +0x47 post the event {0x39} through 0x4BDE40.
+# Branches: each guard failing (cases below), all holding.
+stubs:
+  - {name: post_narrow, convention: stdcall, args: [{name: ev, bytes: 0xD0}], returns: 0, at: 0x004BDE40}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: record, kind: in, size: 0x50, fields: [{name: b47, offset: 0x47, kind: u8, default: 1}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_f125, kind: global, address: 0x014DE34D, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xAA}]}
+capture: ["mem:0x014DE34D:1", calls]
+cases:
+  - {}
+  - {g_mode: {v: 0}}
+  - {g_mode: {v: 2}}
+  - {g_net: {v: 0}}
+  - {g_en: {v: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+  - {record: {b47: 0}}
+generate: {seed: 603, count: 24, edges: true}
