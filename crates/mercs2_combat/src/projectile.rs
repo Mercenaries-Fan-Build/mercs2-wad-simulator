@@ -305,13 +305,12 @@ impl RayJobs {
         for (slot, r) in self.requests.iter().enumerate() {
             let mut ignore = ignore_list(r, links, actors)?;
             // The builder's second guid (slot `+0x20`, the body at `0x0248CDA3`): appended to the list, expanded
-            // as the first is when its flag `+0x2A` is set.
+            // as the first is when its flag `+0x2A` is set. A full list takes nothing (`0x0248CDAD`), and the
+            // expansion stops where the list is full (`0x0248CDF7`).
             let second = self.extras.iter().find(|(s, _)| *s == slot).map_or(0, |(_, e)| e.second_ignore);
-            if second != 0 {
+            if second != 0 && ignore.len() < IGNORE_CAP {
                 ignore.extend(ignore_list(&RayRequest { ignore: second, ignore_flag: 1, ..*r }, links, actors)?);
-                if ignore.len() > 64 {
-                    return Err(format!("0x0248CDA3: ray slot {slot} ignores {} objects, the list holds 64", ignore.len()));
-                }
+                ignore.truncate(IGNORE_CAP);
             }
             let ray = WorldRay { from: Vec3::from(r.from), to: Vec3::from(r.to), layer_mask: r.mask, ignore: &ignore, any_hit: false };
             results.push(rays.cast_ray(&ray).map_err(|e| format!("0x004093E0: ray slot {slot} of generation {}: {e}", self.generation))?);
@@ -390,9 +389,10 @@ pub fn copy_ray_record(src: &[u8; RAY_RECORD_SIZE], dst: &mut [u8; RAY_RECORD_SI
 /// `0x0062E540` (PS3 `FUN_001BC448` → `FUN_001BC298`): itself, then each object attached under it in
 /// RuntimePhysicalLink `0x00DF9110` (in its walk order, [`RuntimePhysicalLinks::attached_under`]) that holds a
 /// PhysicsActor `0x017BF888` row with an object (`FUN_0010B408`, [`PhysicsActorRows`]). The list holds at most 64
-/// keys, itself counted: one more makes the expander answer -1 (PS3 `0x001BC3C0`), whose use by the builder is not
-/// read, an error here. An object with nothing attached under it is the list alone. The heroes of both captures
-/// carry their weapons attached under them, each with a row (`handoff/parity/ws-weapons47/hero_links.txt`).
+/// keys, itself counted: one more makes the expander (`0x024723A0`, slot `0x0062E620`) answer -1, and the builder
+/// then sets the count to 64 (`0x0248CCF6`), so the first 64 stay. An object with nothing attached under it is the
+/// list alone. The heroes of both captures carry their weapons attached under them, each with a row
+/// (`handoff/parity/ws-weapons47/hero_links.txt`).
 fn ignore_list(r: &RayRequest, links: &RuntimePhysicalLinks, actors: &dyn PhysicsActorRows) -> Result<Vec<u32>, String> {
     if r.ignore == 0 {
         return Ok(Vec::new());
@@ -406,10 +406,7 @@ fn ignore_list(r: &RayRequest, links: &RuntimePhysicalLinks, actors: &dyn Physic
             continue;
         }
         if list.len() >= IGNORE_CAP {
-            return Err(format!(
-                "0x0062E540: more than {IGNORE_CAP} keys in the ignore list of 0x{:08X} (the expander answers -1, PS3 0x001BC3C0; the builder's use of it is not read)",
-                r.ignore
-            ));
+            break;
         }
         list.push(child);
     }
@@ -2450,7 +2447,8 @@ pub(crate) mod tests {
         assert_eq!((jobs.requests().len(), jobs.generation()), (1, 2));
     }
 
-    /// 64 keys fit, itself counted; a 65th makes the expander answer -1: an error.
+    /// 64 keys fit, itself counted; a 65th makes the expander answer -1 and the builder keep the first 64
+    /// (`0x0248CCF6`). A second guid takes what is left of the list (`0x0248CDA3`).
     #[test]
     fn the_ignore_list_holds_64_keys() {
         let mut links = RuntimePhysicalLinks::new();
@@ -2460,8 +2458,20 @@ pub(crate) mod tests {
         let all = Actors((0..64u32).map(|k| 0x4100_0000 + k).collect());
         let some = Actors((0..63u32).map(|k| 0x4100_0000 + k).collect());
         let r = request(1.0, 0x4000_0009, 1);
-        assert_eq!(ignore_list(&r, &links, &some).unwrap().len(), 64);
-        assert!(ignore_list(&r, &links, &all).unwrap_err().contains("more than 64"));
+        let fits = ignore_list(&r, &links, &some).unwrap();
+        assert_eq!(fits.len(), 64);
+        assert_eq!(ignore_list(&r, &links, &all).unwrap(), fits, "the 65th key is dropped");
+
+        // A second guid after a short list: cut at 64. After a full one: nothing of it.
+        let mut jobs = RayJobs::default();
+        let world = Recorded { asked: Default::default() };
+        let extra = RaySlotExtra { word: 0, second_ignore: 0x4000_0009 };
+        jobs.submit_with(request(1.0, 0x4000_0001, 1), extra);
+        jobs.submit_with(r, RaySlotExtra { word: 0, second_ignore: 0x4000_0001 });
+        jobs.flush(&world, &links, &all).unwrap();
+        let asked = world.asked.borrow();
+        assert_eq!(asked[0].3, [vec![0x4000_0001], fits[..63].to_vec()].concat());
+        assert_eq!(asked[1].3, fits);
     }
 
     fn round(ray: u32) -> RuntimeProjectile {
