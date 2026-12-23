@@ -1,0 +1,37 @@
+name: "0x846590: the request has failed after slot 0x0C: nothing is registered"
+function: 0x00846590
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x0096D200, bytes: "C70103000000C7410401000000E9EE35890C"}, {address: 0x0096D3A0, bytes: "8B018B5104C3"}, {address: 0x00973800, bytes: "8B4424088B4014"}, {address: 0x00973807, bytes: "8B5000891500607D018B5004891504607D018B5008891508607D018B500C89150C607D018B5010891510607D01"}, {address: 0x00973834, bytes: "8B5014891514607D018B5018891518607D018B501C89151C607D018B5020891520607D018B5024891524607D01E99AD0880C"}]
+stubs:
+  - {name: x975650, convention: thiscall, args: [{name: this}, {name: buf}, {name: n}], returns: 0, at: 0x00975650}
+  - {name: x9756b0, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009756B0}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: xdad0, convention: cdecl, args: [], returns: 0x017D0C80, at: 0x0096DAD0}
+  - {name: x96d1d0, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0096D1D0}
+  - {name: t96D200, convention: thiscall, args: [{name: this}, {name: m}, {name: d}, {name: y}, {name: h}, {name: mi}, {name: s}], returns: 0, at: 0x0D200800}
+  - {name: x96f8a0, convention: thiscall, args: [{name: this}], returns: 1, at: 0x0096F8A0}
+  - {name: s64_0C80, convention: thiscall, args: [{name: this}], returns: 0x017D6100}
+  - {name: s24_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D1200}
+  - {name: s58_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s24_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: s34_0E00, convention: thiscall, args: [{name: this}], returns: [0x5555, 0x6666]}
+  - {name: s0C_1200, convention: thiscall, args: [{name: this}, {name: req}, {name: block, bytes: 24}, {name: n}], returns: 0, at: 0x0D200900}
+args:
+  - {name: user, kind: int}
+  - {name: value, kind: int}
+  - {name: clock, kind: global, address: 0x017D6100, size: 8}
+  - {name: records, kind: global, address: 0x017D6000, size: 40}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x24, kind: stub, to: s24_0C00}, {name: g, offset: 0x58, kind: stub, to: s58_0C00}]}
+  - {name: obj_alt, kind: global, address: 0x017D0C80, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2800, max: 0x017D2800, edges: bounded, default: 0x017D2800}]}
+  - {name: vt_alt, kind: global, address: 0x017D2800, size: 0x80, fields: [{name: f, offset: 0x64, kind: stub, to: s64_0C80}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x24, kind: stub, to: s24_0D00}]}
+  - {name: obj_b, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_b, kind: global, address: 0x017D2200, size: 0x40, fields: [{name: f, offset: 0x34, kind: stub, to: s34_0E00}]}
+  - {name: obj_o, kind: global, address: 0x017D1200, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2700, max: 0x017D2700, edges: bounded, default: 0x017D2700}]}
+  - {name: vt_o, kind: global, address: 0x017D2700, size: 0x20, fields: [{name: g, offset: 0xC, kind: int, min: 0x00973800, max: 0x00973800, edges: bounded, default: 0x00973800}]}
+capture: [calls, "mem:0x017D6000:40"]
+cases:
+  - {user: 0x22, value: 0x12, clock: "8b13000001000000"}
