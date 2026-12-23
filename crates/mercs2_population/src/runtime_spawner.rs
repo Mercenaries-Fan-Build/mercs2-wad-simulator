@@ -274,8 +274,9 @@ pub const UNIT_ARRAY_CAP: i32 = 0x40;
 
 /// The free list of 8-slot unit arrays: `[0xDCC5E0 + 4 * i]` with its count `[0xDCC6E4]` and cap `[0xDCC6E8]`.
 /// [`RuntimeSpawner::init`] takes an array from its end for a [`flags::PATH`] spawner and
-/// [`RuntimeSpawner::release_full`] puts it back. The default is the image's: empty. What fills it when the game
-/// starts is not read.
+/// [`RuntimeSpawner::release_full`] puts it back. The default is the list the game starts with: `0x248E865..0x248E8AA`
+/// pushes the arrays at `0xED3100`, `0xED3120`, .. `0xED38E0` while the count is below the cap, so it is full and the
+/// first array taken is the one at `0xED38E0`. The port holds each array's words, all zero at the start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitArrayList {
     pub free: Vec<[u32; 8]>,
@@ -284,7 +285,7 @@ pub struct UnitArrayList {
 
 impl Default for UnitArrayList {
     fn default() -> Self {
-        UnitArrayList { free: Vec::new(), cap: UNIT_ARRAY_CAP }
+        UnitArrayList { free: vec![[0; 8]; UNIT_ARRAY_CAP as usize], cap: UNIT_ARRAY_CAP }
     }
 }
 
@@ -377,7 +378,8 @@ impl RuntimeSpawner {
     /// `ai_patrol` is whether the owner carries an `AiPatrol` component (container `0x017BC868`); `path` is the first
     /// word of the owner's `Path` row (`0x6496B0` on `0xDF6C88`), 0 when it has none. A [`flags::PATH`] spawner keeps
     /// `path` and takes its unit array from the end of `arrays` (`[0xDCC6E0]`, 0 in the image, when the list is
-    /// empty: no array). The exe's writes to the owner's `AiPatrol` row for such a spawner (`0x532DE0`) are not made.
+    /// empty: no array). The exe's writes to the owner's `AiPatrol` row for such a spawner (`0x532DE0`) are not made,
+    /// and are reported.
     pub fn init(
         record: &SpawnerRecord,
         owner: u32,
@@ -415,6 +417,10 @@ impl RuntimeSpawner {
         }
         let whole_object = if f & flags::IGNORE_MODEL != 0 { -1 } else { 0 };
         let is_path = f & flags::PATH != 0;
+        if is_path {
+            // left out: the add or edit of the owner's `AiPatrol` row
+            eprintln!("[unported] 0x00532DE0");
+        }
         let unit_array = if is_path { arrays.free.pop().map(|_| [0; 8]) } else { None };
         RuntimeSpawner {
             path: if is_path { path } else { 0 },
@@ -785,7 +791,18 @@ mod tests {
         }
     }
 
-    /// [`RuntimeSpawner::init`] for an owner with no `Path` row and an empty array list.
+    /// `0x248E865..0x248E8AA`: the list the game starts with holds 64 zeroed arrays, its cap.
+    #[test]
+    fn the_array_list_starts_full() {
+        let mut arrays = UnitArrayList::default();
+        assert_eq!((arrays.free.len(), arrays.cap), (64, 64), "0xED3100..0xED3900 in steps of 0x20");
+        assert!(arrays.free.iter().all(|a| *a == [0; 8]));
+        let path = SpawnerRecord { path_count: 1, ..guard_tower() };
+        let s = RuntimeSpawner::init(&path, 1, false, 0, &mut arrays, &mut Lcg::new(1));
+        assert_eq!((s.unit_array, arrays.free.len()), (Some([0; 8]), 63), "a path spawner takes one");
+    }
+
+    /// [`RuntimeSpawner::init`] for an owner with no `Path` row and the list the game starts with.
     fn init(record: &SpawnerRecord, owner: u32, ai_patrol: bool, rng: &mut Lcg) -> RuntimeSpawner {
         RuntimeSpawner::init(record, owner, ai_patrol, 0, &mut UnitArrayList::default(), rng)
     }
