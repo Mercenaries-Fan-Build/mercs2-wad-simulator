@@ -357,6 +357,23 @@ pub trait NetHost {
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32;
 }
 
+/// The bytes of the buffer the virtual `+0x28` of the object at `[[0x1176184]+0x24]` fills: two strings, at `+0` and at
+/// [`NAME_SECOND`].
+pub const NAME_BUFFER_SIZE: usize = 0x30;
+
+/// The offset of the second string in that buffer, the one `0x6C98B0` and `0x6CB3C0` hand to `0x4B8A90`.
+pub const NAME_SECOND: usize = 0x20;
+
+/// A [`NetHost`] that can also run a callee which writes into the caller's memory.
+pub trait NetHostFill: NetHost {
+    /// Call the exe's function at `target` with `ecx` = `object` and the address of `buffer` on the stack, leaving in
+    /// `buffer` what the callee writes there. On entry the two strings' first bytes are NUL (`0x6C9A69`, `0x6C9A6E`,
+    /// `0x6CB431`, `0x6CB436`). The function the dumps' object has there, `0x6D6B70`, copies `0x1F` bytes of the string at
+    /// `0x17C0BCC` to `+0` and `0xF` bytes of the string at `0x1175AB8` to [`NAME_SECOND`] (`strncpy`), then stores a NUL
+    /// at `+0x1F` and `+0x2F`.
+    fn call_fill(&mut self, target: u32, object: u32, buffer: &mut [u8; NAME_BUFFER_SIZE]);
+}
+
 /// The words `fld dword [p]; fstp dword [q]` copy: a signalling NaN comes out quiet (bit 22 set).
 fn x87_copy_f32(bits: u32) -> u32 {
     if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
@@ -584,9 +601,9 @@ impl Session {
     ///
     /// Otherwise, with no object at `[[0x1176184]+0x24]`, calls `0x4B8A90` with `eax` = `record+0x80`, `edx` =
     /// `record+0x40` and 2. With one: a transport that is not up gets `0x6C8EE0` (`esi` = the manager); then `0x6CCB00`
-    /// (`eax` = the object, the transport, 2) and, when it answers non-zero, the object's virtual `+0x28` with a buffer
-    /// that starts with a NUL, and `0x4B8A90` with two empty strings and 2.
-    pub fn host_game(&mut self, host: &mut dyn NetHost, record: &[u8; 0xCC]) {
+    /// (`eax` = the object, the transport, 2) and, when it answers non-zero, the object's virtual `+0x28`, which fills a
+    /// buffer ([`NetHostFill::call_fill`]), and `0x4B8A90` with `eax` and `edx` both the buffer's second string and 2.
+    pub fn host_game<H: NetHostFill>(&mut self, host: &mut H, record: &[u8; 0xCC]) {
         if host.load(0x17C0BC8, 4) != 1 {
             return;
         }
@@ -604,8 +621,10 @@ impl Session {
                 }
                 let vtable = host.load(object, 4);
                 let function = host.load(vtable.wrapping_add(0x28), 4);
-                host.call(function, &[NetArg::Word(object), NetArg::Bytes(&[0])]);
-                host.call(0x4B8A90, &[NetArg::Bytes(b""), NetArg::Bytes(b""), NetArg::Word(2)]);
+                let mut names = [0; NAME_BUFFER_SIZE];
+                host.call_fill(function, object, &mut names);
+                let second = c_str(&names[NAME_SECOND..]);
+                host.call(0x4B8A90, &[NetArg::Bytes(second), NetArg::Bytes(second), NetArg::Word(2)]);
             } else {
                 host.call(0x4B8A90, &[NetArg::Bytes(c_str(&record[0x80..])), NetArg::Bytes(c_str(&record[0x40..])), NetArg::Word(2)]);
             }
@@ -632,12 +651,17 @@ impl Session {
         );
         strncpy_into(&mut self.lobby.block_d9c8[..0x3F], &record[0x40..], 0x3F);
         strncpy_into(&mut self.lobby.block_d9c8[0x40..0x7F], &record[0x80..], 0x3F);
+        // the two bytes are read through the pointer of before the call (`esi`, `edi`), the three dwords through
+        // `[0x1176054]` loaded again (`0x6C99B1`)
+        let byte_61_after = host.load(game.wrapping_add(0x61), 1) & 0xFF;
+        let byte_b5_after = host.load(game.wrapping_add(0xB5), 1) & 0xFF;
+        let game_after = host.load(0x117_6054, 4);
         let words = [
-            (0x80, host.load(game.wrapping_add(0x61), 1) & 0xFF),
-            (0x84, host.load(game.wrapping_add(0xB5), 1) & 0xFF),
-            (0x8C, host.load(game.wrapping_add(0x2C), 4)),
-            (0x90, host.load(game.wrapping_add(0x30), 4)),
-            (0x94, host.load(game.wrapping_add(0x28), 4)),
+            (0x80, byte_61_after),
+            (0x84, byte_b5_after),
+            (0x8C, host.load(game_after.wrapping_add(0x2C), 4)),
+            (0x90, host.load(game_after.wrapping_add(0x30), 4)),
+            (0x94, host.load(game_after.wrapping_add(0x28), 4)),
         ];
         for (at, value) in words {
             self.lobby.block_d9c8[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -953,8 +977,9 @@ impl Session {
     /// result. With `+0x15B` == 1 it only clears `+0x15B` and stores `created != 0` in `+0xF189`.
     ///
     /// Created: `+0xF189` = 1; `0x6CCB00` (`eax` = `[[0x1176184]+0x24]`, the transport, 2), returning when it answers 0; the
-    /// object's virtual `+0x28` with a buffer that starts with a NUL; the UI object's `+0xD` = 1 and `+0x10` = 5; the player
-    /// flags cleared; `[0x1175BFE]` copied to `[[0x117634C]+4]`; `0x4B8A90` with two empty strings and 2; `+0x15A` = 1.
+    /// object's virtual `+0x28`, which fills a buffer ([`NetHostFill::call_fill`]); the UI object's `+0xD` = 1 and `+0x10`
+    /// = 5; the player flags cleared; `[0x1175BFE]` copied to `[[0x117634C]+4]`; `0x4B8A90` with `eax` and `edx` both the
+    /// buffer's second string and 2; `+0x15A` = 1.
     ///
     /// Not created: `+0xF189` = 0, the shell event `OpenShell`, the UI object's `+0xD` and `+0x10` cleared, the player flags
     /// set, `[0x1175BFF]` copied to `[[0x117634C]+4]`, and the question box `0xBCFDF8` ("serverCreationErrorPlayOffline");
@@ -962,7 +987,7 @@ impl Session {
     ///
     /// Then, with `[0xDFBD8A]` set, `_snprintf`s `"[0x%08x]"` (`0xBB8734`) with `0x939E7E5D` (created) or `0xD3AED42A` (not)
     /// and hands the text to `0x60A120`.
-    pub fn server_created(&mut self, host: &mut dyn NetHost, created: u8) {
+    pub fn server_created<H: NetHostFill>(&mut self, host: &mut H, created: u8) {
         if self.lobby.flag_15b == 1 {
             self.lobby.flag_15b = 0;
             self.server_online = created != 0;
@@ -978,13 +1003,15 @@ impl Session {
             }
             let vtable = host.load(object, 4);
             let function = host.load(vtable.wrapping_add(0x28), 4);
-            host.call(function, &[NetArg::Word(object), NetArg::Bytes(&[0])]);
+            let mut names = [0; NAME_BUFFER_SIZE];
+            host.call_fill(function, object, &mut names);
             let ui = host.load(0x117_5FB0, 4);
             host.store_byte(ui.wrapping_add(0xD), 1);
             host.store(ui.wrapping_add(0x10), 5);
             Session::set_player_flags(host, 0);
             Session::copy_byte_to_117634c(host, 0x117_5BFE);
-            host.call(0x4B8A90, &[NetArg::Bytes(b""), NetArg::Bytes(b""), NetArg::Word(2)]);
+            let second = c_str(&names[NAME_SECOND..]);
+            host.call(0x4B8A90, &[NetArg::Bytes(second), NetArg::Bytes(second), NetArg::Word(2)]);
             self.lobby.flag_15a = 1;
             0x939E_7E5D
         } else {
