@@ -9,7 +9,7 @@
 //! modelled. Where the exe indexes past an array, the port prints a line and leaves that element alone.
 
 use crate::event_queue::{EventEntry, PAYLOAD_BYTES};
-use crate::net_state::{resolve_word, ChannelHost, ChannelSlot, NetStateTable, SlotMessage, TransformHost};
+use crate::net_state::{resolve_word, ChannelHost, ChannelSlot, NetStateTable, SlotMessage, InventoryHost};
 
 /// Pairs the faction block holds (`+4..+0x204` of `0xF77C98`, eight bytes each).
 pub const FACTION_PAIRS: usize = 64;
@@ -122,9 +122,9 @@ pub trait PlayerTable {
     fn player(&mut self, i: i32) -> Option<SyncPlayer>;
 }
 
-/// What the faction functions call outside this file. [`TransformHost::object_key`] is the player lookup
+/// What the faction functions call outside this file. [`InventoryHost::object_key`] is the player lookup
 /// [`resolve_word`] makes for a handle word with bit 31 set.
-pub trait FactionHost: PlayerTable + TransformHost {
+pub trait FactionHost: PlayerTable + InventoryHost {
     /// `0x6CDC90` (a jump through a SecuROM slot): `0x6F8BB0` goes on only when `AL` is not 0.
     fn may_apply(&mut self) -> bool;
     /// `0x432740` (`edi` = the value a handle word stands for): not 0.
