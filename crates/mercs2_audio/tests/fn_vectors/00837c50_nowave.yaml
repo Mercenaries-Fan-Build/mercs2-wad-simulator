@@ -1,0 +1,20 @@
+name: StealWave 0x837C50 on an instance with no wave (VoicePool::steal_wave)
+function: 0x00837c50
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# eax = the instance, +0x30 = 0: the state is left alone, only the release helper 0x837D50 runs (nothing to release,
+#   +0x18 = 0).
+args:
+  - name: inst
+    kind: inout
+    reg: eax
+    size: 0x90
+    fields:
+      - {name: state, offset: 0x88, kind: int, default: 1, min: 0, max: 3}
+capture: ["out:inst"]
+cases:
+  - {inst: {state: 0}}
+  - {inst: {state: 1}}
+  - {inst: {state: 2}}
+  - {inst: {state: 3}}
