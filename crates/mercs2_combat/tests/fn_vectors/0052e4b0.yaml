@@ -1,0 +1,99 @@
+name: a weapon's hold on a target, 0x52E4B0 (FUN_0052E4B0, homing::keep_hold)
+function: 0x0052e4b0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# Stack: (dt, the 0x2C weapon record). Runs as the exe's own bytes: 0x52E8C0, 0x52E920 (with 0x4350E0, the slot
+# 0x824A00 and 0x824790).
+# Replaced: 0x5857E0 (ecx = 0x17BF748, eax = the guid; recorded) answers [0x1100060], the target's row;
+# 0x648D80 and 0x5362E0 as in 0052e8c0.yaml; 0x52F0D0 (the event, recorded); 0x52DCE0 (the state machine, recorded
+# with the target record it is given); 0x432740 answers 0.
+# Cases: 1 holding: the machine runs; 2 no hold; 3 the time gone; 4 NaN time; 5 told player differs; 6 told player
+# is the target's; 7 nobody told; 8 no target row; 9 the record not filled (no box).
+poke:
+  - {address: 0x005857E0, bytes: "E81BA8C70CA160001001C3"}
+  - {address: 0x00648D80, bytes: "FF742404E88772BB0C8B44240483E00F8B048500001001C20400"}
+  - {address: 0x005362E0, bytes: "E83B9DCC0CA140001001C3"}
+  - {address: 0x00432740, bytes: "33C0C3"}
+  - {address: 0x00DF9BF4, bytes: "00011001"}
+  - {address: 0x00DF9BD4, bytes: "00021001"}
+  - {address: 0x01100100, bytes: "000000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f000000"}
+stubs:
+  - {name: row, convention: cdecl, args: [{name: container, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: find, convention: stdcall, args: [{name: key}, {name: table, reg: esi}], returns: 0}
+  - {name: other, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0}
+  - {name: event, at: 0x0052F0D0, convention: cdecl, args: [{name: name}, {name: owner}, {name: vehicle}, {name: weapon}, {name: ammo}, {name: percent}, {name: block}, {name: player, reg: eax}], returns: 0}
+  - {name: machine, at: 0x0052DCE0, convention: cdecl, args: [{name: dt}, {name: weapons}, {name: targets, bytes: 0x4C}, {name: count}, {name: record, reg: eax, bytes: 0x2C}], returns: 0}
+args:
+  - {name: dt, kind: f32, min: 0.001, max: 0.5, default: 0.1}
+  - name: rec
+    kind: in
+    size: 0x2C
+    fields:
+      - {name: owner, offset: 0x04, kind: int, min: 0x501, max: 0x501, edges: none}
+      - {name: vehicle, offset: 0x08, kind: int, min: 0x502, max: 0x502, edges: none}
+      - {name: row, offset: 0x24, kind: ptr, to: lock}
+  - name: lock
+    kind: inout
+    size: 0x54
+    fields:
+      - {name: hold, offset: 0x48, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: time, offset: 0x4C, kind: f32, min: -0.5, max: 2, default: 1.0}
+      - {name: told, offset: 0x50, kind: int, min: 0, max: 50, default: 0, edges: none}
+  - name: trow
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: cont, offset: 0x10, kind: ptr, to: cont}
+      - {name: key, offset: 0x14, kind: int, min: 0x6002, max: 0x6002, edges: none}
+      - {name: gen, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: model, offset: 0x1C, kind: ptr, to: model}
+  - {name: cont, kind: heap, size: 0x40, fields: [{name: gen, offset: 0x30, kind: int, min: 5, max: 5, edges: none}]}
+  - name: model
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -80, max: 80, default: 3.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -80, max: 80, default: 50.0}
+      - {name: stamp, offset: 0x0C, kind: int, min: 1, max: 9, default: 2, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.8}
+      - {name: box, offset: 0x34, kind: ptr, to: box}
+  - name: box
+    kind: heap
+    size: 0xB0
+    fields:
+      - {name: min_x, offset: 0x94, kind: f32, min: -10, max: 0, default: -1.0}
+      - {name: max_x, offset: 0xA0, kind: f32, min: 0, max: 10, default: 3.0}
+      - {name: max_y, offset: 0xA4, kind: f32, min: 0, max: 10, default: 2.0}
+      - {name: max_z, offset: 0xA8, kind: f32, min: 0, max: 10, default: 8.0}
+  - name: found
+    kind: global
+    address: 0x01100060
+    size: 4
+    fields: [{name: p, offset: 0, kind: ptr, to: trow}]
+  - name: slots
+    kind: global
+    address: 0x01100000
+    size: 0x10
+    fields: [{name: s1, offset: 0x04, kind: int, min: -1, max: 3, default: 1, edges: bounded}]
+  - {name: otherg, kind: global, address: 0x01100040, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: values, kind: global, address: 0x01100200, size: 0x10, fields: [{name: v1, offset: 4, kind: int, min: 40, max: 40, edges: none}]}
+capture: [calls, "out:lock"]
+cases:
+  - {}
+  - {lock: {hold: 0}}
+  - {lock: {time: 0.0}}
+  - {lock: {time: -1.0}}
+  - {lock: {time: "nan"}}
+  - {lock: {told: 9}}
+  - {lock: {told: 40}}
+  - {lock: {told: 9}, slots: {s1: -1}}
+  - {trow: null}
+  - {model: null}
+  - {box: null}
+  - {lock: {time: "inf"}}
+  - {dt: "nan"}
+generate: {seed: 37, count: 40, edges: false}
