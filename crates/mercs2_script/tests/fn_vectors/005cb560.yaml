@@ -1,0 +1,41 @@
+# FUN_005CB560 (pc-v10, 0x5CB560..0x5CB6AC): `Net.SendEvent_RecruitsUnlocked(table)`. No gate. When the table reader
+# 0x5A01F0 answers, it reads four boolean fields (0x59E190, eax = name, out a byte) into a mask; with [0x1176180]
+# non-zero it calls 0x6CE940 (edx = {0, 3, mask}) and it pushes true. The readers are stubbed: a stub writes no out
+# word, so the mask stays 0. 0x59E0D0 and 0x59DBE0 set up and release locals; stubbed. 005cb560_notable has the table
+# reader answer 0.
+function: 0x005cb560
+name: fn_005cb560
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: read_table, convention: stdcall, args: [{name: out}], returns: 1, at: 0x005a01f0}
+  - {name: read_field, convention: stdcall, args: [{name: field, reg: eax}, {name: out}], returns: 1, at: 0x0059e190}
+  - {name: release, convention: cdecl, args: [], returns: 0, at: 0x0059dbe0}
+  - name: post_recruits
+    convention: cdecl
+    args:
+      - {name: record, reg: edx, bytes: 12}
+    returns: 0
+    at: 0x006ce940
+args:
+  - {name: obj, kind: global, address: 0x01176180, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x01234560, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 5, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {obj: {v: 0}}
