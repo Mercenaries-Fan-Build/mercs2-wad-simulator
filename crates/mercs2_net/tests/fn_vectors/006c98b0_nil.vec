@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x006c98b0
 # name: network manager hosting request, 0x6C98B0 (Session::host_game), no game object at [[0x1176184]+0x24]
-# spec_sha256: 6da299e166f959cebe50b23131c566263bfdee6ff8727545400e399612b60b42
+# spec_sha256: f3ba13003487036b23d7b7e3b8d0d9f7254ac5b7cf0cb8da31e3f65bf388942c
 # convention: thiscall
 # pops: 4
 # fpu_cw: 0x027f
