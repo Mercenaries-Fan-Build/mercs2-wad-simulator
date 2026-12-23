@@ -50,8 +50,8 @@ mod support {
 }
 
 use mercs2_ai::reactor::{
-    crowd_event, fake_dead_health, forward, position_or_zero, run_actor, Actor, Behaviour, BehaviourCalls, Behaviours, CrowdRecord, Reactor,
-    ReactorQueues,
+    crowd_event, fake_dead_health, forward, position_or_zero, run_actor, Actor, Behaviour, BehaviourCalls, Behaviours, CrowdEvent, CrowdRecord,
+    HitRows, Post, Reactor, ReactorQueues, ReactorWorld, Records,
 };
 use mercs2_core::random::Lcg;
 use mercs2_formats::hash::pandemic_hash_m2;
@@ -646,4 +646,215 @@ fn fn_00596dc0_crowd_event() {
         }
     }
     assert!(sent > 0 && kept > 0 && values.len() == 3, "sent {sent} kept {kept} values {values:?}");
+}
+
+/// `0x59BA60`: `Reactor::hit` sets the same bytes and cooldown and builds the same posts, over one of the three vectors
+/// files: `rows` says which pool rows that spec's `0x5857E0` finds (the projectile's, then its weapon's).
+fn check_hit(text: &str, rows: (bool, bool)) -> (usize, usize) {
+    let v = load(text, "0x0059ba60");
+    let (mut alarmed, mut quiet) = (0, 0);
+    for c in all_returned(&v) {
+        let record: [u8; 0x5C] = c.inputs[4][..0x5C].try_into().expect("a hit record");
+        let count = word(&c.inputs[7], 0);
+        assert!(count <= 2, "case {}: {count} actors", c.index);
+        let actors = (0..count as usize)
+            .map(|i| Actor {
+                guid: i as u32 + 1,
+                behaviours: Behaviours {
+                    keys: vec![0; 8],
+                    values: vec![None; 8],
+                    missing: Some(0),
+                    all: vec![Behaviour { at_70: word(&c.inputs[i], 0x70), ..Behaviour::default() }],
+                },
+                ..Actor::default()
+            })
+            .collect();
+        let mut r = Reactor { actors, clock: float(&c.inputs[5], 0), cooldown: float(&c.inputs[6], 0), ..Reactor::default() };
+        let projectile = |_: u32| rows.0.then(|| word(&c.inputs[2], 0x74));
+        let weapon = |_: u32| rows.1.then(|| word(&c.inputs[3], 0x18));
+        let positions = world_positions(&c.inputs[20]);
+        let posts = r.hit(&record, HitRows { projectile_74: &projectile, weapon_18: &weapon }, &positions);
+        assert!(same_nan(float(&c.outputs[0], 0), r.cooldown), "cooldown of case {}", c.index);
+        for (i, a) in r.actors.iter().enumerate() {
+            assert_eq!(a.behaviours.all[0].at_70, word(&c.outputs[1 + i], 0x70), "actor {i} of case {}", c.index);
+        }
+        // The words the exe writes: +0..+0x10, +0x1C..+0x28, the byte +0x2C and bit 0 of +0x2D; the rest is stack.
+        let exe: Vec<[u32; 11]> = v
+            .calls(c.index as usize, 3)
+            .expect("calls decode")
+            .iter()
+            .filter(|call| call.stub == "post")
+            .map(|call| {
+                let m = &call.args[0].bytes;
+                let mut w = [0; 11];
+                for (k, o) in [0, 4, 8, 0xC, 0x10, 0x1C, 0x20, 0x24, 0x28].into_iter().enumerate() {
+                    w[k] = word(m, o);
+                }
+                w[9] = m[0x2C] as u32;
+                w[10] = (m[0x2D] & 1) as u32;
+                w
+            })
+            .collect();
+        let port: Vec<[u32; 11]> = posts
+            .iter()
+            .map(|p| {
+                let bit = p.at_2d_bit0 as u32;
+                [p.guid, p.kind, p.at_08, p.at_0c, p.at_10[0], p.at_10[1], p.value.to_bits(), p.at_24, p.tail[0], p.tail[1], bit]
+            })
+            .collect();
+        assert_eq!(port, exe, "posts of case {}", c.index);
+        if posts.is_empty() {
+            quiet += 1;
+        } else {
+            alarmed += 1;
+        }
+    }
+    (alarmed, quiet)
+}
+
+#[test]
+fn fn_0059ba60_hit() {
+    let (alarmed, quiet) = check_hit(include_str!("fn_vectors/0059ba60.vec"), (true, true));
+    assert!(alarmed > 0 && quiet > 0, "alarmed {alarmed} quiet {quiet}");
+}
+
+/// The hit whose guid has no `RuntimeProjectile` row.
+#[test]
+fn fn_0059ba60_b_hit_without_a_projectile_row() {
+    let (alarmed, _) = check_hit(include_str!("fn_vectors/0059ba60_b.vec"), (false, false));
+    assert!(alarmed > 0);
+}
+
+/// The hit whose weapon has no `RuntimeWeapon` row.
+#[test]
+fn fn_0059ba60_c_hit_without_a_weapon_row() {
+    let (alarmed, _) = check_hit(include_str!("fn_vectors/0059ba60_c.vec"), (true, false));
+    assert!(alarmed > 0);
+}
+
+/// A game with no queued records, which notes what the frame asks of it.
+struct Game {
+    players: Vec<u32>,
+    queues: Queues,
+    crowd: Vec<u32>,
+    drained: usize,
+}
+
+impl ReactorQueues for Game {
+    fn subscribe(&mut self, queue: usize) -> u32 {
+        self.queues.subscribe(queue)
+    }
+    fn unsubscribe(&mut self, queue: usize, handle: u32) {
+        self.queues.unsubscribe(queue, handle)
+    }
+}
+
+impl ReactorWorld for Game {
+    fn players(&self) -> Vec<u32> {
+        self.players.clone()
+    }
+    fn drain(&mut self, _: &[u32; 4]) -> Records {
+        self.drained += 1;
+        Records::default()
+    }
+    fn position(&self, _: u32) -> Option<[f32; 3]> {
+        None
+    }
+    fn velocity(&self, _: u32) -> Option<[f32; 3]> {
+        None
+    }
+    fn link_owner(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn projectile_74(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn weapon_18(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn health(&self, _: u32) -> Option<f32> {
+        None
+    }
+    fn post(&mut self, _: Post) {}
+    fn crowd(&mut self, event: CrowdEvent) {
+        self.crowd.push(event.kind);
+    }
+}
+
+/// `0x59AE40`: `Reactor::frame` does what the exe does, in its order: a client only unsubscribes; otherwise the clocks,
+/// the players' characters, the root (one drain), the dodge pass when the timer runs out, every actor and the two crowd
+/// events.
+#[test]
+fn fn_0059ae40_frame() {
+    let v = load(include_str!("fn_vectors/0059ae40.vec"), "0x0059ae40");
+    let (mut clients, mut dodged, mut waited) = (0, 0, 0);
+    for c in all_returned(&v) {
+        let dt = float(&c.inputs[0], 0);
+        let client = c.inputs[1][0] != 0;
+        let pool_count = word(&c.inputs[5], 0);
+        let count = word(&c.inputs[13], 0);
+        assert!(pool_count <= 4 && count <= 2, "case {}: {pool_count} players, {count} actors", c.index);
+        let mut game = Game {
+            players: (0..pool_count as usize).map(|i| word(&c.inputs[9 + i], 0x20)).collect(),
+            queues: Queues::default(),
+            crowd: Vec::new(),
+            drained: 0,
+        };
+        let mut r = Reactor {
+            actors: (0..count).map(|_| Actor::default()).collect(),
+            client,
+            elapsed: float(&c.inputs[2], 0),
+            clock: float(&c.inputs[3], 0),
+            dodge_timer: float(&c.inputs[4], 0),
+            ..Reactor::default()
+        };
+        // Held handles make a client's unsubscribe visible; a server takes its four here.
+        if client {
+            r.handles = [1, 2, 3, 4];
+        }
+        // The exe's `0x596DC0` is stubbed here, so both of the port's records must be due whatever the clock holds.
+        for record in &mut r.crowd {
+            (record.source, record.wait_until) = (7, f32::NEG_INFINITY);
+        }
+        let words = Reactor::player_words(&game.players);
+        r.frame(dt, &mut game);
+
+        assert!(same_nan(float(&c.outputs[0], 0), r.elapsed), "[0x1175E70] of case {}", c.index);
+        assert!(same_nan(float(&c.outputs[1], 0), r.clock), "clock of case {}", c.index);
+        let calls = v.calls(c.index as usize, 4).expect("calls decode");
+        let names: Vec<&str> = calls.iter().map(|call| call.stub.as_str()).collect();
+        let asked: Vec<usize> = game.queues.calls.iter().map(|q| q.0).collect();
+        assert_eq!(asked, [0, 1, 2, 3], "queues of case {}", c.index);
+        if client {
+            clients += 1;
+            assert_eq!(names, ["unsubscribe"], "case {}", c.index);
+            assert_eq!((r.handles, game.drained, game.crowd.len()), ([0; 4], 0, 0), "case {}", c.index);
+            assert_eq!(r.dodge_timer.to_bits(), word(&c.outputs[2], 0), "timer of case {}", c.index);
+            continue;
+        }
+        assert_eq!((word(&c.outputs[3], 0), word(&c.outputs[3], 4)), (words[0], words[1]), "players of case {}", c.index);
+        assert_eq!(game.drained, 1, "case {}", c.index);
+        let dodge = names.contains(&"dodge");
+        let mut want = vec!["subscribe", "root"];
+        if dodge {
+            want.push("dodge");
+        }
+        want.extend(std::iter::repeat_n("actor", count as usize));
+        want.extend(["crowd", "crowd"]);
+        assert_eq!(names, want, "calls of case {}", c.index);
+        if dodge {
+            dodged += 1;
+            assert_eq!(r.dodge_timer, 0.5, "the pass ran, case {}", c.index);
+        } else {
+            waited += 1;
+            assert_eq!(r.dodge_timer.to_bits(), word(&c.outputs[2], 0), "timer of case {}", c.index);
+        }
+        for call in calls.iter().filter(|call| call.stub == "actor") {
+            assert_eq!(call.args[1].word, dt.to_bits(), "dt of case {}", c.index);
+        }
+        assert!(r.actors.iter().all(|a| a.set_up), "every actor was run, case {}", c.index);
+        let kinds: Vec<u32> = calls.iter().filter(|call| call.stub == "crowd").map(|call| call.args[1].word).collect();
+        assert_eq!(game.crowd, kinds, "crowd kinds of case {}", c.index);
+    }
+    assert!(clients > 0 && dodged > 0 && waited > 0, "clients {clients} dodged {dodged} waited {waited}");
 }
