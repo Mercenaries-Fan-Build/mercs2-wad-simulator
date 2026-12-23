@@ -1,0 +1,33 @@
+name: the VO manager's line-has-its-voice step (FUN_005157B0, called by 0x0051545D in 0x00515300)
+function: 0x005157b0
+convention: cdecl
+fpu_cw: 0x027F
+# Entry: eax = the line index. The manager is addressed absolutely (0x00D89E68: lines +0x20, cinematic byte +0x528 =
+# [0x00D8A390]). Cinematic: 0x515E90(ecx = {speaker, cue, voice}). Else speaker != 0: 0x4F2280(esi = {speaker,
+# 0xD388246C, 1.0 [0x00B9B664], -1.0 [0x00DFDB5C], u8 1}). Then the line's +0x10 byte != 0: tail jump to 0x515C10
+# (eax = the record). The three callees are recording stubs. Nothing is written.
+stubs:
+  - {name: post, convention: cdecl, args: [{name: rec, reg: ecx, bytes: 12}], returns: 0, at: 0x00515E90}
+  - {name: talk, convention: cdecl, args: [{name: ev, reg: esi, bytes: 17}], returns: 0, at: 0x004F2280}
+  - {name: show, convention: cdecl, args: [{name: line, reg: eax}], returns: 0, at: 0x00515C10}
+args:
+  - {name: mgr, kind: global, address: 0x00D89E68, size: 0x52C, fields: [
+      {name: cin, offset: 0x528, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: s0, offset: 0x24, kind: int, min: 0, max: 2},
+      {name: c0, offset: 0x28, kind: int},
+      {name: v0, offset: 0x2C, kind: int},
+      {name: sub0, offset: 0x30, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: s1, offset: 0x44, kind: int, min: 0, max: 2},
+      {name: c1, offset: 0x48, kind: int},
+      {name: v1, offset: 0x4C, kind: int},
+      {name: sub1, offset: 0x50, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: index, kind: int, reg: eax, min: 0, max: 1, edges: bounded}
+capture: [calls]
+cases:
+  - {index: 0, mgr: {cin: 0, s0: 0, sub0: 0}}
+  - {index: 0, mgr: {cin: 0, s0: 5, sub0: 0}}
+  - {index: 0, mgr: {cin: 0, s0: 5, sub0: 1}}
+  - {index: 0, mgr: {cin: 0, s0: 0, sub0: 2}}
+  - {index: 1, mgr: {cin: 1, s1: 0, c1: 0x1234, v1: 0x55, sub1: 0}}
+  - {index: 1, mgr: {cin: 1, s1: 7, c1: 0x1234, v1: 0x55, sub1: 0x80}}
+generate: {seed: 5, count: 60, edges: false}
