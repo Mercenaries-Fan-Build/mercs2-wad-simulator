@@ -1,0 +1,36 @@
+# ToPrimitive, 0x762090 (EAX = the value, [esp+4] = the result value, [esp+8] = the environment, ret 8; EAX = the
+# result). A value is 16 bytes: +0 the type (0 undefined, 1 null, 2 boolean, 3 number, 4 string, 5 object, 6 character,
+# 7 function), +4 a boolean's byte / a string node / an object, +8 a number.
+# The environment and the objects are the running game's, from the mid-mission dump: the environment 0x1EADC6A0 is the one
+# embedded in the minimap movie's level-0 sprite 0x1EADC5E0 (+0x74 the sprite, +0x78 the context 0x1EDA3440, +0x7C the SWF
+# version 8); 0x1F293E40 is that sprite's prototype (MovieClip.prototype, [sprite+0x68]) and 0x1EC3E2C0 its __proto__,
+# Object.prototype ([+0x14] == 0). 0x1EAC1AA0 is the context's "[object Object]" string node.
+# Branches reached: the copy of a value that is not 5, 6 or 7 (0x7620AF); an object whose valueOf GetMemberRaw finds through
+# the prototype chain and calls (0x762104..0x76214C): the builtin Object.prototype.valueOf 0x7871F0, which answers the object.
+function: 0x00762090
+name: fn_00762090_live
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+libraries: [msvcr80.dll]
+thread: {fls: {6: block}}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  - {name: v, kind: heap, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 0, max: 4, edges: bounded}, {name: w, offset: 4, kind: int, min: 0, max: 1, edges: bounded}, {name: n, offset: 8, kind: f64}]}
+  - {name: pv, kind: ptr, to: v, reg: eax}
+  - {name: result, kind: out, size: 0x10, fill: 0xCD}
+  - {name: env, kind: int, default: 0x1EADC6A0, edges: none}
+capture: ["out:result"]
+cases:
+  - {v: {t: 0}}
+  - {v: {t: 1}}
+  - {v: {t: 2, w: 0}}
+  - {v: {t: 2, w: 1}}
+  - {v: {t: 3, n: 1.5}}
+  - {v: {t: 3, n: "nan"}}
+  - {v: {t: 3, n: "-0"}}
+  - {v: {t: 4, w: 0x1EAC1AA0}}
+  - {v: {t: 5, w: 0x1F293E40}}
+  - {v: {t: 5, w: 0x1EC3E2C0}}
