@@ -49,13 +49,13 @@ mod support {
     }
 }
 
-use mercs2_formats::fn_vectors::MarkKind;
+use mercs2_formats::fn_vectors::{Case, MarkKind};
 use mercs2_formats::spawner_record::SpawnerRecord;
 use mercs2_core::random::Lcg;
 use mercs2_population::adjust::{bucket_records, SpawnerAdjust, SpawnerBuckets, BUCKET_CAP};
 use mercs2_population::lists::KeySet;
 use mercs2_population::spawner::{activate_no_model, SpawnerCreators};
-use mercs2_population::runtime_spawner::{EffectTransform,RespawnArray,RuntimeSpawner, SpawnOwner, SpawnTransform, SpawnerUnits, StampedTransform};
+use mercs2_population::runtime_spawner::{EffectTransform,RespawnArray,RuntimeSpawner, SpawnOwner, SpawnTransform, SpawnerUnits, StampedTransform, UnitArrayList};
 use support::{float, load, rows, same_f32, signalling, word};
 
 /// The RuntimeSpawner block the exe's functions take (0x94 bytes), mapped to the port's fields.
@@ -69,7 +69,10 @@ fn spawner_of(b: &[u8]) -> RuntimeSpawner {
         unit_list: word(b, 0x2C),
         door: word(b, 0x30),
         squad_name: word(b, 0x34),
+        path: word(b, 0x38),
         wakeup_effect: word(b, 0x3C),
+        unit_array: None,
+        window_prop: word(b, 0x54),
         unit: word(b, 0x40),
         released_unit: word(b, 0x50),
         unit_timer: float(b, 0x58),
@@ -498,6 +501,22 @@ fn fn_004e2c10_post_released() {
     assert!(posted > 0 && no_unit > 0 && no_seat > 0 && no_entrance > 0, "{posted} {no_unit} {no_seat} {no_entrance}");
 }
 
+/// The free list after a release of a spawner whose `+0x44` array holds `pushed` afterwards (`None`: it had none), from
+/// `held` arrays: `words` are the list's words before, then the exe's count and words after. The exe stores the array's
+/// address, the word at `+0x44`; the port holds its slots.
+fn assert_free_list(c: &Case, arrays: &UnitArrayList, pushed: Option<[u32; 8]>, held: usize, words: (&[u8], &[u8], &[u8])) {
+    let (before, count, after) = words;
+    let fits = pushed.is_some() && (held as i32) < arrays.cap;
+    let mut want = before.to_vec();
+    if fits {
+        want[4 * held..4 * held + 4].copy_from_slice(&c.inputs[0][0x44..0x48]);
+        assert_eq!(arrays.free.last().copied(), pushed, "case {}: the array put back", c.index);
+    }
+    assert_eq!(arrays.free.len(), held + usize::from(fits), "case {}: the free list", c.index);
+    assert_eq!(word(count, 0) as usize, arrays.free.len(), "case {}: the free list count", c.index);
+    assert_eq!(after, want, "case {}: the free list words", c.index);
+}
+
 /// `FUN_004E0EB0` with `0x4E2C10` and `0x4E2650` run as the exe's code and their callees and `0x5087E0` stubbed:
 /// `RuntimeSpawner::release_unit` on every row of `004e0eb0.vec`. The exe's null spawner is not given. The spawner's
 /// identity is the address the exe queued; a row whose array is full gets an identity of 0, which is not stored.
@@ -524,16 +543,20 @@ fn fn_004e0eb0_release_unit() {
         let mut units = Release { seat, entrance: 0x00AB_C123, ids: [0, 1, 2, 3, 4], calls: Vec::new() };
         let mut s = spawner_of(block);
         let has_array = word(block, 0x44) != 0;
-        let mut path_units = has_array.then(|| std::array::from_fn::<u32, 8, _>(|i| word(slots, 4 * i)));
-        let freed = s.release_unit(id, &mut path_units, &mut units, &mut respawn);
+        s.unit_array = has_array.then(|| std::array::from_fn::<u32, 8, _>(|i| word(slots, 4 * i)));
+        let held_arrays = word(&c.inputs[11], 0) as usize;
+        assert!(held_arrays <= 5, "case {}: the free list count of the spec", c.index);
+        let mut arrays = UnitArrayList { free: vec![[0; 8]; held_arrays], cap: word(&c.inputs[12], 0) as i32 };
+        s.release_unit(id, &mut units, &mut respawn, &mut arrays);
+        assert_eq!(s.unit_array, None, "case {}: the array left the spawner", c.index);
+        let exe_slots: [u32; 8] = std::array::from_fn(|i| word(&c.outputs[4], 4 * i));
+        assert_free_list(c, &arrays, has_array.then_some(exe_slots), held_arrays, (&c.inputs[13], &c.outputs[5], &c.outputs[6]));
         let mut after = block.clone();
         for (off, w) in [(0x40, s.unit), (0x44, 0), (0x50, s.released_unit)] {
             after[off..off + 4].copy_from_slice(&w.to_le_bytes());
         }
         after[0x89] = s.state;
         assert_eq!(after, c.outputs[1], "case {}: the block", c.index);
-        let exe_slots: [u32; 8] = std::array::from_fn(|i| word(&c.outputs[4], 4 * i));
-        assert_eq!(freed, has_array.then_some(exe_slots), "case {}: the array given back", c.index);
         assert_eq!(units.calls, calls(&c.outputs[0], &[&[0, 0, 0], &[0], &[34], &[0, 0], &[0]]), "case {}: the calls", c.index);
         assert_eq!(respawn.items.len() as u32, want_count, "case {}: the respawn count", c.index);
         for (i, w) in respawn.items.iter().enumerate() {
@@ -562,7 +585,7 @@ fn fn_004e0eb0_release_unit() {
 }
 
 /// `FUN_004E2650` with the exhaustion container's virtual and `0x5087E0` stubbed: `RuntimeSpawner::release_full` on every
-/// row. The free list `0xDCC5E0` (its count and words) is the returned array's home and is not compared.
+/// row, with the free list of unit arrays.
 #[test]
 fn fn_004e2650_release_full() {
     let with = load(include_str!("fn_vectors/004e2650.vec"), "0x004e2650");
@@ -574,16 +597,25 @@ fn fn_004e2650_release_full() {
         let mut units = Release { seat: 0, entrance: 0, ids: [u32::MAX, u32::MAX, u32::MAX, 0, 1], calls: Vec::new() };
         let mut s = spawner_of(block);
         let has_array = word(block, 0x44) != 0;
-        let mut path_units = has_array.then(|| std::array::from_fn::<u32, 8, _>(|i| word(slots, 4 * i)));
-        let freed = s.release_full(&mut path_units, &mut units);
-        assert_eq!(path_units, None, "case {}: the array left the spawner", c.index);
+        s.unit_array = has_array.then(|| std::array::from_fn::<u32, 8, _>(|i| word(slots, 4 * i)));
+        // only a row with an array touches the list; the other spec's count word is arbitrary and sizes nothing
+        let held = if has_array { word(&c.inputs[4], 0) as usize } else { 0 };
+        assert!(held <= 5, "case {}: the free list count of the spec", c.index);
+        let mut arrays = UnitArrayList { free: vec![[0; 8]; held], cap: word(&c.inputs[5], 0) as i32 };
+        s.release_full(&mut units, &mut arrays);
+        assert_eq!(s.unit_array, None, "case {}: the array left the spawner", c.index);
+        let exe_slots: [u32; 8] = std::array::from_fn(|i| word(&c.outputs[2], 4 * i));
+        if has_array {
+            assert_free_list(c, &arrays, Some(exe_slots), held, (&c.inputs[6], &c.outputs[3], &c.outputs[4]));
+        } else {
+            assert!(arrays.free.is_empty(), "case {}: nothing to put back", c.index);
+            assert_eq!((&c.outputs[3], &c.outputs[4]), (&c.inputs[4], &c.inputs[6]), "case {}: the free list", c.index);
+        }
         let mut after = block.clone();
         after[0x40..0x44].copy_from_slice(&s.unit.to_le_bytes());
         after[0x44..0x48].copy_from_slice(&0u32.to_le_bytes());
         after[0x89] = s.state;
         assert_eq!(after, c.outputs[1], "case {}: the block", c.index);
-        let exe_slots: [u32; 8] = std::array::from_fn(|i| word(&c.outputs[2], 4 * i));
-        assert_eq!(freed, has_array.then_some(exe_slots), "case {}: the array given back", c.index);
         assert_eq!(units.calls, calls(&c.outputs[0], &[&[0, 0], &[0]]), "case {}: the calls", c.index);
         if word(block, 0x40) != 0 && s.unit == 0 {
             unit_dropped += 1;
