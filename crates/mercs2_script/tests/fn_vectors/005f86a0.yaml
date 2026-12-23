@@ -1,0 +1,37 @@
+# 0x005F86A0 (pc-v10), the object-set iterator: a jump through the slot at 0x02458BE8 to 0x02474020 (in the dump).
+# eax = the filter, ecx = the index, one stack word: where to write the exclude byte; `ret 4`. Below the count it answers
+# the entry and !(its bit). Past the count, a set holding 0xF0000000 or 0xF0000001 goes on with player (index - count)'s
+# character (+0x20), flagged 0, when that player exists (GetPlayer 0x006CDAF0, stubbed) and its +0x30 is not -1.
+# The stub answers one record per run, so every player is the same record, poked at 0x00E00000.
+function: 0x005f86a0
+name: fn_005f86a0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+poke:
+  # the constant the inline form compares with, written at run time (dump chris-jacobs-mid-mission)
+  - {address: 0x02460360, bytes: "000000f0"}
+  - {address: 0x00e00020, bytes: "34120040"}
+  - {address: 0x00e00030, bytes: "00000000"}
+stubs:
+  - {name: get_player, at: 0x006cdaf0, convention: cdecl, args: [{name: index}], returns: 0x00e00000}
+args:
+  - {name: obj, kind: this, reg: eax, size: 36, fields: [{name: arr, offset: 0, kind: ptr, to: arr}, {name: mask, offset: 4, kind: int, default: 0}, {name: count, offset: 0x1E, kind: u8, default: 0}, {name: flag, offset: 0x22, kind: u8, default: 0}]}
+  - {name: index, kind: int, reg: ecx, default: 0}
+  - {name: out, kind: out, size: 4}
+  - {name: arr, kind: heap, size: 16, fields: [{name: a0, offset: 0, kind: int, default: 10}, {name: a1, offset: 4, kind: int, default: 11}]}
+  - {name: max_players, kind: global, address: 0x017c0dd0, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2}]}
+capture: [eax, "out:out", calls]
+cases:
+  - {obj: {count: 2, mask: 1}, index: 0}
+  - {obj: {count: 2, mask: 1}, index: 1}
+  - {obj: {count: 2, mask: 1}, index: 2}
+  - {obj: {count: 2, mask: 2}, index: 2, arr: {a1: 0xF0000000}}
+  - {obj: {count: 2, mask: 2}, index: 3, arr: {a1: 0xF0000000}}
+  - {obj: {count: 2, mask: 2}, index: 4, arr: {a1: 0xF0000000}}
+  - {obj: {count: 1, mask: 0}, index: 0, arr: {a0: 0xF0000000}}
+  - {obj: {count: 1, mask: 0}, index: 1, arr: {a0: 0xF0000001}}
+  - {obj: {count: 0, mask: 0}, index: 0}
+  - {obj: {count: 1, mask: 1}, index: 2, arr: {a0: 0xF0000000}, max_players: {n: 1}}
+  - {obj: {count: 1, mask: 1}, index: 1, arr: {a0: 0xF0000000}, max_players: {n: 0}}
