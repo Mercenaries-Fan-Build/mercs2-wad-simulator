@@ -1,0 +1,30 @@
+name: "Face component update, 0x686C60 (port FaceComponent::tick)"
+function: 0x00686c60
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# thiscall(ecx = component, f32 dt, entity), ret 8. +0x84 += dt (addss); unless the player state at +0x64 is 4 and +0x24 is 0,
+# 0x7278F0 (stub: thiscall on component+0x18, the time as f32 and as f64) runs; 0x649F00 (stub, eax = entity) gives the model,
+# stored at +0x88.
+# Cases: states 0..4 with +0x24 0 and 1; dt and time over the float edges; models 0 and nonzero.
+stubs:
+  - {name: update, at: 0x007278F0, convention: thiscall, args: [{name: self}, {name: anim_time}, {name: clock_lo}, {name: clock_hi}], returns: 0}
+  - {name: model, at: 0x00649F00, convention: cdecl, args: [{name: entity, reg: eax}], returns: 305419896}
+args:
+  - name: self
+    kind: this
+    size: 0x8C
+    fields:
+      - {name: active, offset: 0x24, kind: u8, min: 0, max: 1}
+      - {name: state, offset: 0x64, kind: int, min: 0, max: 4, default: 4, edges: bounded}
+      - {name: time, offset: 0x84, kind: f32}
+      - {name: model, offset: 0x88, kind: int}
+  - {name: dt, kind: f32}
+  - {name: entity, kind: int}
+capture: ["out:self", calls]
+cases:
+  - {self: {state: 4, active: 0, time: 1.5}, dt: 0.25}
+  - {self: {state: 4, active: 1, time: 1.5}, dt: 0.25}
+  - {self: {state: 2, active: 0, time: 1.5}, dt: 0.25}
+  - {self: {state: 0, active: 1, time: 0}, dt: "0x3D088889"}
+generate: {seed: 68660, count: 40, edges: true}
