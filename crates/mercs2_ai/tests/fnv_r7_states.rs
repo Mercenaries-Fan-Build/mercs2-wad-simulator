@@ -122,6 +122,7 @@ fn record_of(b: &[u8]) -> RoadDriver {
         lane_there: [b[0x174], b[0x175], b[0x176], b[0x177]],
         lane_min: floats(b, 0x178),
         lane_max: floats(b, 0x188),
+        lane_group: [word(b, 0x198), word(b, 0x19C), word(b, 0x1A0), word(b, 0x1A4)],
         flags: b[0x1B8],
         flags2: b[0x1B9],
         byte_1ba: b[0x1BA],
@@ -173,6 +174,10 @@ fn written(b: &[u8], d: &RoadDriver) -> Vec<u8> {
         (0x168, d.next_lane as u32),
         (0x16C, d.member_direction as u32),
         (0x170, d.next_direction as u32),
+        (0x198, d.lane_group[0]),
+        (0x19C, d.lane_group[1]),
+        (0x1A0, d.lane_group[2]),
+        (0x1A4, d.lane_group[3]),
         (0x1C0, d.word_1c0),
         (0x1C4, d.signal),
         (0x1DC, d.junction_kind as u32),
@@ -305,6 +310,32 @@ impl RoadWorld for World {
     }
     fn store_next(&mut self, owner: u32, next: [u32; 4]) {
         self.stored.push((owner, next));
+    }
+    fn members_near(&mut self, point: [f32; 3], lane: i32, forward: bool, road: u32) -> u32 {
+        let n = word(&self.log, 0);
+        assert!(n < 4, "at most one call a lane");
+        let slot = 0x20 + 0x20 * n as usize;
+        let words = [point[0].to_bits(), point[1].to_bits(), point[2].to_bits(), lane as u32, u32::from(forward), road, 15.0f32.to_bits(), 8];
+        for (i, w) in words.into_iter().enumerate() {
+            put(&mut self.log, slot + 4 * i, w);
+        }
+        self.count(0);
+        word(&self.log, 0x10 + 4 * (lane & 3) as usize)
+    }
+}
+
+#[test]
+fn fn_005538b0_the_free_lanes() {
+    let v = load("005538b0.vec", 0x0055_38B0);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut world = World { log: input(&v, c, "log").to_vec(), ..World::default() };
+        let (count, free) = record_of(before).free_lanes(&mut world);
+        assert_eq!(count, word(output(&v, c, "eax"), 0), "case {}", c.index);
+        let words: Vec<u8> = free.iter().flat_map(|&f| u32::from(f).to_le_bytes()).collect();
+        agree(c, output(&v, c, "out:free"), &words, "free");
+        agree(c, output(&v, c, "out:rec"), before, "rec");
+        agree(c, output(&v, c, "out:log"), &world.log, "log");
     }
 }
 
