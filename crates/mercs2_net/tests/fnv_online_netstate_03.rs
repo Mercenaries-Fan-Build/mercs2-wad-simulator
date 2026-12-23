@@ -123,9 +123,12 @@ impl QueueHost for Poster {
     }
 }
 
+/// One post of the port: the queue, the vectors' input words, the record local, the stack word and the cursor.
+type PostRun<'a> = &'a dyn Fn(&mut EventQueue, &[u32], &mut [u8; PAYLOAD_BYTES], u32, &mut u16) -> u16;
+
 /// One post on an empty queue, the record and the local below it started as the stack word, against the exe's entry 5 (the
 /// cursor's) byte for byte. Returns the word each case stored at record `+0x30`.
-fn check_post(text: &str, post: &dyn Fn(&mut EventQueue, &[u32], &mut [u8; PAYLOAD_BYTES], u32, &mut u16) -> u16) -> Vec<u32> {
+fn check_post(text: &str, post: PostRun<'_>) -> Vec<u32> {
     let v = load(text, "0x006c7190");
     let mut stored = Vec::new();
     for c in returned(&v) {
@@ -174,8 +177,9 @@ fn fn_006c83d0_residue_post_kind0() {
             a38: a[11] as u8,
             a3c: a[12],
             a40: a[13] as u8,
+            residue,
         };
-        q.post_kind0(w[1], w[0] as u8, &p, local, residue, cursor, &mut Poster)
+        q.post_kind0(w[1], w[0] as u8, &p, local, cursor, &mut Poster)
     });
     assert_eq!(stored, [0x9111_1111, 0x7777_7777, 0x8000_0005, 0, 0x1111_1111, 0x8000_0000]);
 }
@@ -198,8 +202,9 @@ fn fn_006c85c0_residue_post_kind1() {
             a30: a[9],
             a34: a[10],
             a38: a[11],
+            residue,
         };
-        q.post_kind1(w[1], w[0] as u8, &p, local, residue, cursor, &mut Poster)
+        q.post_kind1(w[1], w[0] as u8, &p, local, cursor, &mut Poster)
     });
     assert_eq!(stored, [0x9111_1111, 0x7777_7777, 0x8000_0005, 0, 0x1111_1111, 0x8000_0000]);
 }
