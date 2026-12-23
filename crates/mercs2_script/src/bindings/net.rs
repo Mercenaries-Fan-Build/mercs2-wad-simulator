@@ -39,8 +39,6 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_RemoveMarkerObjective", 0x005C7BA0),
     ("SendEvent_AddPdaObjective", 0x005C77E0),
     ("SendEvent_RemovePdaObjective", 0x005C7AC0),
-    ("SetLastHeroTeleportLocation", 0x005C8040),
-    ("SendEvent_TeleportPlayer", 0x005C7C70),
     ("SendEvent_TeleportPlayerToHardPoint", 0x005C7E00),
     ("SendEvent_ObjectiveMessage", 0x005C8530),
     ("SendEvent_Support", 0x005C8680),
@@ -51,10 +49,6 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_ClearObjectiveTraySlot", 0x005C8DF0),
     ("SendEvent_ShowMovie", 0x005C8F50),
     ("KickPlayer", 0x005C91E0),
-    ("SendEvent_AddDangerousBuilding", 0x005C9290),
-    ("SendEvent_RemoveDangerousBuilding", 0x005C93B0),
-    ("SendEvent_SetOccupiedDangerousBuilding", 0x005C94C0),
-    ("SendEvent_AddRandomDangerousBuilding", 0x005C9560),
     ("SendEvent_TextFanfare", 0x005C9600),
     ("SetPursuitReportingState", 0x005CA020),
     ("SendEvent_AddHqPdaBlip", 0x005CA490),
@@ -1167,6 +1161,127 @@ pub fn fanfare(g: NetGates, parsed: Option<&FanfareArgs>) -> (Vec<EngineCall>, b
     (calls, true)
 }
 
+/// `[0x1176138]`, the object the dangerous-building callees take in `edi`.
+const BUILDING_LIST: u32 = 0x0117_6138;
+
+/// A building guid whose top nibble is 4 is not passed on (`0x5C9323`).
+fn building_call(callee: u32, guid: u32, flags: &[bool]) -> Vec<EngineCall> {
+    if guid & 0xF000_0000 == 0x4000_0000 {
+        return vec![];
+    }
+    let mut args = vec![CallArg::Word(guid), CallArg::Load(BUILDING_LIST)];
+    args.extend(flags.iter().map(|f| CallArg::LowByte(u8::from(*f))));
+    vec![EngineCall { callee, args }]
+}
+
+/// The arguments of a dangerous-building verb: a guid (`0x5A0100`) and `N` booleans (`0x59F6D0`); `None` when a read
+/// fails.
+pub fn read_building_args<const N: usize>(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> Option<(u32, [bool; N])> {
+    let mut c = ArgCursor::new(lua, args);
+    let guid = c.userdata()?;
+    let mut flags = [false; N];
+    for flag in flags.iter_mut() {
+        *flag = c.boolean()?;
+    }
+    Some((guid, flags))
+}
+
+/// `0x5C9290` `Net.SendEvent_AddDangerousBuilding`: with both gates set and the guid, radar and permanent flags read
+/// (`None` makes the cfunc push nil), calls `0x6B52A0` with them unless the guid's top nibble is 4; true is pushed.
+pub fn add_dangerous_building(g: NetGates, parsed: Option<(u32, [bool; 2])>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Some(vec![]);
+    }
+    let (guid, flags) = parsed?;
+    Some(building_call(0x006B_52A0, guid, &flags))
+}
+
+/// `0x5C93B0` `Net.SendEvent_RemoveDangerousBuilding`: as `add_dangerous_building` with the guid and the killed flag
+/// and the callee `0x6B5330`.
+pub fn remove_dangerous_building(g: NetGates, parsed: Option<(u32, [bool; 1])>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Some(vec![]);
+    }
+    let (guid, flags) = parsed?;
+    Some(building_call(0x006B_5330, guid, &flags))
+}
+
+/// `0x5C94C0` `Net.SendEvent_SetOccupiedDangerousBuilding`: with the guid alone and the callee `0x6B53A0`.
+pub fn set_occupied_dangerous_building(g: NetGates, parsed: Option<(u32, [bool; 0])>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Some(vec![]);
+    }
+    Some(building_call(0x006B_53A0, parsed?.0, &[]))
+}
+
+/// `0x5C9560` `Net.SendEvent_AddRandomDangerousBuilding`: with the guid alone and the callee `0x6B5400`.
+pub fn add_random_dangerous_building(g: NetGates, parsed: Option<(u32, [bool; 0])>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Some(vec![]);
+    }
+    Some(building_call(0x006B_5400, parsed?.0, &[]))
+}
+
+/// The arguments of `0x5C7C70`: the player's guid and four numbers (x, y, z, yaw).
+pub fn read_teleport_args(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> Option<(u32, [f32; 4])> {
+    let mut c = ArgCursor::new(lua, args);
+    let guid = c.userdata()?;
+    Some((guid, read_floats(&mut c)?))
+}
+
+/// Four numbers in a row (`0x59F780`), `None` when one fails.
+fn read_floats(c: &mut ArgCursor<'_>) -> Option<[f32; 4]> {
+    Some([c.float()?, c.float()?, c.float()?, c.float()?])
+}
+
+/// `0x5C7C70` `Net.SendEvent_TeleportPlayer`: with `[0xDFBD74]` set and the arguments read (`None` makes the cfunc push
+/// nil), finds the guid's object with `0x423DC0` and, when `[0x117618C]` is non-zero (`engine`), calls `0x6F66B0` with
+/// that object, its word at +0x2C (`owner`), x, y, z, the yaw and 0; true is pushed. It moves the player of the guid,
+/// not the local hero.
+pub fn teleport_player(g: NetGates, parsed: Option<(u32, [f32; 4])>, owner: u32, engine: bool) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 {
+        return Some(vec![]);
+    }
+    let (guid, at) = parsed?;
+    let mut calls = vec![EngineCall { callee: 0x0042_3DC0, args: vec![CallArg::Word(guid), CallArg::Addr(0x00DF_9B90)] }];
+    if engine {
+        let mut args = vec![CallArg::Load(0x0117_618C), CallArg::Word(owner)];
+        args.extend(at.iter().map(|f| CallArg::Word(f.to_bits())));
+        args.push(CallArg::Word(0));
+        calls.push(EngineCall { callee: 0x006F_66B0, args });
+    }
+    Some(calls)
+}
+
+/// The arguments of `0x5C8040`: x, y, z and the yaw.
+pub fn read_last_teleport_args(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> Option<[f32; 4]> {
+    read_floats(&mut ArgCursor::new(lua, args))
+}
+
+/// `0x5C8040` `Net.SetLastHeroTeleportLocation`: with `[0xDFBD74]` set and four numbers read (`None` makes the cfunc
+/// push nil), calls `0x4B8720` with them; true is pushed.
+pub fn set_last_hero_teleport(g: NetGates, parsed: Option<[f32; 4]>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 {
+        return Some(vec![]);
+    }
+    let at = parsed?;
+    Some(vec![EngineCall { callee: 0x004B_8720, args: at.iter().map(|f| CallArg::Word(f.to_bits())).collect() }])
+}
+
+/// A cfunc of this file that reads its arguments, makes calls that are left out and answers true, or nil after a failed
+/// read (`None`).
+type ReadAndCall = fn(&Lua, &mercs2_luac::rt::MultiValue, NetGates) -> Option<Vec<EngineCall>>;
+
+const READ_AND_CALL: &[(&str, ReadAndCall)] = &[
+    ("SendEvent_AddDangerousBuilding", |lua, args, g| add_dangerous_building(g, read_building_args(lua, args))),
+    ("SendEvent_RemoveDangerousBuilding", |lua, args, g| remove_dangerous_building(g, read_building_args(lua, args))),
+    ("SendEvent_SetOccupiedDangerousBuilding", |lua, args, g| set_occupied_dangerous_building(g, read_building_args(lua, args))),
+    ("SendEvent_AddRandomDangerousBuilding", |lua, args, g| add_random_dangerous_building(g, read_building_args(lua, args))),
+    // The object's word and `[0x117618C]` are not in the port: only the callee names are used here.
+    ("SendEvent_TeleportPlayer", |lua, args, g| teleport_player(g, read_teleport_args(lua, args), 0, true)),
+    ("SetLastHeroTeleportLocation", |lua, args, g| set_last_hero_teleport(g, read_last_teleport_args(lua, args))),
+];
+
 /// The cfuncs of this file that call engine code and answer true: `(verb, original cfunc, the calls it makes)`.
 type PushTrue = fn(NetGates) -> Vec<EngineCall>;
 
@@ -1459,6 +1574,22 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         h.borrow_mut().net_event("SendEvent_BatchUnlockFanfare", sa);
         Ok(answer)
     })?)?;
+
+    for &(name, verb) in READ_AND_CALL {
+        let (h, said_r, g) = (host.clone(), said.clone(), gates.clone());
+        b.real(name, lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+            let answer = match verb(lua, &args, g()) {
+                Some(calls) => {
+                    say_unported(&calls, &said_r);
+                    mercs2_luac::rt::Value::Boolean(true)
+                }
+                None => mercs2_luac::rt::Value::Nil,
+            };
+            let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+            h.borrow_mut().net_event(name, sa);
+            Ok(answer)
+        })?)?;
+    }
 
     // `0x5C6DF0`: the arguments are read. The object lookup (`0x423DC0`) and the player count (`0x6CDAC0`, which gates
     // the send through `0x6BB4C0`: with one player the exe sends nothing) are left out.
@@ -2586,6 +2717,104 @@ mod fn_vectors_script_net2 {
                 pushed_nil(c, 1);
             }
             same_calls(&port, &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// The binding answers true for good arguments and nil for none.
+    fn answers_true_then_nil(sh: &crate::ScriptHost, good: &str, bad: &str) {
+        sh.lua()
+            .globals()
+            .set("G", mercs2_luac::rt::Value::LightUserData(mercs2_luac::rt::LightUserData(7 as *mut std::ffi::c_void)))
+            .expect("set a guid");
+        binding_pushes_true(sh, good);
+        let nil: bool = sh.eval(&format!("return {bad} == nil")).expect("eval");
+        assert!(nil, "{bad} answers nil");
+    }
+
+    /// The exe's push and calls against the port's answer for one case of a cfunc that pushes true, or nil after a
+    /// failed read. `l_in` is the lua_State block's input index and `at` the stack offset the value lands at.
+    fn check_read_and_call(v: &mercs2_formats::fn_vectors::Vectors, c: &mercs2_formats::fn_vectors::Case, l_in: usize, at: usize, port: Option<Vec<EngineCall>>, loads: &[(u32, u32)]) {
+        match port {
+            Some(port) => {
+                pushed_at(c, l_in, at, 1);
+                same_calls(&port, &calls(v, c, 3), loads, c.index);
+            }
+            None => {
+                pushed_at(c, l_in, at, 0);
+                assert!(calls(v, c, 3).is_empty(), "no call after a failed read, case {}", c.index);
+            }
+        }
+    }
+
+    /// A dangerous-building cfunc's vectors against the port's item: inputs gate, obj, L, ci, stk.
+    fn building<const N: usize>(text: &str, function: &str, item: fn(NetGates, Option<(u32, [bool; N])>) -> Option<Vec<EngineCall>>) {
+        let v = load(text, function);
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            let values = lua_values(&sh, &c.inputs[4], &[None, None, None]);
+            let parsed = read_building_args::<N>(sh.lua(), &values);
+            check_read_and_call(&v, c, 2, 0x40, item(g, parsed), &[(BUILDING_LIST, word_at(&c.inputs[1], 0))]);
+        }
+    }
+
+    /// `0x005C9290` `Net.SendEvent_AddDangerousBuilding`.
+    #[test]
+    fn fn_005c9290_add_dangerous_building() {
+        answers_true_then_nil(&bare_host(), "Net.SendEvent_AddDangerousBuilding(G, true, nil)", "Net.SendEvent_AddDangerousBuilding(G)");
+        building(include_str!("../../tests/fn_vectors/005c9290.vec"), "0x005c9290", add_dangerous_building);
+    }
+
+    /// `0x005C93B0` `Net.SendEvent_RemoveDangerousBuilding`.
+    #[test]
+    fn fn_005c93b0_remove_dangerous_building() {
+        answers_true_then_nil(&bare_host(), "Net.SendEvent_RemoveDangerousBuilding(G, false)", "Net.SendEvent_RemoveDangerousBuilding()");
+        building(include_str!("../../tests/fn_vectors/005c93b0.vec"), "0x005c93b0", remove_dangerous_building);
+    }
+
+    /// `0x005C94C0` `Net.SendEvent_SetOccupiedDangerousBuilding`.
+    #[test]
+    fn fn_005c94c0_set_occupied_dangerous_building() {
+        answers_true_then_nil(&bare_host(), "Net.SendEvent_SetOccupiedDangerousBuilding(G)", "Net.SendEvent_SetOccupiedDangerousBuilding(1)");
+        building(include_str!("../../tests/fn_vectors/005c94c0.vec"), "0x005c94c0", set_occupied_dangerous_building);
+    }
+
+    /// `0x005C9560` `Net.SendEvent_AddRandomDangerousBuilding`.
+    #[test]
+    fn fn_005c9560_add_random_dangerous_building() {
+        answers_true_then_nil(&bare_host(), "Net.SendEvent_AddRandomDangerousBuilding(G)", "Net.SendEvent_AddRandomDangerousBuilding()");
+        building(include_str!("../../tests/fn_vectors/005c9560.vec"), "0x005c9560", add_random_dangerous_building);
+    }
+
+    /// `0x005C7C70` `Net.SendEvent_TeleportPlayer`, with its no-argument vectors.
+    #[test]
+    fn fn_005c7c70_teleport_player() {
+        answers_true_then_nil(&bare_host(), "Net.SendEvent_TeleportPlayer(G, 1, 2, 3, 4)", "Net.SendEvent_TeleportPlayer(G, 1, 2, 3)");
+        for (text, has_args) in [(include_str!("../../tests/fn_vectors/005c7c70.vec"), true), (include_str!("../../tests/fn_vectors/005c7c70_noargs.vec"), false)] {
+            let v = load(text, "0x005c7c70");
+            let sh = bare_host();
+            for c in all_returned(&v) {
+                // inputs: gate, slot, eng, obj, L, ci, stk.
+                let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+                let values = if has_args { lua_values(&sh, &c.inputs[6], &[None; 5]) } else { mercs2_luac::rt::MultiValue::new() };
+                let engine = word_at(&c.inputs[2], 0);
+                let port = teleport_player(g, read_teleport_args(sh.lua(), &values), word_at(&c.inputs[3], 0x2C), engine != 0);
+                check_read_and_call(&v, c, 4, 0x48, port, &[(0x0117_618C, engine)]);
+            }
+        }
+    }
+
+    /// `0x005C8040` `Net.SetLastHeroTeleportLocation`.
+    #[test]
+    fn fn_005c8040_set_last_hero_teleport() {
+        answers_true_then_nil(&bare_host(), "Net.SetLastHeroTeleportLocation(1, 2, 3, 4)", "Net.SetLastHeroTeleportLocation(1, 2, 3)");
+        let v = load(include_str!("../../tests/fn_vectors/005c8040.vec"), "0x005c8040");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk.
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let values = lua_values(&sh, &c.inputs[3], &[None; 4]);
+            check_read_and_call(&v, c, 1, 0x40, set_last_hero_teleport(g, read_last_teleport_args(sh.lua(), &values)), &[]);
         }
     }
 
