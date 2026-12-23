@@ -1,0 +1,22 @@
+name: network manager optimatch result, 0x6CB800, the node allocation fails (Session::optimatch_result)
+function: 0x006cb800
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# As 006cb800.yaml with 0x84AC20 answering 0: no event node, the rest as before.
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: eax, reg: eax}, {name: ecx, reg: ecx}, {name: size}, {name: tag}], returns: 0, at: 0x0084AC20}
+  - {name: hashed, convention: cdecl, args: [{name: ev, reg: esi, bytes: 16}], returns: 0, at: 0x004BDD10}
+args:
+  - {name: a0, kind: in, size: 0x10, fields: [{name: done, offset: 0, kind: u8, default: 1}, {name: failed, offset: 1, kind: u8, default: 0}]}
+  - {name: ui, kind: heap, size: 0x80}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ui}]}
+  - {name: players, kind: heap, size: 0x3000, fields: [{name: n, offset: 0x2B90, kind: u16, default: 3}]}
+  - {name: g_players, kind: global, address: 0x00DFC2F8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: players}]}
+  - {name: box, kind: heap, size: 8, fill: 0xAA}
+  - {name: g_box, kind: global, address: 0x0117634C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: box}]}
+  - {name: g_bfe, kind: global, address: 0x01175BFE, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0x5C}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["out:ui", "out:players", "out:box", "mem:0x01175FE4:4", "mem:0x014D8000:12", calls]
+cases:
+  - {}
