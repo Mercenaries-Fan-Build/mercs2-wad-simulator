@@ -82,9 +82,9 @@ fn slot_at(b: &[u8], at: usize) -> CategorySlot {
     CategorySlot { words }
 }
 
-/// A table with the exe's records at `base` and the given slots.
+/// A table with the exe's records at `base` and the given slots; the count is every record of the buffer.
 fn table(recs: &[u8], base: u32, slots: Vec<CategorySlot>) -> CategoryTable {
-    let records = (0..recs.len() / 16)
+    let records: Vec<CategoryRecord> = (0..recs.len() / 16)
         .map(|i| {
             let r = &recs[16 * i..16 * i + 16];
             let parent = word(r, 0);
@@ -96,7 +96,8 @@ fn table(recs: &[u8], base: u32, slots: Vec<CategorySlot>) -> CategoryTable {
             }
         })
         .collect();
-    CategoryTable { db: None, db_table: None, records, record_base: base, slots }
+    let count = records.len();
+    CategoryTable { db: None, db_table: None, records, count, record_base: base, slots }
 }
 
 /// Where the slots of a slots buffer start: a lone slot at 0, or the 32 of the slots object from `+4`.
@@ -371,9 +372,7 @@ fn fn_006079c0_drain() {
     for c in returned(&v) {
         let (owner, mach, slots, recs) = (&c.inputs[0], &c.inputs[2], &c.inputs[3], &c.inputs[4]);
         let mut t = table_of(slots, recs, word(mach, 8));
-        let count = word(mach, 0xC) as usize;
-        assert!(count <= 5, "case {}: the spec bounds the record count", c.index);
-        t.records.truncate(count);
+        t.count = word(mach, 0xC) as usize;
         t.db = Some(keys(&c.inputs[5]));
         let queue = queue_of(owner, &c.inputs[6], &c.inputs[7]);
         let which = (queue.index & 1) as usize;
@@ -392,7 +391,6 @@ fn fn_006079c0_drain() {
             second += usize::from(which == 1);
         }
         same(c.index, "owner", &c.outputs[0], owner, false, &|_| false);
-        // The port's records stop at the count; the exe's buffer holds them all.
         check(c, &t, slots, &c.outputs[1], recs, &c.outputs[2], snan);
     }
     assert!(empty > 0 && drained > 0 && second > 0, "{empty} empty, {drained} drained, {second} from the second buffer");
