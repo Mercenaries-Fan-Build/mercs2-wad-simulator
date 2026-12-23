@@ -1,0 +1,37 @@
+# 0x004A7660: a spot light node's bounds. esi = the node; plain ret. Reads the far range +0x204 and the outer angle +0x210:
+# w = far * (f32) tan((f64)(angle * 0.5)) ([0xBBB99C]; 0xA74B60 is msvcr80's __libm_sse2_tan, run from the dump's image),
+# radius +0x90 = fsqrt((far*far + w*w) + w*w) (0x401740; the sum in SSE singles), centre zero, box min (-0.0 - w, -0.0 - w, 0),
+# max (w, w, (far * 0.5) * [0xB92874] = 2.0). No branches. Called from 0x0066D630 (main thread): 0x027F.
+# The angle is bounded to -8..8 radians, where msvcr80's tangent and the host's agree (the node holds 0..pi); explicit cases
+# give pi, the default angle, NaN and the far range's non-finite values.
+function: 0x004a7660
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - name: node
+    kind: inout
+    size: 0x260
+    reg: esi
+    fill: 0xCD
+    fields:
+      - {name: type, offset: 0x1e0, kind: int, default: 3, min: 3, max: 3, edges: bounded}
+      - {name: far, offset: 0x204, kind: f32, min: 0.01, max: 100}
+      - {name: outer, offset: 0x210, kind: f32, min: -8, max: 8, edges: none}
+capture: ["out:node"]
+cases:
+  - {node: {far: 10.0, outer: 0.0}}
+  - {node: {far: 10.0, outer: "-0"}}
+  - {node: {far: 65.0, outer: 0.872664}}
+  - {node: {far: 10.0, outer: "0x3F490FD8"}}
+  - {node: {far: 10.0, outer: "0x40490FDB"}}
+  - {node: {far: 10.0, outer: 1.5707964}}
+  - {node: {far: 10.0, outer: "nan"}}
+  - {node: {far: "nan", outer: 0.5}}
+  - {node: {far: "inf", outer: 0.5}}
+  - {node: {far: "inf", outer: 0.0}}
+  - {node: {far: "0x7F7FFFFF", outer: 0.5}}
+  - {node: {far: "0x00000001", outer: 0.5}}
+  - {node: {far: "0x00800001", outer: 0.5}}
+generate: {seed: 2, count: 250, edges: false}
