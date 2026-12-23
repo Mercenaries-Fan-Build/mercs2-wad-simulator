@@ -1,0 +1,21 @@
+name: step every slot, 0x82FA40 (FUN_0082fa40, categories::CategoryTable::step_fades)
+function: 0x0082FA40
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: eax = the slots object. Stack: [esp+4] = dt (f32); `ret 4`. Caller: 0x82EE60 (0x82F09F). Calls 0x8300A0 (the exe's own code).
+# The buffer is filled with 0x11 (a state that does nothing) except slots 0, 1, 15, 16 and 31. Slots 0 and 16 link the same record (volume
+#   and pitch), slot 15 and 31 too; slots 0 and 1 both fade record 1's volume, so the order of the steps shows.
+# Branches (cases that reach each): both banks stepped, i then i + 16: case 0.
+# Control word 0x027F (INFERRED main thread; FLD/FST only).
+args:
+  - {name: slots, kind: heap, size: 0x584, fill: 0x11, fields: [{name: a0, offset: 0x004, kind: ptr, to: recs, at: 0x10}, {name: v0, offset: 0x008, kind: f32, min: 0, max: 1, default: 1.0, edges: none}, {name: s0, offset: 0x010, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: k0, offset: 0x014, kind: int, min: 0, max: 0, edges: none}, {name: f0, offset: 0x01C, kind: f32, min: 0, max: 1, default: 1.0, edges: none}, {name: t0, offset: 0x020, kind: f32, min: 0, max: 1, default: 0.25, edges: none}, {name: d0, offset: 0x024, kind: f32, min: 0, max: 2, default: 1.0, edges: none}, {name: e0, offset: 0x028, kind: f32, min: 0, max: 2, default: 0.25, edges: none}, {name: a1, offset: 0x030, kind: ptr, to: recs, at: 0x10}, {name: v1, offset: 0x034, kind: f32, min: 0, max: 1, default: 0.75, edges: none}, {name: s1, offset: 0x03C, kind: int, min: 0, max: 2, default: 1, edges: none}, {name: k1, offset: 0x040, kind: int, min: 0, max: 0, edges: none}, {name: f1, offset: 0x048, kind: f32, min: 0, max: 1, default: 0.1, edges: none}, {name: t1, offset: 0x04C, kind: f32, min: 0, max: 1, default: 0.75, edges: none}, {name: d1, offset: 0x050, kind: f32, min: 0, max: 2, default: 1.0, edges: none}, {name: e1, offset: 0x054, kind: f32, min: 0, max: 2, default: 0.5, edges: none}, {name: a15, offset: 0x298, kind: ptr, to: recs, at: 0x20}, {name: s15, offset: 0x2A4, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: k15, offset: 0x2A8, kind: int, min: 0, max: 0, edges: none}, {name: f15, offset: 0x2B0, kind: f32, min: 0, max: 1, default: 0.9, edges: none}, {name: t15, offset: 0x2B4, kind: f32, min: 0, max: 1, default: 0.3, edges: none}, {name: d15, offset: 0x2B8, kind: f32, min: 0, max: 2, default: 0.5, edges: none}, {name: e15, offset: 0x2BC, kind: f32, min: 0, max: 2, default: 0.5, edges: none}, {name: a16, offset: 0x2C4, kind: ptr, to: recs, at: 0x10}, {name: s16, offset: 0x2D0, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: k16, offset: 0x2D4, kind: int, min: 1, max: 1, edges: none}, {name: f16, offset: 0x2DC, kind: f32, min: 0, max: 1, default: 1.0, edges: none}, {name: t16, offset: 0x2E0, kind: f32, min: 0, max: 1, default: 0.5, edges: none}, {name: d16, offset: 0x2E4, kind: f32, min: 0, max: 2, default: 2.0, edges: none}, {name: e16, offset: 0x2E8, kind: f32, min: 0, max: 2, default: 1.0, edges: none}, {name: a31, offset: 0x558, kind: ptr, to: recs, at: 0x20}, {name: w31, offset: 0x560, kind: f32, min: 0, max: 2, default: 1.0, edges: none}, {name: s31, offset: 0x564, kind: int, min: 0, max: 2, default: 1, edges: none}, {name: k31, offset: 0x568, kind: int, min: 1, max: 1, edges: none}, {name: f31, offset: 0x570, kind: f32, min: 0, max: 1, default: 0.5, edges: none}, {name: t31, offset: 0x574, kind: f32, min: 0, max: 2, default: 1.0, edges: none}, {name: d31, offset: 0x578, kind: f32, min: 0, max: 2, default: 0.5, edges: none}, {name: e31, offset: 0x57C, kind: f32, min: 0, max: 2, default: 0.5, edges: none}]}
+  - {name: slotp, kind: ptr, to: slots, reg: eax}
+  - {name: dt, kind: f32, min: 0, max: 0.5}
+  - {name: recs, kind: heap, size: 0x40}
+capture: ["out:slots", "out:recs"]
+cases:
+  - {dt: 0.0333}
+  - {dt: 0.0333, slots: {s0: 1, s1: 0}}
+  - {dt: 0.0333, slots: {s0: 2, s1: 2, s15: 2, s16: 2, s31: 2}}
+generate: {seed: 82840, count: 60, edges: true}
