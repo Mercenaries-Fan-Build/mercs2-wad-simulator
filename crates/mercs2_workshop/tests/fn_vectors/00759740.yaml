@@ -1,0 +1,40 @@
+# 0x00759740: pads a file (FILE* in edi) to a multiple of 16, returning AL: ftell, then one fwrite of the missing
+# count from a one-byte stack buffer holding 'X' (so the bytes after the 'X' are whatever the stack holds there).
+# Stand-ins (see 00759020.yaml): 0x019F0000 fwrite and 0x019F0080 ftell on the memory file at 0x019F1000, position
+# [0x019F0800], length [0x019F0804]. The short-write branch (AL = 0) is not reached: the stand-in never falls short.
+function: 0x00759740
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x019F0000, bytes: "56578B74240C8B4424100FAF4424148BC88B3D00089F0181C700109F01010500089F01F3A4A100089F013B0504089F017605A304089F018B4424145F5EC3"}
+  - {address: 0x019F0080, bytes: "A100089F01C3"}
+  - {address: 0x009EE8F0, bytes: "E90B170001"}
+  - {address: 0x009EE8EA, bytes: "E991170001"}
+args:
+  - {name: stream, kind: int, reg: edi}
+  - {name: file, kind: global, address: 0x019F1000, size: 0x100, fields: [{name: w0, offset: 0, kind: int}]}
+  - {name: vars, kind: global, address: 0x019F0800, size: 8, fields: [{name: pos, offset: 0, kind: int}, {name: end, offset: 4, kind: int}]}
+capture: [eax, "mem:0x019F1000:0x100", "mem:0x019F0800:8"]
+cases:
+  - {stream: 1, vars: {pos: 0}}
+  - {stream: 1, vars: {pos: 1}}
+  - {stream: 1, vars: {pos: 2}}
+  - {stream: 1, vars: {pos: 3}}
+  - {stream: 1, vars: {pos: 4}}
+  - {stream: 1, vars: {pos: 5}}
+  - {stream: 1, vars: {pos: 6}}
+  - {stream: 1, vars: {pos: 7}}
+  - {stream: 1, vars: {pos: 8}}
+  - {stream: 1, vars: {pos: 9}}
+  - {stream: 1, vars: {pos: 10}}
+  - {stream: 1, vars: {pos: 11}}
+  - {stream: 1, vars: {pos: 12}}
+  - {stream: 1, vars: {pos: 13}}
+  - {stream: 1, vars: {pos: 14}}
+  - {stream: 1, vars: {pos: 15}}
+  - {stream: 1, vars: {pos: 16}}
+  - {stream: 1, vars: {pos: 17}}
+  - {stream: 1, vars: {pos: 31}}
+  - {stream: 1, vars: {pos: 0x30}}
+  - {stream: 1, vars: {pos: 0x3f}}
+  - {stream: 1, vars: {pos: 0x81}}
