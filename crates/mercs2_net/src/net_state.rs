@@ -1,5 +1,5 @@
 //! The replication tables of the network manager's band: the entity-transform cache (static `0x14A2824`, vtable
-//! `0xBCF6F8`) and the 986-channel net state table (`[0x1176164]`, vtables `0xBCF724` / `0xBCF750`), exe
+//! `0xBCF6F8`) and the 902-channel net state table (`[0x1176164]`, vtables `0xBCF724` / `0xBCF750`), exe
 //! `0x6C6220..0x6C8330`.
 //!
 //! Pointers into the exe's pools are indices here: a record handle is the record's index in [`TransformCache::pool`], a
@@ -156,7 +156,7 @@ impl TransformCache {
         self.free_head = 1;
     }
 
-    /// `0x6C6EB0` (vtable slot 10, `esi` = the cache, `index` = the object at `+0x14`): clears the index pool's `0x200` slots
+    /// `0x6C6EB0` (vtable slot 10, `ecx` = the cache, `index` = the object at `+0x14`): clears the index pool's `0x200` slots
     /// and its `+0` word, relinks the free list ([`TransformCache::link_free_list`]), then `+0x24`, `+0x30` and `+0x38` = 0.
     pub fn reset(&mut self, index: &mut IndexPool) {
         index.slots.clear();
@@ -333,7 +333,7 @@ pub trait ChannelHost {
     fn call_700650(&mut self, arg: u32);
 }
 
-/// The 986-channel net state table, the static `0x14F9F48` that `[0x1176164]` holds (`0x5558` bytes).
+/// The 902-channel net state table, the static `0x14F9F48` that `[0x1176164]` holds (`0x5558` bytes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetStateTable {
     /// `+4`: the byte `0x6C7120` masks with `0xFC`.
