@@ -28,6 +28,8 @@ const CAR_TOP_SPEED: f32 = 28.0;
 const NO_SOUND: u32 = 0xBA71_C11C;
 /// The parameter that is the share of the top speed.
 const SPEED: u32 = 0x15BA_509E;
+/// The parameter that is the speed across, over the top speed.
+const SIDE_SPEED: u32 = 0x79A9_E4CC;
 const POS: [f32; 3] = [2305.8, -33.7, 1516.1];
 const DT: f32 = 1.0 / 30.0;
 const SOMEONE_ELSE: u32 = 0x4001_2345;
@@ -463,4 +465,11 @@ fn a_cars_speed_is_along_its_entitys_forward() {
     rig.frames(10);
     let share = rig.param(SPEED).expect("the loop reads the speed");
     assert!((share - 10.0 / CAR_TOP_SPEED).abs() < 1e-4, "{share}");
+    // Across the entity, along the body's forward: slot `0x430990` takes the entity's side, so it is all speed across
+    // (2.5 times as much, `0xBBB7B4`) and none ahead.
+    rig.havok.motion_mut(body).linear_velocity = [10.0, 0.0, 0.0, 0.0];
+    rig.frames(10);
+    let (share, across) = (rig.param(SPEED).expect("the loop reads the speed"), rig.param(SIDE_SPEED).expect("the loop reads the speed across"));
+    assert!(share.abs() < 1e-4, "{share}");
+    assert!((across - 10.0 * 2.5 / CAR_TOP_SPEED).abs() < 1e-4, "{across}");
 }
