@@ -66,6 +66,8 @@ pub const DODGE_SPEED_SQ: f32 = 100.0;
 pub const DODGE_AHEAD: f32 = 2.0;
 /// `[0xBAAFA4]`: how long "Flee" arms "Cower" and "RunInPanic" for (`0x597C36`, `0x597BC5`), seconds.
 pub const PANIC_SECONDS: f32 = 8.0;
+/// `[0xDFDB5C]`: what "RunInDir"'s direction is multiplied by to turn it away from a threat (`0x597DAA`).
+pub const TURN_OVER: f32 = -1.0;
 /// `[0xB9B724]`: the least "health" [`Behaviour`] "FakeDead" starts with (`0x597E75`).
 pub const FAKE_DEAD_MIN: f32 = 40.0;
 /// `[0xB92874]`: how long after one crowd event the next may be sent (`0x596E70`), seconds.
@@ -316,8 +318,7 @@ impl Actor {
         let at = positions(self.guid).unwrap_or([0.0; 3]);
         let d = [threat[0] - at[0], threat[1] - at[1], threat[2] - at[2]];
         if d[2] * n[2] + d[1] * n[1] + d[0] * n[0] > 0.0 {
-            // `[0xDFDB5C]`.
-            n = [n[0] * -1.0, n[1] * -1.0, n[2] * -1.0];
+            n = n.map(|c| c * TURN_OVER);
         }
         let dir = self.behaviours.under(flee, pandemic_hash_m2("RunInDir"));
         self.set_trigger(dir);
@@ -1059,7 +1060,7 @@ impl Reactor {
             let positions = |g| w.position(g);
             self.dodge_timer -= dt;
             // `comiss timer, 0; ja`: an unordered timer runs the pass.
-            if !(self.dodge_timer > 0.0) {
+            if self.dodge_timer <= 0.0 || self.dodge_timer.is_nan() {
                 let owner = |g| w.link_owner(g);
                 let velocity = |g| w.velocity(g);
                 self.dodge(players, &owner, &velocity, &positions);
