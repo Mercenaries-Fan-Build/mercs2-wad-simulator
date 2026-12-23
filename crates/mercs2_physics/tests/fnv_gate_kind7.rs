@@ -293,11 +293,13 @@ mod retail {
         counter: u16,
         /// Every body with its shape, for the boxes around it.
         shapes: Vec<(usize, RootShape, u32)>,
+        /// The steps of 1/60 s taken.
+        steps: usize,
     }
 
     impl Scene {
         fn new(hash: u32) -> Scene {
-            Scene { world: world(), gates: PoweredGates::default(), model: model(hash), counter: 0, shapes: Vec::new() }
+            Scene { world: world(), gates: PoweredGates::default(), model: model(hash), counter: 0, shapes: Vec::new(), steps: 0 }
         }
 
         /// One instance at `x`: bodies built and added asleep, then the joint loop, then the rows of `entity`.
@@ -325,6 +327,7 @@ mod retail {
         fn step(&mut self, events: &mut Vec<GateEvent>) {
             self.world.step(1.0 / 60.0, &mut NoListener, &mut |_, _, _| {});
             self.gates.update(&self.world, |_| true, events);
+            self.steps += 1;
         }
 
         /// Steps until `entity` reports `until`, at most `steps`; what was reported on the way.
@@ -385,17 +388,33 @@ mod retail {
         // The motor's maxForce is 50 times the door's mass: 1.646e6 on the live gate (motor `0x1CBEA1F0`).
         let motor = s.gates.rows()[1].motor.expect("a motor");
         let force = s.world.entities.motors[motor].max_force;
-        assert!((force - 1.646e6).abs() < 1.0e3, "maxForce {force}");
+        assert_eq!(force.to_bits(), 0x49C8_EA02, "maxForce {force}");
+        let m = s.world.entities.motors[motor];
+        // `0x1CBEA1F0` +0x0C, +0x14..+0x20.
+        assert_eq!([m.min_force, m.tau, m.damping, m.proportional_recovery_velocity, m.constant_recovery_velocity].map(f32::to_bits), [0xC974_2400, 0x3F80_0000, 0x3F80_0000, 0x3F80_0000, 0x3F80_0000]);
+        // The live data `0x1CDCFB00`: the frames of both bodies, the atoms' axes and the limit's two words.
+        let d = slider(&s.world, s.gates.joints()[0].joint);
+        let axes = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+        assert_eq!((d.frames.axes_a, d.frames.pivot_a, d.frames.axes_b, d.frames.pivot_b), (axes, [0.0; 3], axes, [0.0; 3]));
+        assert_eq!((d.motor_atom.axis, d.friction.enabled, d.friction.axis, d.friction.max_force), (0, false, 0, 0.0));
+        assert_eq!((d.first_angular_axis, d.num_angular_axes, d.locked_axes, d.limit.axis), (0, 3, [1, 2], 0));
+        assert_eq!([d.limit.min.to_bits(), d.limit.max.to_bits()], [0xC0E0_0000, 0x8000_0000]);
         s.idle();
         let (rest, other_rest, frame_rest) = (s.translation(door), s.translation(other_door), s.translation(frame));
 
         s.gates.open(&mut s.world, 1);
+        let start = s.steps;
         let events = s.run(1200, 1, GateEventKind::Open);
+        // The motor's recovery (`0xA243E0`, both factors 1) asks for a speed of error + 1 m/s, so 7 m take about
+        // ln 8 = 2.1 s. The window is that estimate's, not a measurement of the exe.
+        let took = s.steps - start;
+        assert!((100..=150).contains(&took), "opened in {took} steps");
         assert_eq!((count(&events, 1, GateEventKind::Open), count(&events, 1, GateEventKind::Stuck)), (1, 0));
         let row = &s.rows_of(1)[0];
         assert!(row.open && row.done && !row.stuck && row.at_rest, "{row:?}");
         let up = s.translation(door)[1] - rest[1];
-        assert!((up - 7.0).abs() < 0.7, "the door rose {up}");
+        // Both live doors stand 7 m up (row `0x000F9A63` stuck at -6.99999).
+        assert!((up - 7.0).abs() < 1.0e-3, "the door rose {up}");
         assert_eq!(s.translation(frame), frame_rest);
         for p in s.gates.joints() {
             assert_eq!(slider(&s.world, p.joint).motor_atom.target, -7.0);
@@ -453,7 +472,12 @@ mod retail {
         assert_eq!((s.gates.joints().len(), s.gates.rows().len()), (2, 2), "one joint and one row a leaf");
         s.idle();
         s.gates.open(&mut s.world, 1);
+        let start = s.steps;
         let events = s.run(1800, 1, GateEventKind::Open);
+        // The recovery asks for the error in rad plus 0.1 rad/s, so a quarter turn takes about ln 16.7 = 2.8 s at
+        // the least (`tau` 0.6 slows it). The window is that estimate's, not a measurement of the exe.
+        let took = s.steps - start;
+        assert!((150..=220).contains(&took), "opened in {took} steps");
         assert_eq!((count(&events, 1, GateEventKind::Open), count(&events, 1, GateEventKind::Stuck)), (1, 0), "{events:?}");
         assert!(s.rows_of(1).iter().all(|r| r.done && r.open), "both leaves arrived");
         s.gates.close(&mut s.world, 1);
