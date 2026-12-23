@@ -351,6 +351,26 @@ fn paused_voice_keeps_its_slot_when_its_wave_is_stolen() {
     }
 }
 
+/// A wave steal leaves the instance ring alone: the victim's slot goes on it once, when the victim is reaped, behind
+/// the slots already there.
+#[test]
+fn wave_steal_puts_the_victim_on_the_instance_ring_once() {
+    let mut pool = VoicePool::with_waves(3, 1);
+    let low = pool.acquire(&VoiceRequest { priority: 1, ..req() }).expect("an instance");
+    start_waves(&mut pool);
+    let high = pool.acquire(&VoiceRequest { priority: 9, ..req() }).expect("an instance");
+    start_waves(&mut pool);
+    assert_eq!((low, high), (VoiceId(0), VoiceId(1)));
+    assert!(pool.holds_wave(high) && !pool.holds_wave(low));
+    for _ in 0..4 {
+        pool.tick(0.01);
+    }
+    assert_eq!(state(&pool, low), InstanceState::Free);
+    assert_eq!(pool.acquire(&req()), Some(VoiceId(2)), "the slot free longest");
+    assert_eq!(pool.acquire(&req()), Some(low), "then the victim's");
+    assert_eq!(pool.acquire(&req()), None, "and only once");
+}
+
 /// Stopping a sound that has no wave ends it without a fade: it is never heard.
 #[test]
 fn stop_before_the_wave_is_silent() {
