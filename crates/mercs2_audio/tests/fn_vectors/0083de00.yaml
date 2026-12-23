@@ -1,0 +1,12 @@
+name: wave open without data, 0x83DE00 (slot +0x14 of both wave vtables)
+function: 0x0083de00
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave; stack (word for +0x1C, word for +0x48), ret 8. It calls its own vtable slots +0x12C, +0x134, +0x13C
+# and +0xB4; the object's vtable word is 0xBE2240, so the exe's own bodies run.
+args:
+  - {name: obj, kind: this, size: 0x120, fill: 0xCD, fields: [{name: vt, offset: 0, kind: int, min: 0x00BE2240, max: 0x00BE2240, default: 0x00BE2240, edges: none}]}
+  - {name: a, kind: int}
+  - {name: b, kind: int}
+capture: ["out:obj"]
+generate: {seed: 8317, count: 30, edges: true}
