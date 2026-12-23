@@ -3,6 +3,7 @@
 //!
 //! Usage:
 //!   mercs2_probe gfx-display-compare <exe.vec> <capture.dmp> <movie.gfx> <0xMovieRoot>
+//!   mercs2_probe gfx-display-compare --self-test <exe.vec> <capture.dmp> <movie.gfx> <0xMovieRoot>
 //!   mercs2_probe gfx-display-compare --write-corrupted <dir> <exe.vec>
 //!
 //! `<exe.vec>` is what `fn-vectors` wrote for `0x007CAD70` with the renderer's methods (vtable `0x00BAD188`) as
@@ -10,27 +11,30 @@
 //! its matrix and `r24` 32 behind its colour transform, and `slot6d5640` standing for a shape instance's blend mode.
 //!
 //! Two comparisons are made. First every recorded call, in order and argument by argument, against the calls the exe's
-//! display walk makes for the objects and mesh sets the capture holds ([`Walk`]): both sides are the dump, so this says
-//! that the recording is whole, not anything about the port. A call that is added, missing, moved or changed there ends
-//! the run with exit 1. Then the port's draw list against those calls.
+//! display walk makes for the objects and mesh sets the capture holds ([`Walk`]). That side is built from the dump's
+//! words with this file's own arithmetic, nothing of the port's, so it says that the recording is whole, not anything
+//! about the port. A call that is added, missing, moved or changed there ends the run with exit 1. Then the port's draw
+//! list against those calls: each draw's matrix, colour and the area it covers ([`cover`]).
 //!
 //! The port's side is the player (`mercs2_gfx`) loaded with `<movie.gfx>`, then given what the capture's live objects
 //! hold: each object's matrix, colour transform, visibility and blend mode, each clip a script made, and each drawing
-//! API path. So each compared item carries where the port's value came from ([`Source`]), and only what the player
-//! computed from the movie file is counted as evidence about the port.
+//! API path. So each compared item carries where the port's value comes from ([`Source`]), decided by which of the
+//! objects behind it were written, never by whether it agrees.
 //!
-//! `--write-corrupted` writes copies of `<exe.vec>`, each with one edit to the recorded calls, to show what the
-//! comparison notices.
+//! `--self-test` damages the port's list in memory and fails unless every damage is reported. `--write-corrupted`
+//! writes copies of `<exe.vec>`, each with one edit to the recorded calls.
 //!
-//! Exit: 0 the recording is the reference's and every compared item agrees, 1 it is not or one differs, 2 the
-//! comparison could not be made.
+//! Exit: 0 the recording is the reference's and every compared item agrees, 1 it is not or one differs (`--self-test`:
+//! a damage went unreported), 2 the comparison could not be made.
 
 use crate::dump::{Capture, Mem};
 use mercs2_engine::gfx::avm::Player;
 use mercs2_engine::gfx::stage::{Child, ClipId, Draw, Drawing, Item, Movie, Node};
-use mercs2_engine::gfx::tess::{Paint, Part};
+use mercs2_engine::gfx::tess::Paint;
 use mercs2_formats::fn_vectors::{encode_hex, End, Vectors};
-use mercs2_formats::gfx_def::{Character, Cxform, Fill, Line, Matrix, MovieDef, Record};
+use mercs2_formats::gfx_def::{Character, Cxform, Fill, Line, Matrix, MovieDef};
+use rayon::prelude::*;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -42,8 +46,6 @@ const VT_SHAPE: u32 = 0x00BD_9FD8;
 const VT_RENDERER: u32 = 0x00BA_D188;
 /// What the exe adds to a script depth (`+0x18`); the port's depths are the script's own.
 const DEPTH_BIAS: i32 = 16384;
-/// The port's flattening tolerance, twips (`mercs2_gfx/src/tess.rs:19`).
-const PORT_TOLERANCE: f32 = 1.0;
 /// Bounds on what a capture or a vectors file may make this tool walk or size.
 const MAX_CHILDREN: u32 = 1024;
 const MAX_NEST: usize = 16;
@@ -52,15 +54,22 @@ const MAX_VERTICES: u32 = 0xFFFF;
 const MAX_INDICES: u32 = 0x3_0000;
 const MAX_STYLES: u32 = 4096;
 const MAX_CALLS: usize = 4096;
+/// The most cells a side of a coverage grid, and the cells a grid has per tolerance when the shape is small.
+const MAX_SIDE: f32 = 8192.0;
+const CELLS_PER_TOLERANCE: f32 = 8.0;
+const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 pub fn run(args: &[String]) -> i32 {
+    let compare = |vec: &str, dmp: &str, movie: &str, root: &str, self_test: bool| {
+        u32::from_str_radix(root.trim_start_matches("0x"), 16)
+            .map_err(|e| format!("movie root {root:?}: {e}"))
+            .and_then(|root| compare(Path::new(vec), Path::new(dmp), Path::new(movie), root, self_test))
+    };
     let outcome = match args {
         [flag, dir, vec] if flag == "--write-corrupted" => write_corrupted(Path::new(vec), Path::new(dir)).map(|()| 0),
-        [vec, dmp, movie, root] => u32::from_str_radix(root.trim_start_matches("0x"), 16)
-            .map_err(|e| format!("movie root {root:?}: {e}"))
-            .and_then(|root| compare(Path::new(vec), Path::new(dmp), Path::new(movie), root))
-            .map(|report| report.print()),
-        _ => Err("usage: mercs2_probe gfx-display-compare <exe.vec> <capture.dmp> <movie.gfx> <0xMovieRoot> | \
+        [flag, vec, dmp, movie, root] if flag == "--self-test" => compare(vec, dmp, movie, root, true),
+        [vec, dmp, movie, root] => compare(vec, dmp, movie, root, false),
+        _ => Err("usage: mercs2_probe gfx-display-compare [--self-test] <exe.vec> <capture.dmp> <movie.gfx> <0xMovieRoot> | \
                   --write-corrupted <dir> <exe.vec>"
             .to_string()),
     };
@@ -72,16 +81,16 @@ pub fn run(args: &[String]) -> i32 {
 
 // ---------------------------------------------------------------- the report
 
-/// Where the port's side of a compared item came from.
+/// Where the port's side of a compared item comes from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
-    /// (a) The port's player computed it from the movie file.
+    /// (a) The port's player computes it from the movie file: no value behind it was written.
     Player,
-    /// (b) The port composed it from values written in from the dump.
+    /// (b) The port composes it from values of which some were written from the dump.
     Composed,
-    /// (c) The dump on both sides, or what the tool itself built from the dump.
+    /// (c) A written value passed through, or what the tool itself built from the dump.
     Dump,
-    /// (d) Identity, a default or a one-element list on both sides: it could not have differed here.
+    /// (d) Identity or a default in every object behind it in the capture.
     Identity,
 }
 
@@ -89,8 +98,8 @@ impl Source {
     const ALL: [(Source, &'static str); 4] = [
         (Source::Player, "(a) computed by the port from the movie file"),
         (Source::Composed, "(b) composed by the port from values written from the dump"),
-        (Source::Dump, "(c) dump on both sides or built by the tool"),
-        (Source::Identity, "(d) identity or default on both sides"),
+        (Source::Dump, "(c) a written value passed through, or built by the tool"),
+        (Source::Identity, "(d) identity or default in the capture"),
     ];
 
     fn letter(self) -> char {
@@ -103,9 +112,24 @@ impl Source {
     }
 }
 
+struct Judged {
+    source: Source,
+    same: bool,
+    name: String,
+    detail: String,
+    /// For a coverage item, the cells beyond the allowed distance, both sides together.
+    beyond: usize,
+}
+
+/// Differences whose cause has been read, by a part of the item's name. They are differences all the same.
+const KNOWN: [(&str, &str); 2] = [
+    ("stroke matrix translation", "the exe adds 5.0 / pixel scale to a stroke matrix (0x80916D, 0x8092C0); the port has one matrix"),
+    ("(fill style with no exe triangle)", "the exe's mesh record for this style holds 0 indices; why is inferred, not read"),
+];
+
 #[derive(Default)]
 struct Report {
-    items: Vec<(Source, bool, String)>,
+    items: Vec<Judged>,
     calls: Vec<String>,
     unmatched: Vec<String>,
     skipped: Vec<String>,
@@ -114,7 +138,15 @@ struct Report {
 
 impl Report {
     fn check(&mut self, source: Source, same: bool, name: String, detail: String) {
-        self.items.push((source, same, if same { name } else { format!("{name}: {detail}") }));
+        self.items.push(Judged { source, same, name, detail, beyond: 0 });
+    }
+
+    fn check_cover(&mut self, source: Source, beyond: usize, name: String, detail: String) {
+        self.items.push(Judged { source, same: beyond == 0, name, detail, beyond });
+    }
+
+    fn differs(&self) -> bool {
+        !self.unmatched.is_empty() || self.items.iter().any(|i| !i.same)
     }
 
     fn print(&self) -> i32 {
@@ -127,25 +159,31 @@ impl Report {
         for line in &self.unmatched {
             println!("UNMATCHED {line}");
         }
-        for (source, same, line) in &self.items {
-            println!("{} ({}) {line}", if *same { "equal    " } else { "DIFFERENT" }, source.letter());
+        let mut known = 0;
+        for item in &self.items {
+            println!("{} ({}) {}: {}", if item.same { "equal    " } else { "DIFFERENT" }, item.source.letter(), item.name, item.detail);
+            if let Some((_, why)) = KNOWN.iter().find(|k| !item.same && item.name.contains(k.0)) {
+                known += 1;
+                println!("              known: {why}");
+            }
         }
         for line in &self.skipped {
             println!("SKIPPED   {line}");
         }
         println!("[gfx-display-compare] unmatched calls {}", self.unmatched.len());
         for (source, what) in Source::ALL {
-            let of = |same| self.items.iter().filter(|i| i.0 == source && i.1 == same).count();
+            let of = |same| self.items.iter().filter(|i| i.source == source && i.same == same).count();
             println!("[gfx-display-compare] {what}: equal {} different {}", of(true), of(false));
         }
-        let evidence = |same| self.items.iter().filter(|i| i.0 == Source::Player && i.1 == same).count();
+        let evidence = |same| self.items.iter().filter(|i| i.source == Source::Player && i.same == same).count();
         println!(
-            "[gfx-display-compare] EVIDENCE ABOUT THE PORT, (a) only: equal {} different {}; skipped and named {}",
+            "[gfx-display-compare] EVIDENCE ABOUT THE PORT, (a) only: equal {} different {}; different of all kinds {} (known cause {known}); skipped and named {}",
             evidence(true),
             evidence(false),
+            self.items.iter().filter(|i| !i.same).count(),
             self.skipped.len()
         );
-        i32::from(!self.unmatched.is_empty() || self.items.iter().any(|i| !i.1))
+        i32::from(self.differs())
     }
 }
 
@@ -324,18 +362,71 @@ fn draw_path(path: &DrawnPath) -> Drawing {
 
 // ---------------------------------------------------------------- putting the port into the capture's state
 
+/// One object on the way down to something that draws: what it holds in the capture and what was written of it.
+#[derive(Clone, Copy)]
+struct Link {
+    matrix: [f32; 6],
+    cxform: [f32; 8],
+    blend: u32,
+    wrote_linear: bool,
+    wrote_translation: bool,
+    wrote_cxform: bool,
+    wrote_blend: bool,
+}
+
+/// Where the linear part of the chain's matrix comes from.
+fn linear_source(chain: &[Link]) -> Source {
+    let used = |l: &&Link| [l.matrix[0], l.matrix[1], l.matrix[3], l.matrix[4]] != [1.0, 0.0, 0.0, 1.0];
+    let count = chain.iter().filter(used).count();
+    match chain.iter().filter(used).filter(|l| l.wrote_linear).count() {
+        0 => Source::Player,
+        _ if count == 1 => Source::Dump,
+        _ => Source::Composed,
+    }
+}
+
+/// Where the translation comes from: each link's own, and the linear parts above it that scale it.
+fn translation_source(chain: &[Link]) -> Source {
+    let written = chain.iter().enumerate().any(|(i, l)| {
+        let moves = [l.matrix[2], l.matrix[5]] != [0.0, 0.0];
+        l.wrote_translation || (moves && chain[..i].iter().any(|p| p.wrote_linear))
+    });
+    if written {
+        Source::Composed
+    } else {
+        Source::Player
+    }
+}
+
+fn state_source(chain: &[Link], plain: impl Fn(&Link) -> bool, wrote: impl Fn(&Link) -> bool) -> Source {
+    if chain.iter().all(plain) {
+        Source::Identity
+    } else if chain.iter().any(wrote) {
+        Source::Composed
+    } else {
+        Source::Player
+    }
+}
+
 #[derive(Default)]
 struct Put {
     objects: u32,
     already: u32,
     written: Vec<String>,
-    /// The matrices that were written over another value, or into a clip the tool made.
-    matrices: Vec<[u32; 6]>,
     made: u32,
     drawings: u32,
     hidden: Vec<Vec<i32>>,
+    /// Where the port's clips do not hold what the capture's do.
+    problems: Vec<String>,
     /// Each thing that draws, by the depths down to it: the clip and depth of a shape, or a clip's drawing.
-    leaves: Vec<(Vec<i32>, Leaf)>,
+    leaves: Vec<Leafed>,
+}
+
+#[derive(Clone)]
+struct Leafed {
+    path: Vec<i32>,
+    chain: Vec<Link>,
+    leaf: Leaf,
 }
 
 #[derive(Clone, Copy)]
@@ -348,14 +439,21 @@ fn child_of(movie: &mut Movie, clip: ClipId, depth: i32) -> Result<&mut Child, S
     movie.clip_mut(clip)?.children.get_mut(&depth).ok_or_else(|| format!("clip {clip} has no child at depth {depth}"))
 }
 
+/// Where a clip stands: the depths down to it and the objects they are.
+#[derive(Clone, Default)]
+struct Place {
+    path: Vec<i32>,
+    chain: Vec<Link>,
+}
+
 /// Write `want`'s children and drawing into the port's `clip`, which must be the same clip.
-fn put(mem: &Mem, movie: &mut Movie, def: &MovieDef, clip: ClipId, want: &Obj, path: &[i32], out: &mut Put) -> Result<(), String> {
+fn put(mem: &Mem, movie: &mut Movie, def: &MovieDef, clip: ClipId, want: &Obj, at: &Place, out: &mut Put) -> Result<(), String> {
     if want.drawing != 0 {
         let read = drawing_path(mem, want.drawing)?;
         movie.clip_mut(clip)?.drawing = Some(draw_path(&read));
         out.drawings += 1;
         if want.visible {
-            out.leaves.push((path.to_vec(), Leaf::Drawing { clip }));
+            out.leaves.push(Leafed { path: at.path.clone(), chain: at.chain.clone(), leaf: Leaf::Drawing { clip } });
         }
     }
     let mut listed = Vec::new();
@@ -367,35 +465,44 @@ fn put(mem: &Mem, movie: &mut Movie, def: &MovieDef, clip: ClipId, want: &Obj, p
         if made {
             // `createEmptyMovieClip` numbers its characters from 0x10000 up.
             if !obj.sprite || obj.character < 0x1_0000 {
-                return Err(format!("object 0x{:08X} (character {}) is not in the port's clip at depth {depth}", obj.va, obj.character));
+                out.problems.push(format!("{:?}: the capture has character {} at depth {depth}, the port's clip nothing", at.path, obj.character));
+                continue;
             }
             movie.empty_child(clip, "", depth)?;
             out.made += 1;
         }
         let child = child_of(movie, clip, depth)?;
         if obj.character < 0x1_0000 && u32::from(child.character) != obj.character {
-            return Err(format!("depth {depth}: the capture has character {}, the port {}", obj.character, child.character));
+            out.problems.push(format!("{:?} depth {depth}: the capture has character {}, the port {}", at.path, obj.character, child.character));
+            continue;
         }
         if child.clip_depth != obj.clip_depth {
-            return Err(format!("depth {depth}: clip depth {} in the capture, {} in the port", obj.clip_depth, child.clip_depth));
+            out.problems.push(format!("{:?} depth {depth}: clip depth {} in the capture, {} in the port", at.path, obj.clip_depth, child.clip_depth));
         }
         let matrix = matrix_of(obj.matrix);
         let cxform = cxform_of(obj.cxform);
         let blend = u8::try_from(obj.blend).map_err(|_| format!("object 0x{:08X}: blend mode {}", obj.va, obj.blend))?;
+        let (held, set) = (matrix_bits(&child.matrix), matrix_bits(&matrix));
+        let link = Link {
+            matrix: obj.matrix,
+            cxform: obj.cxform,
+            blend: obj.blend,
+            wrote_linear: made || [0, 1, 3, 4].iter().any(|&i| held[i] != set[i]),
+            wrote_translation: made || [2, 5].iter().any(|&i| held[i] != set[i]),
+            wrote_cxform: cxform_bits(&child.cxform) != cxform_bits(&cxform),
+            wrote_blend: child.blend != blend,
+        };
         let mut changed = Vec::new();
-        if matrix_bits(&child.matrix) != matrix_bits(&matrix) {
-            changed.push(format!("matrix {:?} -> {:?}", [child.matrix.a, child.matrix.d, child.matrix.tx, child.matrix.ty], [matrix.a, matrix.d, matrix.tx, matrix.ty]));
+        if held != set {
+            changed.push(format!("matrix {:?} -> {:?}", floats_of(held), floats_of(set)));
         }
-        if made || matrix_bits(&child.matrix) != matrix_bits(&matrix) {
-            out.matrices.push(matrix_bits(&matrix));
-        }
-        if cxform_bits(&child.cxform) != cxform_bits(&cxform) {
+        if link.wrote_cxform {
             changed.push("colour transform".to_string());
         }
         if child.visible != obj.visible {
             changed.push(format!("visible {} -> {}", child.visible, obj.visible));
         }
-        if child.blend != blend {
+        if link.wrote_blend {
             changed.push(format!("blend {} -> {blend}", child.blend));
         }
         if !changed.is_empty() {
@@ -408,8 +515,9 @@ fn put(mem: &Mem, movie: &mut Movie, def: &MovieDef, clip: ClipId, want: &Obj, p
         child.visible = obj.visible;
         child.blend = blend;
         let node = child.node.clone();
-        let mut here = path.to_vec();
-        here.push(depth);
+        let mut here = at.clone();
+        here.path.push(depth);
+        here.chain.push(link);
         match (node, obj.sprite) {
             (Node::Clip(id), true) => {
                 if let Some(Character::Sprite(line)) = u16::try_from(obj.character).ok().and_then(|c| def.characters.get(&c)) {
@@ -421,20 +529,20 @@ fn put(mem: &Mem, movie: &mut Movie, def: &MovieDef, clip: ClipId, want: &Obj, p
                     put(mem, movie, def, id, obj, &here, out)?;
                 } else {
                     // Neither side draws what is under a hidden clip, so its insides are not read.
-                    out.hidden.push(here);
+                    out.hidden.push(here.path);
                 }
             }
             (Node::Shape, false) => {
                 let character = u16::try_from(obj.character).map_err(|_| format!("shape character {}", obj.character))?;
                 shape_is_the_captures(mem, def, character, obj.va)?;
-                out.leaves.push((here, Leaf::Shape { clip, depth, character }));
+                out.leaves.push(Leafed { path: here.path, chain: here.chain, leaf: Leaf::Shape { clip, depth, character } });
             }
-            (node, _) => return Err(format!("depth {depth}: the port holds {node:?} where the capture holds object 0x{:08X}", obj.va)),
+            (node, _) => out.problems.push(format!("{:?}: the port holds {node:?} where the capture holds object 0x{:08X}", here.path, obj.va)),
         }
     }
     let extra: Vec<i32> = movie.clip(clip)?.children.keys().copied().filter(|d| !listed.contains(d)).collect();
     if !extra.is_empty() {
-        return Err(format!("the port's clip {clip} holds depths {extra:?} that the capture does not"));
+        out.problems.push(format!("{:?}: the port's clip holds depths {extra:?} that the capture does not", at.path));
     }
     Ok(())
 }
@@ -574,116 +682,40 @@ fn unmatched(want: &[Call], got: &[Call]) -> (Vec<usize>, Vec<usize>) {
 
 // ---------------------------------------------------------------- what one object draws, on either side
 
-/// `[xmin, ymin, xmax, ymax]`.
-type Box2 = [f32; 4];
 type Tri = [[f32; 2]; 3];
 
-fn box_of(tris: &[Tri]) -> Option<Box2> {
-    let mut points = tris.iter().flatten();
-    let &[x, y] = points.next()?;
-    Some(points.fold([x, y, x, y], |b, &[x, y]| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]))
-}
-
-fn area_of(tris: &[Tri]) -> f64 {
-    tris.iter()
-        .map(|&[a, b, c]| {
-            let d = |p: [f32; 2]| [f64::from(p[0]) - f64::from(a[0]), f64::from(p[1]) - f64::from(a[1])];
-            let (b, c) = (d(b), d(c));
-            (b[0] * c[1] - b[1] * c[0]).abs() / 2.0
-        })
-        .sum::<f64>()
-        + 0.0
-}
-
-/// The length of the edges only one triangle has: the outline of a triangulation.
-fn outline_of(tris: &[Tri]) -> f64 {
-    let mut edges = std::collections::HashMap::new();
-    for t in tris {
-        for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            let (p, q) = (p.map(f32::to_bits), q.map(f32::to_bits));
-            *edges.entry(if p < q { (p, q) } else { (q, p) }).or_insert(0u32) += 1;
-        }
-    }
-    edges
-        .iter()
-        .filter(|(_, &n)| n == 1)
-        .map(|(&(p, q), _)| {
-            let (p, q) = (p.map(f32::from_bits), q.map(f32::from_bits));
-            f64::from(q[0] - p[0]).hypot(f64::from(q[1] - p[1]))
-        })
-        .sum()
-}
-
-fn inside(p: [f32; 2], tris: &[Tri]) -> bool {
-    tris.iter().any(|&[a, b, c]| {
-        let side = |u: [f32; 2], v: [f32; 2]| {
-            (f64::from(v[0] - u[0])) * f64::from(p[1] - u[1]) - (f64::from(v[1] - u[1])) * f64::from(p[0] - u[0])
-        };
-        let (x, y, z) = (side(a, b), side(b, c), side(c, a));
-        (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
-    })
-}
-
-/// One style's triangles, in the shape's own twips.
-struct Style {
-    stroke: bool,
+/// One draw (the exe's mesh record or stroke record, the port's part), in the shape's own twips.
+#[derive(Clone, Default)]
+struct Piece {
     argb: u32,
     tris: Vec<Tri>,
 }
 
-/// What one object draws, on either side.
+/// What one object draws on the exe's side.
 #[derive(Default)]
 struct Group {
     path: Vec<i32>,
     character: Option<u16>,
-    /// Draw calls on the exe's side; tessellated parts on the port's.
-    batches: u32,
-    triangles: u64,
     matrices: Vec<(bool, [u32; 6])>,
-    cxforms: Vec<[u32; 8]>,
-    blends: Vec<u8>,
-    /// In the order each is first drawn.
-    styles: Vec<Style>,
-    /// The exe's styles that have a mesh record with no index: nothing is drawn for them.
-    empty: Vec<u32>,
-    /// The exe's mesh set, and the factor `0x8093B0` computes for it.
+    cxform: [u32; 8],
+    blend: u8,
+    /// In draw order; a mesh record with no index is a piece with no triangle.
+    pieces: Vec<(bool, Piece)>,
+    /// The exe's mesh set, the factor `0x8093B0` computes for it and the flattening tolerance it was built with.
     set: u32,
     scale: f32,
-    /// The port's parts, for finding the same object's draw before the state was written.
-    mesh: usize,
+    tolerance: f32,
 }
 
 impl Group {
-    fn style(&mut self, stroke: bool, argb: u32) -> &mut Vec<Tri> {
-        let at = match self.styles.iter().position(|s| (s.stroke, s.argb) == (stroke, argb)) {
-            Some(at) => at,
-            None => {
-                self.styles.push(Style { stroke, argb, tris: Vec::new() });
-                self.styles.len() - 1
-            }
-        };
-        &mut self.styles[at].tris
-    }
-
-    fn find(&self, stroke: bool, argb: u32) -> &[Tri] {
-        self.styles.iter().find(|s| (s.stroke, s.argb) == (stroke, argb)).map_or(&[], |s| &s.tris)
-    }
-
     fn name(&self) -> String {
-        let what = self.character.map_or("drawing".to_string(), |c| format!("shape {c}"));
-        format!("{what} at {:?}", self.path)
-    }
-
-    /// The matrix that takes the shape's own twips to the movie's frame for the fills or strokes.
-    fn placed(&self, stroke: bool) -> Option<Matrix> {
-        self.matrices.iter().find(|m| m.0 == stroke).map(|m| matrix_of(floats_of(m.1)))
+        name_of(&self.path, self.character)
     }
 }
 
-fn once<T: PartialEq>(list: &mut Vec<T>, v: T) {
-    if !list.contains(&v) {
-        list.push(v);
-    }
+fn name_of(path: &[i32], character: Option<u16>) -> String {
+    let what = character.map_or("drawing".to_string(), |c| format!("shape {c}"));
+    format!("{what} at {path:?}")
 }
 
 enum Event {
@@ -691,6 +723,27 @@ enum Event {
     MaskEnd,
     MaskOff,
     Group(Group),
+}
+
+/// What the port draws for one object.
+#[derive(Clone)]
+struct PortGroup {
+    /// `None` for a draw no object of the capture accounts for.
+    path: Option<Vec<i32>>,
+    character: Option<u16>,
+    matrix: [u32; 6],
+    cxform: [u32; 8],
+    blend: u8,
+    pieces: Vec<Piece>,
+}
+
+#[derive(Clone)]
+enum PortEvent {
+    MaskBegin,
+    MaskEnd,
+    /// The draws the port repeats to take the mask back down.
+    MaskOff(Vec<Vec<Piece>>),
+    Group(PortGroup),
 }
 
 fn kind(e: &Event) -> String {
@@ -702,7 +755,28 @@ fn kind(e: &Event) -> String {
     }
 }
 
+fn port_kind(e: &PortEvent) -> String {
+    match e {
+        PortEvent::MaskBegin => "mask begin".into(),
+        PortEvent::MaskEnd => "mask end".into(),
+        PortEvent::MaskOff(_) => "mask off".into(),
+        PortEvent::Group(g) => g.path.as_ref().map_or("a draw of no object".into(), |p| name_of(p, g.character)),
+    }
+}
+
 // ---------------------------------------------------------------- the reference: the exe's walk over the capture
+
+/// `0x77CD90`: a child's matrix under its parent's, both `[a c tx b d ty]`.
+fn compose(p: [f32; 6], c: [f32; 6]) -> [f32; 6] {
+    [
+        c[0] * p[0] + c[3] * p[1],
+        c[1] * p[0] + c[4] * p[1],
+        c[2] * p[0] + c[5] * p[1] + p[2],
+        c[0] * p[3] + c[3] * p[4],
+        c[1] * p[3] + c[4] * p[4],
+        c[2] * p[3] + c[5] * p[4] + p[5],
+    ]
+}
 
 /// The calls `Display` makes for the objects and cached mesh sets the capture holds, and what each object draws.
 struct Walk<'a> {
@@ -742,7 +816,7 @@ impl Walk<'_> {
     }
 
     /// `0x007E0420`: a display list, its invisible objects skipped before their clip depth is looked at.
-    fn list(&mut self, children: &[Obj], world: Matrix, cxform: [f32; 8], mode: u8, path: &[i32]) -> Result<(), String> {
+    fn list(&mut self, children: &[Obj], world: [f32; 6], cxform: [f32; 8], mode: u8, path: &[i32]) -> Result<(), String> {
         let mut mask: Option<i32> = None;
         for child in children.iter().filter(|c| c.visible) {
             if mask.is_some_and(|end| child.depth > end) {
@@ -771,8 +845,8 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn visit(&mut self, obj: &Obj, parent: Matrix, over: [f32; 8], mode: u8, path: &[i32], masking: bool) -> Result<(), String> {
-        let world = parent.then(&matrix_of(obj.matrix));
+    fn visit(&mut self, obj: &Obj, parent: [f32; 6], over: [f32; 8], mode: u8, path: &[i32], masking: bool) -> Result<(), String> {
+        let world = compose(parent, obj.matrix);
         let mut cxform = [0.0; 8];
         for k in 0..4 {
             cxform[2 * k] = over[2 * k] * obj.cxform[2 * k];
@@ -820,7 +894,7 @@ impl Walk<'_> {
     }
 
     /// `GFxMeshSet::Display` (`0x809080`) over the set of `shape` (`shape+0x70`, `+0x74` of them) that was drawn.
-    fn set(&mut self, shape: u32, world: Matrix, cxform: [f32; 8], mode: u8, path: &[i32], character: Option<u16>) -> Result<(), String> {
+    fn set(&mut self, shape: u32, w: [f32; 6], cxform: [f32; 8], mode: u8, path: &[i32], character: Option<u16>) -> Result<(), String> {
         let mem = self.mem;
         let cached = mem.u32(shape + 0x70)?;
         let mut drawn = Vec::new();
@@ -838,14 +912,13 @@ impl Walk<'_> {
             self.wrong_scales.push(format!("set 0x{set:08X} holds {} where 0x8093B0 gives {k}", f32_at(mem, set + 0x10)?));
         }
         // `0x8090BD`: the world matrix over `diag(k)`, each term `x * k + y * [0x00B9B690]`, which is 0.
-        let w = world;
         let fill = [
-            w.a * k + w.c * 0.0,
-            w.c * k + w.a * 0.0,
-            w.a * 0.0 + w.c * 0.0 + w.tx,
-            w.b * k + w.d * 0.0,
-            w.d * k + w.b * 0.0,
-            w.b * 0.0 + w.d * 0.0 + w.ty,
+            w[0] * k + w[1] * 0.0,
+            w[1] * k + w[0] * 0.0,
+            w[0] * 0.0 + w[1] * 0.0 + w[2],
+            w[3] * k + w[4] * 0.0,
+            w[4] * k + w[3] * 0.0,
+            w[3] * 0.0 + w[4] * 0.0 + w[5],
         ];
         // `0x80916D`: strokes move by 5.0 over the pixel scale.
         let offset = 5.0 / self.pixel;
@@ -854,12 +927,18 @@ impl Walk<'_> {
         let mut group = Group {
             path: path.to_vec(),
             character,
-            cxforms: vec![cxform.map(f32::to_bits)],
-            blends: vec![mode],
+            cxform: cxform.map(f32::to_bits),
+            blend: mode,
             set,
             scale: k,
+            // `0x7F4A10` flattens a curve with `[0x00BBC7EC]` (0.25) of the word it was given, which `0x7F3CA3` and
+            // `0x7F3D17` also store at `set+0x08`.
+            tolerance: f32_at(mem, set + 0x08)? * f32_at(mem, 0x00BB_C7EC)?,
             ..Group::default()
         };
+        if !(group.tolerance > 0.0 && group.tolerance.is_finite()) {
+            return Err(format!("set 0x{set:08X}: flattening tolerance {}", group.tolerance));
+        }
         self.method("r24", 0x0080_914E, vec![bytes(&cxform)])?;
 
         let (fill_styles, fill_count) = (mem.u32(shape + 0x10)?, bounded(mem, shape + 0x14, MAX_STYLES)?);
@@ -896,16 +975,17 @@ impl Walk<'_> {
                 if style >= fill_count {
                     return Err(format!("mesh 0x{mesh:08X} names fill style {style} of {fill_count}"));
                 }
-                let colour = mem.u32(fill_styles + 0x2C * style + 8)?;
-                if !self.mesh(mesh, (buffer.0, range.0, range.1), colour, false, k, &mut group)? {
-                    once(&mut group.empty, colour);
-                }
+                let argb = mem.u32(fill_styles + 0x2C * style + 8)?;
+                let tris = self.mesh(mesh, (buffer.0, range.0, range.1), argb, k)?;
+                group.pieces.push((false, Piece { argb, tris }));
             }
             if lines == 0 {
                 continue;
             }
             self.method("r1c", 0x0080_92E9, vec![bytes(&stroke)])?;
-            once(&mut group.matrices, (true, stroke.map(f32::to_bits)));
+            if !group.matrices.contains(&(true, stroke.map(f32::to_bits))) {
+                group.matrices.push((true, stroke.map(f32::to_bits)));
+            }
             for _ in 0..lines {
                 if stroke_at >= stroke_count {
                     break;
@@ -916,14 +996,15 @@ impl Walk<'_> {
                 if style >= line_count {
                     return Err(format!("stroke 0x{record:08X} names line style {style} of {line_count}"));
                 }
+                let argb = mem.u32(line_styles + 0x18 * style + 8)?;
                 let buffer = (mem.u32(record + 0x44)?, mem.u32(record + 0x3C)?);
-                if buffer.1 == 0 {
-                    continue;
+                let mut tris = Vec::new();
+                if buffer.1 != 0 {
+                    let format = mem.u32(mem.u32(record + 0x48)?)?;
+                    self.method("r30", 0x0080_8C47, vec![word(buffer.0), word(buffer.1), word(format), STACK])?;
+                    tris = self.mesh(mem.u32(record + 0x24)?, (buffer.0, 0, buffer.1), argb, k)?;
                 }
-                let format = mem.u32(mem.u32(record + 0x48)?)?;
-                self.method("r30", 0x0080_8C47, vec![word(buffer.0), word(buffer.1), word(format), STACK])?;
-                let colour = mem.u32(line_styles + 0x18 * style + 8)?;
-                self.mesh(mem.u32(record + 0x24)?, (buffer.0, 0, buffer.1), colour, true, k, &mut group)?;
+                group.pieces.push((true, Piece { argb, tris }));
             }
             fresh = true;
         }
@@ -934,12 +1015,12 @@ impl Walk<'_> {
     }
 
     /// `0x807390`: one mesh record (`+0x14` indices, `+0x18` of them) over `count` of the vertices from `base`. Draws
-    /// nothing and says so when it has no index.
-    fn mesh(&mut self, mesh: u32, (vertices, base, count): (u32, u32, u32), colour: u32, stroke: bool, k: f32, group: &mut Group) -> Result<bool, String> {
+    /// nothing when it has no index. Its triangles, scaled back to the shape's twips by `k`.
+    fn mesh(&mut self, mesh: u32, (vertices, base, count): (u32, u32, u32), colour: u32, k: f32) -> Result<Vec<Tri>, String> {
         let mem = self.mem;
         let indices = bounded(mem, mesh + 0x18, MAX_INDICES)?;
         if indices == 0 {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         if count > MAX_VERTICES || base > MAX_VERTICES {
             return Err(format!("mesh 0x{mesh:08X}: {count} vertices from {base}"));
@@ -950,8 +1031,6 @@ impl Walk<'_> {
         self.method("r34", 0x0080_74AC, vec![word(list), word(indices), word(1), STACK])?;
         self.method("r3c", 0x0080_74D2, vec![word(base), word(0), word(count), word(0), word(indices / 3)])?;
         self.method("r48", 0x0080_74DB, Vec::new())?;
-        group.batches += 1;
-        group.triangles += u64::from(indices / 3);
         let bytes = mem.read(vertices + 4 * base, 4 * count as usize)?;
         let mut corners = Vec::new();
         for &i in mem.read(list, 2 * indices as usize)?.as_chunks::<2>().0 {
@@ -959,8 +1038,7 @@ impl Walk<'_> {
             let v = bytes.get(4 * i..4 * i + 4).ok_or_else(|| format!("mesh 0x{mesh:08X}: an index past its vertices"))?;
             corners.push([f32::from(i16::from_le_bytes([v[0], v[1]])) * k, f32::from(i16::from_le_bytes([v[2], v[3]])) * k]);
         }
-        group.style(stroke, colour).extend_from_slice(corners.as_chunks::<3>().0);
-        Ok(true)
+        Ok(corners.as_chunks::<3>().0.to_vec())
     }
 }
 
@@ -978,19 +1056,30 @@ fn draws(items: &[Item]) -> Vec<&Draw> {
     items.iter().filter_map(|i| if let Item::Draw(d) = i { Some(d) } else { None }).collect()
 }
 
-fn part_tris(part: &Part) -> Result<Vec<Tri>, String> {
-    let at = |i: &u32| part.vertices.get(*i as usize).copied().ok_or("an index past the port's vertices");
-    part.indices.as_chunks::<3>().0.iter().map(|[a, b, c]| Ok([at(a)?, at(b)?, at(c)?])).collect()
+/// A draw's parts as triangles; a paint that is not solid gets the colour 0, which no exe draw here has.
+fn pieces(d: &Draw) -> Result<Vec<Piece>, String> {
+    d.parts
+        .iter()
+        .map(|part| {
+            let argb = match part.paint {
+                Paint::Solid([r, g, b, a]) => u32::from_le_bytes([b, g, r, a]),
+                _ => 0,
+            };
+            let at = |i: &u32| part.vertices.get(*i as usize).copied().ok_or("an index past the port's vertices");
+            let tris: Result<Vec<Tri>, &str> = part.indices.as_chunks::<3>().0.iter().map(|[a, b, c]| Ok([at(a)?, at(b)?, at(c)?])).collect();
+            Ok(Piece { argb, tris: tris? })
+        })
+        .collect()
 }
 
-/// Which draw each leaf is: the one that goes when the leaf is hidden.
-fn port_events(movie: &mut Movie, def: &MovieDef, leaves: &[(Vec<i32>, Leaf)]) -> Result<Vec<Event>, String> {
+/// The port's draw list, each draw given to the object whose hiding takes it away.
+fn port_events(movie: &mut Movie, leaves: &[Leafed]) -> Result<Vec<PortEvent>, String> {
     let root = movie.root;
     let full = movie.draw_of(root)?;
     let all = draws(&full);
     let mut owner: Vec<Option<usize>> = vec![None; all.len()];
-    for (n, (path, leaf)) in leaves.iter().enumerate() {
-        let less = match *leaf {
+    for (n, leafed) in leaves.iter().enumerate() {
+        let less = match leafed.leaf {
             Leaf::Shape { clip, depth, .. } => {
                 child_of(movie, clip, depth)?.visible = false;
                 let less = movie.draw_of(root);
@@ -1005,92 +1094,252 @@ fn port_events(movie: &mut Movie, def: &MovieDef, leaves: &[(Vec<i32>, Leaf)]) -
             }
         };
         let less = draws(&less);
-        if less.len() + 1 != all.len() {
-            return Err(format!("hiding the object at {path:?} takes {} draws from the port's list, not one", all.len() as isize - less.len() as isize));
+        // An object the port draws nothing for owns nothing: the comparison finds it missing.
+        if less.len() < all.len() {
+            let at = (0..less.len()).find(|&i| !same_draw(all[i], less[i])).unwrap_or(less.len());
+            owner[at] = Some(n);
         }
-        let at = (0..less.len()).find(|&i| !same_draw(all[i], less[i])).unwrap_or(less.len());
-        owner[at] = Some(n);
     }
     let mut events = Vec::new();
     let mut next = 0;
     for item in &full {
         match item {
-            Item::MaskBegin => events.push(Event::MaskBegin),
-            Item::MaskEnd => events.push(Event::MaskEnd),
-            Item::MaskPop(_) => events.push(Event::MaskOff),
+            Item::MaskBegin => events.push(PortEvent::MaskBegin),
+            Item::MaskEnd => events.push(PortEvent::MaskEnd),
+            Item::MaskPop(popped) => events.push(PortEvent::MaskOff(popped.iter().map(pieces).collect::<Result<_, _>>()?)),
             Item::Draw(d) => {
-                let (path, leaf) = owner[next].map(|n| &leaves[n]).ok_or_else(|| format!("the port's draw {next} belongs to no object of the capture"))?;
+                let leafed = owner[next].map(|n| &leaves[n]);
                 next += 1;
-                let character = match *leaf {
-                    Leaf::Shape { character, .. } => Some(character),
-                    Leaf::Drawing { .. } => None,
-                };
-                // A part does not say whether it is a fill or a line: the shape's style colours say it here.
-                let argb = |c: [u8; 4]| u32::from_le_bytes([c[2], c[1], c[0], c[3]]);
-                let (fills, lines): (Vec<u32>, Vec<u32>) = match character.and_then(|c| def.characters.get(&c)) {
-                    Some(Character::Shape(s)) => {
-                        // The shape's first style arrays and every one a record brings in.
-                        let brought = s.records.iter().filter_map(|r| if let Record::Style { styles: Some(a), .. } = r { Some(a) } else { None });
-                        let (mut fills, mut lines) = (s.fills.clone(), s.lines.clone());
-                        for (f, l) in brought {
-                            fills.extend_from_slice(f);
-                            lines.extend_from_slice(l);
-                        }
-                        (
-                            fills.iter().filter_map(|f| if let Fill::Solid(c) = f { Some(argb(*c)) } else { None }).collect(),
-                            lines.iter().map(|l| argb(l.color)).collect(),
-                        )
-                    }
-                    _ => (Vec::new(), Vec::new()),
-                };
-                if fills.iter().any(|c| lines.contains(c)) {
-                    return Err(format!("{path:?}: a colour is both a fill and a line, so a part's kind cannot be told"));
-                }
-                let mut group = Group { path: path.clone(), character, mesh: d.parts.as_ptr() as usize, ..Group::default() };
-                group.matrices.push((false, matrix_bits(&d.matrix)));
-                group.cxforms.push(cxform_bits(&d.cxform));
-                group.blends.push(d.blend);
-                for (n, part) in d.parts.iter().enumerate() {
-                    let Paint::Solid([r, g, b, a]) = part.paint else {
-                        return Err(format!("{}: a paint that is not solid: {:?}", group.name(), part.paint));
-                    };
-                    let argb = argb([r, g, b, a]);
-                    // A drawing is one fill part and then one line part.
-                    let stroke = if character.is_none() { n > 0 } else { lines.contains(&argb) };
-                    let tris = part_tris(part)?;
-                    group.batches += 1;
-                    group.triangles += tris.len() as u64;
-                    group.style(stroke, argb).extend(tris);
-                }
-                events.push(Event::Group(group));
+                events.push(PortEvent::Group(PortGroup {
+                    path: leafed.map(|l| l.path.clone()),
+                    character: leafed.and_then(|l| if let Leaf::Shape { character, .. } = l.leaf { Some(character) } else { None }),
+                    matrix: matrix_bits(&d.matrix),
+                    cxform: cxform_bits(&d.cxform),
+                    blend: d.blend,
+                    pieces: pieces(d)?,
+                }));
             }
         }
     }
     Ok(events)
 }
 
-// ---------------------------------------------------------------- the comparison
+// ---------------------------------------------------------------- the area two triangle sets cover
 
-/// What the port held before anything was written into it, to tell a value it computed from one it was given.
-struct Before {
-    /// Each draw's parts and matrix words.
-    draws: Vec<(usize, [u32; 6])>,
-    written: Vec<[u32; 6]>,
+/// A grid of cells, one bit each; a cell is covered when its centre is in a triangle.
+struct Grid {
+    width: usize,
+    height: usize,
+    stride: usize,
+    bits: Vec<u64>,
 }
 
-impl Before {
-    /// Where the words `at` of the port's matrix came from, given that the exe's are `exe` when the port's earlier
-    /// words are passed through `adjust`.
-    fn source(&self, port: &Group, ours: [u32; 6], at: &[usize], exe: &[u32], adjust: impl Fn([u32; 6]) -> [u32; 6]) -> Source {
-        let pick = |m: [u32; 6]| at.iter().map(|&i| m[i]).collect::<Vec<u32>>();
-        if self.draws.iter().any(|d| d.0 == port.mesh && pick(adjust(d.1)) == exe) {
-            Source::Player
-        } else if self.written.iter().any(|&w| pick(w) == pick(ours)) {
-            Source::Dump
-        } else {
-            Source::Composed
+impl Grid {
+    fn raster(tris: &[Tri], origin: [f32; 2], cell: f32, width: usize, height: usize) -> Grid {
+        let stride = width.div_ceil(64);
+        let mut grid = Grid { width, height, stride, bits: vec![0; stride * height] };
+        for t in tris {
+            // Vertices in cell units, a cell's centre at a whole number.
+            let p = t.map(|[x, y]| [f64::from(x - origin[0]) / f64::from(cell) - 0.5, f64::from(y - origin[1]) / f64::from(cell) - 0.5]);
+            let low = p.iter().map(|p| p[1]).fold(f64::MAX, f64::min).ceil().max(0.0) as usize;
+            let high = p.iter().map(|p| p[1]).fold(f64::MIN, f64::max).floor();
+            if high < 0.0 {
+                continue;
+            }
+            for row in low..=(high as usize).min(height.saturating_sub(1)) {
+                let y = row as f64;
+                let (mut x0, mut x1) = (f64::MAX, f64::MIN);
+                for (u, v) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+                    if (u[1] - y) * (v[1] - y) > 0.0 {
+                        continue;
+                    }
+                    let ends = if u[1] == v[1] { [u[0], v[0]] } else { [u[0] + (v[0] - u[0]) * (y - u[1]) / (v[1] - u[1]); 2] };
+                    for x in ends {
+                        (x0, x1) = (x0.min(x), x1.max(x));
+                    }
+                }
+                let (from, to) = (x0.ceil().max(0.0), x1.floor().min(width as f64 - 1.0));
+                if from <= to {
+                    grid.set(row, from as usize, to as usize);
+                }
+            }
+        }
+        grid
+    }
+
+    fn set(&mut self, row: usize, from: usize, to: usize) {
+        for word in from / 64..=to / 64 {
+            let mut mask = u64::MAX;
+            if word == from / 64 {
+                mask &= u64::MAX << (from % 64);
+            }
+            if word == to / 64 {
+                mask &= u64::MAX >> (63 - to % 64);
+            }
+            self.bits[row * self.stride + word] |= mask;
         }
     }
+
+    fn has(&self, x: usize, y: usize) -> bool {
+        self.bits[y * self.stride + x / 64] >> (x % 64) & 1 != 0
+    }
+
+    /// The cells covered here and not in `other`.
+    fn only(&self, other: &Grid) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (i, (a, b)) in self.bits.iter().zip(&other.bits).enumerate() {
+            let mut left = a & !b;
+            while left != 0 {
+                out.push(((i % self.stride) * 64 + left.trailing_zeros() as usize, i / self.stride));
+                left &= left - 1;
+            }
+        }
+        out
+    }
+
+    /// The exact distance, in cells, from each of `cells` (in row order) to the nearest cell whose coverage is
+    /// `covered`: the two-pass transform of Meijster, Roerdink and Hesselink. Infinite when there is none.
+    fn distances(&self, covered: bool, cells: &[(usize, usize)]) -> Vec<f32> {
+        if cells.is_empty() {
+            return Vec::new();
+        }
+        let (w, h) = (self.width, self.height);
+        // Down and up each column: the distance to the nearest such cell of the column.
+        let mut column = vec![u16::MAX; w * h];
+        for x in 0..w {
+            let mut run = u16::MAX;
+            for y in 0..h {
+                run = if self.has(x, y) == covered { 0 } else { run.saturating_add(1) };
+                column[y * w + x] = run;
+            }
+            let mut run = u16::MAX;
+            for y in (0..h).rev() {
+                run = if self.has(x, y) == covered { 0 } else { run.saturating_add(1) };
+                column[y * w + x] = column[y * w + x].min(run);
+            }
+        }
+        // Along each asked row: the lower envelope of the parabolas (x - site)^2 + column(site)^2.
+        let mut out = Vec::with_capacity(cells.len());
+        let (mut sites, mut starts): (Vec<usize>, Vec<f64>) = (Vec::new(), Vec::new());
+        let (mut row, mut next) = (usize::MAX, 0);
+        for &(x, y) in cells {
+            let height = |i: usize| f64::from(column[y * w + i]).powi(2);
+            if y != row {
+                (row, next) = (y, 0);
+                sites.clear();
+                starts.clear();
+                for i in (0..w).filter(|&i| column[y * w + i] != u16::MAX) {
+                    let mut from = f64::MIN;
+                    while let Some(&j) = sites.last() {
+                        from = (height(i) - height(j) + (i * i) as f64 - (j * j) as f64) / (2.0 * (i - j) as f64);
+                        if from > starts[starts.len() - 1] {
+                            break;
+                        }
+                        sites.pop();
+                        starts.pop();
+                        from = f64::MIN;
+                    }
+                    sites.push(i);
+                    starts.push(from);
+                }
+            }
+            while next + 1 < sites.len() && starts[next + 1] <= x as f64 {
+                next += 1;
+            }
+            out.push(sites.get(next).map_or(f32::INFINITY, |&s| ((x as f64 - s as f64).powi(2) + height(s)).sqrt() as f32));
+        }
+        out
+    }
+}
+
+/// How two triangle sets cover the same ground.
+#[derive(Clone, Copy)]
+struct Cover {
+    cell: f32,
+    /// For the exe's cells and then the port's: all of them, those the other set lacks, and of those the ones farther
+    /// than the tolerance from the other set or from their own set's outline; the farthest from each, in twips.
+    sides: [Side; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Side {
+    cells: usize,
+    only: usize,
+    beyond: usize,
+    from_other: f32,
+    from_outline: f32,
+}
+
+/// Rasterize both sets on one grid over their joint box. Two flattenings of one outline within `tolerance` of its
+/// curves differ only in cells within `tolerance` of both outlines: a cell only one set covers is allowed when it is
+/// that near the other set and that near its own set's outline, and counted as beyond otherwise. So a missing
+/// triangle deep inside a set is beyond however small it is, unless it is within `tolerance` of covered cells and of
+/// the outline both.
+fn cover(exe: &[Tri], port: &[Tri], tolerance: f32) -> Result<Cover, String> {
+    let points = || exe.iter().chain(port).flatten();
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in points() {
+        for i in 0..2 {
+            (lo[i], hi[i]) = (lo[i].min(p[i]), hi[i].max(p[i]));
+        }
+    }
+    let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    if !extent.is_finite() || extent < 0.0 {
+        return Err("a draw with no finite point".into());
+    }
+    let cell = (tolerance / CELLS_PER_TOLERANCE).max(extent / MAX_SIDE);
+    // A margin wider than the tolerance, so that every set has cells outside it.
+    let margin = (tolerance / cell).ceil() as usize + 2;
+    let origin = [lo[0] - margin as f32 * cell, lo[1] - margin as f32 * cell];
+    let size = |i: usize| ((hi[i] - lo[i]) / cell).ceil() as usize + 2 * margin + 1;
+    let (width, height) = (size(0), size(1));
+    if width.max(height) > MAX_SIDE as usize + 2 * margin + 2 {
+        return Err(format!("a grid of {width} by {height} cells is past the bound"));
+    }
+    let grids = [exe, port].map(|tris| Grid::raster(tris, origin, cell, width, height));
+    let sides = [(0, 1), (1, 0)].map(|(mine, theirs)| {
+        let only = grids[mine].only(&grids[theirs]);
+        let other = grids[theirs].distances(true, &only);
+        let outline = grids[mine].distances(false, &only);
+        let far = |d: &[f32]| d.iter().fold(0.0f32, |m, &d| m.max(d)) * cell;
+        Side {
+            cells: grids[mine].bits.iter().map(|w| w.count_ones() as usize).sum(),
+            only: only.len(),
+            beyond: other.iter().zip(&outline).filter(|(&a, &b)| a * cell > tolerance || b * cell > tolerance).count(),
+            from_other: far(&other),
+            from_outline: far(&outline),
+        }
+    });
+    Ok(Cover { cell, sides })
+}
+
+/// Covers already computed, by the exe's piece and the port's triangles: the self test compares many times.
+#[derive(Default)]
+struct Covers(HashMap<(usize, usize, u64), Result<Cover, String>>);
+
+fn key_of(group: usize, piece: usize, tris: &[Tri]) -> (usize, usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for v in tris.iter().flatten().flatten() {
+        v.to_bits().hash(&mut h);
+    }
+    (group, piece, h.finish())
+}
+
+// ---------------------------------------------------------------- the comparison
+
+/// What the port's list is compared against.
+struct Exe {
+    events: Vec<Event>,
+    /// Each object's chain, by its path and character.
+    chains: Vec<(Vec<i32>, Option<u16>, Vec<Link>)>,
+    /// `0x7CAD70`'s frame rectangle (`root+0x88`) and background (`root+0xD8`), and the file's as the port reads them.
+    frame: [u32; 4],
+    stage: [u32; 4],
+    background: u32,
+    ours_background: Option<u32>,
+    /// Screen pixels a twip of the movie's frame.
+    screen: f32,
 }
 
 /// `port's linear part * k` in the exe's order: each term is `x * k + y * 0.0`.
@@ -1099,165 +1348,204 @@ fn scaled(port: [u32; 6], k: f32) -> [u32; 6] {
     [a * k + c * 0.0, c * k + a * 0.0, tx, b * k + d * 0.0, d * k + b * 0.0, ty].map(f32::to_bits)
 }
 
-fn compare_matrices(report: &mut Report, before: &Before, exe: &Group, port: &Group, pixel: f32) {
+fn compare_matrices(report: &mut Report, exe: &Group, port: &PortGroup, chain: &[Link], screen: f32) {
     let name = exe.name();
-    let Some(&(_, ours)) = port.matrices.first() else {
-        report.check(Source::Player, false, format!("{name}: matrix"), "the port's draw has none".into());
-        return;
-    };
     for (stroke, what) in [(false, "fill"), (true, "stroke")] {
         let theirs: Vec<[u32; 6]> = exe.matrices.iter().filter(|m| m.0 == stroke).map(|m| m.1).collect();
         let Some(&first) = theirs.first() else { continue };
         let at = floats_of(first);
-        let port_at = floats_of(ours);
-        // A stroke's translation is judged by the source of the fill's: the port has one matrix for both.
-        let fill_at = exe.matrices.iter().find(|m| !m.0).map_or(first, |m| m.1);
+        let ours = floats_of(port.matrix);
         report.check(
-            before.source(port, ours, &[2, 5], &[fill_at[2], fill_at[5]], |m| m),
-            theirs.iter().all(|m| [m[2], m[5]] == [ours[2], ours[5]]),
-            format!("{name}: {what} matrix translation, bit for bit"),
+            translation_source(chain),
+            theirs.iter().all(|m| [m[2], m[5]] == [port.matrix[2], port.matrix[5]]),
+            format!("{name}: {what} matrix translation"),
             format!(
-                "exe [{}, {}] port [{}, {}]: exe minus port [{}, {}] twips = [{}, {}] screen pixels",
+                "bit for bit; exe [{}, {}] port [{}, {}], exe minus port [{}, {}] screen pixels",
                 at[2],
                 at[5],
-                port_at[2],
-                port_at[5],
-                at[2] - port_at[2],
-                at[5] - port_at[5],
-                (at[2] - port_at[2]) * pixel,
-                (at[5] - port_at[5]) * pixel
+                ours[2],
+                ours[5],
+                (at[2] - ours[2]) * screen,
+                (at[5] - ours[5]) * screen
             ),
         );
         let linear = [0, 1, 3, 4];
         report.check(
-            before.source(port, ours, &linear, &linear.map(|i| first[i]), |m| scaled(m, exe.scale)),
-            theirs.iter().all(|&m| linear.map(|i| m[i]) == linear.map(|i| scaled(ours, exe.scale)[i])),
-            format!("{name}: {what} matrix linear part = port's times {} (0x8093B0, set 0x{:08X}), bit for bit", exe.scale, exe.set),
-            format!("exe {:?} port {:?}", theirs.iter().map(|&m| floats_of(m)).collect::<Vec<_>>(), port_at),
+            linear_source(chain),
+            theirs.iter().all(|&m| linear.map(|i| m[i]) == linear.map(|i| scaled(port.matrix, exe.scale)[i])),
+            format!("{name}: {what} matrix linear part"),
+            format!(
+                "bit for bit, port's times {} (0x8093B0, set 0x{:08X}); exe {:?} port {:?}",
+                exe.scale,
+                exe.set,
+                linear.map(|i| at[i]),
+                linear.map(|i| ours[i])
+            ),
         );
     }
 }
 
-/// Each fill's covered area and bounding box in the shape's own twips. The bounds: a vertex of the exe's is a whole
-/// number of `k` twips, so up to `k` off the outline, and the port's chords are up to 1 twip off the curve
-/// (`tess.rs:19`); an outline that far off changes a box edge by that much and an area by that times its length. The
-/// exe's own flattening tolerance has not been read and is not in the bound.
-fn compare_fills(report: &mut Report, exe: &Group, port: &Group, source: Source) {
+/// The exe's pieces against the port's, by their place in draw order.
+fn compare_pieces(report: &mut Report, covers: &mut Covers, index: usize, exe: &Group, port: &PortGroup) {
     let name = exe.name();
-    let bound = exe.scale + PORT_TOLERANCE;
-    let mut colours: Vec<u32> = Vec::new();
-    for s in exe.styles.iter().chain(&port.styles).filter(|s| !s.stroke) {
-        once(&mut colours, s.argb);
-    }
-    for argb in colours {
-        let (e, p) = (exe.find(false, argb), port.find(false, argb));
-        let (ea, pa) = (area_of(e), area_of(p));
-        let allowed = outline_of(p) * f64::from(bound);
-        report.check(
-            source,
-            !e.is_empty() && !p.is_empty() && (ea - pa).abs() <= allowed,
-            format!("{name}: fill {argb:08x} covered area: exe {ea:.0} port {pa:.0} square twips, difference {:.0} of {allowed:.0} allowed (outline x {bound:.3})", (ea - pa).abs()),
-            format!("exe {} triangles, port {}", e.len(), p.len()),
-        );
-        let (eb, pb) = (box_of(e), box_of(p));
-        let worst = eb.zip(pb).map(|(e, p)| (0..4).map(|i| (e[i] - p[i]).abs()).fold(0.0f32, f32::max));
-        report.check(
-            source,
-            worst.is_some_and(|w| w <= bound),
-            format!("{name}: fill {argb:08x} bounding box: exe {eb:?} port {pb:?}, largest edge difference {worst:?} of {bound:.3} twips allowed"),
-            "outside the bound".into(),
-        );
+    let shape = exe.character.is_some();
+    let colours = |v: Vec<u32>| v.chunk_by(|a, b| a == b).map(|run| format!("{:08x} x{}", run[0], run.len())).collect::<Vec<_>>().join(", ");
+    let theirs: Vec<u32> = exe.pieces.iter().map(|p| p.1.argb).collect();
+    let ours: Vec<u32> = port.pieces.iter().map(|p| p.argb).collect();
+    report.check(
+        if shape { Source::Player } else { Source::Dump },
+        theirs == ours,
+        format!("{name}: draws and their colours in order"),
+        format!("exe {} [{}], port {} [{}]", theirs.len(), colours(theirs.clone()), ours.len(), colours(ours.clone())),
+    );
+    // What the drawing draws is the path the tool read from the dump, tessellated by the port.
+    let source = if shape { Source::Player } else { Source::Composed };
+    let empty = Piece::default();
+    let none = (false, Piece::default());
+    let count = exe.pieces.len().max(port.pieces.len());
+    let pairs: Vec<(&(bool, Piece), &Piece)> =
+        (0..count).map(|i| (exe.pieces.get(i).unwrap_or(&none), port.pieces.get(i).unwrap_or(&empty))).collect();
+    let keys: Vec<_> = pairs.iter().enumerate().map(|(i, (_, p))| key_of(index, i, &p.tris)).collect();
+    let fresh: Vec<_> = pairs
+        .iter()
+        .zip(&keys)
+        .filter(|((e, p), key)| !e.1.tris.is_empty() && !p.tris.is_empty() && !covers.0.contains_key(key))
+        .map(|((e, p), key)| (*key, e.1.tris.as_slice(), p.tris.as_slice()))
+        .collect();
+    let computed: Vec<_> = fresh.par_iter().map(|&(key, e, p)| (key, cover(e, p, exe.tolerance))).collect();
+    covers.0.extend(computed);
+    for (i, ((stroke, e), p)) in pairs.iter().map(|(e, p)| ((e.0, &e.1), *p)).enumerate() {
+        let what = if stroke { "stroke" } else { "fill" };
+        let label = format!("{name}: draw {i} coverage ({what})");
+        if e.tris.is_empty() || p.tris.is_empty() {
+            let label = if e.tris.is_empty() && !p.tris.is_empty() && i < exe.pieces.len() && !stroke {
+                format!("{label} (fill style with no exe triangle)")
+            } else {
+                label
+            };
+            report.check(
+                source,
+                e.tris.is_empty() && p.tris.is_empty(),
+                label,
+                format!("{:08x}: exe {} triangles, port {}", e.argb, e.tris.len(), p.tris.len()),
+            );
+            continue;
+        }
+        match &covers.0[&keys[i]] {
+            Ok(c) => {
+                let side = |s: &Side| {
+                    format!(
+                        "{} of {} cells alone, {} beyond (farthest {:.1} from the other set, {:.1} from its own outline)",
+                        s.only, s.cells, s.beyond, s.from_other, s.from_outline
+                    )
+                };
+                report.check_cover(
+                    source,
+                    c.sides.iter().map(|s| s.beyond).sum(),
+                    label,
+                    format!(
+                        "{:08x}: cell {:.2} twips, allowed {:.2} (set+0x08 x 0.25); exe {}; port {}",
+                        e.argb,
+                        c.cell,
+                        exe.tolerance,
+                        side(&c.sides[0]),
+                        side(&c.sides[1])
+                    ),
+                );
+            }
+            Err(why) => report.check(source, false, label, why.clone()),
+        }
     }
 }
 
-fn argb_list(g: &Group) -> Vec<String> {
-    g.styles.iter().map(|s| format!("{}{:08x}", if s.stroke { "line " } else { "fill " }, s.argb)).collect()
-}
+/// Every comparable item of the port's list against the exe's.
+fn compare_port(report: &mut Report, covers: &mut Covers, exe: &Exe, port: &[PortEvent]) {
+    let [x0, x1, y0, y1] = floats_of(exe.frame);
+    report.check(
+        Source::Player,
+        exe.frame == exe.stage,
+        "BeginDisplay frame rectangle".into(),
+        format!("exe [{x0}, {x1}, {y0}, {y1}] port {:?}", floats_of(exe.stage)),
+    );
+    report.check(
+        Source::Player,
+        exe.ours_background == Some(exe.background & 0x00FF_FFFF),
+        "background colour, red green blue".into(),
+        format!("exe {:08x} port {:?}", exe.background, exe.ours_background),
+    );
+    let drawing = |name: &str| name.starts_with("drawing");
+    let exe_order: Vec<String> = exe.events.iter().map(kind).collect();
+    let port_order: Vec<String> = port.iter().map(port_kind).collect();
+    let files = |v: &[String]| v.iter().filter(|n| !drawing(n)).cloned().collect::<Vec<_>>();
+    report.check(
+        Source::Player,
+        files(&exe_order) == files(&port_order),
+        "order of masks and the file's drawn objects".into(),
+        format!("exe {:?} port {:?}", files(&exe_order), files(&port_order)),
+    );
+    report.check(
+        Source::Dump,
+        exe_order == port_order,
+        "order with the drawing the tool made in it".into(),
+        format!("exe {} steps, port {}", exe_order.len(), port_order.len()),
+    );
 
-fn compare_groups(report: &mut Report, before: &Before, exe: &Group, port: &Group, pixel: f32) {
-    let name = exe.name();
-    // What the drawing draws is the path the tool read from the dump; a shape's triangles are the player's.
-    let from_file = if exe.character.is_some() { Source::Player } else { Source::Dump };
-    compare_matrices(report, before, exe, port, pixel);
-    let identity_cxform = vec![cxform_bits(&Cxform::IDENTITY)];
-    report.check(
-        if exe.cxforms == identity_cxform && port.cxforms == identity_cxform { Source::Identity } else { from_file },
-        exe.cxforms == port.cxforms,
-        format!("{name}: colour transform, eight words bit for bit (add in 0..255)"),
-        format!(
-            "exe {:?} port {:?}",
-            exe.cxforms.iter().map(|&m| floats_of(m)).collect::<Vec<_>>(),
-            port.cxforms.iter().map(|&m| floats_of(m)).collect::<Vec<_>>()
-        ),
-    );
-    report.check(
-        if exe.blends == [0] && port.blends == [0] { Source::Identity } else { from_file },
-        exe.blends == port.blends,
-        format!("{name}: blend mode in force"),
-        format!("exe {:?} port {:?}", exe.blends, port.blends),
-    );
-    let order: Vec<(bool, u32)> = exe.styles.iter().map(|s| (s.stroke, s.argb)).collect();
-    let theirs: Vec<(bool, u32)> = port.styles.iter().map(|s| (s.stroke, s.argb)).collect();
-    let sorted = |v: &[(bool, u32)]| {
-        let mut v = v.to_vec();
-        v.sort_unstable();
-        v
-    };
-    report.check(
-        from_file,
-        sorted(&order) == sorted(&theirs),
-        format!("{name}: set of drawn fill and line colours"),
-        format!("exe {:?} port {:?}", argb_list(exe), argb_list(port)),
-    );
-    report.check(
-        if order.len() < 2 && theirs.len() < 2 { Source::Identity } else { from_file },
-        order == theirs,
-        format!("{name}: order the colours are first drawn in"),
-        format!("exe {:?} port {:?}", argb_list(exe), argb_list(port)),
-    );
-    compare_fills(report, exe, port, if exe.character.is_some() { Source::Player } else { Source::Composed });
-    report.skipped.push(format!(
-        "{name}: draw and triangle counts, the two tessellators differ: exe {} draws {} triangles (the reference's counts, matched call by call), port {} parts {} triangles",
-        exe.batches, exe.triangles, port.batches, port.triangles
-    ));
-    for style in exe.styles.iter().filter(|s| s.stroke) {
-        let on_frame = |g: &Group, tris: &[Tri]| {
-            let m = g.placed(true).or_else(|| g.placed(false))?;
-            // The exe's matrix takes its vertex units; these triangles are already in the shape's twips.
-            let m = if g.scale == 0.0 { m } else { Matrix { a: m.a / g.scale, b: m.b / g.scale, c: m.c / g.scale, d: m.d / g.scale, ..m } };
-            box_of(&tris.iter().map(|t| t.map(|[x, y]| m.apply(x, y))).collect::<Vec<_>>())
-        };
-        let (e, p) = (on_frame(exe, &style.tris), on_frame(port, port.find(true, style.argb)));
-        let worst = e.zip(p).map(|(e, p)| (0..4).map(|i| (e[i] - p[i]).abs()).fold(0.0f32, f32::max));
-        report.skipped.push(format!(
-            "{name}: stroke {:08x} geometry, width, caps and joins not judged; box on the movie's frame: exe {e:?} port {p:?}, largest edge difference {worst:?} twips = {:?} screen pixels",
-            style.argb,
-            worst.map(|w| w * pixel)
-        ));
+    // The exe turns a mask off without drawing; the port repeats the mask's draws.
+    let mut inside = Vec::new();
+    let mut masking = false;
+    for event in port {
+        match event {
+            PortEvent::MaskBegin => (masking, inside) = (true, Vec::new()),
+            PortEvent::MaskEnd => masking = false,
+            PortEvent::Group(g) if masking => inside.push(&g.pieces),
+            PortEvent::Group(_) => {}
+            PortEvent::MaskOff(popped) => {
+                let same = popped.len() == inside.len()
+                    && popped.iter().zip(&inside).all(|(a, b)| {
+                        a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.argb == b.argb && a.tris == b.tris)
+                    });
+                report.check(
+                    Source::Player,
+                    same,
+                    "the draws the port repeats to take the mask down are the mask's".into(),
+                    format!("{} draws in the mask, {} repeated", inside.len(), popped.len()),
+                );
+            }
+        }
     }
-    // What a part with no counterpart covers, and who draws there.
-    for style in port.styles.iter().filter(|s| !s.stroke && exe.find(false, s.argb).is_empty()) {
-        let centres: Vec<[f32; 2]> =
-            style.tris.iter().map(|t| [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0]).collect();
-        let covered = |g: &Group| {
-            g.styles
-                .iter()
-                .filter(|s| !s.stroke && s.argb != style.argb)
-                .map(|s| format!("{:08x}: {}", s.argb, centres.iter().filter(|&&c| inside(c, &s.tris)).count()))
-                .collect::<Vec<_>>()
+
+    for (index, event) in exe.events.iter().enumerate() {
+        let Event::Group(group) = event else { continue };
+        let theirs = port.iter().find_map(|e| match e {
+            PortEvent::Group(p) if p.path.as_ref() == Some(&group.path) && p.character == group.character => Some(p),
+            _ => None,
+        });
+        let chain = exe.chains.iter().find(|c| c.0 == group.path && c.1 == group.character).map(|c| &c.2);
+        let (Some(theirs), Some(chain)) = (theirs, chain) else {
+            report.check(Source::Player, false, format!("{}: drawn", group.name()), "the exe draws it, the port does not".into());
+            continue;
         };
-        report.info.push(format!(
-            "{name}: port-only fill {:08x}: {} triangles, {:.0} square twips, box {:?}; the exe holds a mesh with no index for it: {}; of their centres inside the exe's fills {:?}, inside the port's other fills {:?}",
-            style.argb,
-            style.tris.len(),
-            area_of(&style.tris),
-            box_of(&style.tris),
-            exe.empty.contains(&style.argb),
-            covered(exe),
-            covered(port)
-        ));
-        if style.tris.len() <= 8 {
-            report.info.push(format!("{name}: port-only fill {:08x} triangles, shape twips: {:?}", style.argb, style.tris));
+        compare_matrices(report, group, theirs, chain, exe.screen);
+        let plain_cxform = |l: &Link| l.cxform == [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
+        report.check(
+            state_source(chain, plain_cxform, |l| l.wrote_cxform),
+            group.cxform == theirs.cxform,
+            format!("{}: colour transform", group.name()),
+            format!("eight words, add in 0..255; exe {:?} port {:?}", floats_of(group.cxform), floats_of(theirs.cxform)),
+        );
+        report.check(
+            state_source(chain, |l| l.blend == 0, |l| l.wrote_blend),
+            group.blend == theirs.blend,
+            format!("{}: blend mode in force", group.name()),
+            format!("exe {} port {}", group.blend, theirs.blend),
+        );
+        compare_pieces(report, covers, index, group, theirs);
+    }
+    for event in port {
+        let PortEvent::Group(group) = event else { continue };
+        let drawn = |e: &Event| matches!(e, Event::Group(x) if group.path.as_ref() == Some(&x.path) && x.character == group.character);
+        if !exe.events.iter().any(drawn) {
+            report.check(Source::Player, false, port_kind(event), "the port draws it, the exe does not".into());
         }
     }
 }
@@ -1269,11 +1557,10 @@ fn counterpart(name: &str) -> &'static str {
         "r68" | "r6c" | "r70" => "compared: the mask items and their place",
         "r1c" => "compared: each object's matrix",
         "r24" => "compared: each object's colour transform",
-        "r58" => "compared: each object's colours and their order",
-        "r3c" => "compared through geometry for fills (area, box); not comparable as a call, the tessellators differ",
+        "r58" => "compared: each draw's colour, in order",
+        "r30" | "r34" | "r3c" => "compared as the area each draw covers; not comparable as calls, the tessellators differ",
         "r28" => "not comparable as a call, the draw list has no push: the mode in force is compared per object",
         "r2c" => "not comparable, the draw list has no pop",
-        "r30" | "r34" => "not comparable as a call, a port part holds its own buffers: read for the fill geometry",
         "r44" | "r48" => "not comparable, state calls with no argument and nothing like them in the draw list",
         "r18" => "not comparable, the draw list has no end of frame",
         "slot6d5640" => "not a renderer call: a shape instance's blend mode query",
@@ -1281,7 +1568,7 @@ fn counterpart(name: &str) -> &'static str {
     }
 }
 
-fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32) -> Result<Report, String> {
+fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32, self_test: bool) -> Result<i32, String> {
     let text = std::fs::read_to_string(vec).map_err(|e| format!("{}: {e}", vec.display()))?;
     let vectors = Vectors::parse(&text)?;
     if vectors.header("function") != Some(DISPLAY) {
@@ -1319,12 +1606,11 @@ fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32) -> Result<Report, St
     if def.timeline.frames.len() != 1 {
         return Err("the root has more than one frame and this tool does not read the current one".into());
     }
-    if level.matrix.map(f32::to_bits) != matrix_bits(&Matrix::IDENTITY) || !level.visible || level.drawing != 0 {
+    if level.matrix != IDENTITY || !level.visible || level.drawing != 0 {
         return Err("the level's own transform is not the identity, which the port's draw_of assumes".into());
     }
 
     let mut report = Report::default();
-    let begin = recorded.iter().find(|c| c.name == "r14");
     let renderer = recorded.iter().find(|c| c.name == "r28").map(|c| c.word(0)).ok_or("no call names the renderer")??;
     if mem.u32(renderer)? != VT_RENDERER {
         return Err(format!("0x{renderer:08X} is not the renderer"));
@@ -1332,8 +1618,9 @@ fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32) -> Result<Report, St
     let pixel = f32_at(&mem, root + 0x6C)?;
     let background = mem.u32(root + 0xD8)?;
     let viewport = mem.read(root + 0x38, 28)?;
-    let stage = def.stage.map(|v| v as f32);
-    let [x0, x1, y0, y1] = stage.map(f32::to_bits);
+    // `0x7CAE3F`..`0x7CAE6C`: the frame rectangle BeginDisplay is given, `x0 x1 y0 y1` from `+0x88`, `+0x90`, `+0x8C`,
+    // `+0x94`.
+    let frame = [mem.u32(root + 0x88)?, mem.u32(root + 0x90)?, mem.u32(root + 0x8C)?, mem.u32(root + 0x94)?];
 
     // The reference.
     let mut walk = Walk {
@@ -1346,10 +1633,11 @@ fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32) -> Result<Report, St
         events: Vec::new(),
         wrong_scales: Vec::new(),
     };
+    let [x0, x1, y0, y1] = frame;
     let begin_args = vec![word(background), (Some(root + 0x38), viewport.clone()), word(x0), word(x1), word(y0), word(y1)];
     walk.method("r14", 0x007C_AE82, begin_args)?;
-    let identity = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
-    walk.list(&level.children, matrix_of(level.matrix), identity, 0, &[])?;
+    let identity_cxform = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
+    walk.list(&level.children, level.matrix, identity_cxform, 0, &[])?;
     walk.method("r18", 0x007C_AEC4, Vec::new())?;
 
     let (missing, extra) = unmatched(&walk.calls, &recorded);
@@ -1385,24 +1673,10 @@ fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32) -> Result<Report, St
     }
     if !report.unmatched.is_empty() {
         report.skipped.push("the whole comparison with the port: the recording is not the exe's run over this capture".into());
-        return Ok(report);
+        return Ok(report.print());
     }
     // From here the recording and the reference are the same calls, argument for argument.
 
-    let begin = begin.ok_or("no BeginDisplay")?;
-    report.check(
-        Source::Player,
-        [3, 4, 5, 6].map(|i| begin.word(i).map(f32::from_bits)) == stage.map(Ok),
-        "BeginDisplay frame rectangle against the file's stage".into(),
-        format!("port {stage:?}"),
-    );
-    let ours = def.background.map(|[r, g, b, _]| u32::from_le_bytes([b, g, r, 0]));
-    report.check(
-        Source::Player,
-        ours == Some(background & 0x00FF_FFFF),
-        "background colour, red green blue".into(),
-        format!("exe {background:08x} port {ours:?}"),
-    );
     report.skipped.push(format!("background alpha: the exe passes {:02x}, set by its host; the file has none", background >> 24));
     let view = |at: usize| i32::from_le_bytes([viewport[at], viewport[at + 1], viewport[at + 2], viewport[at + 3]]);
     report.skipped.push(format!(
@@ -1412,15 +1686,11 @@ fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32) -> Result<Report, St
         view(16),
         view(20)
     ));
-    let screen = view(16) as f32 / (stage[1] - stage[0]);
 
     let mut player = Player::new(Movie::new(def.clone())?)?;
     let root_clip = player.movie.root;
-    // The meshes are cached in the movie, so a shape's parts are at the same address before and after the write.
-    let held = player.movie.draw_of(root_clip)?;
-    let held: Vec<(usize, [u32; 6])> = draws(&held).iter().map(|d| (d.parts.as_ptr() as usize, matrix_bits(&d.matrix))).collect();
     let mut state = Put::default();
-    put(&mem, &mut player.movie, &def, root_clip, &level, &[], &mut state)?;
+    put(&mem, &mut player.movie, &def, root_clip, &level, &Place::default(), &mut state)?;
     report.info.push(format!(
         "state: {} objects in the capture; the port held {} of them already, {} were written, {} clips made, {} drawings read",
         state.objects,
@@ -1435,46 +1705,202 @@ fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32) -> Result<Report, St
     for path in &state.hidden {
         report.skipped.push(format!("the insides of the hidden clip at {path:?}: neither side draws them"));
     }
+    for line in &state.problems {
+        report.check(Source::Player, false, "the port's clips hold what the capture's do".into(), line.clone());
+    }
     if !player.missing.is_empty() {
         report.info.push(format!("the port's load left methods missing: {:?}", player.missing));
     }
-    let before = Before { draws: held, written: state.matrices.clone() };
 
-    let port = port_events(&mut player.movie, &def, &state.leaves)?;
-    let exe = walk.events;
-    let file_only = |events: &[Event]| {
-        events.iter().filter(|e| !matches!(e, Event::Group(g) if g.character.is_none())).map(kind).collect::<Vec<_>>()
+    let port = port_events(&mut player.movie, &state.leaves)?;
+    let [sx0, sx1, sy0, sy1] = def.stage.map(|v| (v as f32).to_bits());
+    let exe = Exe {
+        events: walk.events,
+        chains: state
+            .leaves
+            .iter()
+            .map(|l| (l.path.clone(), if let Leaf::Shape { character, .. } = l.leaf { Some(character) } else { None }, l.chain.clone()))
+            .collect(),
+        frame,
+        stage: [sx0, sx1, sy0, sy1],
+        background,
+        ours_background: def.background.map(|[r, g, b, _]| u32::from_le_bytes([b, g, r, 0])),
+        screen: view(16) as f32 / (f32::from_bits(x1) - f32::from_bits(x0)),
     };
-    let shape = |events: &[Event]| events.iter().map(kind).collect::<Vec<_>>();
-    report.check(
-        Source::Player,
-        file_only(&exe) == file_only(&port),
-        format!("order of masks and the file's drawn objects ({} steps)", file_only(&exe).len()),
-        format!("exe {:?} port {:?}", file_only(&exe), file_only(&port)),
-    );
-    report.check(
-        Source::Dump,
-        shape(&exe) == shape(&port),
-        format!("order with the drawing the tool made in it ({} steps)", shape(&exe).len()),
-        format!("exe {:?} port {:?}", shape(&exe), shape(&port)),
-    );
-    for event in &exe {
-        let Event::Group(group) = event else { continue };
-        match port.iter().find_map(|e| match e {
-            Event::Group(p) if p.path == group.path && p.character == group.character => Some(p),
+    let mut covers = Covers::default();
+    let fixed = report.items.len();
+    compare_port(&mut report, &mut covers, &exe, &port);
+    for event in &exe.events {
+        let Event::Group(g) = event else { continue };
+        report.skipped.push(format!("{}: draw and triangle counts, the two tessellators differ: exe {} draws {} triangles", g.name(), g.pieces.len(), g.pieces.iter().map(|p| p.1.tris.len()).sum::<usize>()));
+    }
+    if self_test {
+        return self_test_port(&mut covers, &exe, &port, &report.items[fixed..]);
+    }
+    Ok(report.print())
+}
+
+// ---------------------------------------------------------------- the self test
+
+fn group_mut(port: &mut [PortEvent], character: Option<u16>) -> Result<&mut PortGroup, String> {
+    port.iter_mut()
+        .find_map(|e| match e {
+            PortEvent::Group(g) if g.character == character => Some(g),
             _ => None,
-        }) {
-            Some(theirs) => compare_groups(&mut report, &before, group, theirs, screen),
-            None => report.check(Source::Player, false, group.name(), "the exe draws it, the port does not".into()),
-        }
+        })
+        .ok_or_else(|| format!("the port draws no {character:?} to damage"))
+}
+
+/// Shape 4's first draw, the road fill.
+fn road_fill(p: &mut [PortEvent]) -> Result<&mut Vec<Tri>, String> {
+    Ok(&mut group_mut(p, Some(4))?.pieces.first_mut().ok_or("no road fill")?.tris)
+}
+
+fn moved(tris: &mut [Tri], dx: f32) {
+    for v in tris.iter_mut().flatten() {
+        v[0] += dx;
     }
-    for event in &port {
-        let Event::Group(group) = event else { continue };
-        if !exe.iter().any(|e| matches!(e, Event::Group(x) if x.path == group.path && x.character == group.character)) {
-            report.check(Source::Player, false, group.name(), "the port draws it, the exe does not".into());
+}
+
+fn box_of(tris: &[Tri]) -> [f32; 4] {
+    tris.iter().flatten().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, &[x, y]| {
+        [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+    })
+}
+
+fn size_of(t: &Tri) -> f32 {
+    ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])).abs()
+}
+
+type Damage = fn(&mut Vec<PortEvent>) -> Result<(), String>;
+
+/// Damage to the port's list of the MINIMAP frame: shape 4 is the roads, shape 1 the mask.
+const DAMAGES: [(&str, Damage); 18] = [
+    ("drop a draw", |p| {
+        let at = p.iter().rposition(|e| matches!(e, PortEvent::Group(_))).ok_or("no draw")?;
+        p.remove(at);
+        Ok(())
+    }),
+    ("swap two outlines", |p| {
+        let g = group_mut(p, Some(4))?;
+        let n = g.pieces.len();
+        g.pieces.swap(n - 1, n - 2);
+        Ok(())
+    }),
+    ("reverse the outlines' order", |p| {
+        group_mut(p, Some(4))?.pieces[2..].reverse();
+        Ok(())
+    }),
+    ("empty the outlines", |p| {
+        group_mut(p, Some(4))?.pieces[2..].iter_mut().for_each(|x| x.tris.clear());
+        Ok(())
+    }),
+    ("drop 33 outlines", |p| {
+        group_mut(p, Some(4))?.pieces.truncate(4);
+        Ok(())
+    }),
+    ("shift the outlines 5000 twips", |p| {
+        group_mut(p, Some(4))?.pieces[2..].iter_mut().for_each(|x| moved(&mut x.tris, 5000.0));
+        Ok(())
+    }),
+    ("shift one outline 5000 twips", |p| {
+        let g = group_mut(p, Some(4))?;
+        let n = g.pieces.len();
+        moved(&mut g.pieces[n - 1].tris, 5000.0);
+        Ok(())
+    }),
+    ("mirror the road fill in its box", |p| {
+        let tris = road_fill(p)?;
+        let [x0, _, x1, _] = box_of(tris);
+        tris.iter_mut().flatten().for_each(|v| v[0] = x0 + x1 - v[0]);
+        Ok(())
+    }),
+    ("replace the road fill by two triangles of its box", |p| {
+        let tris = road_fill(p)?;
+        let [x0, y0, x1, y1] = box_of(tris);
+        *tris = vec![[[x0, y0], [x1, y0], [x1, y1]], [[x0, y0], [x1, y1], [x0, y1]]];
+        Ok(())
+    }),
+    ("drop every third road fill triangle", |p| {
+        let mut n = 0;
+        road_fill(p)?.retain(|_| {
+            n += 1;
+            n % 3 != 0
+        });
+        Ok(())
+    }),
+    ("drop the 2959 smallest road fill triangles", |p| {
+        let tris = road_fill(p)?;
+        tris.sort_by(|a, b| size_of(b).total_cmp(&size_of(a)));
+        tris.truncate(tris.len().saturating_sub(2959));
+        Ok(())
+    }),
+    ("empty the drawing's outline", |p| {
+        group_mut(p, None)?.pieces[1].tris.clear();
+        Ok(())
+    }),
+    ("empty the mask's repeated draws", |p| {
+        for e in p.iter_mut() {
+            if let PortEvent::MaskOff(popped) = e {
+                popped.iter_mut().flatten().for_each(|x| x.tris.clear());
+            }
         }
+        Ok(())
+    }),
+    ("one bit in the mask's matrix a", |p| {
+        group_mut(p, Some(1))?.matrix[0] ^= 1;
+        Ok(())
+    }),
+    ("one bit in the roads' matrix tx", |p| {
+        group_mut(p, Some(4))?.matrix[2] ^= 1;
+        Ok(())
+    }),
+    ("move the mask 1 twip", |p| {
+        let g = group_mut(p, Some(1))?;
+        g.matrix[2] = (f32::from_bits(g.matrix[2]) + 1.0).to_bits();
+        Ok(())
+    }),
+    ("move the mask's triangles 100 twips", |p| {
+        group_mut(p, Some(1))?.pieces.iter_mut().for_each(|x| moved(&mut x.tris, 100.0));
+        Ok(())
+    }),
+    ("change the roads' fill colour", |p| {
+        group_mut(p, Some(4))?.pieces[0].argb ^= 1;
+        Ok(())
+    }),
+];
+
+/// A damage is reported when an item that agreed, or did not exist, now differs, or a coverage item that already
+/// differed now has more cells beyond the allowed distance. A changed wording of an old difference does not count.
+fn self_test_port(covers: &mut Covers, exe: &Exe, port: &[PortEvent], baseline: &[Judged]) -> Result<i32, String> {
+    let mut unreported = 0;
+    for (name, damage) in DAMAGES {
+        let mut damaged = port.to_vec();
+        damage(&mut damaged)?;
+        let mut report = Report::default();
+        compare_port(&mut report, covers, exe, &damaged);
+        let new: Vec<&Judged> = report
+            .items
+            .iter()
+            .filter(|i| !i.same && !baseline.iter().any(|b| !b.same && b.name == i.name && b.beyond >= i.beyond))
+            .collect();
+        unreported += usize::from(new.is_empty());
+        println!(
+            "[self-test] {name}: {}",
+            new.first().map_or("NOT REPORTED".to_string(), |first| {
+                let evidence = new.iter().filter(|i| i.source == Source::Player).count();
+                format!(
+                    "reported by {} items ({evidence} of them (a)), {} cells beyond, first: ({}) {}",
+                    new.len(),
+                    new.iter().map(|i| i.beyond).sum::<usize>(),
+                    first.source.letter(),
+                    first.name
+                )
+            })
+        );
     }
-    Ok(report)
+    println!("[self-test] {} damages, {unreported} not reported", DAMAGES.len());
+    Ok(i32::from(unreported != 0))
 }
 
 // ---------------------------------------------------------------- edited copies
@@ -1621,7 +2047,9 @@ fn write_corrupted(vec: &Path, dir: &Path) -> Result<(), String> {
     let recorded = calls(&vectors)?;
     let eax = vectors.cases.first().and_then(|c| c.outputs.get(1)).ok_or("the case has no second output")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for (name, copy) in edits(&recorded)? {
+    let copies = edits(&recorded)?;
+    println!("{} copies", copies.len());
+    for (name, copy) in copies {
         let mut bytes = (copy.len() as u32).to_le_bytes().to_vec();
         for call in &copy {
             bytes.extend(call.stub.to_le_bytes());
