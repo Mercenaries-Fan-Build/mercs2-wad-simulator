@@ -6,7 +6,7 @@
 //! Release a key up.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use mercs2_formats::gfx_def::MovieDef;
@@ -83,7 +83,45 @@ struct Analog {
     fresh: bool,
 }
 
+/// The failures of the movies' scripts so far, each distinct one as `(movie, message)`.
+///
+/// A script failure reaches no further than the script in the exe: `GASActionBuffer::Execute` (`0x0076AB40`) returns
+/// nothing, the action queue (`0x007C8A10`) takes its next entry whatever the last one did, the widget update throws
+/// `Advance`'s result away (`0x0061B6D5`) and then runs the PDA map's driver (`0x0061B6CB`), and it does not test
+/// what its `Invoke`s answer (`0x0061C70D`, `0x0061C7FC`). So a failure is recorded here, printed the first time, and
+/// the frame goes on.
+#[derive(Clone, Default)]
+struct MovieErrors(Rc<RefCell<BTreeSet<(String, String)>>>);
+
+impl MovieErrors {
+    fn note(&self, movie: &str, result: Result<(), String>) {
+        let Err(message) = result else { return };
+        if self.0.borrow_mut().insert((movie.to_string(), message.clone())) {
+            println!("[flash] error in {movie}: {message}");
+        }
+    }
+
+    fn list(&self) -> Vec<(String, String)> {
+        self.0.borrow().iter().cloned().collect()
+    }
+}
+
+/// `result`'s error joins the one `failed` holds, so that a frame finishes before it answers.
+fn keep(failed: &mut Result<(), String>, result: Result<(), String>) {
+    let Err(e) = result else { return };
+    match failed {
+        Ok(()) => *failed = Err(e),
+        Err(first) => {
+            first.push_str("; ");
+            first.push_str(&e);
+        }
+    }
+}
+
 struct Live {
+    /// The movie's file name, as its widget asked for it.
+    name: String,
+    errors: MovieErrors,
     def: Rc<MovieDef>,
     player: Player,
     axes: [Axis; 4],
@@ -102,24 +140,36 @@ pub struct Pointer {
 }
 
 impl Live {
-    fn notify_pointer(&mut self, pointer: Pointer) -> Result<(), String> {
+    fn note(&self, result: Result<(), String>) {
+        self.errors.note(&self.name, result);
+    }
+
+    /// An engine `Invoke` whose result the engine does not read.
+    fn send(&mut self, name: &str, args: &[Value]) {
+        let result = self.invoke(name, args);
+        self.note(result);
+    }
+
+    fn notify_pointer(&mut self, pointer: Pointer) {
         let stage = [(self.def.stage[1] - self.def.stage[0]) as f32 / 20.0, (self.def.stage[3] - self.def.stage[2]) as f32 / 20.0];
         let at = [pointer.at[0] * stage[0], pointer.at[1] * stage[1]];
         let left = pointer.buttons & 1 != 0;
         let (was_at, was_left) = self.pointer.unwrap_or(([f32::NAN; 2], false));
-        if at != was_at {
-            self.player.mouse_move(at[0], at[1])?;
-        }
-        match (was_left, left) {
-            (false, true) => self.player.mouse_down()?,
-            (true, false) => self.player.mouse_up()?,
-            _ => {}
-        }
+        // The movie has this state now, whatever its handlers make of it: the next frame sends only what changes.
         self.pointer = Some((at, left));
-        Ok(())
+        if at != was_at {
+            let result = self.player.mouse_move(at[0], at[1]);
+            self.note(result);
+        }
+        let result = match (was_left, left) {
+            (false, true) => self.player.mouse_down(),
+            (true, false) => self.player.mouse_up(),
+            _ => Ok(()),
+        };
+        self.note(result);
     }
 
-    fn button(&mut self, button: i64, action: FlashAction) -> Result<(), String> {
+    fn button(&mut self, button: i64, action: FlashAction) {
         if let Some((index, way)) = axis_of(button) {
             let axis = &mut self.axes[index];
             match action {
@@ -134,10 +184,11 @@ impl Live {
                 _ => {}
             }
         }
-        match action {
+        let result = match action {
             FlashAction::Release => self.player.key_up(key_of(button)),
             _ => self.player.key_down(key_of(button), 0),
-        }
+        };
+        self.note(result);
     }
 
     /// Call `name` if the movie has it: every engine `Invoke` is guarded by `IsAvailable`.
@@ -148,7 +199,7 @@ impl Live {
         Ok(())
     }
 
-    fn analog(&mut self) -> Result<(), String> {
+    fn analog(&mut self) {
         for (index, name) in ["leftAnalog", "rightAnalog"].into_iter().enumerate() {
             let stick = &mut self.analog[index];
             if stick.fresh {
@@ -160,12 +211,11 @@ impl Live {
                 continue;
             }
             let args = [Value::Number(stick.x as f64), Value::Number(stick.y as f64)];
-            self.invoke(name, &args)?;
+            self.send(name, &args);
         }
-        Ok(())
     }
 
-    fn repeat(&mut self, dt: f32) -> Result<(), String> {
+    fn repeat(&mut self, dt: f32) {
         for (index, keys) in AXIS_KEYS.into_iter().enumerate() {
             let axis = &mut self.axes[index];
             if axis.value == 0 {
@@ -176,17 +226,18 @@ impl Live {
                 continue;
             }
             let key = keys[(axis.value > 0) as usize];
-            self.player.key_up(key)?;
-            self.player.key_down(key, 0)?;
+            let result = self.player.key_up(key);
+            self.note(result);
+            let result = self.player.key_down(key, 0);
+            self.note(result);
         }
-        Ok(())
     }
 
     /// `FUN_0061C440`, after a load and after a restart.
-    fn setup(&mut self, language: usize) -> Result<(), String> {
+    fn setup(&mut self, language: usize) {
         // Retail makes these before the first advance as well, while `SHELL.gfx` defines neither yet.
-        self.invoke("confirmButtonReversed", &[Value::Bool(confirm_button_reversed(PLATFORM))])?;
-        self.invoke("setTerritory", &[Value::Str(territory(language).into())])
+        self.send("confirmButtonReversed", &[Value::Bool(confirm_button_reversed(PLATFORM))]);
+        self.send("setTerritory", &[Value::Str(territory(language).into())]);
     }
 }
 
@@ -256,8 +307,9 @@ fn is_shell_movie(file: &str) -> bool {
 /// and the functions it has the engine call in this movie (`LTIAudioSFXVolume` for `audioEnter`, …)
 /// run before the movie's next action. The audio page needs that order: its first frame places the
 /// sliders from the values `audioEnter` sets in the frame before it.
-fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, strings: &Rc<HashMap<u32, String>>, widget: u64, is_shell: bool) -> FsCommandHook {
+fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, strings: &Rc<HashMap<u32, String>>, widget: u64, name: &str, errors: &MovieErrors) -> FsCommandHook {
     let (host, script, strings) = (host.clone(), script.clone(), strings.clone());
+    let (movie, errors, is_shell) = (name.to_string(), errors.clone(), is_shell_movie(name));
     Rc::new(move |command: &str, argument: &str| {
         // `0x61C250` answers these two by their hash and returns before the scripts' handlers (`0x61C2A2`, `0x61C32E`).
         let callback = match mercs2_formats::hash::pandemic_hash_m2(command) {
@@ -277,13 +329,19 @@ fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, strings: &Rc<HashMap<u32
             _ => host.borrow().widgets_ref().get(widget).and_then(|w| w.flash.as_ref()?.callbacks.get(command).copied()),
         };
         if let Some(callback) = callback {
-            script.fire_flash_now(callback, Some(argument.to_string())).map_err(|e| format!("the {command} handler: {e:?}"))?;
+            // The handler answers nothing to the interpreter (`0x0076DD06` calls it and takes the next action), so
+            // its failure does not end the movie's script.
+            errors.note(&movie, script.fire_flash_now(callback, Some(argument.to_string())).map_err(|e| format!("the {command} handler: {e:?}")));
         }
         let invokes = host.borrow_mut().widgets().take_flash_invokes(widget, is_shell);
-        invokes
-            .into_iter()
-            .map(|(name, args)| Ok((name, args.into_iter().map(|a| value_of(a, &strings)).collect::<Result<Vec<_>, String>>()?)))
-            .collect()
+        let mut out = Vec::new();
+        for (name, args) in invokes {
+            match args.into_iter().map(|a| value_of(a, &strings)).collect::<Result<Vec<_>, String>>() {
+                Ok(args) => out.push((name, args)),
+                Err(e) => errors.note(&movie, Err(format!("{name}: {e}"))),
+            }
+        }
+        Ok(out)
     })
 }
 
@@ -321,6 +379,9 @@ pub struct FlashStage {
     minimaps: BTreeMap<u64, MinimapSend>,
     /// The turn each Minimap's movie (by the movie widget) is drawn with, from the widget's `+0x148` (`0x620F00`).
     turns: BTreeMap<u64, f32>,
+    errors: MovieErrors,
+    /// The widgets whose movie's scripts failed while it opened: the port holds no movie for them.
+    unopened: BTreeSet<u64>,
 }
 
 /// `[+0x1010]`, `[+0x1014]`, `[+0x100c]` and `[+0x1000]` of the Minimap widget (whether `minimapInitialize` is due,
@@ -397,7 +458,7 @@ impl FlashStage {
             .ok_or_else(|| format!("{language:?} is not one of the exe's languages (0xCF281C)"))?;
         let strings = Rc::new(assets.strings(language)?);
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font_movie(index))?)?);
-        Ok(FlashStage { assets, language: index, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), messages: Vec::new(), cues: HashMap::new(), pending_operation: None, placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
+        Ok(FlashStage { assets, language: index, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), messages: Vec::new(), cues: HashMap::new(), pending_operation: None, placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new(), errors: MovieErrors::default(), unopened: BTreeSet::new() })
     }
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
@@ -435,14 +496,14 @@ impl FlashStage {
             let state = self.minimaps.entry(id).or_default();
             let live = self.movies.get_mut(&flash).ok_or("the minimap's movie vanished")?;
             if let Some(scale) = init {
-                live.invoke("minimapInitialize", &[crate::widgets::MINIMAP_BASE, scale].map(|n| Value::Number(n as f64)))?;
+                live.send("minimapInitialize", &[crate::widgets::MINIMAP_BASE, scale].map(|n| Value::Number(n as f64)));
             }
             let point = [focus[0] + MINIMAP_OFFSET[0], focus[1] + MINIMAP_OFFSET[1]];
             let (dx, dy) = (state.last[0] - point[0], state.last[1] - point[1]);
             if state.wait < 1 && MINIMAP_MOVE_SQ < dx * dx + dy * dy {
                 state.wait = 2;
                 state.last = point;
-                live.invoke("currentLocation", &point.map(|n| Value::Number(n as f64)))?;
+                live.send("currentLocation", &point.map(|n| Value::Number(n as f64)));
             }
             // `0x620544`: `+0x1000` gathers the frame times; past 1 it restarts and `0x621700` runs. With one player
             // (`0x6CDAC0`) that sends `tetherLocation` only to hide a tether shown before (`+0xFFC`, `0x621803`), which
@@ -503,7 +564,14 @@ impl FlashStage {
     /// Call a function of the shell's movie, if it has one, as the engine's `Invoke` does.
     pub fn call_shell(&mut self, host: &Host, name: &str, args: &[Value]) -> Result<(), String> {
         let id = self.shell_widget(host.borrow().widgets_ref()).ok_or_else(|| format!("{name}: the shell's movie is not up"))?;
-        self.movies.get_mut(&id).ok_or("the shell's movie vanished")?.invoke(name, args)
+        self.movies.get_mut(&id).ok_or("the shell's movie vanished")?.send(name, args);
+        Ok(())
+    }
+
+    /// Every distinct failure of a movie's scripts since the stage opened, as `(movie, message)`. The frame it
+    /// happened in went on, so [`Self::advance`] does not return it.
+    pub fn movie_errors(&self) -> Vec<(String, String)> {
+        self.errors.list()
     }
 
     /// The FSCommands this frame that are the engine's to answer, each with the widget whose movie sent it.
@@ -533,10 +601,11 @@ impl FlashStage {
 
     /// Answer the engine's commands of the movies during play: the sounds, and `preoperation`.
     pub fn answer_play_commands(&mut self, host: &Host) -> Result<(), String> {
+        let mut failed = Ok(());
         for (widget, command, argument) in self.take_commands() {
             match command.as_str() {
                 c if c.starts_with("Sound.") => self.sound(host, c, &argument),
-                "preoperation" => self.preoperation(widget, &argument)?,
+                "preoperation" => keep(&mut failed, self.preoperation(widget, &argument)),
                 other => println!("[unported] {other}({argument}) from the movie of widget {widget}: its engine answer during play (0x0060DE80 / 0x00614540, owner: profile and saves)"),
             }
         }
@@ -547,7 +616,7 @@ impl FlashStage {
                 println!("[unported] 0x0060E209 {command}({argument}): no box took it; 0x614540's answer (owner: profile and saves)");
             }
         }
-        Ok(())
+        failed
     }
 
     /// `FUN_00616A90` during play: a second operation while one is pending is dropped; `load`, `delete`
@@ -566,7 +635,7 @@ impl FlashStage {
                 // `0x616692..0x6166C5`: `overwriteGame` is answered as `saveGame`.
                 let name = if name == "overwriteGame" { "saveGame".to_string() } else { name };
                 let live = self.movies.get_mut(&widget).ok_or_else(|| format!("preoperation({argument}): widget {widget} holds no movie"))?;
-                live.invoke("preopComplete", &[Value::Bool(true), Value::Str(name.into())])?;
+                live.send("preopComplete", &[Value::Bool(true), Value::Str(name.into())]);
             }
             _ => self.pending_operation = Some(argument.to_string()),
         }
@@ -582,20 +651,30 @@ impl FlashStage {
         self.strings.clone()
     }
 
-    fn open_movie(&mut self, name: &str) -> Result<Live, String> {
+    /// The outer error is the file's: it is not there or does not read. The inner one is the movie's scripts'
+    /// failing in its first frame, which leaves the port with no player.
+    fn open_movie(&mut self, name: &str) -> Result<Result<Live, String>, String> {
         let def = movie_def(&mut self.assets, &mut self.defs, name)?;
         let mut movie = Movie::new(def.clone())?;
         movie.font_lib = Some(self.fonts.clone());
         movie.strings = Some(self.strings.clone());
-        Ok(Live { def, player: Player::new(movie)?, axes: Default::default(), analog: Default::default(), pointer: None })
+        let errors = self.errors.clone();
+        Ok(Player::new(movie).map(|player| Live { name: name.to_string(), errors, def, player, axes: Default::default(), analog: Default::default(), pointer: None }))
     }
 
-    /// A movie opened for `widget`, with the scripts' FSCommand handlers wired into its player.
-    fn open_live(&mut self, host: &Host, script: &Rc<ScriptHost>, widget: u64, file: &str) -> Result<Live, String> {
-        let mut live = self.open_movie(file)?;
-        live.player.fscommand_hook = Some(fscommand_hook(host, script, &self.strings, widget, is_shell_movie(file)));
-        live.setup(self.language)?;
-        Ok(live)
+    /// A movie opened for `widget`, with the scripts' FSCommand handlers wired into its player; `None` when its
+    /// scripts failed as it opened, which is recorded.
+    fn open_live(&mut self, host: &Host, script: &Rc<ScriptHost>, widget: u64, file: &str) -> Result<Option<Live>, String> {
+        let mut live = match self.open_movie(file)? {
+            Ok(live) => live,
+            Err(e) => {
+                self.errors.note(file, Err(e));
+                return Ok(None);
+            }
+        };
+        live.player.fscommand_hook = Some(fscommand_hook(host, script, &self.strings, widget, file, &self.errors));
+        live.setup(self.language);
+        Ok(Some(live))
     }
 
     /// Serve one script request. The host is only borrowed between movie calls: a movie's FSCommand
@@ -613,9 +692,15 @@ impl FlashStage {
         match request {
             FlashRequest::Open { file: None, .. } => {
                 self.movies.remove(&widget);
+                self.unopened.remove(&widget);
             }
             FlashRequest::Open { file: Some(file), done } => {
-                let live = self.open_live(host, script, widget, &file)?;
+                self.unopened.remove(&widget);
+                let Some(live) = self.open_live(host, script, widget, &file)? else {
+                    self.movies.remove(&widget);
+                    self.unopened.insert(widget);
+                    return Ok(());
+                };
                 self.movies.insert(widget, live);
                 if let Some(done) = done {
                     host.borrow_mut().widgets().fire_flash(done, None);
@@ -624,18 +709,21 @@ impl FlashStage {
             FlashRequest::Restart => {
                 let name = host.borrow().widgets_ref().get(widget).and_then(|w| w.flash.as_ref()).map(|f| f.swf.clone()).unwrap_or_default();
                 if self.movies.contains_key(&widget) {
-                    let live = self.open_live(host, script, widget, &name)?;
-                    self.movies.insert(widget, live);
+                    if let Some(live) = self.open_live(host, script, widget, &name)? {
+                        self.movies.insert(widget, live);
+                    }
                 }
             }
+            // Its failure is recorded, and the port has nothing to hand the request to.
+            _ if self.unopened.contains(&widget) => {}
             request => {
                 let live = self.movies.get_mut(&widget).ok_or_else(|| format!("a script drove flash widget {widget}, which holds no movie: {request:?}"))?;
                 match request {
                     FlashRequest::Invoke { name, args } => {
                         let args = args.into_iter().map(|a| value_of(a, &self.strings)).collect::<Result<Vec<Value>, String>>()?;
-                        live.invoke(&name, &args)?;
+                        live.send(&name, &args);
                     }
-                    FlashRequest::Input { button, action } => live.button(button, action)?,
+                    FlashRequest::Input { button, action } => live.button(button, action),
                     FlashRequest::Analog { right, x, y } => live.analog[right as usize] = Analog { x, y, fresh: true },
                     FlashRequest::Open { .. } | FlashRequest::Restart => unreachable!("matched above"),
                 }
@@ -647,16 +735,27 @@ impl FlashStage {
     /// Serve the scripts' requests and step the movies. A movie's FSCommand reaches the handler a
     /// script registered for it while the movie runs (see [`fscommand_hook`]); the ones the engine
     /// answers itself are kept for [`Self::take_commands`].
+    ///
+    /// A movie's script failure ends nothing but that script ([`Self::movie_errors`]). An error returned here is
+    /// the engine's own (a movie file that does not read, a request for a widget with no movie), and it is
+    /// returned after the whole frame has run.
     pub fn advance(&mut self, host: &Host, script: &Rc<ScriptHost>, dt: f32, pointer: Pointer) -> Result<(), String> {
         // Play answers them after each advance; the shell has its own boxes.
         self.messages.clear();
+        let mut failed = Ok(());
         let requests = host.borrow_mut().widgets().take_flash_requests();
         for (widget, request) in requests {
-            self.serve(host, script, widget, request)?;
+            keep(&mut failed, self.serve(host, script, widget, request));
         }
         let movies = &mut self.movies;
-        crate::gps::update(host, dt, &mut |widget, name, args| movies.get_mut(&widget).map_or(Ok(()), |live| live.invoke(name, args)))?;
-        self.drive_minimaps(host, dt)?;
+        let gps = crate::gps::update(host, dt, &mut |widget, name, args| {
+            if let Some(live) = movies.get_mut(&widget) {
+                live.send(name, args);
+            }
+            Ok(())
+        });
+        keep(&mut failed, gps);
+        keep(&mut failed, self.drive_minimaps(host, dt));
         let ids: Vec<u64> = self.movies.keys().copied().collect();
         for id in ids {
             let state = host.borrow().widgets_ref().get(id).and_then(|w| Some((w.visible, w.flash.as_ref()?.playing, w.flash.as_ref()?.play_speed)));
@@ -665,19 +764,26 @@ impl FlashStage {
                 continue;
             };
             let live = self.movies.get_mut(&id).ok_or("a movie vanished mid-frame")?;
-            live.notify_pointer(pointer)?;
-            live.analog()?;
-            live.repeat(dt)?;
+            live.notify_pointer(pointer);
+            live.analog();
+            live.repeat(dt);
             if playing && visible {
                 let (assets, defs) = (&mut self.assets, &mut self.defs);
-                live.player.advance_with((dt * speed) as f64 * 1000.0, &mut |url| movie_def(assets, defs, url))?;
+                let result = live.player.advance_with((dt * speed) as f64 * 1000.0, &mut |url| movie_def(assets, defs, url));
+                live.note(result);
             }
             // `0x61B6CB`: after the `topbar` movie's advance, the PDA map's driver, on the registered widget's movie.
             if self.swf_hash(host, id) == Some(crate::pda_map::TOPBAR) {
                 let registered = host.borrow().widgets_ref().pda_map_ref().widget;
                 let strings = self.strings.clone();
-                let player = registered.and_then(|w| self.movies.get_mut(&w)).map(|l| &mut l.player);
-                crate::pda_map::drive(host, player, &mut |name| name_text(name, &strings))?;
+                let mut text = |name: &str| name_text(name, &strings);
+                match registered.and_then(|w| self.movies.get_mut(&w)) {
+                    Some(map) => {
+                        let result = crate::pda_map::drive(host, Some(&mut map.player), &mut text);
+                        map.note(result);
+                    }
+                    None => keep(&mut failed, crate::pda_map::drive(host, None, &mut text)),
+                }
             }
             let live = self.movies.get_mut(&id).ok_or("a movie vanished mid-frame")?;
             for line in std::mem::take(&mut live.player.traces) {
@@ -692,7 +798,7 @@ impl FlashStage {
                 }
             }
         }
-        Ok(())
+        failed
     }
 
     /// Call `name` in every live movie; says which had it.
@@ -716,7 +822,7 @@ impl FlashStage {
         Ok(out)
     }
 
-    /// A line per live movie, for a probe.
+    /// A line per live movie, then a line per failure of a movie's scripts, for a probe.
     pub fn describe(&self, tree: &WidgetTree) -> Vec<String> {
         self.movies
             .iter()
@@ -724,6 +830,7 @@ impl FlashStage {
                 let frame = live.player.movie.clip(live.player.movie.root).map(|c| c.frame);
                 format!("widget {id}: frame {frame:?} shown {} playing {:?}", tree.shown(*id), tree.get(*id).and_then(|w| w.flash.as_ref()).map(|f| f.playing))
             })
+            .chain(self.movie_errors().into_iter().map(|(movie, message)| format!("error in {movie}: {message}")))
             .collect()
     }
 
@@ -795,7 +902,9 @@ impl LoadingScreen {
         if self.closed {
             return Ok(());
         }
-        self.live.player.advance((dt * self.speed) as f64 * 1000.0)?;
+        // A script that fails ends neither the commands the movie sent before it nor the screen.
+        let result = self.live.player.advance((dt * self.speed) as f64 * 1000.0);
+        self.live.note(result);
         for line in std::mem::take(&mut self.live.player.traces) {
             println!("[flash] {line}");
         }
@@ -803,7 +912,7 @@ impl LoadingScreen {
             match command.as_str() {
                 "wipeComplete" => {
                     self.speed = 1.0;
-                    self.live.invoke("skullSpin", &[Value::Bool(true)])?;
+                    self.live.send("skullSpin", &[Value::Bool(true)]);
                 }
                 "close" => self.closed = true,
                 _ => {}
@@ -815,7 +924,8 @@ impl LoadingScreen {
     /// `Gui.OnGlobalExit`: fade the screen out.
     pub fn global_exit(&mut self) -> Result<(), String> {
         self.speed = LOADING_FAST;
-        self.live.invoke("fadeOut", &[Value::Bool(true)])
+        self.live.send("fadeOut", &[Value::Bool(true)]);
+        Ok(())
     }
 
     /// Whether the movie has said `close`: the screen is gone.
@@ -832,8 +942,8 @@ impl LoadingScreen {
 impl FlashStage {
     /// Open the engine's loading screen from this stage's WADs, with its fonts and strings.
     pub fn loading_screen(&mut self) -> Result<LoadingScreen, String> {
-        let mut live = self.open_movie(LoadingScreen::MOVIE)?;
-        live.setup(self.language)?;
+        let mut live = self.open_movie(LoadingScreen::MOVIE)??;
+        live.setup(self.language);
         Ok(LoadingScreen { live, speed: LOADING_FAST, closed: false })
     }
 }
@@ -875,6 +985,187 @@ fn movie_def(assets: &mut WadImages, defs: &mut HashMap<String, Rc<MovieDef>>, n
 fn read_movie(assets: &mut WadImages, stem: &str) -> Result<MovieDef, String> {
     let bytes = assets.movie(stem)?;
     MovieDef::read(&bytes).map_err(|e| format!("{stem}: {e}"))
+}
+
+/// One movie's script failing reaches that script and nothing else of the frame. The movies are made here; the
+/// stage they run on reads its fonts and strings from the game's data.
+#[cfg(all(test, feature = "retail"))]
+mod movie_failures {
+    use super::*;
+    use mercs2_formats::gfx_def::{Control, Timeline};
+    use mercs2_ui::WidgetKind;
+
+    /// A jump to itself: the player's action budget ends it, and no opcode the player lacks is needed.
+    const RUNAWAY: [u8; 5] = [0x99, 2, 0, 0xFB, 0xFF];
+    const BUDGET: &str = "a script ran past the action budget";
+    /// One step of a 30 frames a second movie, in seconds.
+    const STEP: f32 = 0.04;
+
+    fn fscommand(command: &str, argument: &str) -> Vec<u8> {
+        let body = [format!("FSCommand:{command}").as_bytes(), &[0], argument.as_bytes(), &[0]].concat();
+        let mut code = vec![0x83];
+        code.extend((body.len() as u16).to_le_bytes());
+        code.extend(body);
+        code
+    }
+
+    /// `function <name>() { <body> }`.
+    fn function(name: &str, body: &[u8]) -> Vec<u8> {
+        let head = [name.as_bytes(), &[0, 0, 0], &(body.len() as u16).to_le_bytes()].concat();
+        let mut code = vec![0x9B];
+        code.extend((head.len() as u16).to_le_bytes());
+        code.extend(head);
+        code.extend(body);
+        code
+    }
+
+    struct Scene {
+        stage: FlashStage,
+        host: Host,
+        script: Rc<ScriptHost>,
+    }
+
+    impl Scene {
+        fn new() -> Scene {
+            let vz = mercs2_formats::game_paths::local_config_vz_wad(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+            let vz = vz.to_str().expect("a UTF-8 path").to_string();
+            let wads = crate::shell::shell_wads(&vz).expect("the shell's WADs");
+            Scene {
+                stage: FlashStage::open(&wads, "english").expect("the stage"),
+                host: Rc::new(RefCell::new(GameScriptHost::new("vz"))),
+                script: Rc::new(ScriptHost::bare().expect("a script host")),
+            }
+        }
+
+        /// A widget asking for a movie whose frames run `frames`.
+        fn open(&mut self, name: &str, frames: [Vec<u8>; 3]) -> u64 {
+            let mut def = MovieDef { stage: [0, 25600, 0, 14400], frame_rate: 30.0, ..MovieDef::default() };
+            let frames = frames.into_iter().map(|code| if code.is_empty() { vec![] } else { vec![Control::Action(code)] }).collect();
+            def.timeline = Timeline { declared_frames: 3, frames, ..Timeline::default() };
+            self.stage.defs.insert(name.to_string(), Rc::new(def));
+            let mut host = self.host.borrow_mut();
+            let widget = host.widgets().create(WidgetKind::Flash);
+            host.widgets().request_flash(widget, FlashRequest::Open { file: Some(format!("{name}.swf")), done: None });
+            host.widgets().get_mut(widget).and_then(|w| w.flash.as_mut()).expect("a flash widget").swf = format!("{name}.swf");
+            widget
+        }
+
+        fn ask(&mut self, widget: u64, request: FlashRequest) {
+            self.host.borrow_mut().widgets().request_flash(widget, request);
+        }
+
+        fn advance(&mut self) -> Result<(), String> {
+            self.stage.advance(&self.host, &self.script, STEP, Pointer::default())
+        }
+
+        fn frame(&self, widget: u64) -> u16 {
+            let movie = &self.stage.movies[&widget].player.movie;
+            movie.clip(movie.root).expect("a root").frame
+        }
+
+        /// The PDA map placing blips on a movie that is not there: its driver, when it runs, goes back to waiting.
+        fn arm_the_map(&mut self) {
+            let mut host = self.host.borrow_mut();
+            let holds_no_movie = host.widgets().create(WidgetKind::Flash);
+            let map = host.widgets().pda_map();
+            map.register(holds_no_movie);
+            map.state = 2;
+        }
+
+        fn map_state(&self) -> u32 {
+            self.host.borrow().widgets_ref().pda_map_ref().state
+        }
+
+        fn commands(&mut self) -> Vec<(u64, String, String)> {
+            self.stage.take_commands()
+        }
+    }
+
+    /// The movie's second and third frames send `command` and then fail.
+    fn failing() -> [Vec<u8>; 3] {
+        let frame = [fscommand("Sound.Play", "before"), RUNAWAY.to_vec()].concat();
+        [vec![], frame.clone(), frame]
+    }
+
+    fn healthy() -> [Vec<u8>; 3] {
+        [vec![], fscommand("Sound.Play", "after"), vec![]]
+    }
+
+    fn sound(widget: u64, cue: &str) -> (u64, String, String) {
+        (widget, "Sound.Play".to_string(), cue.to_string())
+    }
+
+    #[test]
+    fn a_failing_movie_leaves_the_rest_of_the_frame_to_run() {
+        let mut scene = Scene::new();
+        let broken = scene.open("broken", failing());
+        let topbar = scene.open("topbar", healthy());
+        assert!(broken < topbar, "the failing movie steps first");
+        scene.arm_the_map();
+        scene.advance().expect("a script's failure is not the frame's");
+        assert_eq!(scene.frame(topbar), 1, "the second movie advanced");
+        assert_eq!(scene.commands(), [sound(broken, "before"), sound(topbar, "after")], "both movies' commands are served");
+        assert_eq!(scene.map_state(), 1, "the map driver ran");
+        let once = vec![("broken.swf".to_string(), BUDGET.to_string())];
+        assert_eq!(scene.stage.movie_errors(), once);
+        scene.advance().expect("nor on the next frame");
+        assert_eq!(scene.frame(broken), 2, "the failing movie goes on stepping");
+        assert_eq!(scene.commands(), [sound(broken, "before")]);
+        assert_eq!(scene.stage.movie_errors(), once, "a failure that repeats is recorded once");
+        let described = scene.stage.describe(scene.host.borrow().widgets_ref());
+        assert!(described.contains(&format!("error in broken.swf: {BUDGET}")), "{described:?}");
+    }
+
+    #[test]
+    fn the_map_driver_runs_after_a_topbar_that_failed() {
+        let mut scene = Scene::new();
+        let topbar = scene.open("topbar", failing());
+        scene.arm_the_map();
+        scene.advance().expect("a script's failure is not the frame's");
+        assert_eq!(scene.commands(), [sound(topbar, "before")]);
+        assert_eq!(scene.map_state(), 1, "the map driver ran");
+    }
+
+    #[test]
+    fn a_failing_call_leaves_the_later_requests() {
+        let mut scene = Scene::new();
+        let broken = scene.open("broken", [function("f", &RUNAWAY), vec![], vec![]]);
+        let good = scene.open("good", [function("g", &fscommand("Sound.Play", "asked")), vec![], vec![]]);
+        scene.ask(broken, FlashRequest::Invoke { name: "f".into(), args: vec![] });
+        scene.ask(good, FlashRequest::Invoke { name: "g".into(), args: vec![] });
+        // The calls run as the requests are served, before the movies step.
+        scene.advance().expect("a script's failure is not the frame's");
+        assert_eq!(scene.stage.movies[&good].player.fscommands, [], "drained by the frame");
+        assert_eq!(scene.commands(), [sound(good, "asked")]);
+        assert_eq!(scene.stage.movie_errors(), [("broken.swf".to_string(), BUDGET.to_string())]);
+    }
+
+    #[test]
+    fn a_movie_that_fails_as_it_opens_leaves_the_others_open() {
+        let mut scene = Scene::new();
+        let broken = scene.open("broken", [RUNAWAY.to_vec(), vec![], vec![]]);
+        let good = scene.open("good", healthy());
+        scene.ask(broken, FlashRequest::Invoke { name: "f".into(), args: vec![] });
+        scene.advance().expect("a script's failure is not the frame's, nor is a request the lost movie cannot take");
+        assert!(!scene.stage.movies.contains_key(&broken), "the player cannot be made");
+        assert_eq!(scene.frame(good), 1);
+        assert_eq!(scene.commands(), [sound(good, "after")]);
+        assert_eq!(scene.stage.movie_errors(), [("broken.swf".to_string(), BUDGET.to_string())]);
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_is_answered_after_the_frame() {
+        let mut scene = Scene::new();
+        {
+            let mut host = scene.host.borrow_mut();
+            let widget = host.widgets().create(WidgetKind::Flash);
+            host.widgets().request_flash(widget, FlashRequest::Open { file: Some("no_such_movie.swf".into()), done: None });
+        }
+        let good = scene.open("good", healthy());
+        assert!(scene.advance().is_err(), "the engine's own error comes back");
+        assert_eq!(scene.frame(good), 1, "after the frame ran");
+        assert_eq!(scene.commands(), [sound(good, "after")]);
+    }
 }
 
 #[cfg(test)]
