@@ -12,16 +12,17 @@
 
 use mercs2_core::math::floor;
 
-/// `0x6D0000`: bytes copied between two pose records.
-pub const POSE_COPY_LEN: usize = 0x74;
+/// The size of one of the session's per-player records, two of which sit at session `+0x36D0` (`0x6CF9C0`); the record
+/// `0x6D0000` copies. It is not the pose record of the packers.
+pub const PLAYER_RECORD_LEN: usize = 0x74;
 
-/// The offsets (words) of [`POSE_COPY_LEN`] that `0x6D0000` moves as integers with `mov`; every other word moves as an
-/// x87 `fld` / `fstp` of a single.
-const POSE_COPY_INT_WORDS: [usize; 8] = [0x00, 0x04, 0x14, 0x24, 0x34, 0x44, 0x54, 0x64];
+/// The offsets (words) of a [`PLAYER_RECORD_LEN`] record that `0x6D0000` moves as integers with `mov`; every other word
+/// moves as an x87 `fld` / `fstp` of a single.
+const PLAYER_RECORD_INT_WORDS: [usize; 8] = [0x00, 0x04, 0x14, 0x24, 0x34, 0x44, 0x54, 0x64];
 
 /// A single through `fld m32` / `fstp m32`: a signalling NaN leaves quiet (the processor sets the top mantissa bit at the
 /// load), every other value is unchanged.
-fn x87_copy_f32(bits: u32) -> u32 {
+pub(crate) fn x87_copy_f32(bits: u32) -> u32 {
     let is_nan = (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0;
     if is_nan {
         bits | 0x0040_0000
@@ -30,12 +31,13 @@ fn x87_copy_f32(bits: u32) -> u32 {
     }
 }
 
-/// `0x6D0000` (`eax` = destination, `ecx` = source): copies a 0x74-byte pose record word by word, the integer words
-/// (`+0`, `+4`, `+0x14`, `+0x24`, `+0x34`, `+0x44`, `+0x54`, `+0x64`) with `mov`, the other twenty-one with `fld` / `fstp`.
-pub fn copy_pose_record(dst: &mut [u8; POSE_COPY_LEN], src: &[u8; POSE_COPY_LEN]) {
-    for at in (0..POSE_COPY_LEN).step_by(4) {
+/// `0x6D0000` (`eax` = destination, `ecx` = source): copies one per-player record of the session word by word, the integer
+/// words (`+0`, `+4`, `+0x14`, `+0x24`, `+0x34`, `+0x44`, `+0x54`, `+0x64`) with `mov`, the other twenty-one with
+/// `fld` / `fstp`.
+pub fn copy_player_record(dst: &mut [u8; PLAYER_RECORD_LEN], src: &[u8; PLAYER_RECORD_LEN]) {
+    for at in (0..PLAYER_RECORD_LEN).step_by(4) {
         let w = u32::from_le_bytes([src[at], src[at + 1], src[at + 2], src[at + 3]]);
-        let w = if POSE_COPY_INT_WORDS.contains(&at) { w } else { x87_copy_f32(w) };
+        let w = if PLAYER_RECORD_INT_WORDS.contains(&at) { w } else { x87_copy_f32(w) };
         dst[at..at + 4].copy_from_slice(&w.to_le_bytes());
     }
 }
