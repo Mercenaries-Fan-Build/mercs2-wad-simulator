@@ -153,6 +153,11 @@ impl MappedImage {
         Ok(MappedImage { runs, imports, slots, securom })
     }
 
+    /// `n` bytes at `va`, when one mapped run holds them all.
+    pub fn bytes(&self, va: u32, n: usize) -> Option<Vec<u8>> {
+        self.runs.iter().find_map(|(at, b)| b.get(va.checked_sub(*at)? as usize..)?.get(..n).map(<[u8]>::to_vec))
+    }
+
     pub fn end(&self) -> u32 {
         self.runs.iter().map(|(va, b)| va + b.len() as u32).max().unwrap_or(0)
     }
