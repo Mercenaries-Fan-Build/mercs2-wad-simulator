@@ -263,6 +263,39 @@ pub fn sphere_capsule_hit(a: &SphereShape, b: &CapsuleShape, world_from_a: &Tran
     Some(CastPoint { position, normal: [n[0], n[1], n[2], st(fsub(ld(dist), ld(sum_r)))] })
 }
 
+/// agent2 #37's getPenetrations `0x8B51C0(cdBodyA, cdBodyB, input, collector)` (the record's; the instance's slot `+0x0C`
+/// `0x8B53E0` forwards to it), whether it hands the pair to the collector's slot 1: L = A's translation P in B's space
+/// ([`to_box_space`]); c = the half extent per lane unless it is above |L| (ordered), then |L|, with the sign bit of L
+/// xored in; q = c to the world by B's transform; D = f32(q − P); sumR = f32(rB + rA); the pair goes to the collector
+/// only when f32((Dy² + Dx²) + Dz²) < sumR² (ordered; the product unrounded). The input's tolerance is not read.
+pub fn sphere_box_penetrates(a: &SphereShape, b: &BoxShape, world_from_a: &Transform, world_from_b: &Transform) -> bool {
+    let p = [world_from_a[12], world_from_a[13], world_from_a[14], world_from_a[15]];
+    let l = to_box_space(world_from_b, &p);
+    let c = [0, 1, 2, 3].map(|k| {
+        let abs = l[k].abs();
+        let c = if ld(b.half_extents[k]) > ld(abs) { abs } else { b.half_extents[k] };
+        f32::from_bits(c.to_bits() ^ (l[k].to_bits() & 0x8000_0000))
+    });
+    let q = transform_position(world_from_b, &c);
+    let d = [0, 1, 2].map(|k| ld(st(fsub(ld(q[k]), ld(p[k])))));
+    let sum_r = ld(st(fadd(ld(b.radius), ld(a.radius))));
+    let len2 = ld(st(fadd(fadd(fmul(d[1], d[1]), fmul(d[0], d[0])), fmul(d[2], d[2]))));
+    len2 < fmul(sum_r, sum_r)
+}
+
+/// `0x88EAA0(out; T, p)`: p in T's space, the fourth lane +0: f32(p − t) per lane, then the dot with each rotation column.
+fn to_box_space(t: &Transform, p: &Vec4) -> Vec4 {
+    let r = [0, 1, 2].map(|k| ld(st(fsub(ld(p[k]), ld(t[12 + k])))));
+    let col = |c: usize| [ld(t[4 * c]), ld(t[4 * c + 1]), ld(t[4 * c + 2])];
+    let (c0, c1, c2) = (col(0), col(1), col(2));
+    [
+        st(fadd(fadd(fmul(r[1], c0[1]), fmul(r[0], c0[0])), fmul(r[2], c0[2]))),
+        st(fadd(fadd(fmul(c1[2], r[2]), fmul(c1[0], r[0])), fmul(c1[1], r[1]))),
+        st(fadd(fadd(fmul(r[2], c2[2]), fmul(c2[1], r[1])), fmul(c2[0], r[0]))),
+        0.0,
+    ]
+}
+
 /// What agent2 #37 finds for a sphere (A) against a box (B): the body of its process `0x8B5400` and of its instance
 /// getClosestPoints `0x8B58A0`. L = A's translation in B's space (`0x88EAA0`); per lane c = |L| when the half extent is
 /// above it (ordered), else the half extent, and e = f32(c − |L|). With e < 0 (ordered) in any of x, y, z (the lane 3 bit
@@ -278,15 +311,9 @@ pub fn sphere_capsule_hit(a: &SphereShape, b: &CapsuleShape, world_from_a: &Tran
 pub fn sphere_box_hit(a: &SphereShape, b: &BoxShape, world_from_a: &Transform, world_from_b: &Transform, tolerance: f32, stale_w: f32) -> Option<CastPoint> {
     let p = [world_from_a[12], world_from_a[13], world_from_a[14], world_from_a[15]];
     let t = world_from_b;
-    let r = [0, 1, 2].map(|k| ld(st(fsub(ld(p[k]), ld(t[12 + k])))));
     let col = |c: usize| [ld(t[4 * c]), ld(t[4 * c + 1]), ld(t[4 * c + 2])];
     let (c0, c1, c2) = (col(0), col(1), col(2));
-    let l = [
-        st(fadd(fadd(fmul(r[1], c0[1]), fmul(r[0], c0[0])), fmul(r[2], c0[2]))),
-        st(fadd(fadd(fmul(c1[2], r[2]), fmul(c1[0], r[0])), fmul(c1[1], r[1]))),
-        st(fadd(fadd(fmul(r[2], c2[2]), fmul(c2[1], r[1])), fmul(c2[0], r[0]))),
-        0.0,
-    ];
+    let l = to_box_space(t, &p);
     let abs = l.map(f32::abs);
     let c = [0, 1, 2, 3].map(|k| if ld(b.half_extents[k]) > ld(abs[k]) { abs[k] } else { b.half_extents[k] });
     let e = [0, 1, 2, 3].map(|k| st(fsub(ld(c[k]), ld(abs[k]))));
@@ -580,6 +607,55 @@ mod fn_vectors_agent2 {
 
     fn lanes(b: &[u8], off: usize) -> Vec4 {
         [0, 4, 8, 12].map(|k| f32::from_bits(word(b, off + k)))
+    }
+
+    /// A getPenetrations vectors file (slot `+0x0C`): the collector's slot 1 ran (sink `+8` advanced) exactly when the
+    /// port says the pair penetrates.
+    fn penetrates_agrees(text: &str, function: &str, hit: impl Fn(&[u8], &[u8], &Transform, &Transform) -> bool) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut yes, mut no) = (0, 0);
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            if c.outputs[0][..8] != c.inputs[6][..8] && word(&c.outputs[0], 8) == word(&c.inputs[6], 8) {
+                bad.push(format!("case {}: the exe wrote the sink without a call", c.index));
+            }
+            let calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
+            let got = hit(&c.inputs[1], &c.inputs[2], &transform(&c.inputs[3]), &transform(&c.inputs[4]));
+            // on a call the stub stored the two cdBodies it was handed, two different buffers
+            if calls == 1 && word(&c.outputs[0], 0) == word(&c.outputs[0], 4) {
+                bad.push(format!("case {}: the collector got one body twice", c.index));
+            }
+            if calls > 1 || (calls == 1) != got {
+                bad.push(format!("case {}: exe calls {calls}, port {got}", c.index));
+            }
+            yes += usize::from(got);
+            no += usize::from(!got);
+        }
+        assert!(bad.is_empty(), "{} cases differ: {bad:#?}", bad.len());
+        assert!(yes > 0 && no > 0, "both outcomes reached: {yes} yes, {no} no");
+    }
+
+    /// `0x8B2B10`, agent2 #33's slot `+0x0C`: [`sphere_capsule_penetrates`].
+    #[test]
+    fn fn_008b2b10_sphere_capsule_penetrates() {
+        penetrates_agrees(include_str!("../../tests/fn_vectors/008b2b10.vec"), "0x008b2b10", |a, b, ta, tb| sphere_capsule_penetrates(&sphere(a), &capsule(b), ta, tb));
+    }
+
+    /// `0x8B53E0`, agent2 #37's slot `+0x0C`: [`sphere_box_penetrates`].
+    #[test]
+    fn fn_008b53e0_sphere_box_penetrates() {
+        penetrates_agrees(include_str!("../../tests/fn_vectors/008b53e0.vec"), "0x008b53e0", |a, b, ta, tb| {
+            sphere_box_penetrates(&sphere(a), &BoxShape { radius: f32::from_bits(word(b, 0x10)), half_extents: lanes(b, 0x20) }, ta, tb)
+        });
+    }
+
+    /// `0x8B68C0`, agent2 #38's slot `+0x0C`: [`crate::hkp::agent2::capsule_capsule_penetrates`].
+    #[test]
+    fn fn_008b68c0_capsule_capsule_penetrates() {
+        penetrates_agrees(include_str!("../../tests/fn_vectors/008b68c0.vec"), "0x008b68c0", |a, b, ta, tb| crate::hkp::agent2::capsule_capsule_penetrates(&capsule(a), &capsule(b), ta, tb));
     }
 
     /// `0x8B2F00`, agent2 #33's instance getClosestPoints.
