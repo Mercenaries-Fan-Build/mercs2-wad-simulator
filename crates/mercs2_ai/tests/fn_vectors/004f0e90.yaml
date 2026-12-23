@@ -1,0 +1,63 @@
+# 0x4F0E90 Chatter::kind_cooldown (post.rs). ecx = kind, edi = the manager; reads byte [0xCFDD19], the key index at
+# edi+0xE77C (0x8242B0, 0x200 slots), the row of the slot at edi+0xE37A+2*slot (of a miss, edi+0xE378) and the seconds
+# edi+0xD75C+4*row. Returns them in xmm0, 0.0 when the byte is 0 or the row is negative. edi here is the manager 0x14BAF08
+# ([0x1175D24]). Slots used: 5 (key 5), 6 (key 0x205, which collides with 5 and is found one slot on), 0x34 (key 0x1234),
+# 0 (key 0x200) and 0x1FF (key 0x3FF, to reach the end of the table). Kind 0x405 collides and misses at the empty slot 7.
+name: fn_004f0e90
+function: 0x004f0e90
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: kind, kind: int, reg: ecx, min: 1, max: 0x500, edges: none}
+  - {name: mgr, kind: int, reg: edi, default: 0x014BAF08, edges: none, min: 0x014BAF08, max: 0x014BAF08}
+  - {name: on, kind: global, address: 0x00CFDD19, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - name: keys
+    kind: global
+    address: 0x014C9684
+    size: 0x800
+    fields:
+      - {name: k0, offset: 0x000, kind: int, min: 0x200, max: 0x200, default: 0x200, edges: none}
+      - {name: k5, offset: 0x014, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: k6, offset: 0x018, kind: int, min: 0x205, max: 0x205, default: 0x205, edges: none}
+      - {name: k52, offset: 0x0D0, kind: int, min: 0x1234, max: 0x1234, default: 0x1234, edges: none}
+      - {name: k511, offset: 0x7FC, kind: int, min: 0x3FF, max: 0x3FF, default: 0x3FF, edges: none}
+  - name: rows
+    kind: global
+    address: 0x014C9280
+    size: 0x402
+    fields:
+      - {name: miss, offset: 0x000, kind: u16, min: 0, max: 5, default: 0xFFFF, edges: none}
+      - {name: r0, offset: 0x002, kind: u16, min: 0, max: 5, default: 1, edges: none}
+      - {name: r5, offset: 0x00C, kind: u16, min: 0, max: 5, default: 2, edges: none}
+      - {name: r6, offset: 0x00E, kind: u16, min: 0, max: 5, default: 3, edges: none}
+      - {name: r52, offset: 0x06A, kind: u16, min: 0, max: 5, default: 4, edges: none}
+      - {name: r511, offset: 0x400, kind: u16, min: 0, max: 5, default: 5, edges: none}
+  - name: seconds
+    kind: global
+    address: 0x014C8664
+    size: 24
+    fields:
+      - {name: s0, offset: 0, kind: f32, min: -5, max: 5, default: 1.25, edges: none}
+      - {name: s1, offset: 4, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: s2, offset: 8, kind: f32, min: -5, max: 5, default: 2.5, edges: none}
+      - {name: s3, offset: 12, kind: f32, min: -5, max: 5, default: -1.0, edges: none}
+      - {name: s4, offset: 16, kind: f32, min: -5, max: 5, default: "nan", edges: none}
+      - {name: s5, offset: 20, kind: f32, min: -5, max: 5, default: "inf", edges: none}
+capture: [xmm0_lo32]
+cases:
+  - {kind: 5}
+  - {kind: 0x205}
+  - {kind: 0x1234}
+  - {kind: 0x200}
+  - {kind: 0x3FF}
+  - {kind: 0x405}
+  - {kind: 0}
+  - {kind: 77}
+  - {kind: 77, rows: {miss: 0}}
+  - {kind: 77, rows: {miss: 0x8000}}
+  - {kind: 5, on: {v: 0}}
+  - {kind: 5, rows: {r5: 0xFFFF}}
+  - {kind: 5, rows: {r5: 0}}
+  - {kind: 0x205, rows: {r6: 4}}
+  - {kind: 0x205, rows: {r6: 1}, seconds: {s1: "-0"}}
+generate: {seed: 47, count: 40, edges: false}
