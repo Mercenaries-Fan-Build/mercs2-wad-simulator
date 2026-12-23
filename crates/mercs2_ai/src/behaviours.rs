@@ -946,7 +946,7 @@ fn walk_on<T: Stroll + ?Sized>(tree: &mut T, node: usize, heading: [f32; 3], tur
 
 /// The last stage (`0x595765..0x5958A1`): moves the cursor on when the point at it is within reach on the ground, or
 /// near and passed along the leg to the next; after the last point the path is empty.
-pub fn advance(path: &mut Path, at: [f32; 3]) {
+fn advance(path: &mut Path, at: [f32; 3]) {
     let cursor = path.cursor as i32;
     let last = path.count.wrapping_sub(1);
     let target = point(&path.points, cursor);
@@ -998,7 +998,7 @@ pub trait Bystander {
     fn rotation(&self, guid: u32) -> Option<[f32; 4]>;
     /// The velocity of `guid`'s object, the pool `0x17BF8A0` row's vtable `+0x4C` (`0x593DD0`, `0x594E42`).
     fn velocity(&self, guid: u32) -> Option<[f32; 3]>;
-    /// The `+4` of `guid`'s row in the pool `0x17BC228`, its radius.
+    /// The `+4` of `guid`'s `_HumanPhysics` row (pool `0x17BC228`), the record's proxy capsule radius.
     fn radius(&self, guid: u32) -> Option<f32>;
     /// The entities of list `list` (0, 1, 2) of the three `0x59B200` walks, in its order: the lists `0x402AE0`,
     /// `0x43CB80` and `0x435D40` answer. What each holds is not identified.
