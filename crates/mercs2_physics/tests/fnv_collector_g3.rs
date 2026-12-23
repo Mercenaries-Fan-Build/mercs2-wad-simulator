@@ -540,6 +540,37 @@ mod tail {
     }
 }
 
+mod velocity {
+    use super::support::*;
+    use mercs2_physics::hkp::motion::Motion;
+
+    /// `0x412710`, `Motion::point_velocity`: the four words it writes.
+    #[test]
+    fn fn_00412710_point_velocity() {
+        let v = load(include_str!("fn_vectors/00412710.vec"), "0x00412710");
+        for c in &v.cases {
+            let (body, point) = (&c.inputs[0], &c.inputs[1]);
+            let mut motion = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+            motion.com1 = [float(body, 0x130), float(body, 0x134), float(body, 0x138), 0.0];
+            motion.linear_velocity = std::array::from_fn(|k| float(body, 0x1A0 + 4 * k));
+            motion.angular_velocity = [float(body, 0x1B0), float(body, 0x1B4), float(body, 0x1B8), 0.0];
+            let port = motion.point_velocity([float(point, 0), float(point, 4), float(point, 8), float(point, 12)]);
+            let inputs: Vec<u32> = [0x130, 0x134, 0x138, 0x1A0, 0x1A4, 0x1A8, 0x1AC, 0x1B0, 0x1B4, 0x1B8].iter().map(|&o| word(body, o)).chain([0, 4, 8].map(|o| word(point, o))).collect();
+            let snan = has_snan(inputs.iter().copied());
+            // two NaNs meeting in one SSE operation: the harness's emulator keeps another one than the processor (`# nan:`)
+            let two_nans = !v.marks(c.index).is_empty();
+            for (k, x) in port.iter().enumerate() {
+                let exe = word(&c.outputs[0], 4 * k);
+                if two_nans && x.is_nan() {
+                    assert!(f32::from_bits(exe).is_nan(), "case {} word {k}", c.index);
+                } else {
+                    same_float(exe, x.to_bits(), snan, &format!("case {} word {k}", c.index));
+                }
+            }
+        }
+    }
+}
+
 mod filter {
     use super::support::*;
     use mercs2_formats::fn_vectors::RecordedCall;
