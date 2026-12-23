@@ -181,7 +181,8 @@ pub struct InstanceWave {
 /// A sound instance: its voice and its base values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Instance {
-    /// The mixer voice; `None` when the voice pool refused one, or when no wave was picked.
+    /// The mixer voice; `None` when no instance was free, when no wave was picked or its stream did not open, and once
+    /// the voice has ended.
     pub voice: Option<VoiceId>,
     /// The wave; `None` when the entry or wave pick found nothing (the engine starts the instance
     /// finished).
@@ -198,6 +199,17 @@ pub struct Instance {
     pub elapsed_s: f32,
     /// The group's wave loop count (`+0x80`, from group `+0x2C`); the wave plays `1 + count` times.
     pub loop_count: u8,
+    /// Its group's `+0x10` priority (`FUN_00837E10` multiplies it by the distance volume).
+    pub priority: f32,
+    /// The seconds its wave starts at (`+0x7C`), given to every wave it creates (`0x00837830`).
+    pub start_s: f32,
+    /// Whether its voice has held a wave since the source it has now was made: a source whose wave is given up is
+    /// dropped, and the next wave is a new one.
+    pub waved: bool,
+    /// The playback rate and the filter parameters of its latest update, which a new wave takes.
+    pub rate: u32,
+    /// See [`rate`](Self::rate); `None` for a cue without a filter.
+    pub filter: Option<(f32, f32)>,
     /// Whether it plays from its emitter's (3D) source: its group's `+0x14` byte is set and the cue
     /// has a position.
     pub positional: bool,
