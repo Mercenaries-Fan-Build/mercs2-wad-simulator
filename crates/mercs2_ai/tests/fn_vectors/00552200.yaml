@@ -1,0 +1,111 @@
+# 0x552200: is the way blocked (road driver). Stack: record, angle; `ret 8`; al answers.
+# Reads: record +4, +8, +0x10, +0x18, +0x3C..+0x44 (position), +0x4C..+0x58 (rotation), +0xAC..+0xB4 (forward),
+# +0x124..+0x138 (to the road points ahead and behind), +0x1B8, +0x2F0, +0x2F4; [0x1175E34] (frame time), [0xDFCBAC].
+# Writes +0x1B8 (bit 6), +0x2EC, +0x2F0, +0x2F4, the seed.
+# Calls: 0x502900 (run as it is: with [0xCFD442] = 1, [0x1175D68] = [0x1175D6C] = 0 it stores edx = road in [0xED55F4]
+# and xmm0 = t in [0xED55D4] when road is not 0 and t is not below 0 or above 1); 0x552040 (replaced by
+# `mov eax,[0x17CB1C0]; ret 4`: it has its own test); 0x8247D0 and the D3DX calls (run from the dump's d3dx9_36);
+# 0x57ADA0 (replaced by bytes that copy the box at eax to 0x17CB0B0, the frame at ecx to 0x17CB0D0 and the stack word
+# to 0x17CB0A8, count at 0x17CB0A4, and answer [0x17CB0A0]).
+# Branches: timer running (cases 1, 2), a player (3), ahead box hit and free (4, 5), behind box (6, 7), direction
+# negative (8), t at or outside the ends: no draw (9, 10); NaN timer and t (11, 12).
+function: 0x00552200
+name: probe
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+poke:
+  - {address: 0x00552040, bytes: "A1C0B17C01C20400"}
+  - {address: 0x0057ADA0, bytes: "565789C689CABFB0B07C01B906000000F3A589D6BFD0B07C01B910000000F3A58B44240CA3A8B07C01FF05A4B07C015F5EA1A0B07C01C3"}
+args:
+  - name: rec
+    kind: inout
+    size: 0x300
+    fields:
+      - {name: vehicle, offset: 0x04, kind: int, default: 0x900, edges: none}
+      - {name: road, offset: 0x08, kind: int, min: 0, max: 100, default: 7, edges: bounded}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: t, offset: 0x18, kind: f32, min: -0.2, max: 1.2, default: 0.5}
+      - {name: px, offset: 0x3C, kind: f32, min: -3000, max: 3000, default: 120.5}
+      - {name: py, offset: 0x40, kind: f32, min: -50, max: 300, default: 10.25}
+      - {name: pz, offset: 0x44, kind: f32, min: -3000, max: 3000, default: -840.75}
+      - {name: qx, offset: 0x4C, kind: f32, min: -1, max: 1, default: 0.1, edges: none}
+      - {name: qy, offset: 0x50, kind: f32, min: -1, max: 1, default: 0.7, edges: none}
+      - {name: qz, offset: 0x54, kind: f32, min: -1, max: 1, default: -0.2, edges: none}
+      - {name: qw, offset: 0x58, kind: f32, min: -1, max: 1, default: 0.6, edges: none}
+      - {name: fx, offset: 0xAC, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fy, offset: 0xB0, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fz, offset: 0xB4, kind: f32, min: -1, max: 1, default: 1}
+      - {name: ax, offset: 0x124, kind: f32, min: -10, max: 10, default: 0, edges: none}
+      - {name: ay, offset: 0x128, kind: f32, min: -2, max: 2, default: 0, edges: none}
+      - {name: az, offset: 0x12C, kind: f32, min: -10, max: 10, default: 5}
+      - {name: bx, offset: 0x130, kind: f32, min: -10, max: 10, default: 0, edges: none}
+      - {name: by, offset: 0x134, kind: f32, min: -2, max: 2, default: 0, edges: none}
+      - {name: bz, offset: 0x138, kind: f32, min: -10, max: 10, default: -5}
+      - {name: flags, offset: 0x1B8, kind: u8, default: 0}
+      - {name: blocker, offset: 0x2EC, kind: int, default: 0x5A5A, edges: none}
+      - {name: timer, offset: 0x2F0, kind: f32, min: -0.5, max: 0.5, default: 0}
+      - {name: since, offset: 0x2F4, kind: f32, min: 0, max: 10, default: 1.5}
+  - {name: angle, kind: f32, min: -3.2, max: 3.2, default: 0, edges: none}
+  - name: log
+    kind: global
+    address: 0x017CB000
+    size: 0x200
+    fields:
+      - {name: hit, offset: 0xA0, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+      - {name: player, offset: 0x1C0, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+  - name: dt
+    kind: global
+    address: 0x01175E34
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 0.1, default: 0.033}]
+  - name: seed
+    kind: global
+    address: 0x00DFCBAC
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, default: 0x12345678}]
+  - name: queue
+    kind: global
+    address: 0x00CFD442
+    size: 1
+    fields: [{name: on, offset: 0, kind: u8, min: 1, max: 1, default: 1, edges: none}]
+  - name: counts
+    kind: global
+    address: 0x01175D68
+    size: 8
+    fields:
+      - {name: n, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: head, offset: 4, kind: int, min: 0, max: 0, default: 0, edges: none}
+capture: [eax, "out:rec", "mem:0x017CB0A4:0x70", "mem:0x00DFCBAC:4", "mem:0x01175D68:4", "mem:0x00ED55F4:4", "mem:0x00ED55D4:4"]
+cases:
+  - {rec: {timer: 0.2, flags: 0x40}}
+  - {rec: {timer: 0.2, flags: 0x3F}}
+  - {log: {player: 1}}
+  - {log: {hit: 3}}
+  - {log: {hit: 0}, rec: {flags: 0x45}}
+  - {rec: {az: -5}, log: {hit: 2}}
+  - {rec: {az: 0, ax: 5}}
+  - {rec: {direction: -1}, log: {hit: 1}}
+  - {rec: {t: 0}}
+  - {rec: {t: 1}}
+  - {rec: {timer: "nan"}}
+  - {rec: {t: "nan"}}
+  - {angle: 0.5}
+  - {angle: -2.5, rec: {az: -5}}
+  - {angle: 3.14159}
+  - {angle: 0.01, rec: {qx: 0, qy: 0, qz: 0, qw: 1, px: 0, py: 0, pz: 0}}
+  - {rec: {qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {rec: {timer: -0.0}}
+  - {rec: {timer: "-inf"}}
+  - {rec: {timer: "inf"}}
+  - {rec: {t: -0.0}}
+  - {rec: {t: "inf"}}
+  - {rec: {az: 0.1, fz: 1}}
+  - {rec: {az: "nan"}}
+  - {rec: {fz: "inf"}}
+  - {rec: {px: "inf"}}
+  - {angle: "nan"}
+  - {angle: "inf"}
+  - {rec: {timer: 0.1, since: "nan"}}
+generate: {seed: 7, count: 160, edges: false}
