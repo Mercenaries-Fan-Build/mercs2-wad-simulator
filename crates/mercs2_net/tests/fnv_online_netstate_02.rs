@@ -750,6 +750,14 @@ fn fn_006c78e0_srv_pump() {
     assert_eq!(states.len(), 7);
 }
 
+// OPEN 0x6C78E0: the local `0x6D3A10` reads and writes.
+// The pump hands `0x6D3A10` the same local `[esp+0x10]` for every queued word (`lea esi,[esp+0x10]`, `0x6C7994` and
+// `0x6C7C9E`), and `0x6D3A10` keeps that local's bit 31 for a word with both top bits clear (`0x6D3A2B..0x6D3A3B`).
+// `PumpHost::object_word` takes the queued word alone, so the pump does not carry the local.
+// Vectors: `fn_vectors/006c78e0_carry.vec` (`0x6D3A10` as it is). Case 0, a server, queued words `0x80000005` and
+// `0x00000055`: the exe's second message has word_0 `0x80000055`; the port, with a host that answers from the word it is
+// handed, sends `0x00000055`.
+
 /// `0x6C78E0` on a server whose sends are refused.
 #[test]
 fn fn_006c78e0_srvno_send_refused() {
