@@ -1,0 +1,156 @@
+# 0x4F1230 Chatter::say_row (post.rs). Four stack words: the message, the byte "played here", the number of rows and the
+# array of row pointers (ret 0x10). Everything inside the manager runs as it is: 0x45CEF0, 0x4F25C0, 0x4F1620, 0x4F0EE0,
+# 0x4F0F90 and 0x4F0260, with their slots poked as in their own specs. Recorded: 0x515000 (thiscall: ecx = [0x1175DBC],
+# eax = 5, five words), 0x446340 (ecx = a record of 28 bytes) and 0x58FB10 (the cue record). The cue lookup 0x464230 is
+# the one of 0045cef0.yaml. Manager 0x14BAF08. The lines' cooldown table 0x14C6E3C and the kinds' 0x14C8660 are given
+# and captured in the parts the calls touch, both empty with rows 0 and 1 free; the sounds 0x100 and 0x101 and the kind
+# 0x982A4F1E (6 s in the duration table) are the keys. The rows are two, at 0x14D1210 and 0x14D1230, with two lines each.
+# Branches: no rows, a row without a line, the second row, no line at all, a line of cue 0, a held line, played here
+# with seconds above, at and below 0, with and without a follow word, no free record, not played here.
+name: fn_004f1230
+function: 0x004f1230
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+poke:
+  - {address: 0x02458F1C, bytes: "b0146000"}
+  - {address: 0x0246041C, bytes: "01000000"}
+  - {address: 0x0245844C, bytes: "a0d55800"}
+  - {address: 0x024601A8, bytes: "ffffffff"}
+  - {address: 0x024595D4, bytes: "f0f84702"}
+  - {address: 0x0246059C, bytes: "00020000"}
+  - {address: 0x0245A454, bytes: "70d66700"}
+  - {address: 0x02460880, bytes: "606b4c01"}
+  - {address: 0x01175D24, bytes: "08AF4B01"}
+  - {address: 0x00CFDD19, bytes: "01"}
+  - {address: 0x016E9588, bytes: "1E4F2A98"}
+  - {address: 0x016E9388, bytes: "0000c040"}
+  - {address: 0x00464230, bytes: "8B4C240431C0850D00004D010F94C0C3"}
+stubs:
+  - {name: play, convention: thiscall, args: [{name: mgr}, {name: speaker}, {name: line}, {name: z0}, {name: z1}, {name: b}, {name: priority, reg: eax}], returns: 1, at: 0x00515000}
+  - {name: event, convention: thiscall, args: [{name: record, bytes: 28}], returns: 0, at: 0x00446340}
+  - {name: cue, convention: stdcall, args: [{name: cue, bytes: 24}], returns: 0, at: 0x0058FB10}
+args:
+  - name: msg
+    kind: in
+    size: 0x30
+    fields:
+      - {name: sender, offset: 0x00, kind: int, min: 0x11, max: 0x11, default: 0x11, edges: none}
+      - {name: kind, offset: 0x04, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: a08, offset: 0x08, kind: int, default: 0x22, edges: none}
+      - {name: voice, offset: 0x1C, kind: int, default: 0x9C417637, edges: none}
+      - {name: a24, offset: 0x24, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: a28, offset: 0x28, kind: int, default: 0x33, edges: none}
+  - {name: here, kind: int, min: 0, max: 1, default: 1, edges: none}
+  - {name: count, kind: int, min: 0, max: 2, default: 2, edges: none}
+  - {name: rows, kind: int, default: 0x014D1200, edges: none, min: 0x014D1200, max: 0x014D1200}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x7FFFFFFF, default: 1, edges: none}]}
+  - {name: mask, kind: global, address: 0x014D0000, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0x80000000, edges: none}]}
+  - {name: at12, kind: global, address: 0x01175D12, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: audio, kind: global, address: 0x01175DBC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x55, max: 0x55, default: 0x55, edges: none}]}
+  - name: table
+    kind: global
+    address: 0x014D1200
+    size: 0xE0
+    fields:
+      - {name: r0, offset: 0x00, kind: int, min: 0x014D1210, max: 0x014D1210, default: 0x014D1210, edges: none}
+      - {name: r1, offset: 0x04, kind: int, min: 0x014D1230, max: 0x014D1230, default: 0x014D1230, edges: none}
+      - {name: k0, offset: 0x18, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: n0, offset: 0x1C, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: p0, offset: 0x20, kind: int, min: 0x014D1260, max: 0x014D1260, default: 0x014D1260, edges: none}
+      - {name: k1, offset: 0x38, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: n1, offset: 0x3C, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: p1, offset: 0x40, kind: int, min: 0x014D12A0, max: 0x014D12A0, default: 0x014D12A0, edges: none}
+      - {name: s00, offset: 0x60, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: c00, offset: 0x64, kind: u16, min: 0, max: 9, default: 4, edges: none}
+      - {name: w00, offset: 0x66, kind: u16, min: 1, max: 9, default: 3, edges: none}
+      - {name: f00, offset: 0x68, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s01, offset: 0x6C, kind: int, min: 0x101, max: 0x101, default: 0x101, edges: none}
+      - {name: c01, offset: 0x70, kind: u16, min: 0, max: 9, default: 0, edges: none}
+      - {name: w01, offset: 0x72, kind: u16, min: 1, max: 9, default: 3, edges: none}
+      - {name: f01, offset: 0x74, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s10, offset: 0xA0, kind: int, min: 0x101, max: 0x101, default: 0x101, edges: none}
+      - {name: c10, offset: 0xA4, kind: u16, min: 0, max: 9, default: 0xFFFE, edges: none}
+      - {name: w10, offset: 0xA6, kind: u16, min: 1, max: 9, default: 3, edges: none}
+      - {name: f10, offset: 0xA8, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s11, offset: 0xAC, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: c11, offset: 0xB0, kind: u16, min: 0, max: 9, default: 7, edges: none}
+      - {name: w11, offset: 0xB2, kind: u16, min: 1, max: 9, default: 3, edges: none}
+      - {name: f11, offset: 0xB4, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB4
+    fields:
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: f0, offset: 0x5C, kind: int, min: 0x014C6B90, max: 0x014C6B90, default: 0x014C6B90, edges: none}
+      - {name: f1, offset: 0x60, kind: int, min: 0x014C6B6C, max: 0x014C6B6C, default: 0x014C6B6C, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 2, default: 2, edges: none}
+  - {name: records, kind: global, address: 0x014C6B6C, size: 0x48, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  # the lines' table, in parts
+  - {name: lh, kind: global, address: 0x014C6E3C, size: 0x20, fields: [{name: live, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: lw, kind: global, address: 0x014C7240, size: 0x20, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: la, kind: global, address: 0x014C7640, size: 0x20, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: ln
+    kind: global
+    address: 0x014C7840
+    size: 0x2C
+    fields:
+      - {name: acount, offset: 0x04, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: acap, offset: 0x08, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: f0, offset: 0x0C, kind: u16, min: 1, max: 1, default: 1, edges: none}
+  - name: lc
+    kind: global
+    address: 0x014C7A4C
+    size: 0x12
+    fields:
+      - {name: fcount, offset: 0x04, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: fcap, offset: 0x08, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: miss, offset: 0x10, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+  - {name: lr, kind: global, address: 0x014C7C5C, size: 0x48, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: lk, kind: global, address: 0x014C825C, size: 0x90, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  # the kinds' table, in parts
+  - {name: kh, kind: global, address: 0x014C8660, size: 0x20, fields: [{name: live, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: kw, kind: global, address: 0x014C8A64, size: 0x20, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: ka, kind: global, address: 0x014C8E64, size: 0x20, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: kn
+    kind: global
+    address: 0x014C9064
+    size: 0x2C
+    fields:
+      - {name: acount, offset: 0x04, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: acap, offset: 0x08, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: f0, offset: 0x0C, kind: u16, min: 1, max: 1, default: 1, edges: none}
+  - name: kc
+    kind: global
+    address: 0x014C9270
+    size: 0x12
+    fields:
+      - {name: fcount, offset: 0x04, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: fcap, offset: 0x08, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: miss, offset: 0x10, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+  - {name: kr, kind: global, address: 0x014C9480, size: 0x48, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: kk, kind: global, address: 0x014C9A80, size: 0x90, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: [eax, calls, "mem:0x00DFCBAC:4", "mem:0x014C6AB4:0xB4", "mem:0x014C6B6C:0x48", "mem:0x014C6E3C:0x20", "mem:0x014C7240:0x20", "mem:0x014C7640:0x20", "mem:0x014C7840:0x2C", "mem:0x014C7A4C:0x12", "mem:0x014C7C5C:0x48", "mem:0x014C825C:0x90", "mem:0x014C8660:0x20", "mem:0x014C8A64:0x20", "mem:0x014C8E64:0x20", "mem:0x014C9064:0x2C", "mem:0x014C9270:0x12", "mem:0x014C9480:0x48", "mem:0x014C9A80:0x90"]
+cases:
+  - {}
+  - {count: 0}
+  - {count: 1}
+  - {here: 0}
+  - {here: 0, msg: {a24: 0}}
+  - {msg: {a24: 0}}
+  - {table: {n0: 0}}
+  - {table: {n0: 0, n1: 0}}
+  - {table: {n0: 0}, here: 0}
+  - {table: {n0: 1}}
+  - {table: {n0: 1}, seed: {v: 2}}
+  - {table: {n1: 1}, seed: {v: 3}}
+  - {table: {s00: 0}, seed: {v: 4}}
+  - {table: {s00: 0, s01: 0, s10: 0, s11: 0}}
+  - {lists: {fcount: 0}}
+  - {lists: {fcount: 1}}
+  - {mask: {v: 0x100}}
+  - {mask: {v: 0x1}}
+  - {at12: {v: 0}}
+generate: {seed: 80, count: 30, edges: false}
