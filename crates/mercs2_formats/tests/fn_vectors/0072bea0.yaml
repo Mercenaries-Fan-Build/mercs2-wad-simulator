@@ -1,31 +1,32 @@
-# 0x72BEA0: FxAnim's bone-weight array serializer (anim+0x28). stdcall(array, stream), `ret 8`.
-#   array  = {+0 element ptr, +4 capacity, +8 count}; elements are 8 bytes (an FxName pointer, an f32).
-#   stream = the archive stream object: [+0] underlying stream, +4 mode (2, 3, 4 = save; anything else = load),
-#            +8 swap flag, +0xC ok flag (byte), +0x2C progress callback.
-# Load path (mode outside 2..4): u16 (0x730CA0, stream read of 2 bytes), u32 count (0x730D60, 4 bytes; the count
-# local starts as array+8), then if count != 0 the allocator 0x72DF00 gets count*8 (edx), each new element is built
-# (name = [0x17CF0E0], refcount +1 when non-null) and read by 0x72ACD0 (u16 0x730CA0, name 0x7286D0, f32 0x730E20),
-# then the old array is destroyed by 0x72BA60 (0x728230 per old element, 0x72DFD0 free).
-# The stream's read is a stub (vtable +0x10): it records (this, buffer, byte count) and writes nothing, so the count
-# local keeps array+8 and a row's recorded reads are the width sequence of the exe's reads.
-# 0x7286D0 (the name serializer) is a stub that returns the stream (eax = its first argument; the pool address of
-# `strm` is 0x0E000210: buffers sit from 0x0E000100 and `arr` is 12 bytes, see the test's harness_addresses).
-# 0x728230 / 0x72DFD0 (release a name, free a block) are stubs: they only tear down the old array.
-# Branches reached: count 0 (no allocation, old array of 0 elements), count > 0 (loop), modes 0/1/5 (load).
-# Not reached: the save path (modes 2, 3, 4), swap 1 (FACB), a non-null default name [0x17CF0E0], progress callback.
+# 0x0072BEA0: the FaceFX bone-weight array serializer, load path, fed real archive bytes.
+# stdcall(array, stream), ret 8. array = {elements, capacity, count}; returns the stream.
+# Each 8-byte element is read by 0x72ACD0: u16 version, FxName (0x7286D0: u16, u32 table index), f32.
+# Runs for real: 0x730CA0 / 0x730D60 / 0x730E20 (reads), 0x72ACD0, 0x7286D0.
+# The stream: +0 underlying stream, +4 mode 0 (load), +8 byte swap 0, +0xC ok, +0x28 name context, +0x2C no callback.
+# Cases: count 0; one; -0 and a quiet NaN; signalling and negative NaN, infinities, denormal, largest finite.
 function: 0x0072BEA0
-name: FxAnim bone weight array serializer
 convention: stdcall
 pops: 8
 fpu_cw: 0x027F
-poke: [{address: 0x017CF0E0, bytes: "00000000"}]
+poke:
+  # The underlying stream's vtable +0x10: thiscall read(buf, n), ret 8; copies n bytes from [this+4] and advances it.
+  - {address: 0x019F0000, bytes: "56578B71048B7C240C8BD18B4C2410F3A48972045F5EC20800"}
+  # The default name the element constructors take.
+  - {address: 0x017CF0E0, bytes: "00000000"}
+  # Name table: four 16-byte entries, +0xC -> cell k at 0x019F2100 + 4k -> refcount object at 0x019F2200 + 8k.
+  - {address: 0x019F2000, bytes: "00000000000000000000000000219f0100000000000000000000000004219f0100000000000000000000000008219f010000000000000000000000000c219f01"}
+  - {address: 0x019F2100, bytes: "00229f0108229f0110229f0118229f01"}
+  - {address: 0x019F2200, bytes: "0000000000000000000000000000000000000000000000000000000000000000"}
+  # Name context (+0x18 -> table) and the underlying stream's vtable (+0x10 -> read).
+  - {address: 0x019F2300, bytes: "00000000000000000000000000000000000000000000000000209f0100000000"}
+  - {address: 0x019F2400, bytes: "0000000000000000000000000000000000009f01000000000000000000000000"}
 args:
   - name: arr
     kind: this
     size: 12
     fields:
       - {name: ptr, offset: 0, kind: ptr, to: old}
-      - {name: cap, offset: 4, kind: int, default: 8}
+      - {name: cap, offset: 4, kind: int, default: 0}
       - {name: count, offset: 8, kind: int, default: 0}
   - name: strm
     kind: in
@@ -35,48 +36,25 @@ args:
       - {name: mode, offset: 4, kind: int, default: 0}
       - {name: swap, offset: 8, kind: int, default: 0}
       - {name: ok, offset: 0xC, kind: u8, default: 1}
+      - {name: ctx, offset: 0x28, kind: int, default: 0x019F2300}
       - {name: callback, offset: 0x2C, kind: int, default: 0}
-  - {name: old, kind: heap, size: 64}
+  - {name: old, kind: heap, size: 16}
   - name: under
     kind: heap
     size: 8
     fields:
-      - {name: vtable, offset: 0, kind: ptr, to: vt}
-  - name: vt
-    kind: heap
-    size: 0x20
-    fields:
-      - {name: read, offset: 0x10, kind: stub, to: rd}
+      - {name: vtable, offset: 0, kind: int, default: 0x019F2400}
+      - {name: cursor, offset: 4, kind: int, default: 0x019F1000}
+  - {name: src, kind: global, address: 0x019F1000, size: 80}
 stubs:
-  - name: rd
-    convention: thiscall
-    args: [{name: self}, {name: buf}, {name: n}]
-    returns: 0
-  - name: name
-    at: 0x007286D0
-    convention: cdecl
-    args: [{name: stream}, {name: slot}]
-    returns: 0x0E000210
-  - name: release
-    at: 0x00728230
-    convention: stdcall
-    args: [{name: slot}]
-    returns: 0
-  - name: free
-    at: 0x0072DFD0
-    convention: cdecl
-    args: [{name: ptr, reg: eax}, {name: size, reg: ecx}]
-    returns: 0
+  - {name: free, at: 0x0072DFD0, convention: cdecl, args: [{name: ptr, reg: eax}, {name: size, reg: ecx}], returns: 0}
 allocator:
   kind: bump
   entries:
     - {at: 0x0072DF00, op: alloc, size: edx}
-capture: [eax, this, calls]
+capture: [eax, this, "out:under", "mem:0x0C000000:256"]
 cases:
-  - {arr: {count: 0}}
-  - {arr: {count: 1}}
-  - {arr: {count: 2}}
-  - {arr: {count: 3}}
-  - {arr: {count: 7}}
-  - {arr: {count: 3}, strm: {mode: 1}}
-  - {arr: {count: 3}, strm: {mode: 5}}
+  - {src: "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {src: "00000100000000000100000000000000803f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {src: "00000200000000000100010000000000008001000100020000000100c07f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {src: "03000600000000000100030000000100a07f00000100020000000000c0ff00000100010000000000807f0000010000000000000080ff0000010000000000010000000000010001000000ffff7f7f0000"}
