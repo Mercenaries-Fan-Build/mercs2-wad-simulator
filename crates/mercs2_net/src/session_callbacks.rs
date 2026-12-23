@@ -242,6 +242,125 @@ impl Session {
         self.lobby.flag_15c = 0;
     }
 
+    /// `0x6CAF20` (`ret 4`, `ecx` = manager + `0x18`; the stack word points to the result: a byte `done` and the dword
+    /// `reason` at `+4`).
+    ///
+    /// With `done` set: `+0x159` = 1; posts events `0x44` and `0x39` through `0x4BDE40`. With `+0x15A` 1 it calls
+    /// `0x841370` (stack words: the addresses of the record `+0x78`, of `+0xB8` and of `+0xF8`, the bytes
+    /// `[[0x1176054]+0x61]` and `+0xB5`, 0; `cl` = whether the bytes `[0x17C0DE8]` and `[0xDF67F4]` are both set, `dl` =
+    /// the byte `[0xDFC365]`, `esi` = the transport) and sets `+0x15B`; otherwise it sets `+0x15A`. Posts event `0x48`
+    /// with `strncpy(+4, 0x1175AB8, 0x3F)`. With the string `0x464230(0x4F51A22D)` answers and a shell movie from
+    /// `0x609940([0x1175FB0])` whose `+0x1E8` is 3, invokes `connectingDisplay` (`0xBCFDBC`) with it. Sets `+0x1C0` to
+    /// 0.0, and with the movie asked for again invokes `0xBBC688` with the boolean false.
+    ///
+    /// With `done` clear: `+0x154` = `reason`. With `[inner+8]` set, `[inner+0x1C]` picks a hash for `0xFFFFFF23`,
+    /// `0xFFFFFF5B`, `0x65`, `0x66`, `0x67`, `0x78` and `0xFA`; otherwise the hash is `0xDE375957` and, with a shell
+    /// movie, `0xBCFCF4` is invoked with no argument (the list pointer is on the stack, its first word 0). With
+    /// `[0xDFBD8A]` clear the hash is queued as message `0xF` of the front end's queue ([`post_front_end_message_11`]'s).
+    /// Then, with a shell movie, `0xBBC688` is invoked with the boolean true. The exe reads the transport without a test;
+    /// the port stops after `+0x154` when there is none.
+    ///
+    /// [`post_front_end_message_11`]: Session::post_front_end_message_11
+    pub fn session_result(&mut self, host: &mut dyn NetHost, done: u8, reason: u32) {
+        if done != 0 {
+            self.lobby.flag_159 = 1;
+            let mut event = NetEvent::new(EventPost::Narrow, 0x44);
+            send(host, &event);
+            event.put_u32(0, 0x39);
+            send(host, &event);
+            if self.lobby.flag_15a == 1 {
+                let flag = host.load(0x17C_0DE8, 1) & 0xFF != 0 && host.load(0xDF_67F4, 1) & 0xFF != 0;
+                let game = host.load(0x117_6054, 4);
+                let byte_b5 = host.load(game.wrapping_add(0xB5), 1) & 0xFF;
+                let byte_61 = host.load(game.wrapping_add(0x61), 1) & 0xFF;
+                let byte_c365 = host.load(0xDF_C365, 1) & 0xFF;
+                if self.connection.is_some() {
+                    let record = self.lobby.record_78;
+                    host.call(
+                        0x841370,
+                        &[
+                            NetArg::Bytes(&record),
+                            NetArg::Bytes(c_str(&record[0x40..])),
+                            NetArg::Bytes(c_str(&record[0x80..])),
+                            NetArg::Word(byte_61),
+                            NetArg::Word(byte_b5),
+                            NetArg::Word(0),
+                            NetArg::Word(u32::from(flag)),
+                            NetArg::Word(byte_c365),
+                            NetArg::Transport,
+                        ],
+                    );
+                }
+                self.lobby.flag_15b = 1;
+            } else {
+                self.lobby.flag_15a = 1;
+            }
+            event.put_u32(0, 0x48);
+            let mut level = Vec::new();
+            while level.len() < NAME_LEN {
+                let byte = host.load(0x117_5AB8 + level.len() as u32, 1) as u8;
+                if byte == 0 {
+                    break;
+                }
+                level.push(byte);
+            }
+            event.put_name(4, &level);
+            send(host, &event);
+            let text = host.call(0x464230, &[NetArg::Word(0x4F51_A22D)]);
+            if let Some(movie) = shell_movie(host) {
+                if text != 0 {
+                    invoke(host, movie, 0xBC_FDBC, &[(0, 4, 5), (8, 4, text)], 1);
+                }
+            }
+            self.lobby.field_1c0 = 0;
+            if let Some(movie) = shell_movie(host) {
+                invoke(host, movie, 0xBB_C688, &[(0, 4, 2), (8, 1, 0)], 1);
+            }
+            return;
+        }
+        self.lobby.field_154 = reason;
+        if self.connection.is_none() {
+            return;
+        }
+        let code = (self.transport.inner_ready != 0).then_some(self.transport.field_1c);
+        let hash = match code {
+            Some(0xFFFF_FF23) => 0x0AD7_E491,
+            Some(0xFFFF_FF5B) => 0xD6F8_D178,
+            Some(0x65) => 0xDB23_598B,
+            Some(0x66) => 0x2C18_D3CE,
+            Some(0x67) => 0x2994_CA42,
+            Some(0x78) => 0x2E0C_603A,
+            Some(0xFA) => 0x0D1B_343C,
+            _ => {
+                if let Some(movie) = shell_movie(host) {
+                    // the list pointer is the stack's, not 0 as for the other invokes with no argument
+                    host.call(
+                        0x61C550,
+                        &[NetArg::Record(&[(0, 4, 0)]), NetArg::Word(0), NetArg::Word(0), NetArg::Word(movie), NetArg::Word(0xBC_FCF4)],
+                    );
+                }
+                0xDE37_5957
+            }
+        };
+        if host.load(0xDF_BD8A, 1) & 0xFF == 0 {
+            Session::push_front_end_message(host, 0xF, hash);
+        }
+        if let Some(movie) = shell_movie(host) {
+            invoke(host, movie, 0xBB_C688, &[(0, 4, 2), (8, 1, 1)], 1);
+        }
+    }
+
+    /// Push `id` and `argument` on the front end's queue when it has room: `[0x1175FEC]` entries (tested signed against 8)
+    /// of the pairs at `0xEDB118`.
+    fn push_front_end_message(host: &mut dyn NetHost, id: u32, argument: u32) {
+        let n = host.load(0x117_5FEC, 4);
+        if (n as i32) < 8 {
+            host.store(0xED_B118u32.wrapping_add(n.wrapping_mul(8)), id);
+            host.store(0xED_B11Cu32.wrapping_add(n.wrapping_mul(8)), argument);
+            host.store(0x117_5FEC, n.wrapping_add(1));
+        }
+    }
+
     /// `0x6CAEA0` (`ret 4`, `ecx` = manager + `0x18`, `record` = the stack word, at least `0x48` bytes): with
     /// `[0x17C0BC8]` == 1 sets `+0xF125` to 0; then [`ready`](Self::ready) and the byte `record+0x47` set post event `0x39`
     /// through the narrow post. The exe reads `record` only once the guard holds; `record_47` is that byte.
@@ -438,12 +557,7 @@ impl Session {
     pub fn post_front_end_message_11(host: &mut dyn NetHost) {
         let flags = host.load(0x117_5CDC, 4);
         if host.load(flags.wrapping_add(0x61), 1) & 0xFF != 0 {
-            let n = host.load(0x117_5FEC, 4);
-            if (n as i32) < 8 {
-                host.store(0xED_B118u32.wrapping_add(n.wrapping_mul(8)), 0x11);
-                host.store(0xED_B11Cu32.wrapping_add(n.wrapping_mul(8)), 0);
-                host.store(0x117_5FEC, n.wrapping_add(1));
-            }
+            Session::push_front_end_message(host, 0x11, 0);
         } else {
             host.store_byte(0xCF_B58B, 0);
             host.store_byte(0x117_5FBF, 1);
