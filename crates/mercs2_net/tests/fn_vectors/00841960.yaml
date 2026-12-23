@@ -1,0 +1,31 @@
+# 0x841960: a peer joins. ecx = the object +4, six words (a1, route, a3, loopback, address, port), ret 0x18. Calls 0x842A00
+# (esi = the endpoint at object +0x24; stack: a pointer to {address, port | loopback<<16}, route), then with a handler at
+# object +0x34 its virtual +0x38 with a1, route, a3 and a pointer to a second copy of the address. Bits 17..31 of each
+# second word are stale stack words, one per copy.
+# Branches: handler present, null; loopback byte bit 0 set and clear.
+function: 0x00841960
+name: fn_00841960
+convention: thiscall
+pops: 24
+fpu_cw: 0x027F
+stubs:
+  - {name: claim, convention: stdcall, at: 0x00842A00, args: [{name: ep, reg: esi}, {name: addr, bytes: 8}, {name: route}], returns: 1}
+  - {name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}, {name: c}, {name: addr, bytes: 8}], returns: 0}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x017C8004, max: 0x017C8004, default: 0x017C8004}
+  - {name: a1, kind: int, default: 0x11111111}
+  - {name: route, kind: int, default: 0x22222222}
+  - {name: a3, kind: int, default: 0x33333333}
+  - {name: loop, kind: int, default: 0}
+  - {name: address, kind: int, default: 0x0A0B0C0D}
+  - {name: port, kind: int, default: 0x12345678}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: ep24, offset: 0x24, kind: int, default: 0x017F0000}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x38, kind: stub, to: h}]}
+capture: [calls]
+cases:
+  - {}
+  - {loop: 1, port: 0xFFFFFFFF}
+  - {loop: 2}
+  - {loop: 3, address: 0}
+  - {obj: {h: 0}}
