@@ -1,0 +1,18 @@
+name: "0x846550 (ecx: lobby, stack: request, one unread word): a failed request hands 0x647010's answer to [lobby+0x120]"
+function: 0x00846550
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: x96f8a0, convention: thiscall, args: [{name: this}], returns: 1, at: 0x0096F8A0}
+  - {name: x647010, convention: thiscall, args: [{name: this}], returns: 0x77, at: 0x00647010}
+  - {name: s54_0124, convention: thiscall, args: [{name: this}, {name: v}], returns: 0}
+args:
+  - {name: self, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: req, kind: int}
+  - {name: unused, kind: int, edges: none}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: p, offset: 0x120, kind: int, min: 0x017D0124, max: 0x017D0124, edges: bounded, default: 0x017D0124}, {name: vt, offset: 0x124, kind: int, min: 0x017D2400, max: 0x017D2400, edges: bounded, default: 0x017D2400}]}
+  - {name: vt_s, kind: global, address: 0x017D2400, size: 0x80, fields: [{name: f, offset: 0x54, kind: stub, to: s54_0124}]}
+capture: [calls]
+cases:
+  - {req: 0x1234}
