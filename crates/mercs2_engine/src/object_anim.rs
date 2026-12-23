@@ -1,7 +1,7 @@
 //! The clips `Object.PlayAnimation` plays on an entity: the game's `AnimationController`
 //! ([`mercs2_anim::hka_control::GameAnimationController`], vtable `0xBCD358`) as a component of any entity, the four
-//! calls that start and stop its clips, its step (slot 2) and its pose (slot 5) over what the lower-priority
-//! controllers wrote.
+//! calls that start and stop its clips, its step (slot 2) and its pose (slot 5), over what the lower-priority
+//! controllers wrote and under what the higher ones write.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -16,7 +16,7 @@ use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_script::bindings::ObjectAnimation;
 
 use crate::mesh::BoneRig;
-use crate::pose::{Posed, ShownTurrets};
+use crate::pose::{PoseLayer, Posed, ShownTurrets, CLIP_PRIORITY};
 
 /// The decoded clip as the animation object a binding samples (vtable `+0xC`). The port's clips hold no float track.
 struct ClipAnimation(Arc<AnimClip>);
@@ -192,25 +192,42 @@ impl ObjectAnimations {
         queue.entries().to_vec()
     }
 
-    /// Slot 5 (`0x67B5C0`) over `base`, the pose the lower-priority controllers of the entity wrote on `rig`: the
-    /// bones the clips animate take their blend, every other bone keeps `base`'s.
-    pub fn overlay(&self, c: &mut ObjectAnimationController, rig: &[BoneRig], base: Posed) -> Posed {
-        let playing = c.playing();
+    /// Slot 5 (`0x67B5C0`) on `local`, the local array the controllers below the clips wrote on `rig`, the rig of
+    /// `model`: the bones the clips animate take their blend, every other bone keeps its local. The controllers
+    /// above the clips (slot 7 above 8: the wheels answer 10, `0x68EAE0`) write after this.
+    pub fn overlay(&self, c: &mut ObjectAnimationController, model: u32, rig: &[BoneRig], local: Vec<QsTransform>) -> Vec<QsTransform> {
+        let playing = c.playing() && c.model == model;
         c.written = playing;
         if !playing {
-            return base;
+            return local;
         }
-        match overlaid(&mut c.controller, rig, &base.model) {
-            Ok(model) => Posed { palette: crate::pose::skin_palette(rig, &model), nodes: model.iter().map(crate::pose::qs_to_local).collect(), model },
+        match overlaid(&mut c.controller, rig, &local) {
+            Ok(posed) => posed,
             Err(why) => {
-                self.say_once(format!("[anim] model 0x{:08X}: a clip does not pose: {why}", c.model));
-                base
+                self.say_once(format!("[anim] model 0x{model:08X}: a clip does not pose: {why}"));
+                local
             }
         }
     }
 
+    /// The local array of an entity with bone controllers, in `FUN_00695D10`'s order: the reference pose, the
+    /// `layers` of priority up to the clips' ([`CLIP_PRIORITY`], slot 7 of `0xBCD358`, `0x69F790`), the clips,
+    /// then the layers above it.
+    pub fn layered(&self, clips: Option<&mut ObjectAnimationController>, model: u32, rig: &[BoneRig], layers: &[PoseLayer]) -> Vec<QsTransform> {
+        let (below, mut above): (Vec<PoseLayer>, Vec<PoseLayer>) = layers.iter().cloned().partition(|l| l.priority <= CLIP_PRIORITY);
+        let mut local = crate::pose::layered_locals(rig, &below);
+        if let Some(c) = clips {
+            local = self.overlay(c, model, rig, local);
+        }
+        above.sort_by_key(|l| l.priority);
+        for (bone, qs) in above.into_iter().flat_map(|l| l.locals) {
+            local[bone] = qs;
+        }
+        local
+    }
+
     /// The poses of the entities that have a controller and no other pose pass (no bone controllers, no car wheels):
-    /// the reference pose with the roof guns, then the clips. An entity whose last clip went is answered once more,
+    /// the reference pose, the clips, then the roof guns. An entity whose last clip went is answered once more,
     /// at the pose without it. A human's palette is its human controller's, which the clip is not laid over.
     pub fn standing(&self, world: &mut World) -> Vec<(Entity, u32, Posed)> {
         let mut out = Vec::new();
@@ -229,8 +246,9 @@ impl ObjectAnimations {
                 continue;
             }
             let Some(skeleton) = self.skeletons.get(&c.model).and_then(Option::as_ref).filter(|_| c.model == model.model) else { continue };
-            let base = crate::pose::pose_wheels_and_turrets(&skeleton.rig, &crate::pose::bind_qs(&skeleton.rig), &[], turrets.map_or(&[], |t| t.0.as_slice()));
-            out.push((entity, c.model, self.overlay(c, &skeleton.rig, base)));
+            let local = self.overlay(c, model.model, &skeleton.rig, crate::pose::bind_qs(&skeleton.rig));
+            let posed = crate::pose::pose_wheels_and_turrets(&skeleton.rig, &local, &[], turrets.map_or(&[], |t| t.0.as_slice()));
+            out.push((entity, c.model, posed));
         }
         out
     }
@@ -241,19 +259,12 @@ impl ObjectAnimations {
     }
 }
 
-/// `0x67B5C0` on an hkaPose that holds `base` as its model records.
+/// `0x67B5C0` on an hkaPose that holds `base` as its local records.
 fn overlaid(controller: &mut GameAnimationController, rig: &[BoneRig], base: &[QsTransform]) -> Result<Vec<QsTransform>, String> {
     let parents = rig.iter().map(|b| i16::try_from(b.parent).map_err(|_| format!("bone parent {}", b.parent))).collect::<Result<Vec<_>, _>>()?;
     let records: Vec<BonePose> = base.iter().map(crate::spawn::bone_pose_of_qs).collect();
     let mut pose = HkaPose::from_local(parents, &records)?;
-    pose.model = records;
-    pose.flags.fill(HkaPose::LOCAL_DIRTY);
-    (pose.model_in_sync, pose.local_in_sync) = (true, false);
     controller.apply_pose(&mut pose)?;
     let xyz = |v: [f32; 4]| [v[0], v[1], v[2]];
-    Ok(pose
-        .sync_model_space()
-        .iter()
-        .map(|m| QsTransform { translation: xyz(m.translation), rotation: m.rotation, scale: xyz(m.scale) })
-        .collect())
+    Ok(pose.local.iter().map(|l| QsTransform { translation: xyz(l.translation), rotation: l.rotation, scale: xyz(l.scale) }).collect())
 }
