@@ -1,0 +1,26 @@
+# 0x005F4590: the test of an Event.TimerRelative registration (vtable 0xBBB4DC slot 2). thiscall, `ret 8`: the two stack
+# arguments are not read. step = +0x28 (byte) set ? [0x00D26394] : [0x01175A90]; +0x24 = step + +0x24; true when +0x24 is
+# not below +0x20 (`comiss`, `JB`: unordered is false). The two clocks are given different values so the choice shows.
+function: 0x005f4590
+name: fn_005f4590
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: f32, default: 1.0}, {name: f24, offset: 0x24, kind: f32, default: 0.5}, {name: f28, offset: 0x28, kind: u8, default: 0}]}
+  - {name: a1, kind: int, default: 0}
+  - {name: a2, kind: int, default: 0}
+  - {name: game_step, kind: global, address: 0x01175A90, size: 4, fields: [{name: v, offset: 0, kind: f32, default: 0.25}]}
+  - {name: other_step, kind: global, address: 0x00D26394, size: 4, fields: [{name: v, offset: 0, kind: f32, default: 0.75}]}
+capture: [eax, this]
+cases:
+  - {}
+  - {ecx: {f28: 1}}
+  - {ecx: {f24: 0.75}}
+  - {ecx: {f24: 0.7499999}}
+  - {ecx: {f28: 2, f24: 0.0}}
+  - {ecx: {f20: 0.0, f24: 0.0}, game_step: {v: 0.0}}
+  - {ecx: {f20: "nan"}}
+  - {ecx: {f24: "nan"}}
+  - {ecx: {f20: 0.3, f24: 0.2}, game_step: {v: 0.1}}
+  - {ecx: {f20: "inf", f24: "inf"}}
+generate: {seed: 14, count: 24, edges: false}
