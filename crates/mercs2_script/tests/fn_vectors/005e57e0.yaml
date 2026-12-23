@@ -18,7 +18,8 @@
 # Branches and the cases that reach them:
 #   B1 tag 7 or 2 with a struct: ticks := counter word               default case; tag 7 case; generated
 #   B2 any other tag (0 nil, 3 number, 5 table, 1 boolean): nothing   tag cases 3, 5, 0, 1
-#   B3 tag 2 with a NULL pointer: nothing                              case val "0x0"
+#   B3 tag 2 with a NULL pointer: nothing                              case `ud: null` (a NULL buffer, so the slot word that
+#      points at it is 0; a number given to a `ptr` field is ignored by the harness)
 #   B4 base >= top (no argument: the nil constant slot): NOT reached; the lua_State's top is a fixed pointer, and the nil constant's tag 0 is
 #      the same exit as B2.
 function: 0x005e57e0
@@ -61,7 +62,7 @@ cases:
   - {stk: {tag: 1}}
   - {stk: {tag: 4}}
   - {stk: {tag: 6}}
-  - {stk: {val: "0x0"}}
+  - {ud: null}
   - {cnt: {n: 1}}
   - {cnt: {n: 3000}}
   - {cnt: {n: -1}}
