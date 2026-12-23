@@ -1,0 +1,33 @@
+name: owed faction sends, 0x6F8D90, with the three message builders reading and writing the faction block
+function: 0x006f8d90
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+# The three builders are replaced by code that reads and writes what they do of the faction block, so the message and the
+# sent bytes show the state at each call. 0x6F8410 (ecx = the message): message+4 = [0x14A4700], message+5 = the first
+# part byte [0xF78008] (`mov al,[0x14A4700]; mov [ecx+4],al; mov al,[0xF78008]; mov [ecx+5],al; ret`). 0x6F8650 (eax =
+# the message): message+5 = the pair count [0xF77C98], message+6 = the first sent byte [0xF77E9C] (`push ecx; mov
+# cl,[0xF77C98]; mov [eax+5],cl; mov cl,[0xF77E9C]; mov [eax+6],cl; pop ecx; ret`). 0x6F86E0: the first sent byte = 1
+# and answers 1 (`mov byte [0xF77E9C],1; mov al,1; ret`). Stubbed: 0x6CDAC0, 0x6CDAF0, 0x6BA0F0 (the message).
+poke:
+  - {address: 0x006F8410, bytes: "A000474A01884104A00880F700884105C3"}
+  - {address: 0x006F8650, bytes: "518A0D987CF7008848058A0D9C7EF70088480659C3"}
+  - {address: 0x006F86E0, bytes: "C6059C7EF70001B001C3"}
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [2, 2, 2, 2, 2], at: 0x006CDAC0}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A3000, 0x014A3000, 0x014A3500, 0x014A3500], at: 0x006CDAF0}
+  - {name: send, convention: stdcall, args: [{name: message, bytes: 72}, {name: player, reg: edi}], returns: 1, at: 0x006BA0F0}
+args:
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: owed_rel, kind: global, address: 0x00EDAD25, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xFF, edges: none}]}
+  - {name: owed_rec, kind: global, address: 0x00EDAD26, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xFF, edges: none}]}
+  - {name: part, kind: global, address: 0x014A4700, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: block, kind: global, address: 0x00F77C98, size: 0x244, fields: [{name: n, offset: 0, kind: u8, default: 2, edges: none}]}
+  - {name: parts, kind: global, address: 0x00F78008, size: 12, fields: [{name: a, offset: 0, kind: int, default: 0, edges: none}, {name: b, offset: 4, kind: int, default: 0, edges: none}, {name: c, offset: 8, kind: int, default: 0, edges: none}]}
+  - {name: pa, kind: global, address: 0x014A3000, size: 0x60, fields: [{name: w30, offset: 0x30, kind: int, default: 0, edges: none}, {name: b58, offset: 0x58, kind: u8, default: 1, edges: none}]}
+  - {name: pb, kind: global, address: 0x014A3500, size: 0x60, fields: [{name: w30, offset: 0x30, kind: int, default: 1, edges: none}, {name: b58, offset: 0x58, kind: u8, default: 1, edges: none}]}
+capture: ["mem:0x00EDAD25:2", "mem:0x00F78008:12", "mem:0x00F77E9C:4", calls]
+cases:
+  - {}
+  - {block: {n: 7}, part: {v: 3}}
+  - {parts: {a: 0x01010100, b: 0x01010101, c: 1}}
