@@ -1,0 +1,85 @@
+# 0x4F0070 Chatter::health_pass (post.rs). One stack word dt (cdecl). Unless 0 >= dt: for each row of the players' table
+# (count [0xDF9BA8], shift byte [0xDF9BB6], page [0xDF9BB0], stride i16 [0xDF9BB4], blocks [0xDF9C00]) takes the player
+# record p; p+0x20 = guid (0: skipped); when p+8 is an object, its method +0x2C (thiscall) answers a type, and for 4 and
+# 6..10 calls 0x4EFB60 (edi = guid, esi = p+0x11C, xmm2 = dt); then 0x4EFF40(guid) and 0x4EFC90 (edi = what it gave).
+# Last, when [0xDCEB58] is above the number of guids, 0x4EFFD0(guids, number). The four callees are recording stubs; the
+# object's method is code of our own at 0x4EFB00 answering [ecx+4].
+name: fn_004f0070
+function: 0x004f0070
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004EFB00, bytes: "8B4104C3"}
+  - {address: 0x00DF9BB0, bytes: "080000000400"}
+  - {address: 0x00DF9BB6, bytes: "03"}
+  - {address: 0x00DF9C00, bytes: "10937C01"}
+  - {address: 0x017C9310, bytes: "00937C01"}
+  - {address: 0x017C9300, bytes: "00947C0140957C0180967C01C0977C01"}
+stubs:
+  - {name: vehicle, convention: cdecl, args: [{name: guid, reg: edi}, {name: seat, reg: esi}], returns: 0, at: 0x004EFB60}
+  - {name: record, convention: cdecl, args: [{name: guid}], returns: 0x017C9900, at: 0x004EFF40}
+  - {name: level, convention: cdecl, args: [{name: rec, reg: edi}], returns: 0, at: 0x004EFC90}
+  - {name: free, convention: cdecl, args: [{name: seen, bytes: 16}, {name: n}], returns: 0, at: 0x004EFFD0}
+args:
+  - {name: dt, kind: f32, min: -1, max: 1, default: 0.25}
+  - {name: rows, kind: global, address: 0x00DF9BA8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 4, default: 2, edges: none}]}
+  - {name: in_use, kind: global, address: 0x00DCEB58, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 4, default: 0, edges: none}]}
+  - name: objects
+    kind: global
+    address: 0x017C9800
+    size: 0x60
+    fields:
+      - {name: vt0, offset: 0x00, kind: int, min: 0x017C9840, max: 0x017C9840, default: 0x017C9840, edges: none}
+      - {name: t0, offset: 0x04, kind: int, min: 0, max: 12, default: 4, edges: none}
+      - {name: vt1, offset: 0x10, kind: int, min: 0x017C9840, max: 0x017C9840, default: 0x017C9840, edges: none}
+      - {name: t1, offset: 0x14, kind: int, min: 0, max: 12, default: 6, edges: none}
+  - {name: vtable, kind: global, address: 0x017C986C, size: 4, fields: [{name: m, offset: 0, kind: int, min: 0x004EFB00, max: 0x004EFB00, default: 0x004EFB00, edges: none}]}
+  - name: p0
+    kind: global
+    address: 0x017C9400
+    size: 0x120
+    fields:
+      - {name: obj, offset: 0x08, kind: int, min: 0, max: 0, default: 0x017C9800, edges: none}
+      - {name: guid, offset: 0x20, kind: int, min: 0, max: 5, default: 1, edges: none}
+      - {name: seat, offset: 0x11C, kind: int, edges: none}
+  - name: p1
+    kind: global
+    address: 0x017C9540
+    size: 0x120
+    fields:
+      - {name: obj, offset: 0x08, kind: int, min: 0x017C9810, max: 0x017C9810, default: 0x017C9810, edges: none}
+      - {name: guid, offset: 0x20, kind: int, min: 0, max: 5, default: 2, edges: none}
+      - {name: seat, offset: 0x11C, kind: int, edges: none}
+  - name: p2
+    kind: global
+    address: 0x017C9680
+    size: 0x120
+    fields:
+      - {name: obj, offset: 0x08, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: guid, offset: 0x20, kind: int, min: 0, max: 5, default: 3, edges: none}
+      - {name: seat, offset: 0x11C, kind: int, edges: none}
+  - name: p3
+    kind: global
+    address: 0x017C97C0
+    size: 0x28
+    fields:
+      - {name: obj, offset: 0x08, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: guid, offset: 0x20, kind: int, min: 0, max: 5, default: 0, edges: none}
+capture: [calls]
+cases:
+  - {}
+  - {dt: 0.0}
+  - {dt: -1.0}
+  - {dt: "nan"}
+  - {rows: {v: 0}}
+  - {rows: {v: 0}, in_use: {v: 1}}
+  - {rows: {v: 1}, p0: {obj: 0x017C9800}, objects: {t0: 4}}
+  - {rows: {v: 1}, p0: {obj: 0x017C9800}, objects: {t0: 5}}
+  - {rows: {v: 1}, p0: {obj: 0x017C9800}, objects: {t0: 10}}
+  - {rows: {v: 1}, p0: {obj: 0x017C9800}, objects: {t0: 11}}
+  - {rows: {v: 1}, p0: {obj: 0x017C9800}, objects: {t0: 3}}
+  - {rows: {v: 1}, p0: {obj: 0}}
+  - {rows: {v: 2}, p0: {guid: 0}, in_use: {v: 2}}
+  - {rows: {v: 3}, in_use: {v: 3}}
+  - {rows: {v: 3}, in_use: {v: 4}}
+generate: {seed: 97, count: 90, edges: false}
