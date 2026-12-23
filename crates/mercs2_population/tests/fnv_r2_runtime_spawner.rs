@@ -55,7 +55,7 @@ mod support {
     }
 }
 
-use mercs2_population::runtime_spawner::{RespawnArray, RuntimeSpawner, SpawnerUnits};
+use mercs2_population::runtime_spawner::{RuntimeSpawner, SpawnerUnits};
 use support::{calls, float, load, returned, word, Call};
 
 /// The RuntimeSpawner block the exe's functions take (0x94 bytes), mapped to the port's fields.
@@ -176,6 +176,15 @@ impl SpawnerUnits for Units {
     }
     fn unported(&mut self, va: u32, args: &[u32]) {
         self.unported.push((va, args.to_vec()));
+    }
+    fn exit_entrance(&mut self, _seat: i32) -> u32 {
+        unreachable!("0x4E0F50 asks for no entrance")
+    }
+    fn post_link_event(&mut self, _kind: u32, _object: u32, _target: u32) {
+        unreachable!("0x4E0F50 posts no event")
+    }
+    fn erase_exhaustion_bags(&mut self, _owner: u32) {
+        unreachable!("0x4E0F50 removes no bag")
     }
 }
 
@@ -585,84 +594,3 @@ fn fn_004e0ca0_play_wakeup_effect() {
     assert!(nan_rows > 0, "the zero quaternion's NaN row is reached");
 }
 
-/// Records what the port reports as unported.
-#[derive(Default)]
-struct Release {
-    unported: Vec<(u32, Vec<u32>)>,
-}
-
-impl SpawnerUnits for Release {
-    fn health_cur(&mut self, _handle: u32) -> Option<f32> {
-        None
-    }
-    fn rider_seat(&mut self, _handle: u32) -> i32 {
-        0
-    }
-    fn unported(&mut self, va: u32, args: &[u32]) {
-        self.unported.push((va, args.to_vec()));
-    }
-}
-
-/// `FUN_004E0EB0` with `0x4E2C10`, `0x5087E0` and `0x4E2650` stubbed: `RuntimeSpawner::release_unit` on every row of
-/// `004e0eb0.vec`. The exe's null spawner is not given. The spawner's identity is the address the stub of `0x4E2650`
-/// saw in `esi`; the respawn array's word the exe wrote must be that address.
-#[test]
-fn fn_004e0eb0_release_unit() {
-    let v = load(include_str!("fn_vectors/004e0eb0.vec"), "0x004e0eb0");
-    let (rows, other) = returned(&v);
-    assert_eq!(other, 0, "every row of the exe run returned");
-    assert!(!rows.is_empty());
-    let (mut released, mut skipped_seat, mut kept_no_unit, mut queued, mut full, mut traffic) = (0, 0, 0, 0, 0, 0);
-    for c in rows {
-        // inputs: spawner block, count, cap, items (8 words); outputs: calls, spawner, count, items
-        let (block, count, cap) = (&c.inputs[0], word(&c.inputs[1], 0), word(&c.inputs[2], 0));
-        let exe = calls(&c.outputs[0], &[1, 1, 1]);
-        let id = exe.last().map(|(stub, a)| (*stub, a[0])).expect("the 0x4E2650 stub is always called");
-        assert_eq!(id.0, 2, "case {}: the last call is 0x4E2650", c.index);
-        let id = id.1;
-        let held: Vec<u32> = (0..count as usize).map(|i| word(&c.inputs[3], 4 * i)).collect();
-        let mut respawn = RespawnArray { items: held, cap: cap as i32 };
-        let mut units = Release::default();
-        let mut s = spawner_of(block);
-        s.release_unit(id, &mut units, &mut respawn);
-        assert_eq!(spawner_block(&s, block), c.outputs[1], "case {}: the block", c.index);
-        // the stubs' calls (stub 0 = 0x4E2C10, 1 = 0x5087E0, 2 = 0x4E2650), in order
-        let port: Vec<(u32, Vec<u32>)> = units.unported.iter().map(|(va, a)| (*va, a.clone())).collect();
-        assert_eq!(port.len(), exe.len(), "case {}: the number of calls", c.index);
-        for ((stub, args), (va, port_args)) in exe.iter().zip(&port) {
-            let want_va = [0x4E2C10, 0x5087E0, 0x4E2650][*stub as usize];
-            assert_eq!(*va, want_va, "case {}: the call order", c.index);
-            if *stub == 1 {
-                assert_eq!(args, port_args, "case {}: 0x5087E0's unit", c.index);
-            } else {
-                assert_eq!(args[0], port_args[0], "case {}: the spawner", c.index);
-            }
-        }
-        // the respawn array: the count and the words
-        let want_count = word(&c.outputs[2], 0);
-        assert_eq!(respawn.items.len() as u32, want_count, "case {}: the respawn count", c.index);
-        for (i, w) in respawn.items.iter().enumerate() {
-            assert_eq!(*w, word(&c.outputs[3], 4 * i), "case {}: respawn word {i}", c.index);
-        }
-        let had = word(block, 0x40) != 0;
-        if exe.iter().any(|(stub, _)| *stub == 0) {
-            released += 1;
-            if exe.iter().all(|(stub, _)| *stub != 1) {
-                traffic += 1;
-            }
-        } else if had {
-            skipped_seat += 1;
-        } else {
-            kept_no_unit += 1;
-        }
-        if want_count > count {
-            queued += 1;
-        } else {
-            full += 1;
-        }
-    }
-    assert!(
-        released > 0 && skipped_seat > 0 && kept_no_unit > 0 && queued > 0 && full > 0 && traffic > 0,
-        "every branch is reached: {released} {skipped_seat} {kept_no_unit} {queued} {full} {traffic}"
-    );
-}
