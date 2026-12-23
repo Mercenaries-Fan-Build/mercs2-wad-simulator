@@ -789,6 +789,13 @@ mod fn_vectors_listeners_g1 {
         walk_rows(include_str!("../../tests/fn_vectors/008f4930.vec"), "0x008f4930");
     }
 
+    /// `0x8F49E0` entity removed, slot `+8`: the walk of `+0xCC` ([`crate::hkp::HavokWorld::remove_entity`] makes it).
+    /// The entity's other listener arrays are empty in the rows.
+    #[test]
+    fn fn_008f49e0_each_entity_listener() {
+        walk_rows(include_str!("../../tests/fn_vectors/008f49e0.vec"), "0x008f49e0");
+    }
+
     /// `0x8F4C20` shape set, slot `+0xC`.
     #[test]
     fn fn_008f4c20_each_entity_listener() {
