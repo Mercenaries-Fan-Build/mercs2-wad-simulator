@@ -124,8 +124,6 @@ pub struct BankSlot {
     /// entry's owner.
     pub owner: u32,
     pub state: LoadState,
-    /// The callbacks of every request that asked for this bank, fired when it completes or is released.
-    pub callbacks: Vec<CallbackId>,
     /// Seconds loading (`+0x1C`, [`LOAD_TIMEOUT`]).
     pub timer: f32,
     /// The request's place among all requests: banks are answered, and call back, in this order.
@@ -140,8 +138,29 @@ pub struct WantedBank {
     pub owner: u32,
 }
 
-/// The bank manager: the 65-slot load state machine, the 20-entry wanted table and an outstanding-request
-/// counter.
+/// Entries of the callback table (`+0x8B8`, `0x80` of 16 bytes).
+pub const CALLBACK_SLOTS: usize = 0x80;
+
+/// One queued callback (`{name hash, type hash, callback words}`): the bank it waits for and what to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuedCallback {
+    pub hash: u32,
+    pub type_hash: u32,
+    pub id: CallbackId,
+}
+
+/// The callback table. Every load and unload call queues here; an entry whose hash is 0 is free.
+#[derive(Clone, Debug)]
+struct CallbackTable([Option<QueuedCallback>; CALLBACK_SLOTS]);
+
+impl Default for CallbackTable {
+    fn default() -> CallbackTable {
+        CallbackTable([None; CALLBACK_SLOTS])
+    }
+}
+
+/// The bank manager: the 65-slot load state machine, the 20-entry wanted table, the 128-entry callback table and
+/// an outstanding-request counter.
 #[derive(Clone, Debug, Default)]
 pub struct BankManager {
     slots: HashMap<SlotKey, BankSlot>,
@@ -149,8 +168,10 @@ pub struct BankManager {
     wanted: [Option<WantedBank>; WANTED_SLOTS],
     submitted: usize,
     next_seq: u64,
-    /// Completed callbacks, drained by the caller (VM fires the Lua `funcBatchComplete`).
-    fired: Vec<CallbackId>,
+    /// `+0x8B8`.
+    callbacks: CallbackTable,
+    /// `+0x10B8`: calls stored minus callbacks fired, in one byte.
+    queued: u8,
 }
 
 impl BankManager {
@@ -166,9 +187,9 @@ impl BankManager {
     }
 
     /// The request shared by the script loads and the load pass: a slot for `(hash, kind)`, whatever its owner.
-    /// A Requested or Loading slot keeps its state and owner and takes the new callback for its completion; a
-    /// Loaded slot fires the new callback at once with no second request (`0x006026C0`, code map §11.2). An
-    /// Unloading slot is replaced by the new request, with the new owner.
+    /// A Requested, Loading or Loaded slot keeps its state and owner and no second request is made
+    /// (`0x006026C0`, code map §11.2). An Unloading slot is replaced by the new request, with the new owner. The
+    /// callback of an accepted call joins the callback table.
     fn request(&mut self, name: &str, hash: u32, kind: BankKind, callback: Option<CallbackId>, owner: u32) -> bool {
         let key = (hash, kind);
         if self.slots.len() >= BANK_SLOTS && !self.slots.contains_key(&key) {
@@ -177,18 +198,12 @@ impl BankManager {
         if self.submitted >= MAX_SUBMITTED {
             return false; // throttled — the Lua loader will retry next frame
         }
-        match self.slots.get_mut(&key) {
-            Some(s) if s.state == LoadState::Loaded => {
-                if let Some(cb) = callback {
-                    self.fired.push(cb);
-                }
-                return true;
-            }
-            Some(s) if s.state == LoadState::Loading || s.state == LoadState::Requested => {
-                s.callbacks.extend(callback);
-                return true;
-            }
-            _ => {}
+        let held = self.slots.get(&key).is_some_and(|s| s.state != LoadState::Unloading);
+        if let Some(callback) = callback {
+            self.queue_callback(hash, kind.type_hash(), callback);
+        }
+        if held {
+            return true;
         }
         self.submitted += 1;
         self.next_seq += 1;
@@ -200,7 +215,6 @@ impl BankManager {
                 kind,
                 owner,
                 state: LoadState::Requested,
-                callbacks: callback.into_iter().collect(),
                 timer: 0.0,
                 seq: self.next_seq,
             },
@@ -322,7 +336,6 @@ impl BankManager {
                 if s.owner != OWNER_SCRIPT && s.owner != OWNER_TEMP {
                     self.wanted_clear_matching(s.hash, s.kind.type_hash(), s.owner);
                 }
-                self.fired.extend(s.callbacks);
                 names.push((s.name, s.kind));
             }
         }
@@ -405,31 +418,33 @@ impl BankManager {
         self.complete_load_key(&(pandemic_hash_m2(name), kind));
     }
 
-    /// Async completion (`FUN_00603110`): a `Loading` or `Requested` slot becomes `Loaded`; fires its callbacks.
+    /// Async completion (`FUN_00603110`): a `Loading` or `Requested` slot becomes `Loaded`.
     pub fn complete_load_key(&mut self, key: &SlotKey) {
         if let Some(s) = self.slots.get_mut(key) {
             if s.state == LoadState::Loading || s.state == LoadState::Requested {
                 s.state = LoadState::Loaded;
                 self.submitted = self.submitted.saturating_sub(1);
-                self.fired.append(&mut s.callbacks);
             }
         }
     }
 
-    /// `FUN_00602E90`: queue a callback to fire at the next drain. The exe keeps 128 entries of `{name hash, type hash,
-    /// callback words A and B}` at the bank manager's `+0x8B8` (`+0x10B8` counts the queued ones) and stores the call in the
-    /// first entry whose hash is 0. The port keeps one callback id per queued call; the exe's cap of 128 entries, which drops
-    /// the 129th, is not applied.
-    pub fn queue_callback(&mut self, callback: CallbackId) {
-        self.fired.push(callback);
+    /// `FUN_00602E90`: queue a callback for the bank `(hash, type_hash)`. It goes into the first of the 128
+    /// entries whose hash is 0; with none free the call is dropped (`0x602EAA`). Returns whether it was stored.
+    pub fn queue_callback(&mut self, hash: u32, type_hash: u32, id: CallbackId) -> bool {
+        let Some(free) = self.callbacks.0.iter_mut().find(|e| e.is_none_or(|c| c.hash == 0)) else {
+            return false;
+        };
+        *free = Some(QueuedCallback { hash, type_hash, id });
+        self.queued = self.queued.wrapping_add(1);
+        true
     }
 
     /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: request an unload (`FUN_00602880`) of the slot of this
-    /// name and kind, whatever its owner. The request's callback is queued at once, slot or not (`0x602E90`).
+    /// name and kind, whatever its owner. The request's callback is queued, slot or not (`0x602E90`).
     /// Returns whether a slot was held.
     pub fn unload(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
         if let Some(callback) = callback {
-            self.queue_callback(callback);
+            self.queue_callback(pandemic_hash_m2(name), kind.type_hash(), callback);
         }
         match self.slots.get_mut(&(pandemic_hash_m2(name), kind)) {
             Some(s) => {
@@ -449,11 +464,9 @@ impl BankManager {
         Some(slot)
     }
 
-    /// Release completion for an `Unloading` slot — removes it, fires its callbacks.
+    /// Release completion for an `Unloading` slot: removes it.
     pub fn complete_unload_key(&mut self, key: &SlotKey) {
-        if let Some(s) = self.release_slot(key.0, key.1) {
-            self.fired.extend(s.callbacks);
-        }
+        self.release_slot(key.0, key.1);
     }
 
     /// Is a bank resident, of any kind?
@@ -472,9 +485,30 @@ impl BankManager {
         self.slots.len()
     }
 
-    /// Drain the callbacks that fired since the last drain (the VM invokes their Lua closures).
+    /// `0x602EF0`: take the callbacks that are due, in table order (the VM invokes their Lua closures). An
+    /// entry is held while a slot of its bank's hash and type is held and not resident (state 3); with no such
+    /// slot, or a resident one, it fires and its entry is free again. The count byte is tested as a signed byte
+    /// (`cmp byte [+0x10B8],0; jle`), so nothing fires while it reads 0 or `0x80` and up.
     pub fn drain_callbacks(&mut self) -> Vec<CallbackId> {
-        std::mem::take(&mut self.fired)
+        let mut due = Vec::new();
+        if (self.queued as i8) <= 0 {
+            return due;
+        }
+        for entry in self.callbacks.0.iter_mut() {
+            let Some(c) = *entry else { continue };
+            if c.hash == 0 {
+                continue;
+            }
+            let waits = BankKind::from_type_hash(c.type_hash)
+                .and_then(|kind| self.slots.get(&(c.hash, kind)))
+                .is_some_and(|s| s.state != LoadState::Loaded);
+            if !waits {
+                due.push(c.id);
+                *entry = None;
+                self.queued = self.queued.wrapping_sub(1);
+            }
+        }
+        due
     }
 }
 
@@ -774,7 +808,6 @@ mod fn_vectors_b_chunks {
                     kind,
                     owner: word(input, at + 0x18),
                     state: LoadState::Loaded,
-                    callbacks: Vec::new(),
                     timer: 0.0,
                     seq: i as u64,
                 };
@@ -812,16 +845,21 @@ mod fn_vectors_b_chunks {
         assert!(released >= 5 && kept >= 5, "released {released}, kept {kept}");
     }
 
-    // OPEN 0x00602E90: a full table. Inputs: all 128 entries occupied, A = 11, B = 22, hash = 33, type = 44. The exe
-    // returns at `0x602EAA` having written nothing: the call is dropped. The port's `queue_callback(11)` with 128 ids
-    // queued holds 129: it has no cap. The test below does not compare the port on such rows. The port also keeps no
-    // hash, type or word B, which the exe's drain (`0x602EF0`) reads to hold a callback until its bank's slot is gone or
-    // resident.
+    /// The exe's callback table (128 entries of `{hash, type, A, B}` at `+0x8B8`) as the port holds it: the entries
+    /// with a hash, each with its word A.
+    fn callbacks_of(mgr: &[u8]) -> Vec<Option<QueuedCallback>> {
+        (0..CALLBACK_SLOTS)
+            .map(|i| {
+                let at = 0x8B8 + 16 * i;
+                let (hash, type_hash, id) = (word(mgr, at), word(mgr, at + 4), word(mgr, at + 8));
+                (hash != 0).then_some(QueuedCallback { hash, type_hash, id })
+            })
+            .collect()
+    }
 
-    /// `0x602E90`, a call with a free entry: [`BankManager::queue_callback`]. The exe's 128 entries (`+0x8B8`, 16 bytes,
-    /// hash first, free when the hash is 0) are the port's queue: the port queues one id per call. The exe stores the
-    /// call (hash, type, A, B) in the lowest free entry and counts it at `+0x10B8`; the port's queue grows by one and
-    /// holds the word A the exe stored. A full-table row is checked in the exe's bytes only (see OPEN above).
+    /// `0x602E90`: [`BankManager::queue_callback`]. The exe stores the call (hash, type, A, B) in the lowest free entry
+    /// and counts it at `+0x10B8`, or writes nothing when none is free; the port's table and count equal the exe's. The
+    /// port keeps one callback id for the word pair, so word B is checked in the exe's bytes only.
     #[test]
     fn fn_00602e90_queue_callback() {
         let v = load(include_str!("../tests/fn_vectors/00602e90.vec"), "0x00602e90");
@@ -830,28 +868,32 @@ mod fn_vectors_b_chunks {
         for c in &v.cases {
             let (input, out) = (&c.inputs[0], &c.outputs[0]);
             let (a, b, hash, type_word) = (c.input_u32(1), c.input_u32(2), c.input_u32(3), c.input_u32(4));
-            let occupied = (0..128).filter(|i| word(input, 0x8B8 + 16 * i) != 0).count();
+            let mut port = BankManager::new();
+            for (entry, held) in port.callbacks.0.iter_mut().zip(callbacks_of(input)) {
+                *entry = held;
+            }
+            port.queued = input[0x10B8];
+            let kept = port.queue_callback(hash, type_word, a);
+
+            let exe: Vec<Option<QueuedCallback>> = callbacks_of(out);
+            let held: Vec<Option<QueuedCallback>> = port.callbacks.0.iter().map(|e| e.filter(|c| c.hash != 0)).collect();
+            assert_eq!(held, exe, "case {} the callback table", c.index);
+            assert_eq!(port.queued, out[0x10B8], "case {} the count byte", c.index);
             let mut want = input.clone();
-            if let Some(i) = (0..128).find(|i| word(input, 0x8B8 + 16 * i) == 0) {
+            if let Some(i) = (0..CALLBACK_SLOTS).find(|i| word(input, 0x8B8 + 16 * i) == 0) {
                 let at = 0x8B8 + 16 * i;
                 for (k, w) in [hash, type_word, a, b].into_iter().enumerate() {
                     want[at + 4 * k..at + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
                 }
                 want[0x10B8] = input[0x10B8].wrapping_add(1);
-                let mut port = BankManager::new();
-                port.fired = vec![0; occupied];
-                port.queue_callback(a);
-                let exe_held = (0..128).filter(|i| word(out, 0x8B8 + 16 * i) != 0).count();
-                assert_eq!(port.fired.len(), exe_held, "case {} queued calls", c.index);
-                assert_eq!(port.fired.last(), Some(&word(out, at + 8)), "case {} the queued id", c.index);
+                assert!(kept, "case {} stored", c.index);
                 stored += 1;
             } else {
-                assert_eq!(occupied, 128, "case {} full table", c.index);
+                assert!(!kept, "case {} dropped", c.index);
                 full += 1;
             }
             assert_eq!(*out, want, "case {} manager bytes", c.index);
         }
         assert!(stored >= 8 && full >= 1, "stored {stored}, full {full}");
-        println!("0x602E90: {stored} rows compared with the port, {full} full-table rows open");
     }
 }
