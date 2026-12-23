@@ -1,0 +1,86 @@
+name: an object record's cue links, drop the finished ones and list their end reports, 0x6036C0
+function: 0x006036C0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# [esp+4] = the object record, [esp+8] = dt (not looked at on these paths); `ret 8`.
+# The record: +0 key, +4 the first link node, +0x10 the link count, +0x14 the holder (0 here: no position is moved).
+# A link is 0x20 bytes: +0 cue, +8 instance handle, +0xC report byte, +0x10 category, +0x14 the list node {next, prev,
+# data = the link}. The list ends at a node whose data is 0. The Pal instance list ([0x011763FC] +0x50): nodes {next, -,
+# data}; an instance has +0x14C its handle and +0x164 its state (2 = finished). The player ([0x01175FAC]): +0x14 the
+# object table's count (0: no table entry), +8 / +0xC the list the function appends {key, byte} to, +0x154 / +0x158 the
+# cue reports. [0x01175FA4] +8 heads the free links.
+# 0x835720 (stops a child instance of a matching handle) and 0x603D20 (the loops of an object gone from the table, called
+# with a key, a non-empty list and no table entry) are recording stubs; only their happening is not compared here.
+# Branches: a link whose instance is in the list with a state other than 2 stays; one with state 2, or none in the list,
+# leaves and, with the report byte set, lists {key, cue, status 1, handle, category}. Two instances of handles 1..5;
+# the links' handles are 0..1, 2..3 and 4..5, so that each link has a handle of its own, as each started cue does.
+stubs:
+  - {name: stop, convention: stdcall, args: [{name: now}], returns: 0, at: 0x00835720}
+  - {name: loops, convention: stdcall, args: [{name: a}, {name: b}, {name: c}], returns: 0, at: 0x00603D20}
+args:
+  - {name: recordp, kind: int, min: 0x01197000, max: 0x01197000, default: 0x01197000, edges: none}
+  - {name: dt, kind: f32, min: 0, max: 1}
+  - {name: record, kind: global, address: 0x01197000, size: 0x18, fields: [
+      {name: key, offset: 0, kind: int, default: 77, edges: none},
+      {name: first, offset: 4, kind: int, min: 0x01197114, max: 0x01197114, default: 0x01197114, edges: none},
+      {name: count, offset: 0x10, kind: int, min: 3, max: 3, default: 3, edges: none}]}
+  - {name: link0, kind: global, address: 0x01197100, size: 0x20, fields: [
+      {name: cue, offset: 0, kind: int, default: 9}, {name: handle, offset: 8, kind: int, min: 0, max: 1, default: 1, edges: bounded},
+      {name: report, offset: 0xC, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: category, offset: 0x10, kind: int, default: 2},
+      {name: next, offset: 0x14, kind: int, min: 0x01197214, max: 0x01197214, default: 0x01197214, edges: none},
+      {name: prev, offset: 0x18, kind: int, min: 0x01197420, max: 0x01197420, default: 0x01197420, edges: none},
+      {name: data, offset: 0x1C, kind: int, min: 0x01197100, max: 0x01197100, default: 0x01197100, edges: none}]}
+  - {name: link1, kind: global, address: 0x01197200, size: 0x20, fields: [
+      {name: cue, offset: 0, kind: int, default: 10}, {name: handle, offset: 8, kind: int, min: 2, max: 3, default: 2, edges: bounded},
+      {name: report, offset: 0xC, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: category, offset: 0x10, kind: int, default: 4},
+      {name: next, offset: 0x14, kind: int, min: 0x01197314, max: 0x01197314, default: 0x01197314, edges: none},
+      {name: prev, offset: 0x18, kind: int, min: 0x01197114, max: 0x01197114, default: 0x01197114, edges: none},
+      {name: data, offset: 0x1C, kind: int, min: 0x01197200, max: 0x01197200, default: 0x01197200, edges: none}]}
+  - {name: link2, kind: global, address: 0x01197300, size: 0x20, fields: [
+      {name: cue, offset: 0, kind: int, default: 11}, {name: handle, offset: 8, kind: int, min: 4, max: 5, default: 4, edges: bounded},
+      {name: report, offset: 0xC, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: category, offset: 0x10, kind: int, default: 6},
+      {name: next, offset: 0x14, kind: int, min: 0x01197414, max: 0x01197414, default: 0x01197414, edges: none},
+      {name: prev, offset: 0x18, kind: int, min: 0x01197214, max: 0x01197214, default: 0x01197214, edges: none},
+      {name: data, offset: 0x1C, kind: int, min: 0x01197300, max: 0x01197300, default: 0x01197300, edges: none}]}
+  - {name: end, kind: global, address: 0x01197414, size: 12, fields: [{name: data, offset: 8, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  # the node before the first link: an unlink writes its +0
+  - {name: head, kind: global, address: 0x01197420, size: 12}
+  - {name: palp, kind: global, address: 0x011763FC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01198000, max: 0x01198000, default: 0x01198000, edges: none}]}
+  - {name: pal, kind: global, address: 0x01198050, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01198100, max: 0x01198100, default: 0x01198100, edges: none}]}
+  - {name: nodes, kind: global, address: 0x01198100, size: 0x30, fields: [
+      {name: n0next, offset: 0, kind: int, min: 0x01198110, max: 0x01198110, default: 0x01198110, edges: none},
+      {name: n0data, offset: 8, kind: int, min: 0x01199000, max: 0x01199000, default: 0x01199000, edges: none},
+      {name: n1next, offset: 0x10, kind: int, min: 0x01198120, max: 0x01198120, default: 0x01198120, edges: none},
+      {name: n1data, offset: 0x18, kind: int, min: 0x0119A000, max: 0x0119A000, default: 0x0119A000, edges: none}]}
+  - {name: inst0, kind: global, address: 0x01199000, size: 0x168, fields: [
+      {name: handle, offset: 0x14C, kind: int, min: 1, max: 5, default: 1, edges: bounded},
+      {name: state, offset: 0x164, kind: int, min: 0, max: 3, default: 0, edges: bounded}]}
+  - {name: inst1, kind: global, address: 0x0119A000, size: 0x168, fields: [
+      {name: handle, offset: 0x14C, kind: int, min: 1, max: 5, default: 2, edges: bounded},
+      {name: state, offset: 0x164, kind: int, min: 0, max: 3, default: 0, edges: bounded}]}
+  - {name: playerp, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+  - {name: player, kind: global, address: 0x01193008, size: 0x10, fields: [
+      {name: list, offset: 0, kind: int, min: 0x0119B000, max: 0x0119B000, default: 0x0119B000, edges: none},
+      {name: tcount, offset: 0xC, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: reportsp, kind: global, address: 0x01193154, size: 8, fields: [
+      {name: base, offset: 0, kind: int, min: 0x01194000, max: 0x01194000, default: 0x01194000, edges: none}]}
+  - {name: reports, kind: global, address: 0x01194000, size: 60}
+  - {name: freep, kind: global, address: 0x01175FA4, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x0119C000, max: 0x0119C000, default: 0x0119C000, edges: none}]}
+  - {name: free, kind: global, address: 0x0119C000, size: 0x10}
+capture: ["mem:0x01193158:4", "mem:0x01194000:60", "mem:0x0119711C:4", "mem:0x0119721C:4", "mem:0x0119731C:4", "mem:0x01197010:4"]
+cases:
+  # two alive and the third's handle in neither instance
+  - {}
+  # all finished: states 2
+  - {inst0: {state: 2}, inst1: {state: 2}}
+  # none found
+  - {link0: {handle: 0}, link1: {handle: 3}, link2: {handle: 5}}
+  # none found, no report asked
+  - {link0: {handle: 0, report: 0}, link1: {handle: 3, report: 0}, link2: {handle: 5, report: 0}}
+  - {link0: {handle: 0, report: 0}, link1: {handle: 3}, link2: {handle: 4}, inst0: {handle: 4}}
+  # two instances of one handle: the first one's state decides
+  - {inst0: {handle: 1, state: 2}, inst1: {handle: 1, state: 0}}
+  - {inst0: {handle: 1, state: 0}, inst1: {handle: 1, state: 2}}
+  - {record: {key: 0}, link0: {handle: 0}}
+generate: {seed: 6305472, count: 120, edges: false}
