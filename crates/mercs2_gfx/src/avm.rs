@@ -189,6 +189,13 @@ fn number_text(n: f64) -> String {
     }
 }
 
+/// A clip's display properties, in `GetProperty` index order.
+const PROPERTIES: [&str; 22] = [
+    "_x", "_y", "_xscale", "_yscale", "_currentframe", "_totalframes", "_alpha", "_visible", "_width", "_height",
+    "_rotation", "_target", "_framesloaded", "_name", "_droptarget", "_url", "_highquality", "_focusrect",
+    "_soundbuftime", "_quality", "_xmouse", "_ymouse",
+];
+
 /// The opcodes `GASActionBuffer::Execute` (`0x76AB40`) has no handler for: it steps over them without a log line and
 /// runs on. Below `0x80` they are the entries of the table at `0x76F370` that point at `0x76DBB6` and everything above
 /// `0x69`; from `0x80` up, `0x80`, the entries of the byte table at `0x76F584` that select `0x76F245`, and
@@ -1506,12 +1513,7 @@ impl Player {
                     let index = to_number(&Self::pop(&mut stack)) as usize;
                     let target = Self::pop(&mut stack);
                     let target = self.path_target(frame, &target)?;
-                    const NAMES: [&str; 22] = [
-                        "_x", "_y", "_xscale", "_yscale", "_currentframe", "_totalframes", "_alpha", "_visible", "_width", "_height",
-                        "_rotation", "_target", "_framesloaded", "_name", "_droptarget", "_url", "_highquality", "_focusrect",
-                        "_soundbuftime", "_quality", "_xmouse", "_ymouse",
-                    ];
-                    let name = NAMES.get(index).ok_or_else(|| format!("GetProperty index {index}"))?;
+                    let name = PROPERTIES.get(index).ok_or_else(|| format!("GetProperty index {index}"))?;
                     stack.push(self.get_member(&target, name)?);
                 }
                 // RemoveSprite `0x76B6FE`: the popped clip, or the clip a target path names (`0x770A40`). A clip below
@@ -1564,15 +1566,15 @@ impl Player {
                 }
                 // Delete2 `0x76C09A`: the owner of the popped name is searched (`0x76FF40`: the `with` objects, of
                 // which this port has none, then the current clip, then `_global`; no function locals) and the name
-                // deleted from it (the owner's vtable `+0x18`, as Delete does). The result is pushed.
+                // deleted from it (the owner's vtable `+0x18`, as Delete does). The result is pushed. A clip has a
+                // member (`GetMember` `0x7804D0`) when it is a display property or a member of its script object,
+                // prototype ones included; a child's name is not one.
                 0x3B => {
                     let name = Self::pop(&mut stack);
                     let name = self.to_text(&name)?;
                     let removed = if !self.movie.exists(frame.clip) {
                         false
-                    } else if self.vars(frame.clip).get(&name).is_some()
-                        || !matches!(self.get_member(&Value::Clip(frame.clip), &name)?, Value::Undefined)
-                    {
+                    } else if PROPERTIES.contains(&&*name) || self.vars(frame.clip).get(&name).is_some() {
                         self.vars(frame.clip).delete(&name)
                     } else {
                         self.global.delete(&name)
@@ -1884,17 +1886,16 @@ impl Player {
         }
         let Ok(number) = text.trim_start_matches([' ', '\t']).parse::<f64>() else { return Ok(None) };
         // `fistp qword` and the low word: `INT64_MIN`, whose low word is 0, when out of range.
-        let whole = if number.abs() < 9.2e18 { number as i64 } else { i64::MIN };
+        let whole = if number.abs() < 9_223_372_036_854_775_808.0 { number as i64 } else { i64::MIN };
         Ok(Some((whole as i32).wrapping_sub(1)))
     }
 
     /// The clip or text field a target path names from `clip`, `0x771140`: components separated by `/` or a single
     /// `.`, a leading `/` for the root, each one looked up by `GetRelativeTarget` `0x793420`, never through variables.
+    /// An empty path names `clip`: the body behind the slot jump at `0x771153` answers the environment's target,
+    /// `[env+0x74]` (bytes left at `0x77115A`; Xbox 360 `0x82701DF0`), or none when the invalid-target flag
+    /// `[env+0x80]` is set, which only the unported `SetTarget` opcodes set.
     fn target_of(&mut self, clip: ClipId, path: &str) -> Result<Option<Value>, String> {
-        if path.is_empty() {
-            println!("[unported] 0x024551E0 the target an empty path names (slot body not read): no target");
-            return Ok(None);
-        }
         if !self.movie.exists(clip) {
             return Ok(None);
         }
@@ -1909,9 +1910,12 @@ impl Player {
                 i += if bytes[i] == b'.' { 2 } else { 1 };
             }
             let (part, next) = if i < bytes.len() { (&rest[..i], Some(&rest[i + 1..])) } else { (rest, None) };
-            // An empty component before a separator is logged and leaves the target where it is (`0x771320`).
-            if part.is_empty() && next.is_some() {
-                self.log.push(format!("Error: invalid path '{path}'"));
+            // An empty component leaves the target where it is: before a separator it is logged (`0x771320`), at the
+            // end of the path nothing is looked up (`0x7712EC`).
+            if part.is_empty() {
+                if next.is_some() {
+                    self.log.push(format!("Error: invalid path '{path}'"));
+                }
                 return Ok(Some(at));
             }
             let Value::Clip(here) = at else { return Ok(None) };
@@ -3027,7 +3031,8 @@ mod fn_vectors_flash_ops {
 
     fn player(frames: Vec<Control>, labels: &[(&str, u16)]) -> Player {
         let mut def = MovieDef { stage: [0, 12800, 0, 7200], frame_rate: 30.0, ..MovieDef::default() };
-        def.characters.insert(2, Character::Sprite(Timeline { declared_frames: 1, frames: vec![vec![]], ..Timeline::default() }));
+        let frames_of_thing = (0..FRAMES).map(|_| Vec::new()).collect();
+        def.characters.insert(2, Character::Sprite(Timeline { declared_frames: FRAMES, frames: frames_of_thing, ..Timeline::default() }));
         def.exports.insert("thing".into(), 2);
         def.timeline.frames = (0..FRAMES).map(|_| Vec::new()).collect();
         def.timeline.frames[0] = frames;
@@ -3182,9 +3187,181 @@ mod fn_vectors_flash_ops {
         }
     }
 
+    /// The strings the exe hashed, in order: each component and substring it cut.
+    fn hashed(calls: &[Call]) -> Vec<String> {
+        calls
+            .iter()
+            .filter(|(name, _)| name == "hash")
+            .map(|(_, a)| {
+                let length = a[1].0 as usize;
+                assert!(length <= a[0].1.len(), "a recorded string fits the 16 recorded bytes");
+                String::from_utf8(a[0].1[..length].to_vec()).expect("UTF-8")
+            })
+            .collect()
+    }
+
+    /// The argument word `at` of the call to `stub`, when the row made one.
+    fn argument(calls: &[Call], stub: &str, at: usize) -> Option<u32> {
+        calls.iter().find(|(name, _)| name == stub).map(|(_, a)| a[at].0)
+    }
+
+    #[test]
+    fn fn_0076ab40_goto_frame2_of_a_string() {
+        /// The exe's address of the clip every path lookup answers.
+        const LOOKED_UP: u32 = 0x019F_0300;
+        let (_, rows) = rows(|op| op == 0x9F);
+        let rows: Vec<_> = rows.into_iter().filter(|(row, _)| row.top[0] == 4).collect();
+        assert_eq!(rows.len(), 5);
+        for (row, _) in &rows {
+            let flags = row.actions[3];
+            let bias = if flags & 2 != 0 { u32::from(u16::from_le_bytes([row.actions[4], row.actions[5]])) } else { 0 };
+            let this = argument(&row.calls, "labeled_frame", 0).expect("the label is asked for");
+            // The stubbed `GetLabeledFrame` leaves frame 0, so the exe's frame is the bias.
+            assert_eq!(argument(&row.calls, "goto_frame", 1), Some(bias), "case {}", row.index);
+            let state = argument(&row.calls, "set_play_state", 1).expect("a goto sets the state");
+            let frame_text = row.text.rsplit(':').next().expect("a frame text");
+            if row.text.contains(':') {
+                assert_eq!(hashed(&row.calls).last().map(String::as_str), Some(frame_text), "case {}", row.index);
+            }
+            let mut p = player(vec![], &[]);
+            let root = p.movie.root;
+            let a = p.movie.attach(root, "thing", "a", 1).expect("attach").expect("a clip");
+            let target = if this == LOOKED_UP && !row.text.starts_with('/') { a } else { root };
+            let other = if target == a { root } else { a };
+            p.movie.clip_mut(target).expect("target").playing = state != 0;
+            let stack = stack_after(&mut p, row, Value::Undefined, |code| push(code, 4, &[2]));
+            assert!(matches!(&items(row, &stack)[0], Value::Str(s) if **s == *row.text), "case {}: pop", row.index);
+            let clip = p.movie.clip(target).expect("target");
+            // "3" is frame 2; the bias the exe added is added here too.
+            assert_eq!((clip.frame, clip.playing), (2 + bias as u16, state == 0), "case {}: {}", row.index, row.text);
+            assert_eq!(p.movie.clip(other).expect("other").frame, 0, "case {}: {}", row.index, row.text);
+        }
+    }
+
+    #[test]
+    fn fn_0076ab40_remove_sprite_of_a_path() {
+        let (v, rows) = rows(|op| op == 0x25);
+        let rows: Vec<_> = rows.into_iter().filter(|(row, _)| row.top[0] == 4).collect();
+        assert_eq!(rows.len(), 4);
+        let (mut removed, mut refused) = (0, 0);
+        for (row, i) in &rows {
+            let depth = word(input(&v, &v.cases[*i], "sprite"), 0x18) as i32;
+            let mut p = if (0..0x4000).contains(&depth) { player(vec![placed(depth as u16, "a")], &[]) } else { player(vec![], &[]) };
+            let root = p.movie.root;
+            if depth >= 0x4000 {
+                p.movie.script_child(root, 2, "a", depth - 0x4000, Matrix::IDENTITY, Cxform::IDENTITY).expect("child");
+            }
+            let stack = stack_after(&mut p, row, Value::Undefined, |code| push(code, 4, &[2]));
+            let child = p.movie.find_child(root, "a").expect("find").is_some();
+            if argument(&row.calls, "remove_clip", 0).is_some() {
+                assert!(!child, "case {}: {} is removed", row.index, row.text);
+                let exe = f64::from_le_bytes(row.left[8..16].try_into().expect("a double"));
+                assert_eq!(number(&items(row, &stack)[0]), exe, "case {}: the block goes on", row.index);
+                removed += 1;
+            } else {
+                assert!(row.calls.iter().any(|(name, _)| name == "log_clip"), "case {}", row.index);
+                assert_eq!(child, depth >= 0, "case {}: nothing is removed", row.index);
+                assert!(matches!(stack, Value::Undefined), "case {}: the block ends", row.index);
+                assert!(p.log.iter().any(|l| l.contains("depth must be >= 0")), "case {}", row.index);
+                refused += 1;
+            }
+        }
+        assert_eq!((removed, refused), (2, 2));
+    }
+
+    /// `00771140.vec`: the exe's target path function on paths, its lookups answering every name, or none.
+    #[test]
+    fn fn_00771140_path_components() {
+        let v = vectors(include_str!("../tests/fn_vectors/00771140.vec"), "0x00771140");
+        const START: u32 = 0x019F_0100;
+        const ROOT_CLIP: u32 = 0x019F_0180;
+        const FOUND: u32 = 0x019F_0200;
+        assert_eq!(v.cases.len(), 23);
+        for c in &v.cases {
+            let size = word(input(&v, c, "strobj"), 0x14) as usize;
+            assert!(size <= 32, "case {}: the path buffer holds 32 bytes", c.index);
+            let path = std::str::from_utf8(&input(&v, c, "path")[..size]).expect("UTF-8");
+            let exe = word(&c.outputs[0], 0);
+            let calls = calls(&v, &c.outputs[1]);
+            // Every component the exe looked up: the hashed string just before each lookup.
+            let mut names = Vec::new();
+            let mut last = String::new();
+            for call in &calls {
+                match call.0.as_str() {
+                    "hash" => last = hashed(std::slice::from_ref(call)).remove(0),
+                    "relative_found" | "relative_nothing" => names.push(last.clone()),
+                    _ => {}
+                }
+            }
+            let logged = calls.iter().filter(|(name, _)| name == "log_error").count();
+            let mut p = player(vec![], &[]);
+            let root = p.movie.root;
+            let start = p.movie.empty_child(root, "s", 0).expect("start");
+            // The port's clips: the chain of names the exe looked up, none of them when the lookups answer nothing.
+            let mut end = if path.starts_with('/') { root } else { start };
+            if exe != 0 {
+                for (depth, name) in names.iter().enumerate() {
+                    end = p.movie.empty_child(end, name, depth as i32 + 1).expect("a component");
+                }
+            }
+            let got = p.target_of(start, path).expect("target_of");
+            let expected = match exe {
+                0 => None,
+                START => Some(start),
+                ROOT_CLIP => Some(root),
+                FOUND => Some(end),
+                other => panic!("case {}: target {other:#x}", c.index),
+            };
+            assert!(
+                matches!((&got, expected), (None, None)) || matches!((&got, expected), (Some(Value::Clip(g)), Some(e)) if *g == e),
+                "case {}: {path:?} with lookups {names:?}",
+                c.index
+            );
+            assert_eq!(p.log.len(), logged, "case {}: {path:?} logs", c.index);
+        }
+    }
+
+    /// The path branches no vector reaches, read from the exe: the empty path (`0x77115A`, the current target), and
+    /// `this`, `_parent`, `..`, `_root`, `_levelN` and a text field, which `GetRelativeTarget` `0x793420` answers.
+    #[test]
+    fn target_names_read_from_the_exe() {
+        let mut p = player(vec![], &[]);
+        let root = p.movie.root;
+        let a = p.movie.empty_child(root, "a", 0).expect("a");
+        let b = p.movie.empty_child(a, "b", 0).expect("b");
+        for (path, expected) in [("", b), ("this", b), ("_parent", a), ("_root", root), ("_level0", root), ("_parent/_parent", root)] {
+            let got = p.target_of(b, path).expect("target_of");
+            assert!(matches!(got, Some(Value::Clip(g)) if g == expected), "{path:?}");
+        }
+        assert!(p.target_of(root, "_parent").expect("target_of").is_none());
+        // ".." is one component: its two dots are not separators.
+        assert!(matches!(p.target_of(b, "..").expect("target_of"), Some(Value::Clip(g)) if g == a));
+    }
+
+    /// An empty path names the current clip: `":label"` moves it and `RemoveSprite ""` acts on it.
+    #[test]
+    fn an_empty_path_is_the_current_clip() {
+        let mut p = player(vec![], &[("there", 4)]);
+        let root = p.movie.root;
+        let mut code = Vec::new();
+        push_str(&mut code, ":there");
+        code.extend([0x9F, 1, 0, 0]);
+        run(&mut p, Value::Undefined, code);
+        assert_eq!(p.movie.clip(root).expect("root").frame, 4);
+        // The current clip is the root, which RemoveSprite refuses, ending the block.
+        let mut code = Vec::new();
+        push_str(&mut code, "");
+        code.push(0x25);
+        push_str(&mut code, "after");
+        code.push(0x3E);
+        assert!(matches!(run(&mut p, Value::Undefined, code), Value::Undefined));
+        assert!(p.log.iter().any(|l| l.contains("depth must be >= 0")));
+    }
+
     #[test]
     fn fn_0076ab40_goto_frame2() {
         let (_, rows) = rows(|op| op == 0x9F);
+        let rows: Vec<_> = rows.into_iter().filter(|(row, _)| row.top[0] != 4).collect();
         assert_eq!(rows.len(), 20);
         let (mut gone, mut popped) = (0, 0);
         for (row, _) in &rows {
@@ -3230,6 +3407,7 @@ mod fn_vectors_flash_ops {
     #[test]
     fn fn_0076ab40_remove_sprite() {
         let (v, rows) = rows(|op| op == 0x25);
+        let rows: Vec<_> = rows.into_iter().filter(|(row, _)| row.top[0] != 4).collect();
         assert_eq!(rows.len(), 6);
         let (mut removed, mut refused, mut invalid) = (0, 0, 0);
         for (row, i) in &rows {
@@ -3295,11 +3473,15 @@ mod fn_vectors_flash_ops {
             let has = word(input(&v, case, "target"), 0x64) == 0x019F_0A00;
             let deletes = word(input(&v, case, "sprite"), 0x64) == 0x019F_0D00;
             assert_eq!(row.left[0], 2, "case {}: the exe leaves a boolean", row.index);
-            // Found and deletable: a variable of the clip. Found and kept: a child's name. Not found: nothing.
-            let mut p = if has && !deletes { player(vec![placed(1, &row.text)], &[]) } else { player(vec![], &[]) };
+            // Found and deletable: a variable of the clip. Found and kept: a member of the clip's prototype, which
+            // its own delete cannot take. Not found: nothing.
+            let mut p = player(vec![], &[]);
             let root = p.movie.root;
             if has && deletes {
                 p.vars(root).set(&row.text, Value::Number(1.0));
+            } else if has {
+                p.clip_proto.set(&row.text, Value::Number(1.0));
+                p.global.set(&row.text, Value::Number(2.0));
             }
             let mut code = Vec::new();
             push_str(&mut code, &row.text);
@@ -3307,9 +3489,24 @@ mod fn_vectors_flash_ops {
             code.push(0x3E);
             let got = run(&mut p, Value::Undefined, code);
             assert!(matches!(got, Value::Bool(b) if b == (row.left[4] != 0)), "case {}: delete {}", row.index, row.text);
-            assert!(p.vars(root).get(&row.text).is_none(), "case {}: no variable is left", row.index);
-            assert_eq!(p.movie.find_child(root, &row.text).expect("find").is_some(), has && !deletes);
+            assert_eq!(p.vars(root).get(&row.text).is_some(), has && !deletes, "case {}: what is left", row.index);
+            assert_eq!(p.global.get(&row.text).is_some(), has && !deletes, "case {}: _global is not reached", row.index);
         }
+    }
+
+    /// A child's name is not a member of its clip (`GetMember` `0x7804D0` reads no display list), so `delete` of a
+    /// name that a child and `_global` share takes the global one.
+    #[test]
+    fn delete2_passes_a_child_by_to_global() {
+        let mut p = player(vec![placed(1, "kid")], &[]);
+        let root = p.movie.root;
+        p.global.set("kid", Value::Number(1.0));
+        let mut code = Vec::new();
+        push_str(&mut code, "kid");
+        code.extend([0x3B, 0x3E]);
+        assert!(matches!(run(&mut p, Value::Undefined, code), Value::Bool(true)));
+        assert!(p.global.get("kid").is_none());
+        assert!(p.movie.find_child(root, "kid").expect("find").is_some());
     }
 
     #[test]
