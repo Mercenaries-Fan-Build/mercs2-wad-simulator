@@ -245,10 +245,17 @@ pub fn toggle_object_held(links: &mut [ObjectCue], hash: u32, mut pause: impl Fn
     }
 }
 
-/// `0x0083C500` (called by `0x008359C0`, a multi-track cue's `+0x14` setter): the track's start seconds (`+0xBC`) take
-/// `seconds`; a track holding an instance (its count at `+0xB4` is non-zero) also writes them to the instance's `+0x7C`
-/// (`instance`) and, when the instance has a wave (`+0x30`), calls the wave's vtable slot `+0x88` with them
-/// (`wave_set`). The value reaches that call through the x87 stack, so a signalling NaN arrives quiet. Returns `true`.
+/// `0x0083C500`: the start seconds of a multi-track cue's first track. Its caller `0x008359C0` sets any cue's start
+/// seconds: a multi-track cue (`+0x15E` bit 2) comes here with the track at `+0x11C`; a single-track cue writes its
+/// instance (`+0x10`) when it has one and `+0x14` otherwise. Here the track's `+0xBC` takes `seconds`; a track holding
+/// an instance (its count at `+0xB4` is non-zero) also writes them to the first instance's `+0x7C` (`instance`) and,
+/// when that instance has a wave (`+0x30`), calls the wave's vtable slot `+0x88` with them (`wave_set`), which moves
+/// the wave's read position. The value reaches that call through the x87 stack, so a signalling NaN arrives quiet.
+/// Returns `true`.
+///
+/// The game reaches `0x008359C0` only from the music decks (`0x0082EB40`). A deck seeks a cue it made held, which
+/// holds no instance, and [`MusicCues::seek`] stores the value for that case. The first transition of a run seeks its
+/// cue a second time after releasing it: before the cue update in the same frame, unless the decks are paused then.
 pub fn set_track_start(start_s: &mut f32, instance: Option<TrackInstance<'_>>, seconds: f32) -> bool {
     *start_s = seconds;
     if let Some(TrackInstance { start, wave_set }) = instance {
