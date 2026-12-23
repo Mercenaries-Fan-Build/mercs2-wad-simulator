@@ -1,0 +1,48 @@
+# The head of the job 0x42CFC0 (eax = the proxy; plain ret), 0x42CFED..0x42CFFD: GroundCollector::clear_points on the two
+# collectors at [[proxy + 0xE0] + 0x3E8] and + 0x3EC. The job runs whole over a proxy with no contacts and no added plane;
+# its callees are stubs that write nothing (0x42CA10 the feed, updateManifold at the vtable's +0xC, 0x94EA40, the solver
+# 0x8D3700, 0x42DF80), so what changes in the two collectors is the clear alone.
+function: 0x0042cfc0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread: {tls_slots: {1: frame, 2: prof}}
+stubs:
+  - {name: feed, at: 0x0042CA10, convention: stdcall, args: [{name: first}, {name: second}], returns: 0}
+  - {name: listeners, at: 0x0094EA40, convention: thiscall, args: [{name: proxy}, {name: points}, {name: input}], returns: 0}
+  - {name: solve, at: 0x008D3700, convention: cdecl, args: [{name: input}, {name: output}], returns: 0}
+  - {name: push, at: 0x0042DF80, convention: thiscall, args: [{name: proxy}, {name: step}, {name: gravity}], returns: 0}
+  - {name: update, convention: thiscall, args: [{name: proxy}, {name: start}, {name: cast}], returns: 0}
+args:
+  - {name: proxy, kind: in, size: 0xF0, reg: eax, fields: [
+      {name: vt, offset: 0x00, kind: ptr, to: vt},
+      {name: data, offset: 0x74, kind: ptr, to: mem},
+      {name: ctx, offset: 0xE0, kind: ptr, to: ctx}]}
+  - {name: ctx, kind: heap, size: 0x420, fields: [
+      {name: cast, offset: 0x3E8, kind: ptr, to: first},
+      {name: start, offset: 0x3EC, kind: ptr, to: second}]}
+  - {name: first, kind: inout, size: 0x1E0, fill: 0xCD, fields: [
+      {name: early, offset: 0x04, kind: int},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 8, default: 3, edges: none},
+      {name: added, offset: 0x1A4, kind: int},
+      {name: ax, offset: 0x1D4, kind: f32}]}
+  - {name: second, kind: inout, size: 0x1E0, fill: 0xCD, fields: [
+      {name: early2, offset: 0x04, kind: int},
+      {name: count2, offset: 0x14, kind: int, min: 0, max: 8, default: 2, edges: none},
+      {name: added2, offset: 0x1A4, kind: int},
+      {name: ax2, offset: 0x1D4, kind: f32}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: slot, offset: 0x0C, kind: stub, to: update}]}
+  - {name: frame, kind: heap, size: 0x40, fields: [
+      {name: next, offset: 0x20, kind: ptr, to: mem},
+      {name: end, offset: 0x2C, kind: ptr, to: mem, at: 0x600}]}
+  - {name: mem, kind: heap, size: 0x600}
+  - {name: prof, kind: heap, size: 0x20, fields: [{name: cur, offset: 4, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: tlsframe, kind: global, address: 0x00DFE750, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: tlsprof, kind: global, address: 0x00DFE754, size: 4, fields: [{name: v, offset: 0, kind: int, min: 2, max: 2, edges: none}]}
+capture: ["out:first", "out:second"]
+cases:
+  - {}
+  - {first: {count: 0}, second: {count2: 0}}
+  - {first: {count: 8}, second: {count2: 8}}
+generate: {seed: 7, count: 20, edges: false}
