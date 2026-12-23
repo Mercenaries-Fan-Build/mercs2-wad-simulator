@@ -1,0 +1,67 @@
+name: "FUN_00A19490(q, frameA, frameB, &cursor): the ball-and-socket writer, three opcode-5 rows"
+# cdecl, caller cleans (`ret` 0x00A19A14). Reads q+0x1C rhsFactor, +0x20 virtMassFactor, +0x30/+0x34 the two
+# accumulators; frame+0x30 each pivot; of each accumulator +0x01 matrixIsIdentity (`cmp byte [esi+1],0` 0xA196C4,
+# `cmp byte [edi+1],0` 0xA197D2: cases 0..3 take each pair of its values), +0x20 angular velocity, +0x30..+0x3C
+# inverse inertia and mass, +0x40..+0x48 centre of mass, +0x50..+0x7F the rows (0x41BC80 reads them for the spin's
+# turn whatever the identity byte says). Reads the world axes at 0x00BF65A0. Writes 48 bytes a row at the cursor
+# and moves it on.
+function: 0x00a19490
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: q
+    kind: in
+    size: 0x40
+    fields:
+      - {name: rhs_factor, offset: 0x1C, kind: f32, min: 1, max: 500, default: 196.36}
+      - {name: virt_mass, offset: 0x20, kind: f32, min: 0.5, max: 2, default: 1.1}
+      - {name: acc_a, offset: 0x30, kind: ptr, to: a}
+      - {name: acc_b, offset: 0x34, kind: ptr, to: b}
+  - name: fa
+    kind: in
+    size: 0x40
+    fields:
+      - {name: px, offset: 0x30, kind: f32, min: -10, max: 10}
+      - {name: py, offset: 0x34, kind: f32, min: -10, max: 10}
+      - {name: pz, offset: 0x38, kind: f32, min: -10, max: 10}
+  - name: fb
+    kind: in
+    size: 0x40
+    fields:
+      - {name: px, offset: 0x30, kind: f32, min: -10, max: 10}
+      - {name: py, offset: 0x34, kind: f32, min: -10, max: 10}
+      - {name: pz, offset: 0x38, kind: f32, min: -10, max: 10}
+  - {name: cursor, kind: inout, size: 4, fields: [{name: at, offset: 0, kind: ptr, to: rows}]}
+  - {name: rows, kind: heap, size: 0x90}
+  - name: a
+    kind: heap
+    size: 0x80
+    fields: &acc
+      - {name: identity, offset: 0x01, kind: u8, min: 0, max: 1, edges: none}
+      - {name: wx, offset: 0x20, kind: f32, min: -10, max: 10}
+      - {name: wy, offset: 0x24, kind: f32, min: -10, max: 10}
+      - {name: wz, offset: 0x28, kind: f32, min: -10, max: 10}
+      - {name: ix, offset: 0x30, kind: f32, min: 0, max: 0.01}
+      - {name: iy, offset: 0x34, kind: f32, min: 0, max: 0.01}
+      - {name: iz, offset: 0x38, kind: f32, min: 0, max: 0.01}
+      - {name: im, offset: 0x3C, kind: f32, min: 0, max: 0.01}
+      - {name: cx, offset: 0x40, kind: f32, min: -10, max: 10}
+      - {name: cy, offset: 0x44, kind: f32, min: -10, max: 10}
+      - {name: cz, offset: 0x48, kind: f32, min: -10, max: 10}
+      - {name: r00, offset: 0x50, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r01, offset: 0x54, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r02, offset: 0x58, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r10, offset: 0x60, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r11, offset: 0x64, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r12, offset: 0x68, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r20, offset: 0x70, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r21, offset: 0x74, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r22, offset: 0x78, kind: f32, min: -1, max: 1, edges: none}
+  - {name: b, kind: heap, size: 0x80, fields: *acc}
+capture: ["out:rows"]
+cases:
+  - {a: {identity: 0}, b: {identity: 0}}
+  - {a: {identity: 1}, b: {identity: 0}}
+  - {a: {identity: 0}, b: {identity: 1}}
+  - {a: {identity: 1}, b: {identity: 1}}
+generate: {seed: 5, count: 80, edges: true}
