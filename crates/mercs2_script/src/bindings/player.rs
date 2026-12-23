@@ -439,9 +439,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("GetAllPlayers", lua.create_function(move |lua, _: MultiValue| {
         lua.create_sequence_from(wr(&h, Vec::new(), |w| w.roster.all_players()).into_iter().map(Guid))
     })?)?;
-    let h = host.clone();
-    b.real("GetAllCharacters", lua.create_function(move |lua, _: MultiValue| {
-        lua.create_sequence_from(wr(&h, Vec::new(), |w| w.roster.all_characters()).into_iter().map(Guid))
+    // `0x005DE2A0`: like `GetAnyCharacter`, a constant: `0xF0000001` with type tag 2 (`0x005DE2BA`). The filters, the
+    // events and the scripts' `==` know it; no shipped script walks it.
+    b.real("GetAllCharacters", lua.create_function(move |_, _: MultiValue| {
+        Ok(Guid(crate::boundary::SENTINEL_ANY_ALT))
     })?)?;
     let h = host.clone();
     b.real("GetControlledObject", lua.create_function(move |_, player: Guid| {
