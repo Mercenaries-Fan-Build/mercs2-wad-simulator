@@ -1,0 +1,40 @@
+name: net state table slot claim, 0x6C7390 (NetStateTable::claim_slot)
+function: 0x006c7390
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: eax = the table (the static 0x14F9F48), esi = the key, two stack bytes; [0xDFBD78]; [0x1176194] (through 0x6C7880, run
+#   as it is); [0xEDBA5C] / [0xEDBA68] (window and message); the import slot [0xB054D4], here a stub that records the four words.
+# The flags are built from the stack word at esp+0xE, which is 0 in the harness.
+# The table outside the three slots below is the image's (all zero: key 0, not in use).
+stubs:
+  - {name: send_message, convention: stdcall, args: [{name: hwnd}, {name: msg}, {name: wparam}, {name: lparam}], returns: 0}
+args:
+  - {name: first, kind: int, default: 0, edges: none}
+  - {name: second, kind: int, default: 0, edges: none}
+  - {name: table, kind: int, reg: eax, default: 0x014F9F48, edges: none}
+  - {name: key, kind: int, reg: esi, default: 0x1234, edges: none}
+  - {name: word1c, kind: global, address: 0x014F9F64, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: s0, kind: global, address: 0x014F9F68, size: 0x18, fields: [{name: key, offset: 4, kind: int, default: 0}, {name: flags, offset: 0xA, kind: u16, default: 0}, {name: f14, offset: 0x14, kind: u8, default: 0}]}
+  - {name: s1, kind: global, address: 0x014F9F80, size: 0x18, fields: [{name: key, offset: 4, kind: int, default: 0}, {name: flags, offset: 0xA, kind: u16, default: 0}, {name: f14, offset: 0x14, kind: u8, default: 0}]}
+  - {name: s2, kind: global, address: 0x014F9F98, size: 0x18, fields: [{name: key, offset: 4, kind: int, default: 0}, {name: flags, offset: 0xA, kind: u16, default: 0}, {name: f14, offset: 0x14, kind: u8, default: 0}]}
+  - {name: s5, kind: global, address: 0x014F9FE0, size: 0x18, fields: [{name: key, offset: 4, kind: int, default: 0}, {name: flags, offset: 0xA, kind: u16, default: 0}, {name: f14, offset: 0x14, kind: u8, default: 0}]}
+  - {name: cur, kind: global, address: 0x01176194, size: 2, fields: [{name: c, offset: 0, kind: u16, default: 1}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: on, offset: 0, kind: u8, default: 1}]}
+  - {name: import, kind: global, address: 0x00B054D4, size: 4, fields: [{name: f, offset: 0, kind: stub, to: send_message}]}
+  - {name: window, kind: global, address: 0x00EDBA5C, size: 4, fields: [{name: h, offset: 0, kind: int, default: 0x00020002}]}
+  - {name: message, kind: global, address: 0x00EDBA68, size: 4, fields: [{name: m, offset: 0, kind: int, default: 0xC123}]}
+capture: ["mem:0x014F9F64:4", "mem:0x014F9F68:0x18", "mem:0x014F9F80:0x18", "mem:0x014F9F98:0x18", "mem:0x014F9FE0:0x18", "mem:0x01176194:2", "mem:0x00EDB234:0x18", calls]
+cases:
+  - {}
+  - {server: {on: 0}}
+  - {first: 1}
+  - {second: 1}
+  - {first: 0xFF, second: 0x80, s1: {f14: 1}}
+  - {first: 0x100, second: 0x100}
+  - {s5: {key: 0x1234, flags: 0x8}}
+  - {s5: {key: 0x1234, flags: 0xF8}}
+  - {s5: {key: 0x1234, flags: 0x9}, first: 1}
+  - {s5: {key: 0x1234, flags: 0x0}, second: 1}
+  - {s1: {flags: 0x8, key: 0x99}}
+  - {key: 0, s0: {flags: 0x8}}
+  - {cur: {c: 5}, s5: {f14: 0x40}}
