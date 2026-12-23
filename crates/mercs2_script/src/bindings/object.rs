@@ -95,6 +95,16 @@ pub enum ObjectAnimation {
 }
 
 impl ObjectAnimation {
+    /// The object the call names, for a host that resolves its handles.
+    pub fn object_mut(&mut self) -> &mut u64 {
+        match self {
+            ObjectAnimation::Play { object, .. }
+            | ObjectAnimation::Stop { object, .. }
+            | ObjectAnimation::StopChannel { object, .. }
+            | ObjectAnimation::StopAll { object } => object,
+        }
+    }
+
     /// The command's name.
     pub fn verb(&self) -> &'static str {
         match self {
@@ -214,6 +224,14 @@ fn animation_calls(b: &mut NsBuilder, lua: &Lua, host: &SharedHost) -> LuaResult
                 let a: Vec<Value> = args.into_iter().collect();
                 let call = if name == "PlayAnimation" { play_call(lua, &a)? } else { stop_call(lua, name, &a)? };
                 let Some(call) = call else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+                // `0x685B60` adds a controller only to an object whose SceneObject row is awake (`+0x18 & 0x3000` is
+                // `0x2000`, `0x685B8A..0x685B9E`); without one the binding answers `false` and starts nothing. An object
+                // that already has a controller is not tested, which in the port is one that was awake.
+                if let ObjectAnimation::Play { object, .. } = call {
+                    if h.borrow().object_activation_state(object) != Some(2) {
+                        return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
+                    }
+                }
                 let acted = h.borrow_mut().script_cmd(call.verb(), call.args());
                 unported.note(acted);
                 Ok(MultiValue::from_vec(if name == "PlayAnimation" { vec![Value::Boolean(true)] } else { Vec::new() }))
