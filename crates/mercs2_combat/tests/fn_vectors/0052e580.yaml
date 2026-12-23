@@ -1,0 +1,82 @@
+name: the wire-guided aim, 0x52E580 (FUN_0052E580, homing::wire_aim)
+function: 0x0052e580
+convention: cdecl
+fpu_cw: 0x027F
+# EAX = the owner, EDX = the weapon; stack: the HomingWeapon record, the lock row. Runs as the exe's own bytes:
+# 0x408A50 and 0x4097B0 on the job system [0x01175034] (here 0x01200000).
+# Replaced: 0x52ED00 (eax = row, stack: weapon, pos, dir; recorded) copies the aim at 0x1100040; 0x648D80 (stack key,
+# esi = table, `ret 4`; recorded) answers the slot [0x1100000 + 4*(key&15)] of the pool 0xDF9154 / 0xDF9174;
+# 0x409560 (ecx = to, edx = from; stack tag, mask, ignore, flag, second; `ret 0x14`; recorded) answers 0x00050001.
+# Cases: 1 no ray yet; 2 last ray met an object; 3 last ray met nothing; 4 a stale ray; 5 the owner rides something;
+# 6 the pool holds 0 for the owner; 7 NaN and infinity in the aim.
+poke:
+  - {address: 0x0052ED00, bytes: "FF742404E80713CD0C8B4C24088B54240CA1400010018901A144001001894104A148001001894108A14C0010018902A150001001894204A154001001894208C3"}
+  - {address: 0x00648D80, bytes: "FF742404E87772BB0C8B44240483E00F8B048500001001C20400"}
+  - {address: 0x00DF9174, bytes: "00011001"}
+  - {address: 0x00DF9154, bytes: "00021001"}
+  - {address: 0x01175034, bytes: "00002001"}
+  - {address: 0x01100100, bytes: "000000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f000000"}
+  - {address: 0x01220004, bytes: "00003001"}
+stubs:
+  - {name: find, convention: stdcall, args: [{name: key}, {name: table, reg: esi}], returns: 0}
+  - {name: aim, convention: stdcall, args: [{name: weapon}, {name: row, reg: eax}], returns: 0}
+  - {name: cast, at: 0x00409560, convention: fastcall, args: [{name: to, bytes: 12}, {name: from, bytes: 12}, {name: tag}, {name: mask}, {name: ignore}, {name: flag}, {name: second}], returns: 0x00050001}
+args:
+  - {name: owner, kind: int, reg: eax, min: 1, max: 3, default: 1, edges: none}
+  - {name: weapon, kind: int, reg: edx, min: 0x21, max: 0x21, edges: none}
+  - {name: record, kind: in, size: 0x10, fields: [{name: range, offset: 0x0C, kind: f32, min: 1, max: 500, default: 100.0}]}
+  - name: row
+    kind: inout
+    size: 0x54
+    fields:
+      - {name: x, offset: 0x28, kind: f32, min: -80, max: 80, default: 1.0}
+      - {name: y, offset: 0x2C, kind: f32, min: -80, max: 80, default: 2.0}
+      - {name: z, offset: 0x30, kind: f32, min: -80, max: 80, default: 3.0}
+      - {name: ray, offset: 0x38, kind: int, min: 0, max: 0, edges: none}
+  - name: aimg
+    kind: global
+    address: 0x01100040
+    size: 24
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -80, max: 80, default: 10.0}
+      - {name: py, offset: 0x04, kind: f32, min: -80, max: 80, default: 11.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -80, max: 80, default: 12.0}
+      - {name: dx, offset: 0x0C, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: dy, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: dz, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.8}
+  - name: slots
+    kind: global
+    address: 0x01100000
+    size: 0x10
+    fields:
+      - {name: s1, offset: 0x04, kind: int, min: -1, max: 3, default: -1, edges: bounded}
+      - {name: s2, offset: 0x08, kind: int, min: -1, max: 3, default: 1, edges: none}
+      - {name: s3, offset: 0x0C, kind: int, min: -1, max: 3, default: 0, edges: none}
+  - {name: values, kind: global, address: 0x01100200, size: 0x10, fields: [{name: v0, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: v1, offset: 4, kind: int, min: 100, max: 100, edges: none}]}
+  - {name: gen, kind: global, address: 0x0125C860, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 1, max: 1, edges: none}]}
+  - {name: closed, kind: global, address: 0x0125C89C, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - name: slot
+    kind: global
+    address: 0x01300000
+    size: 0x80
+    fields:
+      - {name: tx, offset: 0x0C, kind: f32, min: -80, max: 80, default: 20.0}
+      - {name: ty, offset: 0x10, kind: f32, min: -80, max: 80, default: 21.0}
+      - {name: tz, offset: 0x14, kind: f32, min: -80, max: 80, default: 22.0}
+      - {name: hx, offset: 0x54, kind: f32, min: -80, max: 80, default: 30.0}
+      - {name: hy, offset: 0x58, kind: f32, min: -80, max: 80, default: 31.0}
+      - {name: hz, offset: 0x5C, kind: f32, min: -80, max: 80, default: 32.0}
+      - {name: guid, offset: 0x6C, kind: int, min: 0, max: 5, default: 5, edges: bounded}
+capture: [calls, "out:row"]
+cases:
+  - {}
+  - {row: {ray: 1}}
+  - {row: {ray: 1}, slot: {guid: 0}}
+  - {row: {ray: 0x00050001}}
+  - {owner: 2}
+  - {owner: 3}
+  - {owner: 2, row: {ray: 1}}
+  - {aimg: {dx: "nan"}}
+  - {aimg: {px: "inf"}}
+  - {record: {range: "nan"}}
+generate: {seed: 31, count: 60, edges: false}
