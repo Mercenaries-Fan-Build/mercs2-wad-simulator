@@ -34,7 +34,6 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_AddObjective", super::NO_OP_BODY),
     ("SendEvent_RemoveObjective", super::NO_OP_BODY),
     ("SendEvent_TeleportPlayerToHardPoint", 0x005C7E00),
-    ("SendEvent_RecruitsUnlocked", 0x005CB560),
     ("KickPlayer", 0x005C91E0),
     ("SendEvent_AddHqPdaBlip", 0x005CA490),
     ("SendEvent_AddPmcPdaBlip", 0x005CA760),
@@ -1976,6 +1975,35 @@ pub fn text_fanfare(g: NetGates, parsed: Option<&TextFanfare>, handles: Option<[
     Outcome::yes(calls)
 }
 
+/// The fields `0x5CB560` reads from its table, in the order of their bits (`0xBB81E4`, `0xBB81EC`, `0xBB81F4`,
+/// `0xBB8200`).
+pub const RECRUITS: [&str; 4] = ["Fiona", "Copter", "Mechanic", "Pilot"];
+
+/// The mask `0x5CB560` builds: the bit of each name of `RECRUITS` whose field of argument 1, a table, is true; 0 when
+/// argument 1 is not a table.
+pub fn read_recruits(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<u32> {
+    let Some(table) = ArgCursor::new(lua, args).table() else { return Ok(0) };
+    let mut mask = 0;
+    for (bit, name) in RECRUITS.iter().enumerate() {
+        if matches!(table.get::<mercs2_luac::rt::Value>(*name)?, mercs2_luac::rt::Value::Boolean(true)) {
+            mask |= 1 << bit;
+        }
+    }
+    Ok(mask)
+}
+
+/// `0x5CB560` `Net.SendEvent_RecruitsUnlocked`: no gate. With `[0x1176180]` non-zero (`engine`) calls `0x6CE940` with
+/// `edx` = a record {0, the byte 3 at +4, the mask at +8}; true is pushed.
+pub fn recruits_unlocked(mask: u32, engine: bool) -> Outcome {
+    if !engine {
+        return Outcome::yes(vec![]);
+    }
+    let mut record = [0u8; 12];
+    record[4] = 3;
+    record[8..].copy_from_slice(&mask.to_le_bytes());
+    Outcome::yes(vec![EngineCall { callee: 0x006C_E940, args: vec![CallArg::Bytes(record.to_vec())] }])
+}
+
 /// A cfunc of this file that reads its arguments, makes calls that are left out and answers true, or nil after a failed
 /// read (`None`).
 type ReadAndCall = fn(&Lua, &mercs2_luac::rt::MultiValue, NetGates) -> Option<Vec<EngineCall>>;
@@ -2014,6 +2042,7 @@ const POSTED: &[(&str, Posting)] = &[
     }),
     ("SendEvent_ClearObjectiveTraySlot", |lua, args, g| Ok(tray_slot_message(g, read_tray_clear(lua, args).map(|p| p.0), None, 1, None))),
     ("SendEvent_TextFanfare", |lua, args, g| Ok(text_fanfare(g, read_text_fanfare(lua, args)?.as_ref(), None))),
+    ("SendEvent_RecruitsUnlocked", |lua, args, _| Ok(recruits_unlocked(read_recruits(lua, args)?, true))),
     // The engine objects these three need are taken as present.
     ("SetPursuitReportingState", |lua, args, g| Ok(pursuit_reporting(g, read_pursuit_reporting(lua, args)?, true))),
     ("SetBriefingCheapCinematic", |lua, args, g| Ok(cheap_cinematic(g, read_cheap_cinematic(lua, args), true))),
@@ -3757,6 +3786,28 @@ mod fn_vectors_script_net3 {
         }
     }
 
+    /// An empty string where an integer is read, as `mrxtaskobjectivedeliver.lua:439` and `:451` pass: `0x5C7150` leaves
+    /// it for the guid reader, `0x5C74B0` moves past it.
+    #[test]
+    fn fn_005c7150_and_005c74b0_empty_string_for_an_integer() {
+        let sh = bare_host();
+        let v = load(include_str!("../../tests/fn_vectors/005c7150_str.vec"), "0x005c7150");
+        for c in all_returned(&v) {
+            // inputs: gate, ring, L, ci, stk, n, s, locale.
+            let parsed = read_radar_objective(sh.lua(), &arguments(&sh, c, 4, 16, &[(0, 5), (9, 6)])).expect("read");
+            let got = add_radar_objective(gates_of(c), &parsed, None, true);
+            pushed(c, 2, 0x80, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[(OBJECTIVE_RING, word_at(&c.inputs[1], 0))], c.index);
+        }
+        let v = load(include_str!("../../tests/fn_vectors/005c74b0_str.vec"), "0x005c74b0");
+        for c in all_returned(&v) {
+            // inputs: gate, ring, L, ci, stk, s, locale.
+            let got = add_marker_objective(gates_of(c), &read_marker_objective(sh.lua(), &arguments(&sh, c, 4, 16, &[(6, 5)])), None, true);
+            pushed(c, 2, 0x80, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[(OBJECTIVE_RING, word_at(&c.inputs[1], 0))], c.index);
+        }
+    }
+
     /// `0x005C74B0` `Net.SendEvent_AddMarkerObjective`.
     #[test]
     fn fn_005c74b0_add_marker_objective() {
@@ -3917,6 +3968,39 @@ mod fn_vectors_script_net3 {
             // `0x59E0B0` frees two locals nothing was put in.
             let exe: Vec<_> = calls(&v, c, 3).into_iter().filter(|e| e.at != 0x0059_E0B0).collect();
             same_calls(&got.calls, &exe, &[], c.index);
+        }
+    }
+
+    /// `0x005CB560` `Net.SendEvent_RecruitsUnlocked`: no gate, the field names in the order read, the record's kind bytes
+    /// and the answer. A stub cannot write a field's value, so every bit is clear in the vectors; the port's mask is
+    /// checked against the exe's bit order alone.
+    #[test]
+    fn fn_005cb560_recruits_unlocked() {
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_RecruitsUnlocked({})");
+        for (lua, mask) in [("{}", 0), ("{ Fiona = true }", 1), ("{ Copter = true }", 2), ("{ Mechanic = true }", 4), ("{ Pilot = true, Fiona = 1 }", 8)] {
+            let table: mercs2_luac::rt::Table = sh.eval(&format!("return {lua}")).expect("eval");
+            let args = mercs2_luac::rt::MultiValue::from_vec(vec![mercs2_luac::rt::Value::Table(table)]);
+            assert_eq!(read_recruits(sh.lua(), &args).expect("read"), mask, "{lua}");
+        }
+        for (text, is_table) in [(include_str!("../../tests/fn_vectors/005cb560.vec"), true), (include_str!("../../tests/fn_vectors/005cb560_notable.vec"), false)] {
+            let v = load(text, "0x005cb560");
+            for c in all_returned(&v) {
+                // inputs: obj, L, ci, stk.
+                let got = recruits_unlocked(0, word_at(&c.inputs[0], 0) != 0);
+                pushed(c, 1, 0x40, got.pushed);
+                let (posts, reads): (Vec<_>, Vec<_>) = calls(&v, c, 3).into_iter().partition(|e| e.at == 0x006C_E940);
+                assert_eq!(got.calls.len(), posts.len(), "posted or not, case {}", c.index);
+                for (p, e) in got.calls.iter().zip(&posts) {
+                    let CallArg::Bytes(record) = &p.args[0] else { panic!("the record") };
+                    let exe = e.bytes[0].as_ref().expect("the record");
+                    // +5..+7 are not written by the exe.
+                    assert_eq!((&record[..5], &record[8..]), (&exe[..5], &exe[8..]), "the record, case {}", c.index);
+                }
+                let names: Vec<u32> = reads.iter().filter(|e| e.at == 0x0059_E190).map(|e| e.words[0]).collect();
+                let want: &[u32] = if is_table { &[0x00BB_81E4, 0x00BB_81EC, 0x00BB_81F4, 0x00BB_8200] } else { &[] };
+                assert_eq!(names, want, "the fields read, case {}", c.index);
+            }
         }
     }
 
