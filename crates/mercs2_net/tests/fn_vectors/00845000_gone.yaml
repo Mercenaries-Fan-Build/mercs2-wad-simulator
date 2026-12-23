@@ -1,0 +1,30 @@
+name: "0x845000: the core's slot 0x40 object is gone after the copies: no slot 0xA0 call"
+function: 0x00845000
+convention: stdcall
+fpu_cw: 0x027F
+# As 00845000.yaml, with the third slot 0x40 call (the check at 0x845096) answering 0.
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: [0x017D0D00, 0x017D0D00, 0]}
+  - {name: s44_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: s84_0E00, convention: thiscall, args: [{name: this}, {name: v}], returns: 0}
+  - {name: s20_1100, convention: thiscall, args: [{name: this}, {name: k}, {name: buf}, {name: n}], returns: [1, 0, 0x100, 0x101, 0xFF, 0x80, 0xFFFFFF00, 1, 1, 0, 1]}
+  - {name: s6C_0E00, convention: thiscall, args: [{name: this}, {name: k}, {name: buf}], returns: 0}
+  - {name: sA0_0E00, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: source, kind: int, min: 0x017D1100, max: 0x017D1100, edges: bounded, default: 0x017D1100}
+  - {name: u1, kind: int, edges: none}
+  - {name: u2, kind: int, edges: none}
+  - {name: u3, kind: int, edges: none}
+  - {name: u4, kind: int, edges: none}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x44, kind: stub, to: s44_0D00}]}
+  - {name: obj_q, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_q, kind: global, address: 0x017D2200, size: 0x100, fields: [{name: f, offset: 0x84, kind: stub, to: s84_0E00}, {name: g, offset: 0x6C, kind: stub, to: s6C_0E00}, {name: h, offset: 0xA0, kind: stub, to: sA0_0E00}]}
+  - {name: obj_s, kind: global, address: 0x017D1100, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2600, max: 0x017D2600, edges: bounded, default: 0x017D2600}]}
+  - {name: vt_s, kind: global, address: 0x017D2600, size: 0x40, fields: [{name: f, offset: 0x20, kind: stub, to: s20_1100}]}
+capture: [calls]
+cases:
+  - {}
