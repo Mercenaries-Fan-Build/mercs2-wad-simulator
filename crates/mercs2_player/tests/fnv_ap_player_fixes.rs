@@ -35,7 +35,7 @@ mod support {
 
 use mercs2_player::object::PlayerObject;
 use mercs2_player::pda::{disengage_map_mode, engage_map_mode, PdaMapModeRequest};
-use mercs2_player::profile::{PlayerProfile, RECORD_COUNT};
+use mercs2_player::profile::{SaveList, RECORD_COUNT};
 use support::word_at;
 
 /// The stub indexes of `006a1ec0.yaml`, in the spec's order.
@@ -150,16 +150,16 @@ fn flag_offset(i: usize) -> usize {
     0x3820 + 0x90 * i
 }
 
-/// The port's profile with the save-game list's `+0x48` bytes read from the exe's profile block.
-fn profile_with_flags(block: &[u8]) -> PlayerProfile {
-    let mut p = PlayerProfile::default();
+/// The port's save-game list with the `+0x48` bytes read from the exe's profile block.
+fn saves_with_flags(block: &[u8]) -> SaveList {
+    let mut s = SaveList::default();
     for i in 0..RECORD_COUNT {
-        p.records[i].present = block[flag_offset(i)];
+        s.records[i].present = block[flag_offset(i)];
     }
-    p
+    s
 }
 
-/// `0x006346B0`: the exe's count of non-zero record flag bytes is the port's [`PlayerProfile::flagged_record_count`] of the profile
+/// `0x006346B0`: the exe's count of non-zero record flag bytes is the port's [`SaveList::flagged_record_count`] of the list
 /// the spec builds, and the case set reaches counts of zero, all eleven spec bytes, and in between.
 #[test]
 fn fn_006346b0_flagged_record_count() {
@@ -171,7 +171,7 @@ fn fn_006346b0_flagged_record_count() {
     let (mut zero, mut some) = (0, 0);
     for c in ok {
         let (block, eax) = (&c.inputs[0], &c.outputs[0]);
-        let port = profile_with_flags(block).flagged_record_count();
+        let port = saves_with_flags(block).flagged_record_count();
         assert_eq!(word_at(eax, 0), port as u32, "the count, case {}", c.index);
         if port == 0 {
             zero += 1;
