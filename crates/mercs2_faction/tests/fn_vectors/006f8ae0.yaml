@@ -1,0 +1,43 @@
+# fn_006f8ae0: a client applies the relation table the host sent (no argument, plain ret). Instructions read this session:
+#   [0x00DFBD77] == 0: return. Else for i in 0..9, for j in 0..9, j != i (k counts these): fld [0x00F77EE8 + 4*k],
+#   name of j (0x006FC3A0: eax = index, the name hashed by 0x824270 and looked up by 0x42BF80), name of i, then
+#   0x588270(key of i, key of j, value). Then the Lua stack of [[0x01175F30] + 0x18] gets one nil (0x85D5D0 checks the room)
+#   and 0x5A0CC0(&L, 1, 0, 0) runs with eax = the module hash 0xB2CEC5F5 and ecx = the name at 0x00BD187C.
+# 0x42BF80 is a recording stub (eax = the name hash) that answers a different key each call; 0x588270, 0x85D5D0 (no room, so
+# nothing is written to the Lua stack) and 0x5A0CC0 are recording stubs. 0x6FC3A0 and 0x824270 run as the exe has them.
+# Branches: not a client / a client.
+function: 0x006f8ae0
+name: fn_006f8ae0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: lookup
+    convention: cdecl
+    at: 0x0042BF80
+    args: [{name: hash, reg: eax}]
+    returns: [4096, 4097, 4098, 4099, 4100, 4101, 4102, 4103, 4104, 4105, 4106, 4107, 4108, 4109, 4110, 4111, 4112, 4113, 4114, 4115, 4116, 4117, 4118, 4119, 4120, 4121, 4122, 4123, 4124, 4125, 4126, 4127, 4128, 4129, 4130, 4131, 4132, 4133, 4134, 4135, 4136, 4137, 4138, 4139, 4140, 4141, 4142, 4143, 4144, 4145, 4146, 4147, 4148, 4149, 4150, 4151, 4152, 4153, 4154, 4155, 4156, 4157, 4158, 4159, 4160, 4161, 4162, 4163, 4164, 4165, 4166, 4167, 4168, 4169, 4170, 4171, 4172, 4173, 4174, 4175, 4176, 4177, 4178, 4179, 4180, 4181, 4182, 4183, 4184, 4185, 4186, 4187, 4188, 4189, 4190, 4191, 4192, 4193, 4194, 4195, 4196, 4197, 4198, 4199, 4200, 4201, 4202, 4203, 4204, 4205, 4206, 4207, 4208, 4209, 4210, 4211, 4212, 4213, 4214, 4215, 4216, 4217, 4218, 4219, 4220, 4221, 4222, 4223, 4224, 4225, 4226, 4227, 4228, 4229, 4230, 4231, 4232, 4233, 4234, 4235, 4236, 4237, 4238, 4239]
+  - {name: set, convention: stdcall, at: 0x00588270, args: [{name: from}, {name: to}, {name: value}], returns: 0}
+  - {name: room, convention: cdecl, at: 0x0085D5D0, args: [], returns: 0}
+  - name: call
+    convention: stdcall
+    at: 0x005A0CC0
+    args: [{name: function, reg: ecx}, {name: module, reg: eax}, {name: state}, {name: nargs}, {name: nresults}, {name: errfunc}]
+    returns: 1
+args:
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: flag, offset: 0, kind: u8, default: 1, min: 0, max: 1, edges: bounded}]}
+  - name: table
+    kind: global
+    address: 0x00F77EE8
+    size: 288
+  - {name: stack, kind: heap, size: 64}
+  - {name: lua, kind: heap, size: 0x20, fields: [{name: top, offset: 0x08, kind: ptr, to: stack}, {name: ci_top, offset: 0x0C, kind: ptr, to: stack}]}
+  - {name: host, kind: heap, size: 0x20, fields: [{name: state, offset: 0x18, kind: ptr, to: lua}]}
+  - {name: hostptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: host}]}
+capture: [calls]
+cases:
+  # not a client: nothing is called
+  - {client: {flag: 0}}
+  - {}
+  # every value a signalling NaN (0x7F800001): the load quiets it
+  - {table: "0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f0100807f"}
+generate: {seed: 6, count: 24, edges: true}
