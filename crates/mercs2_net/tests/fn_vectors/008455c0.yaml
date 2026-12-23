@@ -1,0 +1,15 @@
+name: "0x8455C0 (ecx: object, stack: flags): scalar deleting destructor over 0x96C700"
+function: 0x008455c0
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: x96c700, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0096C700}
+  - {name: x84acd0, convention: cdecl, args: [], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: self, kind: int}
+  - {name: flags, kind: int}
+capture: [calls]
+cases:
+  - {self: 0x1234, flags: 0}
+  - {self: 0x1234, flags: 1}
+  - {self: 0x55, flags: 0x102}
