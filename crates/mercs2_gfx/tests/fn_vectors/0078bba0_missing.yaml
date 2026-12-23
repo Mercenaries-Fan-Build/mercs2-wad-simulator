@@ -1,0 +1,50 @@
+# `sortOn`'s comparison 0x78BBA0 again (0078bba0.yaml holds the reading), for what a member that is not there does:
+#   the elements are objects whose GetMember (interface slot +0x2C) is a stub that answers from a list, and 0x78B760 is
+#   a stub that answers from a list. Each call is recorded: GetMember's object and name, and the field comparator the
+#   compare gets (+4: its options). The lists are the spec's, so every row runs the same answers:
+#   field 0: x answers false, so y is not asked and the next field follows.
+#   field 1: x true, y false.  field 2: both true, compare answers 0.  field 3: both true, compare answers -1.
+#   field 4: never reached.
+#   The rows differ in how many fields there are (0..5) and in the options of each.
+function: 0x0078BBA0
+name: fn_0078bba0_missing_members
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - name: ctx
+    kind: in
+    size: 0x18
+    fields:
+      - {name: names, offset: 4, kind: ptr, to: namevec}
+      - {name: env, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: none}
+      - {name: fields, offset: 0x10, kind: ptr, to: fieldvec}
+      - {name: n, offset: 0x14, kind: int, default: 5, min: 0, max: 5, edges: bounded}
+  - {name: x, kind: in, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 5, min: 5, max: 5, edges: none}, {name: p, offset: 4, kind: ptr, to: ox}]}
+  - {name: y, kind: in, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 5, min: 5, max: 5, edges: none}, {name: p, offset: 4, kind: ptr, to: oy}]}
+  - {name: namevec, kind: heap, size: 4, fields: [{name: data, offset: 0, kind: ptr, to: namedata}]}
+  - {name: namedata, kind: heap, size: 20}
+  - name: fieldvec
+    kind: heap
+    size: 0x8c
+    fields:
+      - {name: o0, offset: 4, kind: int, default: 1, min: 0, max: 31}
+      - {name: o1, offset: 0x20, kind: int, default: 2, min: 0, max: 31}
+      - {name: o2, offset: 0x3c, kind: int, default: 16, min: 0, max: 31}
+      - {name: o3, offset: 0x58, kind: int, default: 18, min: 0, max: 31}
+      - {name: o4, offset: 0x74, kind: int, default: 17, min: 0, max: 31}
+  - {name: ox, kind: heap, size: 0x48, fields: [{name: vt, offset: 0x10, kind: ptr, to: vtable}]}
+  - {name: oy, kind: heap, size: 0x48, fields: [{name: vt, offset: 0x10, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 0x30, fields: [{name: get, offset: 0x2c, kind: stub, to: getmember}]}
+stubs:
+  - {name: getmember, convention: thiscall, args: [{name: self}, {name: sc}, {name: name}, {name: val}], returns: [0, 1, 0, 1, 1, 1, 1, 1, 1]}
+  - {name: compare, convention: stdcall, args: [{name: ctx, bytes: 28}, {name: x}, {name: y, reg: eax}], returns: [0, 0xFFFFFFFF, 1], at: 0x0078B760}
+capture: [eax, calls]
+cases:
+  - {ctx: {n: 0}}
+  - {ctx: {n: 1}}
+  - {ctx: {n: 2}}
+  - {ctx: {n: 3}}
+  - {ctx: {n: 4}}
+  - {ctx: {n: 5}}
+generate: {seed: 37, count: 40, edges: true}
