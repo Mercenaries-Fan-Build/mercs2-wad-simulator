@@ -1,0 +1,104 @@
+name: transform cache per-frame scan, 0x6C6280 (TransformCache::scan), the walk of the rows
+function: 0x006c6280
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+# No arguments. Reads: [0xDFBD74], [0xDFBD75], [0xDFBD8B] (all three set or nothing happens), [0xDFBD77] client, [0xDFBD78]
+#   server; the cache 0x14A2824 (+0x14 index pool, +0x18 record pool, +0x1C free head, +0x20..+0x28 pending, +0x2C..+0x34
+#   entries, +0x38); the container 0x17BF3F0 (+8 slots, +0xC stride, +0xE shift, +0x10 page, +0x1C keys, +0x20 pages), walked
+#   by 0x407610, which runs as it is and reads keys[count]; the player table [0xDF9BE0..0xDF9BF4] + [0xDF9BD4].
+# Runs as it is: 0x6C6A50, 0x8242B0, 0x6C66F0, 0x6C67B0, 0x6C6640 (with 0x648D80 and 0x665AF0), 0x6CD880, 0x6C67F0 and
+#   what it calls (0x6C7030, 0x6C6D90, 0x6C6760).
+# Stubbed, with every input read from the caller's and the callee's bytes:
+#   0x70F640  esi = a local it fills (plain ret)                 0x6CD960  one stack word     0x6CDAF0  one stack word
+#   0x6CDBF0  eax = the object                                   0x5857E0  eax = the key, ecx = 0x17C02D8
+#   0x6B2E80  ecx = the key (0x52025A loads eax from [0x1176140] itself)
+#   0x6C6C30  eax = the key, edi = payload word 3, one stack word: payload word 2 (cdecl: add esp,4); no dump holds its body,
+#             so the stub writes nothing here (006c6280_fill.yaml has a fixture that writes)
+#   0x6F9260, 0x50B250, 0x50B4B0, 0x6654B0, 0x6C61C0, 0x6F8FD0, 0x6CDAC0, 0x6BC730 as in the specs of the callees.
+# The dead branches of the exe: TEST EBX,EBX (0x6C63B5) after the top nibble is 4, and TEST EDX,EDX/JL (0x6C644C) with a slot
+#   index that is never negative.
+# Player table: four buckets, multiplier 1; key 0x11 (bucket 1) is row 2, whose object is not 0; 0x6CDBF0 answers 0x14A6100,
+#   whose +0x20 is the case's `owner`. The local player 0x6CDAF0(0) answers has the character `own` at +0x20.
+# 0x665AF0 (edi = the guid, esi = a local it fills) is stubbed to answer false, so a key that is no player's character is
+# scored 0; run as it is, its fallback would call 0x5857E0, which the stub above answers for.
+# Cases: gates 0..2; no rows 3; a player's character new with a 0x3000 bit 4, without 5, with no row 6; another key new 7, on a
+#   client 8; a 0x4 key not in the table 9, in it 10; another player's character on a server 11, not on a server 12; the own
+#   character on a client 13; a key with a record: unchanged 14, a word differs 15 (each word 15..19), +0x24 set 20, value from
+#   word 2 zero 21, word 3 zero 22; three rows with holes, one at slot 0, 23; the sweep: stale and tagged 24, stale and
+#   untagged 25, stale and current 26, pending full 27; an expired entry 28. An empty free list and a record that comes from
+#   the pool's absent slot are in 006c6280_empty.yaml.
+stubs:
+  - {name: viewers, convention: cdecl, args: [{name: out, reg: esi}], returns: 0, at: 0x0070F640}
+  - {name: slot, convention: cdecl, args: [{name: local}], returns: 0, at: 0x006CD960}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: 0x014A6000, at: 0x006CDAF0}
+  - {name: owner_of, convention: cdecl, args: [{name: obj, reg: eax}], returns: 0x014A6100, at: 0x006CDBF0}
+  - {name: position, convention: cdecl, args: [{name: guid, reg: edi}, {name: out, reg: esi}], returns: 0, at: 0x00665AF0}
+  - {name: flags, convention: cdecl, args: [{name: key, reg: eax}, {name: pool, reg: ecx}], returns: 0x014A6200, at: 0x005857E0}
+  - {name: value, convention: cdecl, args: [{name: key, reg: ecx}], returns: [-1, 3, -1, 3], at: 0x006B2E80}
+  - {name: fill, convention: cdecl, args: [{name: key, reg: eax}, {name: w3, reg: edi, bytes: 4}, {name: w2, bytes: 4}], returns: 0, at: 0x006C6C30}
+  - {name: expired, convention: stdcall, args: [{name: entry, bytes: 28}], returns: 1, at: 0x006F9260}
+  - {name: insert, convention: thiscall, args: [{name: container}, {name: recp, bytes: 4}], returns: 0, at: 0x0050B250}
+  - {name: forget, convention: cdecl, args: [{name: key, reg: ecx}, {name: pool, reg: edi}], returns: 1, at: 0x0050B4B0}
+  - {name: resolve, convention: cdecl, args: [{name: id}], returns: [0x500000, 0x500001, 0x500002, 0x500003, 0x500004, 0x500005, 0x500006, 0x500007, 0x500008, 0x500009, 0x50000A, 0x50000B, 0x50000C, 0x50000D, 0x50000E, 0x50000F, 0x500010, 0x500011, 0x500012, 0x500013], at: 0x006654B0}
+  - {name: build, convention: stdcall, args: [{name: guid, reg: eax}, {name: out}], returns: 1, at: 0x006C61C0}
+  - {name: fill_update, convention: stdcall, args: [{name: w1, reg: ecx}, {name: w2, reg: edx}, {name: w0}, {name: w3}, {name: w4}], returns: 0, at: 0x006F8FD0}
+  - {name: players, convention: cdecl, args: [], returns: 2, at: 0x006CDAC0}
+  - {name: queue, convention: stdcall, args: [{name: server, reg: eax}, {name: peer}, {name: update, bytes: 28}], returns: 1, at: 0x006BC730}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 0x18, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: g75, offset: 1, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 0}, {name: server, offset: 4, kind: u8, default: 1}, {name: g8b, offset: 0x17, kind: u8, default: 1}]}
+  - {name: cache, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: index, offset: 0x14, kind: ptr, to: idx}, {name: pool, offset: 0x18, kind: int, edges: none, default: 0x01000000}, {name: free, offset: 0x1C, kind: int, edges: none, default: 0x01000078}, {name: arr, offset: 0x20, kind: ptr, to: pend}, {name: count, offset: 0x24, kind: int, edges: none, default: 0}, {name: cap, offset: 0x28, kind: int, edges: none, default: 8}, {name: earr, offset: 0x2C, kind: ptr, to: entries}, {name: ecount, offset: 0x30, kind: int, edges: none, default: 0}, {name: ecap, offset: 0x34, kind: int, edges: none, default: 4}, {name: stamp, offset: 0x38, kind: int, edges: none, default: 0}]}
+  # The pool is 256 records from 0x1000000; the image holds zeros there (.data, 0xFF46EC..0x1164718), so records 12..255 have
+  # key 0.
+  - {name: pool, kind: global, address: 0x01000000, size: 0x1E0, fields: [{name: k0, offset: 0, kind: int, default: 0}, {name: b0, offset: 4, kind: int, default: 0xA00}, {name: b1, offset: 8,kind: int, default: 0xA1}, {name: b2, offset: 12, kind: int, default: 0xA3}, {name: b3, offset: 16, kind: int, default: 0xA4}, {name: b4, offset: 20, kind: int, default: 0xA2}, {name: f18, offset: 0x18, kind: u8, default: 0}, {name: s0, offset: 0x20, kind: int, default: 0}, {name: f24, offset: 0x24, kind: u8, default: 0}, {name: t0, offset: 0x25, kind: u8, default: 0x41}, {name: k1, offset: 0x28, kind: int, default: 0}, {name: s1, offset: 0x48, kind: int, default: 0}, {name: t1, offset: 0x4D, kind: u8, default: 0}, {name: link3, offset: 0x7C, kind: int, edges: none, default: 0x010000A0}, {name: link4, offset: 0xA4, kind: int, edges: none, default: 0x010000C8}]}
+  - {name: pend, kind: heap, size: 32}
+  - {name: entries, kind: heap, size: 0x70, fields: [{name: e0, offset: 0, kind: int, default: 0x7777}]}
+  - {name: idx, kind: heap, size: 0x1008, fields: [{name: absent, offset: 4, kind: int, default: 0}, {name: v11, offset: 0x4C, kind: int, default: 0}, {name: k11, offset: 0x84C, kind: int, default: 0}, {name: v22, offset: 0x90, kind: int, edges: none, default: 0x01000000}, {name: k22, offset: 0x890, kind: int, default: 0}]}
+  - {name: list, kind: global, address: 0x017BF3F0, size: 0x24, fields: [{name: n, offset: 8, kind: int, edges: none, default: 1}, {name: stride, offset: 0x0C, kind: u16, default: 20}, {name: shift, offset: 0x0E, kind: u8, default: 4}, {name: page, offset: 0x10, kind: int, default: 16}, {name: keys, offset: 0x1C, kind: ptr, to: keys}, {name: pages, offset: 0x20, kind: ptr, to: pages}]}
+  - {name: keys, kind: heap, size: 0x44, fields: [{name: k0, offset: 0, kind: int, default: 0x11}, {name: k1, offset: 4, kind: int, default: 0x22}, {name: k2, offset: 8, kind: int, default: 0x33}, {name: k3, offset: 12, kind: int, default: -1}]}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: data}]}
+  - {name: data, kind: heap, size: 320, fields: [{name: a0, offset: 0, kind: int, default: 0xA00}, {name: a1, offset: 4, kind: int, default: 0xA1}, {name: a2, offset: 8, kind: int, default: 0xA2}, {name: a3, offset: 12, kind: int, default: 0xA3}, {name: a4, offset: 16, kind: int, default: 0xA4}, {name: b0, offset: 20, kind: int, default: 0xA00},{name: b1, offset: 24, kind: int, default: 0xA1}, {name: b2, offset: 28, kind: int, default: 0xA2}, {name: b3, offset: 32, kind: int, default: 0xA3}, {name: b4, offset: 36, kind: int, default: 0xA4}, {name: c0, offset: 40, kind: int, default: 0xC00}, {name: c1, offset: 44, kind: int, default: 0xC1}, {name: c2, offset: 48, kind: int, default: 0xC2}, {name: c3, offset: 52, kind: int, default: 0xC3}, {name: c4, offset: 56, kind: int, default: 0xC4}]}
+  - {name: rows, kind: global, address: 0x00DF9BD4, size: 0x24, fields: [{name: objs, offset: 0, kind: ptr, to: objarr}, {name: on, offset: 0x0C, kind: int, default: 1}, {name: buckets, offset: 0x14, kind: int, default: 4}, {name: mult, offset: 0x18, kind: int, default: 1}, {name: keys, offset: 0x1C, kind: ptr, to: rkeys}, {name: slots, offset: 0x20, kind: ptr, to: rslots}]}
+  - {name: rkeys, kind: heap, size: 0x10, fields: [{name: k2, offset: 8, kind: int, default: 0x11}]}
+  - {name: rslots, kind: heap, size: 0x10, fields: [{name: b0, offset: 0, kind: int, default: -1}, {name: b1, offset: 4, kind: int, default: 2}, {name: b2, offset: 8, kind: int, default: -1}, {name: b3, offset: 12, kind: int, default: -1}]}
+  - {name: objarr, kind: heap, size: 0x10, fields: [{name: o2, offset: 8, kind: int, default: 0x00C0FFEE}]}
+  - {name: me, kind: global, address: 0x014A6000, size: 0x34, fields: [{name: own, offset: 0x20, kind: int, default: 0x11}]}
+  - {name: ret, kind: global, address: 0x014A6100, size: 0x24, fields: [{name: owner, offset: 0x20, kind: int, default: 0x11}]}
+  - {name: row, kind: global, address: 0x014A6200, size: 0x1C, fields: [{name: f18, offset: 0x18, kind: u16, default: 0x1000}]}
+  - {name: sess, kind: global, address: 0x01176184, size: 4, fields: [{name: s, offset: 0, kind: int, default: 0x014A6300}]}
+  - {name: sobj, kind: global, address: 0x014A6300, size: 0x28, fields: [{name: q, offset: 0x24, kind: int, default: 0x014A063C}]}
+  # [[0x1176184]+0x24] + 0x5EC4 = 0x14A6500
+  - {name: qobj, kind: global, address: 0x014A6500, size: 4, fields: [{name: a, offset: 0, kind: int, default: 0x014A6400}]}
+  - {name: aobj, kind: global, address: 0x014A6400, size: 0x98, fields: [{name: peer, offset: 0x94, kind: int, default: 0x5EE5}]}
+capture: ["mem:0x014A2824:0x3C", "out:pool", "out:pend", "mem:0x010001E0:0x50", calls]
+cases:
+  - {gates: {net: 0}}
+  - {gates: {g75: 0}}
+  - {gates: {g8b: 0}}
+  - {list: {n: 0}}
+  - {}
+  - {row: {f18: 0x0FFF}}
+  - {rows: {on: 0}, keys: {k0: 0x22}, list: {n: 0}}
+  - {keys: {k0: 0x22}}
+  - {keys: {k0: 0x22}, gates: {client: 1, server: 0}}
+  - {keys: {k0: 0x40000005}}
+  - {keys: {k0: 0x40000005}, list: {n: 2}, data: {b0: 0xB00}}
+  - {me: {own: 0x99}}
+  - {me: {own: 0x99}, gates: {server: 0}}
+  - {gates: {client: 1, server: 0}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22, b0: 0xEE}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22, b1: 0xEE}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22, b2: 0xEE}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22, b3: 0xEE}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22, b4: 0xEE}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22, f24: 1}}
+  - {keys: {k0: 0x22}, data: {a3: 0}}
+  - {keys: {k0: 0x22}, data: {a4: 0}}
+  - {keys: {k0: -1, k1: 0x22, k2: -1, k3: 0x33}, list: {n: 4}}
+  - {list: {n: 0}, pool: {k0: 0x22, t0: 0x41}, idx: {k22: 0x22}}
+  - {list: {n: 0}, pool: {k0: 0x22, t0: 0}, idx: {k22: 0x22}}
+  - {list: {n: 0}, pool: {k0: 0x22, s0: -1}, idx: {k22: 0x22}}
+  - {list: {n: 0}, pool: {k0: 0x22, t0: 1}, idx: {k22: 0x22}, cache: {cap: 0}}
+  - {list: {n: 0}, cache: {ecount: 1}}
+  - {keys: {k0: 0x22}, idx: {k22: 0x22}, pool: {k0: 0x22}, cache: {stamp: -1}}
