@@ -130,7 +130,7 @@ mod support {
 use mercs2_formats::fn_vectors::{Case, Vectors};
 use mercs2_net::event_queue::PAYLOAD_BYTES;
 use mercs2_net::layer_sync::*;
-use mercs2_net::net_state::{ChannelHost, ChannelSlot, NetStateTable, PlayerWords, SlotMessage, TransformHost};
+use mercs2_net::net_state::{ChannelHost, ChannelSlot, NetStateTable, PlayerWords, SlotMessage, InventoryHost};
 use support::*;
 
 const PLAYER_A: u32 = 0x014A_3000;
@@ -234,14 +234,14 @@ impl PlayerTable for Host {
     }
 }
 
-impl TransformHost for Host {
+impl InventoryHost for Host {
     fn slot_6c6fb0(&mut self) {
         panic!("no faction function calls 0x6C6FB0");
     }
     fn index_insert(&mut self, _container: u32, record: u32) {
         panic!("no faction function inserts the record {record}");
     }
-    fn entry_expired(&mut self, _entry: &[u32; 7]) -> bool {
+    fn apply_update(&mut self, _entry: &[u32; 7]) -> bool {
         panic!("no faction function calls 0x6F9260");
     }
     fn object_key(&mut self, id: u32) -> Option<u32> {
