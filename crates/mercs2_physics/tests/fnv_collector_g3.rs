@@ -255,6 +255,62 @@ mod leaves {
     }
 }
 
+mod push {
+    use super::support::*;
+    use mercs2_physics::hkp::character::push_on_massed_body;
+    use mercs2_physics::hkp::ground_collector::{character_mass_of, PROPERTY_CHARACTER_MASS};
+    use mercs2_physics::hkp::motion::{Motion, MOTION_SPHERE_INERTIA};
+
+    /// `0x427670`, `push_on_massed_body`: `al`, the impulse and the position the exe writes.
+    #[test]
+    fn fn_00427670_push_on_massed_body() {
+        let v = load(include_str!("fn_vectors/00427670.vec"), "0x00427670");
+        let (mut pushed, mut none, mut zero_dt, mut massed) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let [body, rec, _actor, impulse_in, at_in, world, props, _mvt, proxy, dt, forced] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+            let dt = float(dt, 0);
+            let mut motion = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+            motion.motion_type = MOTION_SPHERE_INERTIA;
+            motion.com1 = [float(body, 0x130), float(body, 0x134), float(body, 0x138), 0.0];
+            motion.linear_velocity = [float(body, 0x1A0), float(body, 0x1A4), float(body, 0x1A8), 0.0];
+            motion.angular_velocity = [float(body, 0x1B0), float(body, 0x1B4), float(body, 0x1B8), 0.0];
+            motion.inertia_and_mass_inv = [float(body, 0x190), float(body, 0x194), float(body, 0x198), float(body, 0x19C)];
+            let n = word(body, 0x78) as usize;
+            assert!(n <= 1, "case {}: {n} properties", c.index);
+            let property = (0..n).find(|&k| word(props, 16 * k) == PROPERTY_CHARACTER_MASS).map(|k| word(props, 16 * k + 8));
+            let mass = character_mass_of(float(forced, 0), property);
+            let position = [float(rec, 0), float(rec, 4), float(rec, 8), float(rec, 12)];
+            let normal = [float(rec, 16), float(rec, 20), float(rec, 24), float(rec, 28)];
+            let velocity = [float(proxy, 0x10), float(proxy, 0x14), float(proxy, 0x18), 0.0];
+            let gravity = [float(world, 0x10), float(world, 0x14), float(world, 0x18)];
+            let proxy_mass = float(proxy, 0x70);
+            let port = push_on_massed_body(velocity, proxy_mass, position, normal, &motion, || motion.get_inertia_inv_world(), mass, gravity, dt);
+
+            let snan = has_snan([0, 4, 8, 16, 20, 24].map(|o| word(rec, o))) || has_snan([0x190, 0x19C].map(|o| word(body, o)));
+            assert_eq!(c.output_u32(0) & 0xFF, u32::from(port.is_some()), "case {} al", c.index);
+            let (out, at) = (&c.outputs[1], &c.outputs[2]);
+            if dt == 0.0 {
+                // nothing is written
+                assert_eq!((out, at), (impulse_in, at_in), "case {}", c.index);
+                zero_dt += 1;
+                continue;
+            }
+            for k in 0..3 {
+                same_float(word(at, 4 * k), word(rec, 4 * k), snan, &format!("case {} position {k}", c.index));
+                same_float(word(out, 4 * k), port.map_or(0, |p| p[k].to_bits()), snan, &format!("case {} impulse {k}", c.index));
+            }
+            assert_eq!((word(out, 12), word(at, 12)), (word(impulse_in, 12), word(at_in, 12)), "case {} the w words stay", c.index);
+            if port.is_some() {
+                pushed += 1;
+                massed += usize::from(mass > 0.0);
+            } else {
+                none += 1;
+            }
+        }
+        assert!(pushed > 10 && none > 10 && zero_dt > 0 && massed > 3, "pushed {pushed} none {none} zero dt {zero_dt} massed {massed}");
+    }
+}
+
 mod filter {
     use super::support::*;
     use mercs2_formats::fn_vectors::RecordedCall;
