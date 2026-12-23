@@ -1,0 +1,24 @@
+# FUN_008B5180, the create of agent2 #37 `hkpSphereBoxAgent` (record +0x00): the same as 0x8B2820 (008b2820.yaml) with the
+# vtable 0xB57684.
+function: 0x008B5180
+name: fn_008b5180
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_slots: {22: 0x0E000100}
+poke:
+  - {address: 0x00DFE750, bytes: "16000000"}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+args:
+  - {name: cd_a, kind: int}
+  - {name: cd_b, kind: int}
+  - {name: input, kind: int}
+  - {name: mgr, kind: int}
+capture: [eax, "mem:0x0C000000:16"]
+cases:
+  - [0, 0, 0, 0x0E000200]
+generate: {seed: 37, count: 24, edges: true}
