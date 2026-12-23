@@ -1,0 +1,59 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0050d4e0
+# spec_sha256: 06276016caeca70b51cc821d7b01251acf72844ccb4f68c8a0264f89e90c3839
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: mask:global4@0x01236a84
+# captures: eax,mem:0x01236A84:4
+# cases: 46
+0	returned	-	00000000	ffffffff,01000000
+1	returned	-	01000000	feffffff,03000000
+2	returned	-	03000000	fdffffff,07000000
+3	returned	-	07000000	fcffffff,0f000000
+4	returned	-	0f000000	fbffffff,1f000000
+5	returned	-	1f000000	faffffff,3f000000
+6	returned	-	3f000000	f9ffffff,7f000000
+7	returned	-	7f000000	f8ffffff,ff000000
+8	returned	-	ff000000	00000000,ff000000
+9	returned	-	fe000000	ffffffff,ff000000
+10	returned	-	80000000	ffffffff,81000000
+11	returned	-	ed000000	feffffff,ef000000
+12	returned	-	89000000	feffffff,8b000000
+13	returned	-	cf000000	fbffffff,df000000
+14	returned	-	96000000	ffffffff,97000000
+15	returned	-	b8000000	ffffffff,b9000000
+16	returned	-	16000000	ffffffff,17000000
+17	returned	-	7a000000	ffffffff,7b000000
+18	returned	-	72000000	ffffffff,73000000
+19	returned	-	cc000000	ffffffff,cd000000
+20	returned	-	f4000000	ffffffff,f5000000
+21	returned	-	c3000000	fdffffff,c7000000
+22	returned	-	5c000000	ffffffff,5d000000
+23	returned	-	ea000000	ffffffff,eb000000
+24	returned	-	e6000000	ffffffff,e7000000
+25	returned	-	f5000000	feffffff,f7000000
+26	returned	-	a8000000	ffffffff,a9000000
+27	returned	-	2d000000	feffffff,2f000000
+28	returned	-	32000000	ffffffff,33000000
+29	returned	-	c6000000	ffffffff,c7000000
+30	returned	-	93000000	fdffffff,97000000
+31	returned	-	d1000000	feffffff,d3000000
+32	returned	-	94000000	ffffffff,95000000
+33	returned	-	d4000000	ffffffff,d5000000
+34	returned	-	bd000000	feffffff,bf000000
+35	returned	-	d7000000	fcffffff,df000000
+36	returned	-	50000000	ffffffff,51000000
+37	returned	-	71000000	feffffff,73000000
+38	returned	-	a1000000	feffffff,a3000000
+39	returned	-	25000000	feffffff,27000000
+40	returned	-	88000000	ffffffff,89000000
+41	returned	-	92000000	ffffffff,93000000
+42	returned	-	2b000000	fdffffff,2f000000
+43	returned	-	18000000	ffffffff,19000000
+44	returned	-	24000000	ffffffff,25000000
+45	returned	-	d0000000	ffffffff,d1000000
