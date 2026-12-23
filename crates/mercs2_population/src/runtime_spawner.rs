@@ -269,6 +269,25 @@ impl Default for RespawnArray {
     }
 }
 
+/// `[0xDCC6E8]` in the image: the arrays the free list `0xDCC5E0` holds at most.
+pub const UNIT_ARRAY_CAP: i32 = 0x40;
+
+/// The free list of 8-slot unit arrays: `[0xDCC5E0 + 4 * i]` with its count `[0xDCC6E4]` and cap `[0xDCC6E8]`.
+/// [`RuntimeSpawner::init`] takes an array from its end for a [`flags::PATH`] spawner and
+/// [`RuntimeSpawner::release_full`] puts it back. The default is the image's: empty. What fills it when the game
+/// starts is not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitArrayList {
+    pub free: Vec<[u32; 8]>,
+    pub cap: i32,
+}
+
+impl Default for UnitArrayList {
+    fn default() -> Self {
+        UnitArrayList { free: Vec::new(), cap: UNIT_ARRAY_CAP }
+    }
+}
+
 /// One runtime spawner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeSpawner {
@@ -288,8 +307,16 @@ pub struct RuntimeSpawner {
     pub door: u32,
     /// `+0x34`: the record's SquadName.
     pub squad_name: u32,
+    /// `+0x38`: for a [`flags::PATH`] spawner, the first word of the owner's `Path` row (`0x4E2965..0x4E29B5`); else
+    /// 0 (`0x4E295C`).
+    pub path: u32,
     /// `+0x3C`: the record's WakeupEffect.
     pub wakeup_effect: u32,
+    /// `+0x44`: for a [`flags::PATH`] spawner, the 8-slot unit array taken off the free list, its slots zeroed
+    /// (`0x4E2BB8..0x4E2BEE`); `None` for the others and when the list is empty.
+    pub unit_array: Option<[u32; 8]>,
+    /// `+0x54`: 0 at init (`0x4E2AD3`). The Window updater reads it as the handle of the window prop (INFERRED name).
+    pub window_prop: u32,
     /// `+0x40`: the handle of the unit this spawner spawned, 0 for none (0 at init, `0x4E2AD9`). The name is INFERRED from
     /// `0x4E0F50`, which clears it when the unit's health row or seat no longer answers for it.
     pub unit: u32,
@@ -347,8 +374,18 @@ pub struct RuntimeSpawner {
 impl RuntimeSpawner {
     /// `FUN_004E2840`: a runtime spawner for `owner` from `record`. Takes exactly one float draw (the
     /// wakeup countdown), as retail does even when both wakeup bytes are 0 (`0x4E2AF3..0x4E2B58`).
-    /// `ai_patrol` is whether the owner carries an `AiPatrol` component (container `0x017BC868`).
-    pub fn init(record: &SpawnerRecord, owner: u32, ai_patrol: bool, rng: &mut Lcg) -> RuntimeSpawner {
+    /// `ai_patrol` is whether the owner carries an `AiPatrol` component (container `0x017BC868`); `path` is the first
+    /// word of the owner's `Path` row (`0x6496B0` on `0xDF6C88`), 0 when it has none. A [`flags::PATH`] spawner keeps
+    /// `path` and takes its unit array from the end of `arrays` (`[0xDCC6E0]`, 0 in the image, when the list is
+    /// empty: no array). The exe's writes to the owner's `AiPatrol` row for such a spawner (`0x532DE0`) are not made.
+    pub fn init(
+        record: &SpawnerRecord,
+        owner: u32,
+        ai_patrol: bool,
+        path: u32,
+        arrays: &mut UnitArrayList,
+        rng: &mut Lcg,
+    ) -> RuntimeSpawner {
         let byte_pct = |b: u8| f32::from(b as i8) * PERCENT;
         let clamp100 = |b: u8| (b as i8).min(100);
         let mut f = 0u8;
@@ -377,7 +414,12 @@ impl RuntimeSpawner {
             position[2] += 0.25;
         }
         let whole_object = if f & flags::IGNORE_MODEL != 0 { -1 } else { 0 };
+        let is_path = f & flags::PATH != 0;
+        let unit_array = if is_path { arrays.free.pop().map(|_| [0; 8]) } else { None };
         RuntimeSpawner {
+            path: if is_path { path } else { 0 },
+            unit_array,
+            window_prop: 0,
             position,
             rotation: record.rotation,
             spawner_name: record.spawner_name,
@@ -552,10 +594,10 @@ impl RuntimeSpawner {
 
     /// `FUN_004E2650` (`esi` = the spawner): the full release. Removes the owner's exhaustion bags, sets the state to
     /// [`state::OFF`]; drops the unit of a spawner that is no [`flags::WINDOW`] one, despawning it (`0x5087E0`) unless
-    /// [`flags::TRAFFIC`]; and takes `path_units`, the 8-slot unit array of `+0x44` (a [`flags::PATH`] spawner's), off
-    /// the spawner, after despawning and zeroing its slots unless [`flags::TRAFFIC`]. The array is returned as the exe
-    /// puts it on the free list `0xDCC5E0` (which drops it when full). `0x5087E0` is unported and reported.
-    pub fn release_full(&mut self, path_units: &mut Option<[u32; 8]>, units: &mut impl SpawnerUnits) -> Option<[u32; 8]> {
+    /// [`flags::TRAFFIC`]; and takes [`Self::unit_array`] off the spawner, after despawning and zeroing its slots unless
+    /// [`flags::TRAFFIC`], and puts it on `arrays` while that holds fewer than its cap (a signed test, `0x4E26CE`).
+    /// `0x5087E0` is unported and reported.
+    pub fn release_full(&mut self, units: &mut impl SpawnerUnits, arrays: &mut UnitArrayList) {
         units.erase_exhaustion_bags(self.owner);
         self.state = state::OFF;
         let despawn = self.flags & flags::TRAFFIC == 0;
@@ -565,14 +607,16 @@ impl RuntimeSpawner {
             }
             self.unit = 0;
         }
-        let mut freed = path_units.take();
+        let Some(mut array) = self.unit_array.take() else { return };
         if despawn {
-            for slot in freed.iter_mut().flatten().filter(|s| **s != 0) {
+            for slot in array.iter_mut().filter(|s| **s != 0) {
                 units.unported(0x5087E0, &[*slot]);
                 *slot = 0;
             }
         }
-        freed
+        if (arrays.free.len() as i32) < arrays.cap {
+            arrays.free.push(array);
+        }
     }
 
     /// `FUN_004E0EB0` (`eax` = the spawner, `id` its identity): lets the spawner's unit go and queues the spawner in the
@@ -580,14 +624,8 @@ impl RuntimeSpawner {
     /// not -1: `+0x50` takes the handle, [`Self::post_released`] runs, `0x5087E0(unit)` (unported, reported) runs unless
     /// [`flags::TRAFFIC`], and `+0x40` is cleared. Then [`Self::release_full`] runs and the spawner is appended to
     /// `respawn` while its count is below the cap. The exe's null spawner returns before any of this; here the spawner is
-    /// always there. Returns the unit array [`Self::release_full`] took off the spawner.
-    pub fn release_unit(
-        &mut self,
-        id: u32,
-        path_units: &mut Option<[u32; 8]>,
-        units: &mut impl SpawnerUnits,
-        respawn: &mut RespawnArray,
-    ) -> Option<[u32; 8]> {
+    /// always there.
+    pub fn release_unit(&mut self, id: u32, units: &mut impl SpawnerUnits, respawn: &mut RespawnArray, arrays: &mut UnitArrayList) {
         if self.unit != 0 && (RELEASE_BELOW > self.unit_timer || self.seat != -1) {
             self.released_unit = self.unit;
             self.post_released(units);
@@ -596,11 +634,10 @@ impl RuntimeSpawner {
             }
             self.unit = 0;
         }
-        let freed = self.release_full(path_units, units);
+        self.release_full(units, arrays);
         if (respawn.items.len() as i32) < respawn.cap {
             respawn.items.push(id);
         }
-        freed
     }
 
     /// `FUN_004E3CD0` (cdecl `out`, the spawner): where the spawner spawns. `serial` is `out`'s `+0x0C` word on entry. A
@@ -634,7 +671,7 @@ impl RuntimeSpawner {
     /// `FUN_004E0CA0` (`eax` = the spawner, `ecx` = `transform`): plays the spawner's effects at `transform`. Nothing
     /// happens for a spawner that is neither a [`flags::WINDOW`] one nor has a [`Self::wakeup_effect`]. With no transform
     /// it takes [`Self::spawn_transform`]'s, whether or not that answered 0; for an owner with no transform the exe goes
-    /// on with the unwritten stack block, and here nothing plays. A window spawner whose owner has no marker row ([`WakeupEffects::window_marker`]) plays the hit effect [`WINDOW_HIT_EFFECT`] at the transform's position
+    /// on with the unwritten stack block, and here nothing plays and the call `0x4E0CD3` is reported. A window spawner whose owner has no marker row ([`WakeupEffects::window_marker`]) plays the hit effect [`WINDOW_HIT_EFFECT`] at the transform's position
     /// moved by `(0.25, 1.4, 0)` rotated by the normalised rotation (`0x824EF0`: `D3DXQuaternionNormalize`,
     /// `D3DXMatrixRotationQuaternion`, `D3DXVec3TransformNormal`), with the forward axis of the raw rotation as its normal
     /// (`2 / |q|²` times `(qy qw + qx qz, qy qz - qx qw, qw² + qz²) - (0, 0, 1)`); then the wakeup effect plays at the
@@ -649,7 +686,11 @@ impl RuntimeSpawner {
             Some(at) => at,
             // the block is unwritten stack before the call, so its word starts from no known value
             None => match self.spawn_transform(0, world) {
-                SpawnTransform::NoOwner => return,
+                // left out: the effects the exe plays with the unwritten block
+                SpawnTransform::NoOwner => {
+                    eprintln!("[unported] 0x004E0CD3");
+                    return;
+                }
                 SpawnTransform::NoHardPoint(t) | SpawnTransform::Built(t) => {
                     built = t.at;
                     &built
@@ -662,8 +703,8 @@ impl RuntimeSpawner {
             let scale = TWO / (qx * qx + qy * qy + qz * qz + qw * qw);
             let (a, b) = (qw * scale, qz * scale);
             let normal = [qy * a + qx * b, qy * b - qx * a, (qw * a + qz * b) - ONE];
-            // `0x4E0DDC`, `0x4E0DEE`, `0x4E0E14`: the offset is the destination of each sum
-            let position = [add(offset[0], at.position[0]), add(offset[1], at.position[1]), add(offset[2], at.position[2])];
+            // `0x4E0DDC`, `0x4E0DEE`, `0x4E0E14`: the block's position is the destination of each sum
+            let position = [add(at.position[0], offset[0]), add(at.position[1], offset[1]), add(at.position[2], offset[2])];
             world.hit_effect(position, normal, self.owner);
         }
         if self.wakeup_effect != 0 {
@@ -744,12 +785,31 @@ mod tests {
         }
     }
 
+    /// [`RuntimeSpawner::init`] for an owner with no `Path` row and an empty array list.
+    fn init(record: &SpawnerRecord, owner: u32, ai_patrol: bool, rng: &mut Lcg) -> RuntimeSpawner {
+        RuntimeSpawner::init(record, owner, ai_patrol, 0, &mut UnitArrayList::default(), rng)
+    }
+
+    #[test]
+    fn init_takes_a_path_spawners_array_and_word() {
+        let path = SpawnerRecord { path_count: 1, ..guard_tower() };
+        let mut arrays = UnitArrayList { free: vec![[7; 8]], cap: UNIT_ARRAY_CAP };
+        let s = RuntimeSpawner::init(&path, 1, false, 0x55, &mut arrays, &mut Lcg::new(1));
+        assert_eq!((s.path, s.unit_array, s.window_prop), (0x55, Some([0; 8]), 0), "slots zeroed (0x4E2BB8..0x4E2BEE)");
+        assert!(arrays.free.is_empty());
+        let s = RuntimeSpawner::init(&path, 1, false, 0x55, &mut arrays, &mut Lcg::new(1));
+        assert_eq!(s.unit_array, None, "an empty list gives no array");
+        arrays.free.push([0; 8]);
+        let s = RuntimeSpawner::init(&guard_tower(), 1, false, 0x55, &mut arrays, &mut Lcg::new(1));
+        assert_eq!((s.path, s.unit_array, arrays.free.len()), (0, None, 1), "no path: neither");
+    }
+
     #[test]
     fn init_copies_the_record_and_takes_one_draw() {
         let mut rng = Lcg::new(7);
         let mut expect = rng;
         expect.next_unit();
-        let s = RuntimeSpawner::init(&guard_tower(), 0x0013_C338, false, &mut rng);
+        let s = init(&guard_tower(), 0x0013_C338, false, &mut rng);
         assert_eq!(rng, expect, "exactly one draw");
         assert_eq!((s.owner, s.unit_list, s.group, s.state, s.spawner_type, s.weighting), (0x0013_C338, 0x8000_B00D, 3, 1, 2, 1));
         assert_eq!((s.seconds_per_cycle, s.escape_radius, s.active_radius), (10.0, 40.0, 100.0));
@@ -770,7 +830,7 @@ mod tests {
             path_count: 2,
             ..guard_tower()
         };
-        let s = RuntimeSpawner::init(&r, 1, false, &mut Lcg::new(1));
+        let s = init(&r, 1, false, &mut Lcg::new(1));
         assert!((s.skip_chance + 0.1).abs() < 1e-6);
         assert_eq!((s.max_skips, s.max_no_skips), (100, -1));
         assert_eq!(s.wakeup, 4.0);
@@ -782,7 +842,7 @@ mod tests {
     #[test]
     fn throttle_rearms_and_folds_the_accumulated_time() {
         let mut rng = Lcg::new(3);
-        let mut s = RuntimeSpawner::init(&guard_tower(), 1, false, &mut rng);
+        let mut s = init(&guard_tower(), 1, false, &mut rng);
         let mut dt = 0.5;
         assert!(!s.throttle(&mut dt, &mut rng), "first evaluation runs");
         assert!((0.1..3.1).contains(&s.throttle));
@@ -799,7 +859,7 @@ mod tests {
 
     #[test]
     fn cycle_countdown_posts_door_requests_near_the_end() {
-        let mut s = RuntimeSpawner::init(&SpawnerRecord { door: 0x1234, ..guard_tower() }, 9, false, &mut Lcg::new(1));
+        let mut s = init(&SpawnerRecord { door: 0x1234, ..guard_tower() }, 9, false, &mut Lcg::new(1));
         assert_eq!(s.cycle_countdown(1.0), (false, None), "cycle 0: not running, no request");
         s.cycle = 5.0;
         assert_eq!(s.cycle_countdown(1.0), (true, None));
@@ -811,7 +871,7 @@ mod tests {
     #[test]
     fn skip_roll_run_limits_and_chance() {
         let mut rng = Lcg::new(5);
-        let mut s = RuntimeSpawner::init(&guard_tower(), 1, false, &mut rng);
+        let mut s = init(&guard_tower(), 1, false, &mut rng);
         let before = rng;
         assert!(!s.skip_roll(&mut rng), "chance 0 never skips");
         assert_eq!(rng, before, "and never draws");
@@ -828,7 +888,7 @@ mod tests {
     #[test]
     fn deactivation_and_dormancy() {
         let mut rng = Lcg::new(2);
-        let mut s = RuntimeSpawner::init(&guard_tower(), 1, false, &mut rng);
+        let mut s = init(&guard_tower(), 1, false, &mut rng);
         assert!(s.deactivates_after_spawn(&mut rng), "Once");
         s.spawner_type = spawner_type::SINGLE;
         assert!(!s.deactivates_after_spawn(&mut rng));
@@ -842,7 +902,7 @@ mod tests {
 
     #[test]
     fn active_range_by_radius_type() {
-        let mut s = RuntimeSpawner::init(&guard_tower(), 1, false, &mut Lcg::new(1));
+        let mut s = init(&guard_tower(), 1, false, &mut Lcg::new(1));
         let cam = [Vec3::new(0.0, 500.0, 90.0)];
         let p = Vec3::ZERO;
         assert!(s.in_active_range(p, &cam, &[]), "Camera2D ignores height: 90 ≤ 100");
@@ -860,7 +920,7 @@ mod tests {
 
     #[test]
     fn adjust_overrides_the_groups_fields() {
-        let mut s = RuntimeSpawner::init(&guard_tower(), 1, false, &mut Lcg::new(1));
+        let mut s = init(&guard_tower(), 1, false, &mut Lcg::new(1));
         let tw = SpawnerAdjust::from_tweak(
             &TweakValues {
                 state: Some(0),
@@ -874,7 +934,7 @@ mod tests {
         s.apply_adjust(&tw);
         assert_eq!((s.state, s.seconds_per_cycle, s.unit_list), (0, 20.0, 0x8000_B001));
         assert!((s.not_active_chance - 0.3).abs() < 1e-6 && (s.skip_chance - 0.3).abs() < 1e-6);
-        let mut other = RuntimeSpawner::init(&SpawnerRecord { group: 2, ..guard_tower() }, 1, false, &mut Lcg::new(1));
+        let mut other = init(&SpawnerRecord { group: 2, ..guard_tower() }, 1, false, &mut Lcg::new(1));
         other.apply_adjust(&tw);
         assert_eq!(other.state, 1, "another group is untouched");
     }
