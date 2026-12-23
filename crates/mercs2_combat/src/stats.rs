@@ -683,6 +683,32 @@ pub fn read_sound_effects(we: &WorldEntity) -> Result<BTreeMap<u32, SoundEffectR
         }))
 }
 
+/// A `MusicSource` row (container `0x17BE0C8`, 8 bytes): music with a place, as `0x0066DD80` hands it to the
+/// source music.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MusicSourceRow {
+    /// `+0x00`: the name hash of the playlist the object plays. The schema's name for the field is not known.
+    pub playlist: u32,
+    /// `+0x04` (`Range`): the radius within which the object is heard.
+    pub radius: f32,
+}
+
+fn music_source_row(f: &Fields) -> Result<MusicSourceRow, String> {
+    Ok(MusicSourceRow { playlist: f.word_at(0x00)?, radius: f.f32("Range")? })
+}
+
+/// Every `MusicSource` record of `we` by template key.
+pub fn read_music_sources(we: &WorldEntity) -> Result<BTreeMap<u32, MusicSourceRow>, String> {
+    read_class(we, "MusicSource", music_source_row)
+}
+
+/// Every placed entity's own `MusicSource` record in a decompressed placement block or a layer container, by entity
+/// key, decoded as [`read_music_sources`] decodes a template's; an entity without one has its template's. Errors are
+/// those of [`read_placed_equipment`].
+pub fn read_placed_music_sources(block: &[u8]) -> Result<BTreeMap<u32, MusicSourceRow>, String> {
+    read_placed(block, "MusicSource", music_source_row)
+}
+
 /// A weapon's `WeaponUI` row (container `0x17BCA48`, 24 bytes), as the HUD push `0x5F01F0` reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WeaponUi {
@@ -740,27 +766,35 @@ pub fn read_projectile_physics(we: &WorldEntity) -> Result<BTreeMap<u32, Project
 /// template's. A malformed block, a group without a readable `schm` or whose data does not divide into
 /// records, or a key with two records is an error.
 pub fn read_placed_equipment(block: &[u8]) -> Result<BTreeMap<u32, EquipmentRecord>, String> {
-    const CLASS: &str = "Equipment";
-    let (containers, issues) = mercs2_formats::ucfx::placement_containers(block, CLASS);
+    read_placed(block, "Equipment", equipment_record)
+}
+
+/// Every placed entity's own record of `class` in `block`, by entity key, each decoded by `build`.
+fn read_placed<T>(
+    block: &[u8],
+    class: &'static str,
+    build: impl Fn(&Fields) -> Result<T, String>,
+) -> Result<BTreeMap<u32, T>, String> {
+    let (containers, issues) = mercs2_formats::ucfx::placement_containers(block, class);
     if !issues.is_empty() {
-        return Err(format!("{CLASS}: the UCFX walk reported {issues:?}"));
+        return Err(format!("{class}: the UCFX walk reported {issues:?}"));
     }
     let mut out = BTreeMap::new();
     for c in &containers {
         for g in mercs2_formats::schema::parse_comp_groups(c) {
-            if g.name.as_deref() != Some(CLASS) {
+            if g.name.as_deref() != Some(class) {
                 continue;
             }
-            let schema = g.schema().ok_or_else(|| format!("{CLASS}: a COMP group has no readable schm"))?;
+            let schema = g.schema().ok_or_else(|| format!("{class}: a COMP group has no readable schm"))?;
             let Some(data) = g.data.as_deref() else { continue };
             let recs = schema
                 .deserialize_records(data)
-                .ok_or_else(|| format!("{CLASS}: {} data bytes do not divide into {}-byte records", data.len(), schema.record_stride()))?;
+                .ok_or_else(|| format!("{class}: {} data bytes do not divide into {}-byte records", data.len(), schema.record_stride()))?;
             for r in recs {
                 let keys = [r.entity_key];
-                let v = equipment_record(&Fields { class: CLASS, keys: &keys, values: r.fields, schema: &schema })?;
+                let v = build(&Fields { class, keys: &keys, values: r.fields, schema: &schema })?;
                 if out.insert(r.entity_key, v).is_some() {
-                    return Err(format!("{CLASS}: placed entity 0x{:08X} has two records", r.entity_key));
+                    return Err(format!("{class}: placed entity 0x{:08X} has two records", r.entity_key));
                 }
             }
         }
