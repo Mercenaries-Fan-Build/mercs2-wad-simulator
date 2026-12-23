@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x00832710
 # name: fill the EAX 4 preset table, a scripted mix of passing and failing hr checks (FUN_00832710)
-# spec_sha256: 0962d1ca1104c2392f6e930a661c70f10484c17d1687880a619b79167b8bb2e2
+# spec_sha256: a5a47df64fb461331f14387b1d778ebcfdc49311a9782a1ce7865ba5dbf2ddc4
 # convention: stdcall
 # pops: 4
 # fpu_cw: 0x027f
