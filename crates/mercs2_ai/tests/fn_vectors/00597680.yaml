@@ -1,0 +1,33 @@
+# 0x597680: `behaviours::run_in_dir_body`, the body of "RunInDir". ECX = the node, stack dt; `ret 4`; EAX = 1 when done.
+# The crowd record (0xD17A48, or 0xD17A64 by the pool 0x17BD498 row of the guid) goes to the crowd sound 0x596C70(guid, record); then when
+# clock - +0x28 is above [0xB92874] (2.0): 0x596BD0(ESI = guid), answer 1; else 0.
+# 0x5857E0 (the pool lookup) is replaced by `xor eax,eax; ret`; 0x596C70 and 0x596BD0 by jumps to functions poked into unused image
+# memory that log (0x15, guid) and (0x0E, esi) at 0x011A5000.
+function: 0x00597680
+name: fn_00597680
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005857E0, bytes: "33c0c3"}
+  - {address: 0x00596C70, bytes: "e98be0c000"}
+  - {address: 0x00596BD0, bytes: "e9abe0c000"}
+  - {address: 0x011A4C80, bytes: "8b1500501a01c704d504501a010e0000008934d508501a01ff0500501a01c3"}
+  - {address: 0x011A4D00, bytes: "8b4424048b1500501a01c704d504501a01150000008904d508501a01ff0500501a01c3"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: dt, kind: f32, min: 0, max: 1, edges: none, default: 0.1}
+  - name: p
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: since, offset: 0x28, kind: f32, min: 0, max: 10, default: 0}
+      - {name: actor, offset: 0x68, kind: ptr, to: a}
+  - {name: a, kind: inout, size: 0x98, fields: [{name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1000, default: 7}]}
+  - {name: clock, kind: global, address: 0x01175E6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 12, default: 2}]}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x14, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: [eax, "mem:0x011A5000:0x14"]
+cases:
+  - {}
+  - {clock: {v: 2.000001}}
+generate: {seed: 58, count: 40, edges: true}
