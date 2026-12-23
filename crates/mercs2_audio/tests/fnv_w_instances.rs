@@ -84,12 +84,9 @@ fn fn_0082f990_lowest_priority_among_the_wave_holders() {
         }
     }
     assert!(chosen.iter().all(|&n| n > 0), "every place chosen: {chosen:?}");
-}
-
-#[test]
-fn fn_0082f990_no_wave_holder() {
-    let v = load(include_str!("fn_vectors/0082f990_empty.vec"), "0x0082f990");
-    for c in &v.cases {
+    // The empty list: nothing is chosen.
+    let empty = load(include_str!("fn_vectors/0082f990_empty.vec"), "0x0082f990");
+    for c in &empty.cases {
         assert_eq!(c.output_u32(0), 0, "case {}", c.index);
         assert_eq!(VoicePool::new(4).get_lowest_priority(), None);
     }
