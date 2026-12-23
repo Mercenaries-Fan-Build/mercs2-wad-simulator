@@ -719,7 +719,7 @@ impl NetStateTable {
         }
         if value != 0 {
             for i in 0..players.max(0) {
-                if !host.player(i).is_some_and(|p| p.word_30 != u32::MAX) {
+                if host.player(i).is_none_or(|p| p.word_30 == u32::MAX) {
                     continue;
                 }
                 if let Some(player) = host.player(i).filter(|p| p.character != 0) {
