@@ -1,0 +1,155 @@
+# 0x4F18B0 condition_4f18b0 (post.rs). eax = the condition's name hash, ecx = the subject; two stack words: the speaker and
+# the position (cdecl). Returns 1.0, -1.0, 0.0 or what 0x4EFAC0 gives in xmm0.
+# Every callee is replaced by a few bytes that count the call, record the registers or words it was given and answer with
+# a word of the block `v` at 0x14D0000; the records are the block at 0x14D0100, sixteen bytes a callee:
+#   0x100 0x4F17E0 (eax guid, edi label; true when edi = v.match)   0x110 0x4F1ED0 (eax; v.ed)
+#   0x120 0x4F20D0 (eax; v.class)          0x130 0x4F1FA0 (eax; v.fa)          0x140 0x4F2090 (eax; v.heavy)
+#   0x150 0x4E1270 (edi; v.listed)         0x160 0x588350 (eax; v.spk for the speaker, else v.subj)
+#   0x170 0x5880D0 (two words; v.relation in xmm0, ret 8)                      0x180 0x588730 (word, esi; v.attitude)
+#   0x190 0x5857E0 (ecx table, eax key; &v.dummy when the table is v.m1 or v.m2, else 0)
+#   0x1A0 0x4EFAC0 (eax guid, edi label; v.score in xmm0)
+# Cases: every condition name the switch compares against, both answers of each.
+name: fn_004f18b0
+function: 0x004f18b0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004F17E0, bytes: "FF0500014D01A304014D01893D08014D013B3D00004D010F94C0C3"}
+  - {address: 0x004F1ED0, bytes: "FF0510014D01A314014D01A004004D01C3"}
+  - {address: 0x004F20D0, bytes: "FF0520014D01A324014D01A108004D01C3"}
+  - {address: 0x004F1FA0, bytes: "FF0530014D01A334014D01A00C004D01C3"}
+  - {address: 0x004F2090, bytes: "FF0540014D01A344014D01A010004D01C3"}
+  - {address: 0x004E1270, bytes: "FF0550014D01893D54014D01A014004D01C3"}
+  - {address: 0x00588350, bytes: "FF0560014D01A364014D0139D8A118004D017405A11C004D01C3"}
+  - {address: 0x005880D0, bytes: "FF0570014D018B442404A374014D018B442408A378014D01F30F100520004D01C20800"}
+  - {address: 0x00588730, bytes: "FF0580014D018B442404A384014D01893588014D01F30F100524004D01C3"}
+  - {address: 0x005857E0, bytes: "FF0590014D01890D94014D01A398014D013B0D2C004D01740B3B0D30004D01740333C0C3B834004D01C3"}
+  - {address: 0x004EFAC0, bytes: "FF05A0014D01A3A4014D01893DA8014D01F30F100528004D01C3"}
+args:
+  - {name: condition, kind: int, reg: eax, default: 0, edges: none, min: 0, max: 0}
+  - {name: subject, kind: int, reg: ecx, default: 0x11, edges: none, min: 0, max: 0x40}
+  - {name: speaker, kind: int, default: 0x22, edges: none, min: 0, max: 0x40}
+  - {name: position, kind: int, default: 0, edges: none, min: 0, max: 4}
+  - {name: records, kind: global, address: 0x014D0100, size: 0xB0, fields: [{name: zero, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: v
+    kind: global
+    address: 0x014D0000
+    size: 0x38
+    fields:
+      - {name: match, offset: 0x00, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: ed, offset: 0x04, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: class, offset: 0x08, kind: int, min: 0, max: 8, default: 0, edges: none}
+      - {name: fa, offset: 0x0C, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: heavy, offset: 0x10, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: listed, offset: 0x14, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: spk, offset: 0x18, kind: int, min: 0, max: 2, default: 1, edges: none}
+      - {name: subj, offset: 0x1C, kind: int, min: 0, max: 2, default: 1, edges: none}
+      - {name: relation, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.0, edges: none}
+      - {name: attitude, offset: 0x24, kind: f32, min: -1, max: 1, default: 0.0, edges: none}
+      - {name: score, offset: 0x28, kind: f32, min: -1, max: 1, default: 0.5, edges: none}
+      - {name: m1, offset: 0x2C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: m2, offset: 0x30, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: dummy, offset: 0x34, kind: int, min: 0x1234, max: 0x1234, default: 0x1234, edges: none}
+capture: [xmm0_lo32, "mem:0x014D0100:0xB0"]
+cases:
+  - {condition: 0}
+  - {condition: 0x27DE7135}
+  - {condition: 0x12345678}
+  - {condition: 0x26EC3650, v: {match: 0x41359CCE}}
+  - {condition: 0x26EC3650}
+  - {condition: 0x26EC3650, v: {ed: 0, match: 0x41359CCE}}
+  - {condition: 0x2B8D1FDF}
+  - {condition: 0x2B8D1FDF, v: {class: 3}}
+  - {condition: 0x34DB53E5}
+  - {condition: 0x34DB53E5, v: {match: 0xAD431BF0}}
+  - {condition: 0x34DB53E5, v: {match: 0xAD431BF0}, subject: 0x22}
+  - {condition: 0x34DB53E5, v: {match: 0xAD431BF0, relation: -0.5}}
+  - {condition: 0x34DB53E5, v: {match: 0xAD431BF0, relation: "nan"}}
+  - {condition: 0x34E88537}
+  - {condition: 0x34E88537, subject: 0x34E88537}
+  - {condition: 0x386E6475}
+  - {condition: 0x386E6475, v: {subj: 2}}
+  - {condition: 0x386E6475, v: {spk: 0, subj: 0}}
+  - {condition: 0x3D0A6213}
+  - {condition: 0x3D0A6213, v: {relation: -0.5}}
+  - {condition: 0x3D0A6213, v: {relation: "nan"}}
+  - {condition: 0x3E554AF8, v: {match: 0xC18215FE}}
+  - {condition: 0x3E554AF8}
+  - {condition: 0x45847B03, v: {class: 6}}
+  - {condition: 0x45847B03, v: {class: 5}}
+  - {condition: 0x496D5A75}
+  - {condition: 0x496D5A75, v: {m1: 0x17BCC78}}
+  - {condition: 0x496D5A75, v: {m1: 0x17BCC78, m2: 0x17BCAE8}}
+  - {condition: 0x496D5A75, subject: 0, v: {m1: 0x17BCC78, m2: 0x17BCAE8}}
+  - {condition: 0x496D5A75, position: 2}
+  - {condition: 0x4B70A0E0, position: 2, v: {score: -1.0}}
+  - {condition: 0x4B70A0E0, v: {m1: 0x17BCC78, m2: 0x17BCAE8}}
+  - {condition: 0x4B70A0E0}
+  - {condition: 0x51728909}
+  - {condition: 0x51728909, v: {fa: 1}}
+  - {condition: 0xD681012A, v: {fa: 1}}
+  - {condition: 0xF5DB72BE}
+  - {condition: 0x59409867}
+  - {condition: 0x59409867, subject: 0x22}
+  - {condition: 0x59409867, subject: 0, speaker: 0}
+  - {condition: 0x5FFB1CB3, v: {match: 0xB4420059}}
+  - {condition: 0x5FFB1CB3}
+  - {condition: 0x60437246}
+  - {condition: 0x655C39E6, v: {class: 4}}
+  - {condition: 0x655C39E6}
+  - {condition: 0xA14A4912, v: {class: 4}}
+  - {condition: 0x6C42D8C8, v: {match: 0xB10D73CE}}
+  - {condition: 0x6C42D8C8}
+  - {condition: 0x74FD1BA9}
+  - {condition: 0x74FD1BA9, v: {m1: 0x17BCB88}}
+  - {condition: 0x74FD1BA9, subject: 0, v: {m1: 0x17BCB88}}
+  - {condition: 0x75E8C74D}
+  - {condition: 0x75E8C74D, v: {m1: 0x17BE168}}
+  - {condition: 0x75E8C74D, subject: 0, v: {m1: 0x17BE168}}
+  - {condition: 0x800DC82E, v: {class: 7}}
+  - {condition: 0x800DC82E}
+  - {condition: 0x9CDBD62D, v: {class: 3}}
+  - {condition: 0x9CDBD62D}
+  - {condition: 0xABF77BF9, v: {match: 0xABF77BF9}}
+  - {condition: 0xABF77BF9}
+  - {condition: 0xB6FD8360, v: {match: 0xE947B797}}
+  - {condition: 0xB6FD8360}
+  - {condition: 0xC0C3F018, v: {class: 8}}
+  - {condition: 0xC0C3F018, v: {class: 7}}
+  - {condition: 0xC0C3F018}
+  - {condition: 0xC12A7BD6}
+  - {condition: 0xC686AE99, subject: 0xC686AE99}
+  - {condition: 0xC686AE99, v: {class: 5}}
+  - {condition: 0xC686AE99}
+  - {condition: 0xC686AE99, position: 2}
+  - {condition: 0xC864E4A2, v: {match: 0xBBC34EF4}}
+  - {condition: 0xC864E4A2}
+  - {condition: 0xCAAE5A93}
+  - {condition: 0xCAAE5A93, v: {listed: 1}}
+  - {condition: 0xCC3B6AF6}
+  - {condition: 0xCC3B6AF6, v: {relation: 0.25}}
+  - {condition: 0xCC3B6AF6, v: {relation: 0.2}}
+  - {condition: 0xCC3B6AF6, v: {relation: -0.2}}
+  - {condition: 0xCC3B6AF6, v: {relation: "nan"}}
+  - {condition: 0xCC3B6AF6, speaker: 0}
+  - {condition: 0xCC3B6AF6, subject: 0}
+  - {condition: 0xCE27C791, v: {class: 2}}
+  - {condition: 0xCE27C791}
+  - {condition: 0xD2601C86, v: {match: 0xDCC8B14D}}
+  - {condition: 0xD42952D1, v: {match: 0xDCC8B14D}}
+  - {condition: 0xD42952D1}
+  - {condition: 0xE291C7ED, v: {class: 8}}
+  - {condition: 0xE291C7ED}
+  - {condition: 0xEF2385DE, v: {match: 0xD64BB122}}
+  - {condition: 0xEF2385DE, v: {match: 0x030E6C38}}
+  - {condition: 0xEF2385DE}
+  - {condition: 0xFA10EAC6}
+  - {condition: 0xFA10EAC6, v: {heavy: 1}}
+  - {condition: 0x5A37E73C, position: 3}
+  - {condition: 0x5A37E73C, position: 3, v: {attitude: -0.5}}
+  - {condition: 0x5A37E73C, position: 3, v: {attitude: "nan"}}
+  - {condition: 0x8C3674E5, position: 3}
+  - {condition: 0x8C3674E5, position: 3, v: {attitude: -0.5}}
+  - {condition: 0x8C3674E5, position: 3, v: {attitude: "-0"}}
+  - {condition: 0x27DE7135, position: 3}
+  - {condition: 0xC12A7BD6, position: 3}
