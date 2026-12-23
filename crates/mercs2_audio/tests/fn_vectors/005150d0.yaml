@@ -1,0 +1,64 @@
+name: the VO manager's cancel (FUN_005150D0, called by VO.Cancel 0x005EA17D and by 0x00515300)
+function: 0x005150d0
+convention: stdcall
+fpu_cw: 0x027F
+# Stack: (manager, speaker, cue). RET 0xC. While 0x515AF0 (slot, body 0x48D940; [0x02460688] = 0x28) finds a line of
+# the speaker (cue 0: any): 0x5158C0 silences it, the last record is copied over it (0x20 bytes) unless it is the
+# last, [+0x420] drops by 1 and 0x515B90(callback +0x18, args +0x1C, "cancel" 0x00BB376C) runs. al = 1.
+# The sound command, the events, the Lua calls of 0x5158C0 and the callback report are recording stubs.
+slots: auto
+poke: [{address: 0x02460688, bytes: "28000000"}]
+stubs:
+  - {name: command, convention: cdecl, args: [{name: cmd, reg: ecx, bytes: 25}], returns: 0, at: 0x00446340}
+  - {name: post, convention: cdecl, args: [{name: rec, reg: ecx, bytes: 12}], returns: 0, at: 0x00515E90}
+  - {name: talk, convention: cdecl, args: [{name: ev, reg: esi, bytes: 17}], returns: 0, at: 0x004F2280}
+  - {name: lua_nil, convention: cdecl, args: [], returns: 0, at: 0x0059DD70}
+  - {name: lua_get, convention: cdecl, args: [], returns: 0, at: 0x004EFB00}
+  - {name: lua_push, convention: stdcall, args: [{name: index}], returns: 0, at: 0x00514FC0}
+  - {name: lua_is, convention: cdecl, args: [], returns: 0, at: 0x0085D5D0}
+  - {name: lua_call, convention: cdecl, args: [{name: n}], returns: 0, at: 0x0085DF50}
+  - {name: report, convention: stdcall, args: [{name: callback}, {name: args}, {name: state, bytes: 7}], returns: 0, at: 0x00515B90}
+args:
+  - {name: mgr, kind: inout, size: 0x52C, fields: [
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 4, edges: bounded},
+      {name: cin, offset: 0x528, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: p0, offset: 0x20, kind: int, min: 0, max: 5},
+      {name: s0, offset: 0x24, kind: int, min: 0, max: 1},
+      {name: c0, offset: 0x28, kind: int, min: 1, max: 3},
+      {name: v0, offset: 0x2C, kind: int},
+      {name: sub0, offset: 0x30, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: cb0, offset: 0x38, kind: int},
+      {name: a0, offset: 0x3C, kind: int},
+      {name: p1, offset: 0x40, kind: int, min: 0, max: 5},
+      {name: s1, offset: 0x44, kind: int, min: 0, max: 1},
+      {name: c1, offset: 0x48, kind: int, min: 1, max: 3},
+      {name: sub1, offset: 0x50, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: cb1, offset: 0x58, kind: int},
+      {name: a1, offset: 0x5C, kind: int},
+      {name: p2, offset: 0x60, kind: int, min: 0, max: 5},
+      {name: s2, offset: 0x64, kind: int, min: 0, max: 1},
+      {name: c2, offset: 0x68, kind: int, min: 1, max: 3},
+      {name: sub2, offset: 0x70, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: cb2, offset: 0x78, kind: int},
+      {name: a2, offset: 0x7C, kind: int},
+      {name: p3, offset: 0x80, kind: int, min: 0, max: 5},
+      {name: s3, offset: 0x84, kind: int, min: 0, max: 1},
+      {name: c3, offset: 0x88, kind: int, min: 1, max: 3},
+      {name: cb3, offset: 0x98, kind: int},
+      {name: a3, offset: 0x9C, kind: int}]}
+  - {name: speaker, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: cue, kind: int, min: 0, max: 3, edges: bounded}
+  - {name: lua, kind: heap, size: 0x20, fields: [
+      {name: top, offset: 8, kind: int, min: 0, max: 0, edges: none},
+      {name: base, offset: 0xC, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: holder, kind: heap, size: 0x20, fields: [{name: l, offset: 0x18, kind: ptr, to: lua}]}
+  - {name: luaptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+capture: [eax, calls, "out:mgr"]
+cases:
+  - {speaker: 1, cue: 0}
+  - {speaker: 1, cue: 1, mgr: {nl: 1, s0: 1, c0: 1, sub0: 1, cb0: 7, a0: 8}}
+  - {speaker: 1, cue: 2, mgr: {nl: 1, s0: 1, c0: 1}}
+  - {speaker: 1, cue: 0, mgr: {nl: 3, s0: 1, c0: 1, s1: 0, c1: 2, s2: 1, c2: 3, cb0: 1, cb1: 2, cb2: 3}}
+  - {speaker: 1, cue: 1, mgr: {nl: 4, s0: 1, c0: 1, s1: 1, c1: 2, s2: 0, c2: 1, s3: 1, c3: 1, cb0: 1, cb1: 2, cb2: 3, cb3: 4}}
+  - {speaker: 0, cue: 0, mgr: {nl: 2, s0: 0, s1: 0, cin: 1}}
+generate: {seed: 9, count: 60, edges: false}
