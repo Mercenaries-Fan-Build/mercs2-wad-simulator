@@ -1,0 +1,24 @@
+# 0x841370: create the game. esi = the object, ecx and edx two words, six stack words, ret 0x18. With inner +0x38 != 0 (always)
+# calls 0x844BF0 (edi = inner +0x38; stack: words 1..5, edx, ecx, word 6), sets +0x1C = 6 and al = 1.
+function: 0x00841370
+name: fn_00841370
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+stubs: [{name: create, convention: stdcall, at: 0x00844BF0, args: [{name: lobby, reg: edi}, {name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: i}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, reg: esi}
+  - {name: c, kind: int, reg: ecx, default: 0x0C0C0C0C}
+  - {name: d, kind: int, reg: edx, default: 0x0D0D0D0D}
+  - {name: w1, kind: int, default: 1}
+  - {name: w2, kind: int, default: 2}
+  - {name: w3, kind: int, default: 3}
+  - {name: w4, kind: int, default: 4}
+  - {name: w5, kind: int, default: 5}
+  - {name: w6, kind: int, default: 6}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: phase, offset: 0x1C, kind: int, default: 4}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40}
+capture: [eax, "out:obj", calls]
+cases:
+  - {}
+  - {c: 0xFFFFFFFF, d: 0, w1: 0x80000000}
