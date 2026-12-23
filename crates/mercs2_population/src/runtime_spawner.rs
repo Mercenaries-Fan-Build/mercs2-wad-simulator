@@ -86,8 +86,9 @@ pub trait SpawnerUnits {
     fn rider_seat(&mut self, handle: u32) -> i32;
     /// `0x535A30` (cdecl seat key): the seat's exit entrance, 0 for none.
     fn exit_entrance(&mut self, seat: i32) -> u32;
-    /// `0x4239F0` (`esi` = the record): post the link event. The record's position is the vector `[0x11766F0..F8]` (zero;
-    /// nothing writes it); its seat words and its two bytes are 0.
+    /// `0x4239F0` (`esi` = the record): post the link event. The record's position is the vector `[0x11766F0..F8]`, zero
+    /// in the image (INFERRED that nothing writes it: not every place that takes its address is read); its seat words and
+    /// its two bytes are 0.
     fn post_link_event(&mut self, kind: u32, object: u32, target: u32);
     /// The virtual `+0x64` (`0x63F7A0`) of the `RtExhaustionCounter` container `0xDF9710`: remove every bag keyed by the
     /// owner.
