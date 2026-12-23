@@ -15,9 +15,12 @@
 //!   a smoothing block (`FUN_0071A910`) and a gain block (`FUN_0071A780`), normal or crouched, whose
 //!   parameters interpolate the constructor's lo / mid / hi tables (`FUN_0071ED40`, `FUN_0071BC10`) by
 //!   the sensitivity `s = row scale × options slider` (`FUN_0071BE30`).
-//! * **The field of view** `+0x5E8` eases (0.75) to `0.95975 × Fov` (`× CrouchFov` with Crouch held):
-//!   a horizontal angle at 4:3 that the projection builder `FUN_00858F30` scales by the screen's aspect
-//!   snapped to 4:3 or 16:9 ([`crate::projection::build`]).
+//! * **The modifier block** (`+0x9D8`, [`CameraModifiers`]): each frame it eases (0.5) toward the block that
+//!   `FUN_0071C090` makes from the camera's three rows and a `HumanCameraModifier` record: the equipped
+//!   primary weapon's ([`HumanCamera::weapon_modifier`]), else the camera's own.
+//! * **The field of view** `+0x5E8` eases (0.75) to `0.95975 × Fov` (`× CrouchFov` with Crouch held), the
+//!   block's words: a horizontal angle at 4:3 that the projection builder `FUN_00858F30` scales by the screen's
+//!   aspect snapped to 4:3 or 16:9 ([`crate::projection::build`]).
 //! * **The collision** (`FUN_00713A40`, [`crate::camera::CameraCollision::collide`]): the nine rays of
 //!   `FUN_007112E0` with the human class's mask [`crate::camera::MASK_HUMAN`] from the hero plus 1.5 m
 //!   (1.1 crouched) toward the eye, and the hero's own depth; the pulled distance eases in with 0.875,
@@ -25,9 +28,9 @@
 //!
 //! Not modelled, for the reads they rest on are not done: the soft target and aim assist
 //! (`FUN_0071C670`, `FUN_0071D5B0`, `FUN_0071D0A0`; without a target `+0x760` stays 1.0), the scripted
-//! look-at mode (`A+0x2F4`), the other control-point rows (their actor states are not named), the
-//! shake, and the per-weapon `HumanCameraModifier` (the camera's default record is used: rows 0 and Fov
-//! 1.0 / CrouchFov 0.75). The quaternion the cast reads is the port's view's ([`crate::camera::view_rotation`]),
+//! look-at mode (`A+0x2F4`), the other control-point rows (their actor states are not named), and the
+//! shake; so the block's aim-assist words 0..6 and its shake and aim-disrupt scales (words 10, 11) are not
+//! read. The quaternion the cast reads is the port's view's ([`crate::camera::view_rotation`]),
 //! not D3DXMatrixRotationX · RotationY (`0x71E2B8`–`0x71E2EA`).
 
 use mercs2_core::glam::{Mat4, Vec3};
@@ -72,13 +75,7 @@ const TABLES: [[BlockSet; 3]; 4] = [
     ],
 ];
 
-/// The camera's row 0 elements [6] and [7] (`FUN_0071EB10`): the stick sensitivity's scale, normal and
-/// crouched. The default `HumanCameraModifier` record's categories select row 0.
-const ROW_SCALE: [f32; 2] = [1.0, 0.5];
-/// The default record's `Fov` and `CrouchFov` (`FUN_0065EAF0`), and the base field of view
-/// (`0x71BA63`–`0x71BAB2`).
-const FOV_SCALE: f32 = 1.0;
-const CROUCH_FOV_SCALE: f32 = 0.75;
+/// The base field of view (`[0xBEAE2C]`, `0x71BA86`).
 const BASE_FOV: f32 = 0.959_749_94;
 /// The field of view's retention (`0x71BA63`), the control points' (`FUN_0071F120`).
 const FOV_KEEP: f32 = 0.75;
@@ -192,8 +189,10 @@ pub fn ease_row(x: &[f32; 12], target: &[f32; 12], dt: f32) -> [f32; 12] {
 /// `FUN_0071E5D0` (`eax` = the camera, `edi` = the entity object, `esi` = the pose matrix; no stack arguments): a shake of at most
 /// 1 cm along the matrix's up row, added to its translation, the eye. Nothing happens without an entity (`velocity` is `None`), with
 /// Crouch not held (`+0x7DD`, `crouch_held`) or when the hero's `RTHuman` record (`0x5857E0` of `0x17BF9C8` on the camera's handle
-/// `+0x20`; `row_flags` is its byte `+0x3E`, `None` for no record) lacks bit 1. That bit marks a timed window that `0x42B3E0` opens
-/// (`0x42B5F2`): INFERRED, the time while the hero is stopping from a run. Otherwise the entity's vtable slot
+/// `+0x20`; `row_flags` is its byte `+0x3E`, `None` for no record) lacks bit 1. `0x42B3E0` sets that bit (`0x42B5F2`) in the same
+/// record: its row is the one of the pool at `PA+0x41C` for the guid `PA+0x420` (`0x42B410`), and the human physics actor's
+/// constructor `0x4255C0` writes `0x17BF9C8` there (`0x425928`); its caller `0x428C70` hands it that actor. What the bit means is
+/// INFERRED: a timed window while the hero is stopping from a run. Otherwise the entity's vtable slot
 /// `+0x4C` gives a velocity `v` and the ground speed is `sqrt(v.x² + v.z²)·[0xB92B58]` (0.1; `0x401740` and the multiply are x87 at 53
 /// bits, stored as a float). That speed `a` is held to [0, 1] (a NaN is kept). One draw `r` of the game's random state `[0xDFCBAC]`
 /// ([`Lcg::next_unit`]) is scaled by `t = 1 − (1 − a)²`: `amount = ((r·t)·[0xB97EEC])·t` with `[0xB97EEC]` = 0.01, and each word of the
@@ -228,6 +227,43 @@ pub fn crouch_shake(
     *offset = Vec3::new(offset.x + dir.x * amount, offset.y + dir.y * amount, offset.z + dir.z * amount);
 }
 
+/// The camera's modifier state, as the constructor leaves it (`FUN_0071EB10`, called at `0x71AD92`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraModifiers {
+    /// `+0x9A0`..`+0x9D7`: the camera's own modifier record, the fourteen words of a `HumanCameraModifier`.
+    pub record: [u32; 14],
+    /// `+0x9D8`..`+0xA07`: the block in use. Words `0..6` aim assist, `6`, `7` the stick sensitivity's scale (normal,
+    /// Crouch held), `8` `Fov`, `9` `CrouchFov`, `10` `CameraShakeScale`, `11` `AimDisruptScale`.
+    pub block: [f32; 12],
+    /// `+0xA08`, `+0xA38`, `+0xA68`: the three rows a record's categories pick (Rifle, Pistol, Heavy).
+    pub rows: [[f32; 12]; 3],
+}
+
+impl CameraModifiers {
+    /// `FUN_0071EB10` (`eax` = the camera): the default record (every float 1.0 but `CrouchFov` 0.75, both categories 0),
+    /// the three rows, and row 0 as the block in use. The constants: 1.0 `[0xB9B664]`, 0.7 `[0xDFDDD8]`, 0.75 `[0xB9776C]`,
+    /// 0.8 `[0xB9852C]`, 0.2 `[0xB9854C]`, 0.5 `[0xBBB99C]`, 0.25 `[0xBBC7EC]`.
+    pub fn new() -> Self {
+        const ONE: u32 = 0x3F80_0000;
+        const CROUCH_FOV: u32 = 0x3F40_0000;
+        let w = f32::from_bits;
+        let (one, d, three_quarters) = (w(ONE), w(0x3F33_3333), w(CROUCH_FOV));
+        let (a, b, half, quarter) = (w(0x3E4C_CCCD), w(0x3F4C_CCCD), w(0x3F00_0000), w(0x3E80_0000));
+        let rows = [
+            [one, one, d, d, a, b, one, half, one, three_quarters, one, one],
+            [one, quarter, d, d, a, b, one, half, one, three_quarters, one, one],
+            [one, one, 0.0, 0.0, 0.0, b, quarter, 0.0, one, three_quarters, one, one],
+        ];
+        CameraModifiers { record: [ONE, ONE, ONE, ONE, ONE, ONE, ONE, ONE, 0, 0, ONE, CROUCH_FOV, ONE, ONE], block: rows[0], rows }
+    }
+}
+
+impl Default for CameraModifiers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The words of a camera modifier record that `FUN_0071C090` reads: the camera's own record sits at `+0x9A0`, a weapon's
 /// `HumanCameraModifier` in the pool `0x17BCEA8`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -243,6 +279,23 @@ pub struct ModifierRecord {
     pub a_kind: u32,
     /// `+0x28`..`+0x34`: the block's last four words.
     pub tail: [f32; 4],
+}
+
+impl ModifierRecord {
+    /// The words `FUN_0071C090` reads of a record's fourteen: the camera's own ([`CameraModifiers::record`]) or a
+    /// `HumanCameraModifier` template record's 0x38 bytes as little-endian words (the reader `0x63A500` of
+    /// [`mercs2_formats::template_records`] stores them unchanged in the pool).
+    pub fn from_words(w: &[u32; 14]) -> Self {
+        let f = |i: usize| f32::from_bits(w[i]);
+        ModifierRecord { x: f(0), y: f(1), z: f(4), b_kind: w[8], a_kind: w[9], tail: [f(10), f(11), f(12), f(13)] }
+    }
+}
+
+/// The field of view's part of `FUN_0071ADF0` (`0x71BA63`–`0x71BAB2`): `+0x5E8` (`fov`) moved by the retention smoother
+/// toward the block's `CrouchFov` (word 9, Crouch held, `+0x7DD`) or `Fov` (word 8) times `[0xBEAE2C]`, keep
+/// `[0xB9776C]` = 0.75.
+pub fn field_of_view(fov: f32, crouch_held: bool, block: &[f32; 12], dt: f32) -> f32 {
+    smooth(fov, block[if crouch_held { 9 } else { 8 }] * BASE_FOV, FOV_KEEP, dt)
 }
 
 /// `FUN_0071C090` (`esi` = the block returned, `edi` = the camera, the stack's byte `own`, `ret 4`): the camera's modifier block of twelve
@@ -281,13 +334,16 @@ pub fn modifier_block(rows: &[[f32; 12]; 3], camera: &ModifierRecord, own: bool,
         rec.b_kind
     };
     let mut out = [0.0f32; 12];
+    // The update calls this every frame: each line is logged once.
+    static ROW_A: std::sync::Once = std::sync::Once::new();
+    static ROW_B: std::sync::Once = std::sync::Once::new();
     match rows.get(a as usize) {
         Some(row) => out[..6].copy_from_slice(&row[..6]),
-        None => println!("[unported] 0x0071C090 row {a:#x} is past the camera's three modifier rows; words 0..6 left 0"),
+        None => ROW_A.call_once(|| println!("[unported] 0x0071C090 row {a:#x} is past the camera's three modifier rows; words 0..6 left 0")),
     }
     match rows.get(b as usize) {
         Some(row) => out[6..8].copy_from_slice(&row[6..8]),
-        None => println!("[unported] 0x0071C090 row {b:#x} is past the camera's three modifier rows; words 6..8 left 0"),
+        None => ROW_B.call_once(|| println!("[unported] 0x0071C090 row {b:#x} is past the camera's three modifier rows; words 6..8 left 0")),
     }
     out[8..].copy_from_slice(&rec.tail);
     out
@@ -469,6 +525,12 @@ pub struct HumanCamera {
     blocks: [StickBlock; 4],
     points: Option<Points>,
     fov: f32,
+    /// `+0x9A0`..`+0xA97`: the camera's own record, the block in use and the three rows.
+    pub modifiers: CameraModifiers,
+    /// The update's input: the `HumanCameraModifier` record `FUN_0071C090` looks up, that of the hero's equipped primary
+    /// weapon ([`modifier_block`] says which). The caller sets it for the frame; `None` takes the camera's own record,
+    /// which is also what the exe takes while the actor's state `+0x170` is 4, a swim state (`0x71DCAD`).
+    pub weapon_modifier: Option<ModifierRecord>,
     /// `+0x4D0..+0x4E8`: the collision's state.
     pub collision: crate::camera::CameraCollision,
     /// `+0x7D4`: the eye height tracker.
@@ -521,6 +583,8 @@ impl HumanCamera {
             }),
             points: None,
             fov: BASE_FOV,
+            modifiers: CameraModifiers::new(),
+            weapon_modifier: None,
             collision: crate::camera::CameraCollision::default(),
             eye_y: None,
             fault: None,
@@ -604,7 +668,7 @@ impl HumanCamera {
             return (dyaw, dpitch);
         }
         // `FUN_0071BE30`: the blocks' parameters for this frame's sensitivity, one `s` for all four.
-        let s = ROW_SCALE[usize::from(self.crouch_held)] * self.sensitivity;
+        let s = self.modifiers.block[if self.crouch_held { 7 } else { 6 }] * self.sensitivity;
         for (block, tables) in self.blocks.iter_mut().zip(&TABLES) {
             block.set = interpolate(s, tables);
         }
@@ -627,6 +691,13 @@ impl HumanCamera {
     /// consumed. A ray the world cannot answer (a shape or a key its data does not have) leaves the camera where its pose puts it, what
     /// it was in [`Self::fault`].
     pub fn update(&mut self, target: &HumanCameraTarget, casts: &mut dyn crate::camera::CameraCasts, actor: Option<&crate::camera::FollowedActor>, dt: f32) -> HumanView {
+        // The record's block (`0x71C090`, called at `0x71DD21`), and the block in use eased toward it (`0x71C220`,
+        // `0x71DD39`).
+        let own = ModifierRecord::from_words(&self.modifiers.record);
+        let weapon = self.weapon_modifier;
+        let goal_block = modifier_block(&self.modifiers.rows, &own, false, &mut || weapon);
+        self.modifiers.block = ease_row(&self.modifiers.block, &goal_block, dt);
+
         // `FUN_0071ADF0`: the control points and the field of view.
         let goal = if self.crouch_held {
             let drop = if target.crouched_posture { CROUCHED_DROP } else { CROUCH_DROP };
@@ -639,8 +710,7 @@ impl HumanCamera {
             None => goal,
         };
         self.points = Some(points);
-        let fov_goal = if self.crouch_held { CROUCH_FOV_SCALE } else { FOV_SCALE } * BASE_FOV;
-        self.fov = smooth(self.fov, fov_goal, FOV_KEEP, dt);
+        self.fov = field_of_view(self.fov, self.crouch_held, &self.modifiers.block, dt);
 
         // The look deltas, then the yaw (a step under 1e-4 is dropped), the clamped parameter, and the
         // yaw wrapped to [−π, π) (`0x71DFB2`–`0x71DFF5`).
@@ -907,6 +977,89 @@ mod tests {
         }
         assert!((view.eye.z + 1.0).abs() < 1e-4 && view.eye.z < 0.0, "at the wall: {}", view.eye.z);
         assert!(view.near < free.near, "near {} against {} unobstructed", view.near, free.near);
+    }
+}
+
+/// The update with the camera's modifier block in it.
+#[cfg(test)]
+mod modifier_wiring {
+    use super::*;
+
+    struct Open;
+
+    impl crate::camera::CameraCasts for Open {
+        fn world(&mut self, _aabb: (Vec3, Vec3), _from: Vec3, _to: Vec3) -> Result<Option<crate::camera::CameraRayHit>, String> {
+            Ok(None)
+        }
+        fn followed(&mut self, _from: Vec3, _to: Vec3) -> Result<Option<f32>, String> {
+            Ok(None)
+        }
+    }
+
+    const TARGET: HumanCameraTarget = HumanCameraTarget { position: Vec3::ZERO, crouched_capsule: false, crouched_posture: false };
+
+    fn frame(cam: &mut HumanCamera, dt: f32) -> HumanView {
+        cam.update(&TARGET, &mut Open, None, dt)
+    }
+
+    /// With no weapon record, at a steady 30, 60, 90, 120, 144, 165 or 240 frames a second: the words the camera reads of
+    /// the block (6..10) stay the camera's row 0 bit for bit (the stick scales 1.0 and 0.5) and the field of view eases bit
+    /// for bit as it does with `Fov` 1.0 and `CrouchFov` 0.75 as constants.
+    #[test]
+    fn no_record_is_the_default_camera_at_steady_frame_rates() {
+        for rate in [30u32, 60, 90, 120, 144, 165, 240] {
+            let dt = 1.0 / rate as f32;
+            let mut cam = HumanCamera::new(0.0, 0.12);
+            let row0 = cam.modifiers.rows[0].map(f32::to_bits);
+            let mut fov = BASE_FOV;
+            for i in 0..600 {
+                cam.crouch_held = i / 70 % 2 == 1;
+                let view = frame(&mut cam, dt);
+                fov = smooth(fov, if cam.crouch_held { 0.75 } else { 1.0 } * BASE_FOV, 0.75, dt);
+                assert_eq!(cam.modifiers.block.map(f32::to_bits)[6..10], row0[6..10], "{rate} Hz frame {i}");
+                assert_eq!(view.fov.to_bits(), fov.to_bits(), "{rate} Hz frame {i}");
+            }
+        }
+    }
+
+    /// At any frame time the stick scales and `Fov` keep their bits; `CrouchFov` can stand a few ulps off 0.75, as the
+    /// exe's does (`fn_0071c220_default_block_drifts`), and the field of view within as little of the constants'.
+    #[test]
+    fn no_record_stays_within_ulps_at_any_frame_time() {
+        let mut cam = HumanCamera::new(0.0, 0.12);
+        let row0 = cam.modifiers.rows[0];
+        let mut fov = BASE_FOV;
+        for i in 0..4000 {
+            let dt = i as f32 * 1.3e-5;
+            cam.crouch_held = i / 70 % 2 == 1;
+            let view = frame(&mut cam, dt);
+            fov = smooth(fov, if cam.crouch_held { 0.75 } else { 1.0 } * BASE_FOV, 0.75, dt);
+            let block = cam.modifiers.block;
+            assert_eq!([block[6], block[7], block[8]].map(f32::to_bits), [row0[6], row0[7], row0[8]].map(f32::to_bits), "frame {i}");
+            assert!(block[9].to_bits().abs_diff(0.75f32.to_bits()) <= 4, "frame {i}: {}", block[9]);
+            assert!(view.fov.to_bits().abs_diff(fov.to_bits()) <= 4, "frame {i}: {} against {fov}", view.fov);
+        }
+    }
+
+    /// The shipped records of the Assault Rifle (template `0x8000436F`) and the RPG (`0x8000437B`,
+    /// `docs/data/weapon_fields.tsv`): the rifle's categories pick row 0 both times, the RPG's row 2.
+    #[test]
+    fn a_weapon_record_eases_the_block_and_the_zoom() {
+        let rifle = ModifierRecord { x: 0.5, y: 1.5, z: 0.8, b_kind: 3, a_kind: 3, tail: [1.0, 0.5, 1.0, 1.0] };
+        let rpg = ModifierRecord { x: 0.0, y: 0.0, z: 0.35, b_kind: 3, a_kind: 3, tail: [1.0, 0.75, 1.0, 1.0] };
+        let mut cam = HumanCamera::new(0.0, 0.12);
+        cam.weapon_modifier = Some(rifle);
+        cam.crouch_held = true;
+        let first = frame(&mut cam, 1.0 / 60.0);
+        assert!(first.fov > 0.6 * BASE_FOV, "eases in: {}", first.fov);
+        let view = (0..600).map(|_| frame(&mut cam, 1.0 / 60.0)).last().expect("600 frames");
+        assert!((view.fov - 0.5 * BASE_FOV).abs() < 1e-4, "{}", view.fov);
+        assert_eq!((cam.modifiers.block[6], cam.modifiers.block[7]), (1.0, 0.5));
+        cam.weapon_modifier = Some(rpg);
+        for _ in 0..600 {
+            frame(&mut cam, 1.0 / 60.0);
+        }
+        assert!((cam.modifiers.block[6] - 0.25).abs() < 1e-4 && cam.modifiers.block[7].abs() < 1e-4, "{:?}", cam.modifiers.block);
     }
 }
 
