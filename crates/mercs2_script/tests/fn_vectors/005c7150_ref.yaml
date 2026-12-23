@@ -1,0 +1,45 @@
+# FUN_005C7150 with 0x6B2E80 answering -1 (see 005c7150.yaml): a guid whose top nibble is 4 pushes false and nothing
+# is posted. Only the guid argument is read as anything but nil; 0x6C83D0 is stubbed so that a call would show.
+function: 0x005c7150
+name: fn_005c7150
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+stubs:
+  - name: find_guid
+    convention: cdecl
+    args:
+      - {name: guid, reg: ecx}
+    returns: 0xFFFFFFFF
+    at: 0x006b2e80
+  - name: add_radar
+    convention: stdcall
+    args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}, {name: a9}, {name: a10}, {name: a11}, {name: a12}, {name: a13}, {name: a14}]
+    returns: 0
+    at: 0x006c83d0
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - {name: ring, kind: global, address: 0x0117616c, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x01234560, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x80}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x180}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x190
+    fields:
+      # A failed read leaves the argument where it is: with the guid as argument 1 and nothing after it, the readers
+      # before the guid reader all fail on it and the guid reader takes it.
+      - {name: v1, offset: 0, kind: int, default: 0x40000001, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 2, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v1: 0x4FFFFFFF}}
