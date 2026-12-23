@@ -5,7 +5,8 @@
 # 0x401630, 0x401740 and 0x412850 (on the table outer+0x17F0 names: the port's bands) run as the exe has them.
 # Replaced by code (poke), each keeping what it got at 0x17CB0..: 0x5548B0 (way, source, 1; answers [0x17CB000]), 0x56AF60
 #   (ecx, eax, xmm0, six words), 0x56EDE0 (guid; answers by guid), 0x5679F0 (the entry's +0x40; answers xmm0 = [0x17CB004]),
-#   0x573940 (the place), 0x5770A0 (by, whom, kind, weight), 0x6CDB70 (no man for [0x17CB008], else guid << 12),
+#   0x573940 (eax: the killer's entry or 0, kept at [0x17CB0B8]; the place), 0x5770A0 (by, whom, kind, weight),
+#   0x6CDB70 (no man for [0x17CB008], else guid << 12),
 #   0x537340 (two riders, count [0x17CB218]). Stubbed: 0x6AC740, 0x6ABCA0 (the man + 0x3A8 they are given).
 # Cases: each kind; low bits not 3; known direction or not; the age at, under and over 0.25; own entry; an owner of 0; a man or
 #   none; riders 0, 1, 2; the owner and the blamed known or not; the hit's feeling from below -10 to above 0 and NaN; its amount
@@ -24,7 +25,7 @@ poke:
   - {address: 0x0056AF60, bytes: "890d30b07c01a334b07c01f30f110538b07c018b442404a33cb07c018b442408a340b07c018b44240ca344b07c018b442410a348b07c018b442414a34cb07c018b442418a350b07c01ff0554b07c01c3"}
   - {address: 0x0056EDE0, bytes: "8b1560b07c01890c9564b07c01ff0560b07c013b0d04b27c017506a100b27c01c33b0d0cb27c017506a108b27c01c333c0c3"}
   - {address: 0x005679F0, bytes: "8b4424048b4040a380b07c01ff0584b07c01f30f100504b07c01c20400"}
-  - {address: 0x00573940, bytes: "8b4424048b10891590b07c018b5004891594b07c018b5008891598b07c01ff059cb07c01c20400"}
+  - {address: 0x00573940, bytes: "a3b8b07c018b4424048b10891590b07c018b5004891594b07c018b5008891598b07c01ff059cb07c01c20400"}
   - {address: 0x005770A0, bytes: "8b442408a3a0b07c018b44240ca3a4b07c018b442410a3a8b07c018b442414a3acb07c01ff05b0b07c01c21400"}
   - {address: 0x006CDB70, bytes: "3b0508b07c01750333c0c3c1e00cc3"}
   - {address: 0x00537340, bytes: "8b4424048b0d10b27c0189088b0d14b27c018948048b442408a3b4b07c01a118b27c01c3"}
@@ -96,7 +97,7 @@ args:
       - {name: riders, offset: 0x18, kind: int, default: 0}
   - {name: e_owner, kind: heap, size: 0x44, fields: [{name: x, offset: 8, kind: f32, default: 1}, {name: y, offset: 12, kind: f32, default: 2}, {name: z, offset: 16, kind: f32, default: 3}, {name: id, offset: 0x40, kind: int, default: 0x201}]}
   - {name: e_blamed, kind: heap, size: 0x44, fields: [{name: x, offset: 8, kind: f32, default: 4}, {name: y, offset: 12, kind: f32, default: 5}, {name: z, offset: 16, kind: f32, default: 6}, {name: id, offset: 0x40, kind: int, default: 0x202}]}
-capture: [calls, "mem:0x017CB000:0xB8", this, "out:k"]
+capture: [calls, "mem:0x017CB000:0xBC", this, "out:k"]
 cases:
   # a noise
   - {k: {flags: 0x0B}}
