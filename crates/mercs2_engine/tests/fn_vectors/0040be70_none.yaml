@@ -1,13 +1,13 @@
-# 0x40BE70 with the voice lookup 0x4B0D00 answering 0 (no voice holds the handle): see 0040be70.yaml for the function, its reads,
-# writes and branches. Here the volume path forgets the handle without a stop (0x40BEF7 jz 0x40BEDE).
+# 0x40BE70 with the lookup 0x4B0D00 answering 0 (no entry holds the handle): see 0040be70.yaml for the function, its reads,
+# writes and branches. Here the strength path forgets the handle without a removal (0x40BEF7 jz 0x40BEDE).
 function: 0x0040BE70
 name: fn_0040be70_none
 convention: cdecl
 pops: 0
 fpu_cw: 0x027F
 stubs:
-  - {name: stop, at: 0x004B0CC0, convention: cdecl, args: [{name: handle, reg: esi}, {name: table, reg: edx}], returns: 0}
-  - {name: slot_of, at: 0x004B0D00, convention: cdecl, args: [{name: table, reg: esi}, {name: handle, reg: edx}], returns: 0}
+  - {name: remove, at: 0x004B0CC0, convention: cdecl, args: [{name: handle, reg: esi}, {name: table, reg: edx}], returns: 0}
+  - {name: find, at: 0x004B0D00, convention: cdecl, args: [{name: table, reg: esi}, {name: handle, reg: edx}], returns: 0}
 args:
   - name: self
     kind: inout
@@ -20,8 +20,8 @@ args:
       - {name: length, offset: 0x23C, kind: f32, min: 0.1, max: 5}
   - {name: root, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: a, offset: 0, kind: ptr, to: mgr}]}
   - {name: mgr, kind: heap, size: 0x200, fields: [{name: b, offset: 0x104, kind: ptr, to: ctx}]}
-  - {name: ctx, kind: heap, size: 0x200, fields: [{name: table, offset: 0x178, kind: ptr, to: voices}]}
-  - {name: voices, kind: heap, size: 0x100}
+  - {name: ctx, kind: heap, size: 0x200, fields: [{name: table, offset: 0x178, kind: ptr, to: spheres}]}
+  - {name: spheres, kind: heap, size: 0x100}
 capture: [calls, "out:self"]
 cases:
   - {self: {age: 1.0, handle: -1, length: 2.0}}
