@@ -1,0 +1,61 @@
+name: "0x6973B0 (attach), 0x538E40 answers 0: no weapon under the vehicle by that name"
+function: 0x006973b0
+# 006973b0.yaml with the link lookup answering 0: the door is still posted.
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245d7c0, bytes: "887ddf00"}
+stubs:
+  - name: lookup
+    at: 0x00649440
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: key, reg: ecx}, {name: sub}]
+    returns: 0x017C0000
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args: [{name: record, bytes: 24}]
+    returns: 0
+  - name: door
+    at: 0x004e57d0
+    convention: cdecl
+    args: [{name: record, reg: esi, bytes: 13}]
+    returns: 0
+  - name: inventory
+    at: 0x005857e0
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: table, reg: ecx}]
+    returns: 0x017C0100
+  - name: release
+    at: 0x0051dfa0
+    convention: cdecl
+    args: [{name: weapon}, {name: speed}, {name: third}]
+    returns: 0
+  - name: owner
+    at: 0x0051fee0
+    convention: cdecl
+    args: [{name: weapon}, {name: who}]
+    returns: 0
+  - name: link
+    at: 0x00538e40
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: name, reg: edi}, {name: parent}]
+    returns: 0
+args:
+  - {name: this, kind: inout, size: 0x30, reg: eax, fields: [
+      {name: owner, offset: 4, kind: int, default: 7},
+      {name: entity, offset: 0x14, kind: int, default: 8},
+      {name: key, offset: 0x18, kind: int, default: 0x55},
+      {name: name, offset: 0x1C, kind: int, default: 10},
+      {name: weapon, offset: 0x20, kind: int, default: 11},
+      {name: door, offset: 0x24, kind: int, default: 1}]}
+  - {name: rider, kind: int, default: 12}
+  - {name: name, kind: int, default: 0x33}
+  - {name: row, kind: global, address: 0x017C0000, size: 12, fields: [{name: key, offset: 4, kind: int, default: 0x55}]}
+  - {name: inv, kind: global, address: 0x017C0100, size: 0x28, fields: [
+      {name: weapon, offset: 8, kind: int, default: 11}, {name: inuse, offset: 0x20, kind: int, default: 0x77}]}
+capture: [calls, "out:this", "out:inv"]
+cases:
+  - {}
+  - {this: {name: 0, weapon: 0, key: 0, door: 0}}
