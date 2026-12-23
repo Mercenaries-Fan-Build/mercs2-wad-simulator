@@ -1,0 +1,27 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0067b320
+# name: 0x67B320 with a hash that names no asset: the animated skeleton is still made
+# spec_sha256: 8c5c4221a18ffd11fe4e7c7ab40a49c4d22d89cdec5876691b4498adee07ea0c
+# convention: stdcall
+# pops: 28
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: controller:ptr->ctl+0x0,object:int,hash:int,hold:int,token:int,blend:f32,start:int,ctl:heap24,mem:heap96,model_obj:global8@0x0198e500,skel:heap40,hk:heap40
+# captures: eax,out:ctl,mem:0x0C000000:0x30
+# cases: 1
+# imports: 0x0088cb70=bump-alloc 0x0088cbd0=bump-free DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 model at=0x00649f00 args=object:word
+# stub: 1 asset at=0x0043d200 args=hash:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 model unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00649f00 does not say how many arguments its callers push
+# stub_args: 1 asset unchecked the exe's code at 0x0043d200 does not settle it: an indirect jump at 0x0043d200: where it goes is not in the code
+# via: 0 | TlsGetValue(1)
+# via: 0 | TlsGetValuex1
+# via: 0 | block 0x0C000000+48
+# via: 0 | bump@0x0088CB70x1
+# via: 0 | stub assetx1
+# via: 0 | stub modelx1
+0	returned	-	0001000e,4d000000,58000000,00000000,00000000,0000003f,00000000,000000000000000000000000000000000000000000000000,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,8003000e00000000,00000000b004000e0000000000000000000000000000000000000000000000000000000000000000,00000000000000000000000000000000000000000000000000000000000000000000000000000000	00000000,00000000000000000000000000000000000000000000000c,b01fb10030000100a41fb10000000000000000000000000000000080b004000e00000000000000000000000000000000
