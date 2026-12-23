@@ -1,0 +1,72 @@
+# 0x58A610 Store::hear_hits (stimulus.rs): the loop over the damage queue. Read before writing: [esp+4] a byte (the caller's dt == 0:
+#   drain only; plain ret), [0xED9C68] the queue handle, [0x11A4870] (non-zero: the count is taken as 0), [0x1194450 + 4 * ~handle]
+#   the messages waiting; the table of records by id (0x17B8450, 0x17B7000, miss word 0x17B6FFC).
+# Calls: 0x526680 (pop: eax = 1, stack: out, handle; ret 8) - poked: it copies the next of the 64-byte messages at 0x017C9100 and
+#   answers 1, or 0 when [0x017C9000] of them were taken (the count taken at 0x017C9004); 0x8242B0 (runs); 0x58A3E0 (stubbed: the
+#   0x30 bytes of the hit are recorded).
+# Cases: none waiting; paused; a link index above 0, 0 and negative; more than 20 waiting with and without a record of the target,
+#   exactly 20; the client byte with more than 20; every damage class in bits 3..5 (sign extended).
+name: fn_0058a610
+function: 0x0058a610
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00526680, bytes: "8B0D04907C013B0D00907C017326FF0504907C01C1E10656578DB100917C018B7C240CB910000000F3A55F5EB801000000C2080033C0C20800"}
+stubs:
+  - {name: maker, convention: cdecl, args: [{name: hit, bytes: 48}], returns: 0, at: 0x0058A3E0}
+args:
+  - {name: paused, kind: int, default: 0, edges: none}
+  - {name: n, kind: global, address: 0x017C9000, size: 8, fields: [{name: count, offset: 0, kind: int, min: 0, max: 2, default: 1, edges: none}, {name: taken, offset: 4, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: msgs
+    kind: global
+    address: 0x017C9100
+    size: 0x80
+    fields:
+      - {name: guid, offset: 0x00, kind: int, default: 0x200, edges: none}
+      - {name: amount, offset: 0x08, kind: f32, default: 12.5, edges: none}
+      - {name: link, offset: 0x0C, kind: int, min: -3, max: 1, default: -1, edges: none}
+      - {name: w18, offset: 0x18, kind: int, default: 0x311, edges: none}
+      - {name: w1c, offset: 0x1C, kind: int, default: 0x322, edges: none}
+      - {name: w20, offset: 0x20, kind: int, default: 0x333, edges: none}
+      - {name: wx, offset: 0x24, kind: f32, default: 1.0, edges: none}
+      - {name: wy, offset: 0x28, kind: f32, default: 2.0, edges: none}
+      - {name: wz, offset: 0x2C, kind: f32, default: 3.0, edges: none}
+      - {name: x, offset: 0x30, kind: f32, default: 4.0, edges: none}
+      - {name: y, offset: 0x34, kind: f32, default: 5.0, edges: none}
+      - {name: z, offset: 0x38, kind: f32, default: 6.0, edges: none}
+      - {name: bits, offset: 0x3C, kind: int, default: 0x18, edges: none}
+      - {name: guid2, offset: 0x40, kind: int, default: 0x201, edges: none}
+      - {name: link2, offset: 0x4C, kind: int, default: 0, edges: none}
+      - {name: bits2, offset: 0x7C, kind: int, default: 0x08, edges: none}
+  - {name: handle, kind: global, address: 0x00ED9C68, size: 4, fields: [{name: v, offset: 0, kind: int, default: -5, edges: none}]}
+  - {name: client, kind: global, address: 0x011A4870, size: 4, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: waiting, kind: global, address: 0x01194460, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1, edges: none}]}
+  - {name: keys, kind: global, address: 0x017B88E0, size: 0x10, fields: [{name: k0, offset: 0, kind: int, default: 0x6EF37200, edges: none}]}
+  - {name: vals, kind: global, address: 0x017B7490, size: 0x10, fields: [{name: v0, offset: 0, kind: int, default: 0x1000, edges: none}]}
+capture: [calls, "mem:0x017C9004:4"]
+cases:
+  - {}
+  - {n: {count: 0}}
+  - {n: {count: 2}}
+  - {paused: 1, n: {count: 2}}
+  - {paused: 0x100}
+  - {msgs: {link: 0}}
+  - {msgs: {link: 1}}
+  - {msgs: {link: 0x7FFFFFFF}}
+  - {msgs: {link: 1, link2: -2147483648}, n: {count: 2}}
+  - {waiting: {v: 20}, keys: {k0: 0}}
+  - {waiting: {v: 21}, keys: {k0: 0}}
+  - {waiting: {v: 21}}
+  - {waiting: {v: 21}, vals: {v0: 0}}
+  - {waiting: {v: 21}, n: {count: 2}}
+  - {waiting: {v: 21}, client: {v: 1}, keys: {k0: 0}}
+  - {waiting: {v: -1}, keys: {k0: 0}}
+  - {msgs: {bits: 0x00}}
+  - {msgs: {bits: 0x10}}
+  - {msgs: {bits: 0x20}}
+  - {msgs: {bits: 0x28}}
+  - {msgs: {bits: 0x30}}
+  - {msgs: {bits: 0x38}}
+  - {msgs: {bits: 0xFFFFFFC7}}
+  - {msgs: {bits: 0x7F}}
+generate: {seed: 4, count: 30, edges: false}
