@@ -1,0 +1,63 @@
+name: "0x67BB30 (AnimationController: remove the controls of a clip name)"
+function: 0x0067bb30
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Object.StopAnimation 0x5D0DF0 calls it. A jump through slot 0x245DE18 to the native body at 0x2FD0000.
+# Stack: controller (+0x14 = the animated skeleton, at 0x0198E200, listener this+8 = 0x0198E208), name hash. Every
+# control of the skeleton's list whose asset (+0x94) has the hash at +4 is collected (0x2FD002F..0x2FD0085, the
+# temporary array grown by 0x88CF20), then each is removed with 0x883D00 in that order (0x2FD008E..0x2FD00B2).
+# The controls have mem size 0, so no release deletes one. Controls at 0x0198E300 / E3B0 / E460 (0xB0 each), their
+# assets at 0x0198E600 / E610 / E620. Cases: count 0 (the early skip), no match, one, several, all, hash 0.
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+poke: [{address: 0x00DFE750, bytes: "01000000"}]
+thread: {tls_slots: {1: mem}}
+args:
+  - {name: controller, kind: ptr, to: ctl}
+  - {name: hash, kind: int, min: 0, max: 2, default: 1, edges: none}
+  - {name: ctl, kind: heap, size: 0x18, fields: [{name: skel, offset: 0x14, kind: int, min: 26796544, max: 26796544, default: "0x0198E200", edges: none}]}
+  - {name: mem, kind: heap, size: 0x60}
+  - {name: skel, kind: global, address: 0x0198E200, size: 0x24, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 3, default: 3, edges: none}]}
+  - {name: arr, kind: heap, size: 12, fields: [
+      {name: e0, offset: 0, kind: int, min: 26796800, max: 26796800, default: "0x0198E300", edges: none},
+      {name: e1, offset: 4, kind: int, min: 26796976, max: 26796976, default: "0x0198E3B0", edges: none},
+      {name: e2, offset: 8, kind: int, min: 26797152, max: 26797152, default: "0x0198E460", edges: none}]}
+  - {name: c0, kind: global, address: 0x0198E300, size: 0xB0, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: la0},
+      {name: lcount, offset: 0x30, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: asset, offset: 0x94, kind: int, min: 26797568, max: 26797568, default: "0x0198E600", edges: none}]}
+  - {name: c1, kind: global, address: 0x0198E3B0, size: 0xB0, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: la1},
+      {name: lcount, offset: 0x30, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: asset, offset: 0x94, kind: int, min: 26797584, max: 26797584, default: "0x0198E610", edges: none}]}
+  - {name: c2, kind: global, address: 0x0198E460, size: 0xB0, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: la2},
+      {name: lcount, offset: 0x30, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: asset, offset: 0x94, kind: int, min: 26797600, max: 26797600, default: "0x0198E620", edges: none}]}
+  - {name: a0, kind: global, address: 0x0198E600, size: 8, fields: [{name: h, offset: 4, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: a1, kind: global, address: 0x0198E610, size: 8, fields: [{name: h, offset: 4, kind: int, min: 0, max: 2, default: 2, edges: none}]}
+  - {name: a2, kind: global, address: 0x0198E620, size: 8, fields: [{name: h, offset: 4, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: la0, kind: heap, size: 4, fields: [{name: l, offset: 0, kind: int, min: 26796552, max: 26796552, default: "0x0198E208", edges: none}]}
+  - {name: la1, kind: heap, size: 4, fields: [{name: l, offset: 0, kind: int, min: 26796552, max: 26796552, default: "0x0198E208", edges: none}]}
+  - {name: la2, kind: heap, size: 4, fields: [{name: l, offset: 0, kind: int, min: 26796552, max: 26796552, default: "0x0198E208", edges: none}]}
+capture: ["out:skel", "out:arr", "out:c0", "out:c1", "out:c2"]
+cases:
+  - {}
+  - {hash: 0}
+  - {hash: 2}
+  - {a1: {h: 1}}
+  - {hash: 2, a0: {h: 2}, a2: {h: 2}}
+  - {hash: 2, a0: {h: 2}}
+  - {skel: {count: 0}}
+  - {skel: {count: 1}}
+  - {skel: {count: 2}, a0: {h: 1}, a1: {h: 1}}
+  - {a0: {h: 0}, a1: {h: 0}, a2: {h: 0}, hash: 0}
+generate: {seed: 7, count: 40, edges: false}
