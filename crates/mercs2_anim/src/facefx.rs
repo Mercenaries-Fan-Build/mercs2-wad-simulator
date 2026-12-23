@@ -728,12 +728,7 @@ impl<'a> FxPlayer<'a> {
     pub fn start_in(&mut self, anim_name: &str, group_name: &str, added: impl IntoIterator<Item = &'a AnimGroup>) -> bool {
         let Some(actor) = self.actor else { return false };
         self.stop();
-        let group = added
-            .into_iter()
-            .find(|g| g.name == group_name)
-            .or_else(|| actor.groups.iter().skip(1).find(|g| g.name == group_name))
-            .or_else(|| actor.groups.first().filter(|g| g.name == group_name));
-        self.anim = group.and_then(|g| g.anims.iter().find(|a| a.name == anim_name));
+        self.anim = Self::find_anim(actor, added, anim_name, group_name);
         if self.anim.is_none() {
             return false;
         }
@@ -742,6 +737,18 @@ impl<'a> FxPlayer<'a> {
         self.flag3a = false;
         self.state = if self.looping { player_state::LOOP_START } else { player_state::PLAYING };
         true
+    }
+
+    /// The anim [`FxPlayer::start_in`] plays for the two names: the group by name among `added`, then the actor's
+    /// array of groups, then its default group; the anim by name in that group. A caller that keeps a player's two
+    /// names between uses of the actor finds its anim again with this.
+    pub fn find_anim(actor: &'a Actor, added: impl IntoIterator<Item = &'a AnimGroup>, anim_name: &str, group_name: &str) -> Option<&'a Anim> {
+        let group = added
+            .into_iter()
+            .find(|g| g.name == group_name)
+            .or_else(|| actor.groups.iter().skip(1).find(|g| g.name == group_name))
+            .or_else(|| actor.groups.first().filter(|g| g.name == group_name));
+        group.and_then(|g| g.anims.iter().find(|a| a.name == anim_name))
     }
 
     /// The update (`0x728ec0`, `stdcall(this, f32 anim_time, f64 clock)`, returns the state): advances
