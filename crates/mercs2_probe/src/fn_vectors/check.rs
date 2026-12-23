@@ -328,6 +328,10 @@ fn services(spec: &Spec, text: &str) -> Result<(), String> {
         if !t.fls.is_empty() && !wanted.contains("FlsGetValue") {
             return fail(&[Key("thread"), Key("fls")], "thread.fls: only the model of FlsGetValue reads it, and `imports` does not ask for it".into());
         }
+        // the 64 `TlsGetValue` slots are words of the thread block too (`TEB+0xE10`)
+        if let Some(o) = t.teb.keys().find(|o| o.checked_sub(0xE10).is_some_and(|d| t.tls_slots.contains_key(&(d / 4)))) {
+            return fail(&[Key("thread"), Key("teb")], format!("thread.teb: offset 0x{o:x} is TLS slot {}, which thread.tls_slots also sets: one of the two values would be lost", (o - 0xE10) / 4));
+        }
         for (table, words) in [("tls_slots", &t.tls_slots), ("tls_array", &t.tls_array), ("teb", &t.teb), ("fls", &t.fls)] {
             for v in words.values() {
                 // a name (`block`, a buffer) is not a number and is checked where it is read
