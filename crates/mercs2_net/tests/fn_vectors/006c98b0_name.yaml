@@ -1,0 +1,29 @@
+name: network manager hosting request, 0x6C98B0, with the object's own virtual +0x28 run (0x6D6B70)
+function: 0x006c98b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# The path of 006c98b0.yaml with no transport and an object at [[0x1176184]+0x24], 0x6CCB00 answering 1, and the virtual
+# +0x28 not stubbed: the vtable slot holds 0x6D6B70 (the object's vtable is 0xBD0950 in the dumps), which strncpy's
+# [0x17C0BCC] (0x1F bytes) to the buffer and [0x1175AB8] (0xF bytes) to buffer+0x20. 0x4B8A90 then gets eax = edx =
+# buffer+0x20.
+imports: auto
+stubs:
+  - {name: shut, convention: stdcall, args: [{name: o, reg: eax}, {name: tr}, {name: n}], returns: 1, at: 0x006CCB00}
+  - {name: host, convention: cdecl, args: [{name: s1, reg: eax, bytes: 0x10}, {name: s2, reg: edx, bytes: 0x10}, {name: k}], returns: 0, at: 0x004B8A90}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: rec, kind: in, size: 0xCC, fill: 0x61, fields: [{name: z7f, offset: 0x7F, kind: u8, default: 0}, {name: zbf, offset: 0xBF, kind: u8, default: 0}]}
+  - {name: hl, kind: heap, size: 0x30, fields: [{name: o, offset: 0x24, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtb}]}
+  - {name: vtb, kind: heap, size: 0x40, fields: [{name: f, offset: 0x28, kind: int, edges: bounded, min: 0x006D6B70, max: 0x006D6B70, default: 0x006D6B70}]}
+  - {name: g_hl, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: hl}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fill: 0}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 1, fields: [{name: en, offset: 0, kind: u8, default: 1}]}
+  - {name: g_host, kind: global, address: 0x017C0BCC, size: 0x20, fill: 0, fields: [{name: h, offset: 0, kind: u8, default: 0x68}]}
+  - {name: g_level, kind: global, address: 0x01175AB8, size: 0x10, fill: 0, fields: [{name: v, offset: 0, kind: u8, default: 0x76}, {name: z, offset: 1, kind: u8, default: 0x7A}]}
+capture: [calls]
+cases:
+  - {}
