@@ -60,6 +60,7 @@ use mercs2_anim::graph::BoneTable;
 use mercs2_formats::facefx::{Actor, Anim, AnimGroup, Bone, MasterBone, Node, NodeKind};
 use support::{calls, float, load, word};
 
+const FN_7274C0: &str = include_str!("fn_vectors/007274c0_delta.vec");
 const FN_7276F0: &str = include_str!("fn_vectors/007276f0.vec");
 const FN_7278F0: &str = include_str!("fn_vectors/007278f0_nodes.vec");
 const FN_686A60: &str = include_str!("fn_vectors/00686a60.vec");
@@ -126,6 +127,36 @@ fn fn_007276f0_write_node_words() {
     assert!(unrolled > 0 && tail > 0);
 }
 
+/// 0x7274C0 on an actor whose delta group holds nodes: the entry list at `+0x50` (the rest of the function is in
+/// `fnv_ap_facefx_tests.rs`).
+#[test]
+fn fn_007274c0_set_actor_delta_entries() {
+    let v = load(FN_7274C0, "0x007274c0");
+    let mut longest = 0;
+    for c in &v.cases {
+        // actor, inst, groups, nodes, n0..n3, vt, isent.
+        let (groups, nodes) = (&c.inputs[2], &c.inputs[3]);
+        let (inst, heap) = (&c.outputs[1], &c.outputs[2]);
+        let count = word(groups, 12) as usize;
+        assert!(count <= 4, "case {}: group count {count}", c.index);
+        let actor = actor_of((0..count).map(|i| node(format!("n{i}"), NodeKind::Delta)).collect(), vec![], vec![]);
+        let mut face = FaceActor::new(&actor).expect("a graph of unlinked nodes");
+        let mut port = FxActorInstance::new();
+        port.set_actor(0, &actor, &mut face.runtime);
+
+        assert_eq!(port.nodes.len(), word(inst, 0x58) as usize, "case {}: entry count", c.index);
+        if count > 0 {
+            let at = (word(inst, 0x50) - 0x0C00_0000) as usize;
+            for (i, &(node, value)) in port.nodes.iter().enumerate() {
+                assert_eq!(word(heap, at + 8 * i), word(nodes, 4 * node), "case {}: entry {i} node", c.index);
+                assert_eq!(value.to_bits(), word(heap, at + 8 * i + 4), "case {}: entry {i} word", c.index);
+            }
+        }
+        longest = longest.max(port.nodes.len());
+    }
+    assert_eq!(longest, 4);
+}
+
 #[test]
 fn fn_007278f0_update_stopped_active_nodes() {
     let v = load(FN_7278F0, "0x007278f0");
@@ -182,11 +213,9 @@ fn fn_00686a60_new() {
         let (this_in, row, asset, skel) = (&c.inputs[0], &c.inputs[2], &c.inputs[3], &c.inputs[5]);
         let (keys, values) = (&c.inputs[6], &c.inputs[7]);
         let (this, map) = (&c.outputs[1], &c.outputs[2]);
-        assert_eq!(c.output_u32(0) != 0, true, "case {}: returns the component", c.index);
-        for o in [4, 8, 0x0C, 0x80, 0x84, 0x88] {
-            if o != 0x80 {
-                assert_eq!(word(this, o), 0, "case {}: +{o:#x}", c.index);
-            }
+        assert!(c.output_u32(0) != 0, "case {}: returns the component", c.index);
+        for o in [4, 8, 0x0C, 0x84, 0x88] {
+            assert_eq!(word(this, o), 0, "case {}: +{o:#x}", c.index);
         }
         let has_actor = word(row, 8) != 0;
         let count = word(asset, 0x30) as usize;
