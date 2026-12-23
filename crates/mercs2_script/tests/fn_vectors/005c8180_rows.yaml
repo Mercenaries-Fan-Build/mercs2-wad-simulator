@@ -1,0 +1,76 @@
+# FUN_005C8180 with a table for argument 6 (see 005c8180.yaml). The table reader 0x5A01F0 answers 1; 0x59F230 (eax =
+# index) answers true three times and then false; the field reads 0x59E3B0 (strings) and 0x59E300 (numbers), eax = the
+# field's name, are stubs that write nothing, so the values handed to 0x6FBEB0 are not compared; 0x6FBEB0 answers false
+# the third time. Stubbed: every callee named.
+function: 0x005c8180
+name: fn_005c8180
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: before_fanfare, convention: cdecl, args: [], returns: 0, at: 0x006bb020}
+  - name: fanfare_record
+    convention: stdcall
+    args:
+      - {name: s1, reg: eax, bytes: 16}
+      - {name: record, bytes: 60}
+      - {name: s2, bytes: 16}
+      - {name: s3, bytes: 16}
+      - {name: s4, bytes: 16}
+      - {name: s5, bytes: 16}
+    returns: 0
+    at: 0x006fbd30
+  - {name: post_message, convention: stdcall, args: [{name: record, bytes: 60}], returns: 0, at: 0x006b9f90}
+  - {name: read_table, convention: stdcall, args: [{name: out}], returns: 1, at: 0x005a01f0}
+  - {name: next_row, convention: stdcall, args: [{name: index, reg: eax}, {name: table}], returns: [1, 1, 1, 0], at: 0x0059f230}
+  - {name: field_text, convention: stdcall, args: [{name: field, reg: eax}, {name: table}, {name: out}], returns: 0, at: 0x0059e3b0}
+  - {name: field_number, convention: stdcall, args: [{name: field, reg: eax}, {name: table}, {name: out}], returns: 0, at: 0x0059e300}
+  - name: add_line
+    convention: stdcall
+    args:
+      - {name: record, bytes: 60}
+      - {name: value}
+      - {name: kind}
+      - {name: player}
+    returns: [1, 1, 0, 1]
+    at: 0x006fbeb0
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: s1, offset: 0, kind: ptr, to: a}
+      - {name: t1, offset: 4, kind: int, default: 4, edges: none}
+      - {name: s2, offset: 8, kind: ptr, to: b}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 16, kind: ptr, to: c}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+      - {name: s4, offset: 24, kind: ptr, to: d}
+      - {name: t4, offset: 28, kind: int, default: 4, edges: none}
+      - {name: s5, offset: 32, kind: ptr, to: e}
+      - {name: t5, offset: 36, kind: int, default: 4, edges: none}
+      - {name: v6, offset: 40, kind: int, default: 0, edges: none}
+      - {name: t6, offset: 44, kind: int, default: 5, edges: none}
+      - {name: v7, offset: 48, kind: f32, default: 2.0}
+      - {name: t7, offset: 52, kind: int, default: 3, edges: none}
+      - {name: v8, offset: 56, kind: f32, default: 9.0}
+      - {name: t8, offset: 60, kind: int, default: 3, edges: none}
+  - {name: a, kind: heap, size: 0x20, fill: 0x41, fields: [{name: n, offset: 0x13, kind: u8, default: 0, edges: none}]}
+  - {name: b, kind: heap, size: 0x20, fill: 0x42, fields: [{name: n, offset: 0x14, kind: u8, default: 0, edges: none}]}
+  - {name: c, kind: heap, size: 0x20, fill: 0x43, fields: [{name: n, offset: 0x15, kind: u8, default: 0, edges: none}]}
+  - {name: d, kind: heap, size: 0x20, fill: 0x44, fields: [{name: n, offset: 0x16, kind: u8, default: 0, edges: none}]}
+  - {name: e, kind: heap, size: 0x20, fill: 0x45, fields: [{name: n, offset: 0x17, kind: u8, default: 0, edges: none}]}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v7: -1.0, v8: 300.0}}
