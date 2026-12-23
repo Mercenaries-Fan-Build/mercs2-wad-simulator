@@ -744,19 +744,23 @@ mod fn_vectors_b_chunks {
         }
     }
 
-    /// `0x602AC0`: [`BankManager::release_slot`]. The manager's 65 slots (`+8`, 0x1C bytes: hash, type, +8, +0xC, byte,
-    /// f32, owner at +0x18) become the port's slots; a slot of type 0 is free. The count byte at `+5` is the port's
-    /// outstanding count; the exe's wraps from 0 to 0xFF, the port's stops at 0.
+    // OPEN 0x00602AC0: the exe also takes one off the manager's byte `+5`, which the port has no item for, so no row
+    // compares it with the port. `+5` is not the port's `submitted`: the request `0x6026C0` does not write it, the load
+    // `0x6029E0` adds one as it marks a held slot resident (`0x602A74`), and `0x602AC0` (`0x602B2B`) and `0x602880`
+    // (`0x6029B2`) take one off; `submitted` goes up at the request and down at the completion.
+
+    /// `0x602AC0`, the slot it frees: [`BankManager::release_slot`]. The manager's 65 slots (`+8`, 0x1C bytes: hash,
+    /// type, +8, +0xC, byte, f32, owner at +0x18) become the port's slots; a slot of type 0 is free. The count byte at
+    /// `+5` is checked in the exe's bytes only (see OPEN above).
     #[test]
     fn fn_00602ac0_release_slot() {
         let v = load(include_str!("../tests/fn_vectors/00602ac0.vec"), "0x00602ac0");
         assert_eq!(v.cases.len(), 41);
-        let (mut released, mut kept, mut wrapped) = (0, 0, 0);
+        let (mut released, mut kept) = (0, 0);
         for c in &v.cases {
             let (input, out) = (&c.inputs[0], &c.outputs[0]);
             let (hash, type_word) = (c.input_u32(1), c.input_u32(2));
             let mut port = BankManager::new();
-            port.submitted = usize::from(input[5]);
             for i in 0..BANK_SLOTS {
                 let at = 8 + 0x1C * i;
                 let Some(kind) = kind_of(word(input, at + 4)) else {
@@ -792,6 +796,8 @@ mod fn_vectors_b_chunks {
             want[5] = input[5].wrapping_sub(u8::from(freed.is_some()));
             assert_eq!(*out, want, "case {} manager bytes", c.index);
             assert_eq!(port.slot_count(), held_before - usize::from(freed.is_some()), "case {} slot count", c.index);
+            let exe_held = (0..BANK_SLOTS).filter(|i| word(out, 8 + 0x1C * i + 4) != 0).count();
+            assert_eq!(port.slot_count(), exe_held, "case {} slots the exe holds", c.index);
             for i in 0..BANK_SLOTS {
                 let at = 8 + 0x1C * i;
                 let held = kind_of(word(out, at + 4)).is_some_and(|kind| port.holds(word(out, at), kind));
@@ -799,40 +805,32 @@ mod fn_vectors_b_chunks {
             }
             if freed.is_some() {
                 released += 1;
-                if input[5] == 0 {
-                    // The exe's count byte wraps to 0xFF; the port's count stops at 0.
-                    assert_eq!((out[5], port.outstanding()), (0xFF, 0), "case {} count from 0", c.index);
-                    wrapped += 1;
-                } else {
-                    assert_eq!(usize::from(out[5]), port.outstanding(), "case {} count", c.index);
-                }
             } else {
                 kept += 1;
-                assert_eq!((input[5], usize::from(input[5])), (out[5], port.outstanding()), "case {} count kept", c.index);
             }
         }
-        assert!(released >= 5 && kept >= 5 && wrapped == 1, "released {released}, kept {kept}, wrapped {wrapped}");
+        assert!(released >= 5 && kept >= 5, "released {released}, kept {kept}");
     }
 
-    /// `0x602E90`: [`BankManager::queue_callback`]. The exe's 128 entries (`+0x8B8`, 16 bytes, hash first, free when the
-    /// hash is 0) are the port's queue: the port queues one id per call. Rows with a free entry agree: the exe stores the
-    /// call (hash, type, A, B) in the lowest free entry and counts it at `+0x10B8`; the port's queue grows by one and holds
-    /// A. A full table is the difference: the exe drops the call and the port, which has no cap, queues it.
+    // OPEN 0x00602E90: a full table. Inputs: all 128 entries occupied, A = 11, B = 22, hash = 33, type = 44. The exe
+    // returns at `0x602EAA` having written nothing: the call is dropped. The port's `queue_callback(11)` with 128 ids
+    // queued holds 129: it has no cap. The test below does not compare the port on such rows. The port also keeps no
+    // hash, type or word B, which the exe's drain (`0x602EF0`) reads to hold a callback until its bank's slot is gone or
+    // resident.
+
+    /// `0x602E90`, a call with a free entry: [`BankManager::queue_callback`]. The exe's 128 entries (`+0x8B8`, 16 bytes,
+    /// hash first, free when the hash is 0) are the port's queue: the port queues one id per call. The exe stores the
+    /// call (hash, type, A, B) in the lowest free entry and counts it at `+0x10B8`; the port's queue grows by one and
+    /// holds the word A the exe stored. A full-table row is checked in the exe's bytes only (see OPEN above).
     #[test]
     fn fn_00602e90_queue_callback() {
         let v = load(include_str!("../tests/fn_vectors/00602e90.vec"), "0x00602e90");
         assert_eq!(v.cases.len(), 37);
-        let (mut stored, mut dropped) = (0, 0);
+        let (mut stored, mut full) = (0, 0);
         for c in &v.cases {
             let (input, out) = (&c.inputs[0], &c.outputs[0]);
             let (a, b, hash, type_word) = (c.input_u32(1), c.input_u32(2), c.input_u32(3), c.input_u32(4));
             let occupied = (0..128).filter(|i| word(input, 0x8B8 + 16 * i) != 0).count();
-            let mut port = BankManager::new();
-            port.fired = vec![0; occupied];
-            port.queue_callback(a);
-            assert_eq!(port.fired.len(), occupied + 1, "case {} the port queues", c.index);
-            assert_eq!(port.fired.last(), Some(&a), "case {} the queued id", c.index);
-
             let mut want = input.clone();
             if let Some(i) = (0..128).find(|i| word(input, 0x8B8 + 16 * i) == 0) {
                 let at = 0x8B8 + 16 * i;
@@ -840,13 +838,20 @@ mod fn_vectors_b_chunks {
                     want[at + 4 * k..at + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
                 }
                 want[0x10B8] = input[0x10B8].wrapping_add(1);
+                let mut port = BankManager::new();
+                port.fired = vec![0; occupied];
+                port.queue_callback(a);
+                let exe_held = (0..128).filter(|i| word(out, 0x8B8 + 16 * i) != 0).count();
+                assert_eq!(port.fired.len(), exe_held, "case {} queued calls", c.index);
+                assert_eq!(port.fired.last(), Some(&word(out, at + 8)), "case {} the queued id", c.index);
                 stored += 1;
             } else {
                 assert_eq!(occupied, 128, "case {} full table", c.index);
-                dropped += 1;
+                full += 1;
             }
             assert_eq!(*out, want, "case {} manager bytes", c.index);
         }
-        assert!(stored >= 8 && dropped >= 1, "stored {stored}, dropped {dropped}");
+        assert!(stored >= 8 && full >= 1, "stored {stored}, full {full}");
+        println!("0x602E90: {stored} rows compared with the port, {full} full-table rows open");
     }
 }
