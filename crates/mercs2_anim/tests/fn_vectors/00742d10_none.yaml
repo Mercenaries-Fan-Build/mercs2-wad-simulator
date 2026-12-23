@@ -1,0 +1,25 @@
+# 0x742D10 without an actor of kind 1: the row's actor word null (case 1) or the actor's kind not 1 (the rest). Only the
+# node's own fields are written.
+function: 0x00742d10
+name: fn_00742d10_aim_tree_ctor_none
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: pool, reg: ecx}, {name: guid, reg: eax}], returns: 27197440}
+  - {name: kind, convention: thiscall, args: [{name: self, reg: ecx}], returns: 2}
+args:
+  - {name: owner, kind: int, reg: eax, default: 0x5005, min: 1, max: 100000, edges: none}
+  - {name: node, kind: inout, size: 0x6C, fields: [
+      {name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255},
+      {name: c, offset: 0x2C, kind: int, default: 0x33333333}]}
+  - {name: guid, kind: int, default: 0x1001, min: 1, max: 100000, edges: none}
+  - {name: row, kind: global, address: 0x019F0000, size: 4, fields: [{name: actor, offset: 0, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}]}
+  - {name: actor, kind: global, address: 0x019F0100, size: 0x174, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0xE4, fields: [{name: k, offset: 0xE0, kind: stub, to: kind}]}
+capture: [eax, "out:node", calls]
+cases:
+  - {row: {actor: 0}}
+  - {}
+  - {node: {f: 0}}
+generate: {seed: 743, count: 8, edges: false}
