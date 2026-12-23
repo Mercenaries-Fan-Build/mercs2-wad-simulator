@@ -1,0 +1,33 @@
+name: "0x885ED0 (hkaAnimationControl destructor)"
+function: 0x00885ed0
+convention: thiscall
+fpu_cw: 0x027F
+# ECX = the control. Vtable 0xB12048 set (through [0x2455260] to 0x4DC85C), each listener of +0x2C / +0x30 gets its vtable
+# slot 0 with the control, in order, the count read again each turn (0x885EF2); then the three arrays with a capacity
+# word not negative are freed (+0x34, +0x24, +0x18) and the vtable becomes 0xB11B68. The arrays here are marked as not
+# owned (bit 31), so nothing is freed.
+imports: auto
+slots: auto
+stubs:
+  - {name: deleted, convention: thiscall, args: [{name: listener}, {name: control}], returns: 0}
+args:
+  - {name: self, kind: this, size: 0x40, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: list},
+      {name: lcount, offset: 0x30, kind: int, min: 0, max: 3, default: 2, edges: none},
+      {name: lcap, offset: 0x34, kind: int, min: -2147483648, max: -2147483648, default: "0x80000004", edges: none},
+      {name: fcap, offset: 0x24, kind: int, min: -2147483648, max: -2147483648, default: "0x80000000", edges: none},
+      {name: tcap, offset: 0x18, kind: int, min: -2147483648, max: -2147483648, default: "0x80000000", edges: none}]}
+  - {name: list, kind: heap, size: 12, fields: [
+      {name: l0, offset: 0, kind: ptr, to: la},
+      {name: l1, offset: 4, kind: ptr, to: lb},
+      {name: l2, offset: 8, kind: ptr, to: lc}]}
+  - {name: la, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: lb, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: lc, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 4, fields: [{name: s0, offset: 0, kind: stub, to: deleted}]}
+capture: [calls, this]
+cases:
+  - {self: {lcount: 0}}
+  - {self: {lcount: 1}}
+  - {self: {lcount: 2}}
+  - {self: {lcount: 3}}
