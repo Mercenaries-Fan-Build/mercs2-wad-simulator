@@ -1,0 +1,20 @@
+name: hand the queued changes to the drain, 0x608110 (the queue part; categories::PendingQueue::swap)
+function: 0x00608110
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: esi = the queue's owner, xmm0 = dt, edx pushed through to 0x607EE0. Caller: 0x5FA950 (0x5FAA4A).
+# Does: [owner + 0x13C + 4 * index] = 0; index ([+0x144]) = (index + 1) & 1; [+0x1A8] = dt; 0x607EE0(owner, edx), 0x607B90(owner).
+# The port's item does the first two (the queue). The dt store and the two calls (stubbed) are not ported.
+# Branches: both values of index.
+stubs:
+  - {name: after, at: 0x00607EE0, convention: stdcall, args: [{name: owner}, {name: extra}], returns: 0}
+  - {name: later, at: 0x00607B90, convention: stdcall, args: [{name: owner}], returns: 0}
+args:
+  - {name: owner, kind: inout, size: 0x1B0, reg: esi, fields: [{name: c0, offset: 0x13C, kind: int, min: 0, max: 10, edges: bounded, default: 3}, {name: c1, offset: 0x140, kind: int, min: 0, max: 10, edges: bounded, default: 7}, {name: ix, offset: 0x144, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: dt, kind: f32, reg: xmm0, min: 0, max: 1}
+capture: ["out:owner"]
+cases:
+  - {owner: {ix: 0}, dt: 0.0333}
+  - {owner: {ix: 1}, dt: 0.0333}
+generate: {seed: 60811, count: 40, edges: true}
