@@ -46,3 +46,5 @@ cases:
   - {stk: {t1: 1}}
   - {stk: {t2: 1}}
   - {stk: {t1: 0, t2: 0}}
+  # [0x117618C] zero
+  - {obj: null}
