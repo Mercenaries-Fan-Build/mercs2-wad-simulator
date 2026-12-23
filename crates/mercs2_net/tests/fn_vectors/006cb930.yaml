@@ -1,0 +1,25 @@
+name: network manager optimatch row, 0x6CB930 (Session::add_optimatch_row)
+function: 0x006cb930
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# a0 = the row. First byte 0: the question box (answering 1: [0x1175FE4] = 0x1F). Else 0x609940([0x1175FB0]) = p (0x14D8000,
+# [p+0x1E8] = g_obj), state 3: 0x401860 (eight 0x10-byte elements), the list (string row, ints +0x40/+0x44/+0x48/+0x8C/+0x90,
+# string row+0x4C, int +0x94) and 0x61C550(list, 8, 0; esi p, edi 0xBBC4F4). `mem:0x0F0EFF78:0x80` reads the list back (the
+# array's address is the word the 0x401860 stub records).
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
+  - {name: ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: fn}], returns: 0, at: 0x00401860}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: invoke, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: a0, kind: in, size: 0x98, fields: [{name: c, offset: 0, kind: u8, default: 0x41}, {name: n40, offset: 0x40, kind: int}, {name: n44, offset: 0x44, kind: int}, {name: n48, offset: 0x48, kind: int}, {name: n8c, offset: 0x8C, kind: int}, {name: n90, offset: 0x90, kind: int}, {name: n94, offset: 0x94, kind: int}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x01175FE4:4", "mem:0x0F0EFF78:0x80", calls]
+cases:
+  - {}
+  - {a0: {c: 0}}
+  - {g_obj: {v: 2}}
+generate: {seed: 611, count: 8, edges: true}
