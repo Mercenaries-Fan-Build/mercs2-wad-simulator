@@ -1,0 +1,92 @@
+# 0x589470 stimulus::run_down_suspects: the frame's run down of the Suspect rows (container 0x17C05C0). Read before writing: dt (f32, [esp+4];
+#   plain ret, the caller 0x58B203 cleans); [+8] the slots ([0x17C05C8]; 0: nothing), [+0x1C] the key of each slot (-1 empty), [+0x20] the
+#   pages of [+0x10] rows, [+0xC] the stride (0x20), [+0xE] the shift, and each row's eight f32. The walk is 0x407610's first held slot, then each
+#   next one. A countdown above dt (comiss, jbe: a NaN is not above) loses dt (subss), else it is 0 (+0); a row with no countdown above dt is
+#   removed (0x64A0D0 = [0x2458570] = 0x621C40, eax = slot: the slot emptied, [+4] - 1, each key of the run after it placed again by
+#   0x64A160), and the same slot is looked at again (ebx = 0 at 0x58951A).
+# Writes: the rows, the keys and [+4].
+# The table here: 8 slots in 8 pages of one row (r0..r7), multiplier 0x9E3779B9, whose low three bits are 1, so a key's home slot is key mod 8.
+# Cases that reach each branch: an empty table (slots 0, and 8 slots all empty); a row alive; a row removed with nothing after it; a removed row
+#   whose run moves back into its slot (the same slot again); two removed in a row; a run wrapping the end, where the row in slot 0 is run down,
+#   moved back to slot 7 and run down again; a countdown equal to dt, above, below, NaN, infinite; dt 0, negative, NaN, infinite.
+name: fn_00589470_run_down
+function: 0x00589470
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+poke:
+  - {address: 0x02458570, bytes: "401C6200"}
+args:
+  - {name: dt, kind: f32, min: 0, max: 2, default: 0.5, edges: none}
+  - name: cont
+    kind: global
+    address: 0x017C05C0
+    size: 0x28
+    fields:
+      - {name: count, offset: 0x04, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: slots, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: stride, offset: 0x0C, kind: u16, min: 32, max: 32, default: 32, edges: none}
+      - {name: shift, offset: 0x0E, kind: u8, min: 0, max: 0, default: 0, edges: none}
+      - {name: page, offset: 0x10, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: mul, offset: 0x14, kind: int, min: -1640531527, max: -1640531527, default: -1640531527, edges: none}
+      - {name: keys, offset: 0x1C, kind: ptr, to: keys}
+      - {name: pages, offset: 0x20, kind: ptr, to: pages}
+  - name: pages
+    kind: heap
+    size: 32
+    fields:
+      - {name: p0, offset: 0x00, kind: ptr, to: r0}
+      - {name: p1, offset: 0x04, kind: ptr, to: r1}
+      - {name: p2, offset: 0x08, kind: ptr, to: r2}
+      - {name: p3, offset: 0x0C, kind: ptr, to: r3}
+      - {name: p4, offset: 0x10, kind: ptr, to: r4}
+      - {name: p5, offset: 0x14, kind: ptr, to: r5}
+      - {name: p6, offset: 0x18, kind: ptr, to: r6}
+      - {name: p7, offset: 0x1C, kind: ptr, to: r7}
+  # 36 bytes: 0x589529 reads the key one past the last slot (k8) before it compares the slot with the count
+  - name: keys
+    kind: heap
+    size: 36
+    fields:
+      - {name: k8, offset: 0x20, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k0, offset: 0x00, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k1, offset: 0x04, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k2, offset: 0x08, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k3, offset: 0x0C, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k4, offset: 0x10, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k5, offset: 0x14, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k6, offset: 0x18, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: k7, offset: 0x1C, kind: int, min: -1, max: -1, default: -1, edges: none}
+  - {name: r0, kind: heap, size: 32}
+  - {name: r1, kind: heap, size: 32}
+  - {name: r2, kind: heap, size: 32}
+  - {name: r3, kind: heap, size: 32}
+  - {name: r4, kind: heap, size: 32}
+  - {name: r5, kind: heap, size: 32}
+  - {name: r6, kind: heap, size: 32}
+  - {name: r7, kind: heap, size: 32}
+capture: ["out:keys", "out:r0", "out:r1", "out:r2", "out:r3", "out:r4", "out:r5", "out:r6", "out:r7", "mem:0x017C05C4:4"]
+cases:
+  - {dt: 0.5}
+  - {cont: {slots: 0}, keys: {k1: 1}}
+  # one row at slot 1: alive, then removed with nothing after it (dt above, equal to every countdown)
+  - {dt: 0.5, keys: {k1: 1}, r1: "0000000000000000000000000000803f00000000000000000000000000000000"}
+  - {dt: 1.0, keys: {k1: 1}, r1: "0000000000000000000000000000803f00000000000000000000000000000000"}
+  - {dt: 2.0, keys: {k1: 1}, r1: "0000000000000000000000000000803f00000000000000000000000000000000"}
+  # slot 1 dies; 9 and 17 (home 1) move back and are run down once
+  - {dt: 0.5, keys: {k1: 1, k2: 9, k3: 17}, r1: "0000000000000000000000000000000000000000000000000000000000000000", r2: "0000404000000000000000000000000000000000000000000000000000000000", r3: "000000000000803f000000000000000000000000000000000000000000000040"}
+  # slots 1 and 2 die; 17 moves back twice and lives
+  - {dt: 0.5, keys: {k1: 1, k2: 9, k3: 17}, r1: "0000000000000000000000000000000000000000000000000000000000000000", r2: "0000803e00000000000000000000000000000000000000000000000000000000", r3: "0000004000000000000000000000000000000000000000000000000000000000"}
+  # the run wraps: 15 (home 7) sits in slot 0 and is run down first; 7 dies, 15 moves back to slot 7 and is run down again
+  - {dt: 0.5, keys: {k7: 7, k0: 15}, r0: "0000404000000000000000000000000000000000000000000000000000000000", r7: "0000803e00000000000000000000000000000000000000000000000000000000"}
+  # equal to dt, one step above, one below, NaN, infinite, negative, -0, large
+  - {dt: 0.5, keys: {k3: 3}, r3: "0000003f0100003fffffff3e0000c07f0000807f000080bf000000800000c842"}
+  - {dt: 0.5, keys: {k3: 3}, r3: "0000003fffffff3e0000c07f000080bf00000080010080ff0000000000000000"}
+  - {dt: .nan, keys: {k1: 1}, r1: "0000803f00000040000000000000000000000000000000000000000000000000"}
+  - {dt: "inf", keys: {k1: 1}, r1: "0000803f0000807f000000000000000000000000000000000000000000000000"}
+  - {dt: 0.0, keys: {k1: 1, k4: 4}, r1: "0000803f00000000000000000000000000000000000000000000000000000000"}
+  - {dt: -1.0, keys: {k1: 1, k4: 4}, r1: "0000803f00000000000000000000000000000000000000000000000000000000"}
+  - {dt: "-inf", keys: {k1: 1}, r1: "0000803f000080ff0000807f0000000000000000000000000000000000000000"}
+generate: {seed: 61, count: 40, edges: false}
