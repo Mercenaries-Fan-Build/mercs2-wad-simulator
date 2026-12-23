@@ -2323,12 +2323,13 @@ impl AudioEngine {
         }
         if !self.paused {
             self.advance_playbacks(dt);
-            // The voices `VoicePool::tick` gives waves or refuses them: those waiting, and any resumed without one.
+            // The voices `VoicePool::tick` may give a wave or refuse one: those not yet started or waiting, and any
+            // resumed without one.
             let due: Vec<VoiceId> = self
                 .pool
                 .iter_active()
                 .filter(|v| match v.state {
-                    InstanceState::CreatingWave => true,
+                    InstanceState::StartDelay | InstanceState::Starting | InstanceState::CreatingWave => true,
                     InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => !self.pool.holds_wave(v.id),
                     _ => false,
                 })
@@ -2684,7 +2685,6 @@ impl AudioEngine {
             priority: 0.0,
             // The first instance of the cue's first track takes the cue's start seconds (`0x0083C500`).
             start_s: if s == 0 { pb.control.start_s } else { 0.0 },
-            waved: false,
             rate: 0,
             filter: None,
             positional: false,
@@ -2750,9 +2750,9 @@ impl AudioEngine {
         };
         let volume = self.wave_volume(&inst);
         self.pool.set_wave_priority(id, inst.priority, volume);
-        let picked = InstanceWave { wavebank: wave.wavebank, index: wave.index, clip_rate };
-        inst.voice = self.attach_wave(id, &inst, picked, req.cue_guid).then_some(id);
-        inst.wave = Some(picked);
+        // Its source is made when the voice wins a wave ([`Self::sync_waves`]): `0x00837830` opens a stream only then.
+        inst.voice = Some(id);
+        inst.wave = Some(InstanceWave { wavebank: wave.wavebank, index: wave.index, clip_rate });
         inst.volume = start.volume;
         inst.pitch = start.pitch;
         inst.delay_s = delay_s;
@@ -2845,10 +2845,10 @@ impl AudioEngine {
         false
     }
 
-    /// Keep the mixer's sources with the voice pool's waves after its tick. `due` holds the voices that were due a
-    /// wave in that tick. A voice whose wave was given up, or was refused one, loses its source (the exe destroys the
-    /// wave, and a waiting instance has none); one that holds a wave and has no source gets a new one, which starts
-    /// the clip again (`0x00837830`). A reaped voice's source goes, and its instance forgets it.
+    /// Keep the mixer's sources with the voice pool's waves after its tick. `due` holds the voices that could get a
+    /// wave in that tick. A voice that holds a wave and has no source gets one, which starts the clip
+    /// (`0x00837830`); one whose wave was given up loses its source (the exe destroys the wave, and a waiting
+    /// instance has none). A reaped voice's source goes, and its instance forgets it.
     fn sync_waves(&mut self, due: &[VoiceId]) {
         for i in 0..self.pool.capacity() as u32 {
             let id = VoiceId(i);
@@ -2869,15 +2869,11 @@ impl AudioEngine {
                 if free(&self.pool, id) {
                     inst.voice = None;
                 } else if !self.pool.holds_wave(id) {
-                    if inst.waved || due.contains(&id) {
-                        self.mixer.detach(id);
-                        inst.waved = false;
-                        if due.contains(&id) && self.pool.get(id).is_some_and(|v| v.state == InstanceState::Finished) {
-                            self.unplayed.note(pb.req.cue_guid, NO_WAVE);
-                        }
+                    self.mixer.detach(id);
+                    if due.contains(&id) && self.pool.get(id).is_some_and(|v| v.state == InstanceState::Finished) {
+                        self.unplayed.note(pb.req.cue_guid, NO_WAVE);
                     }
                 } else {
-                    inst.waved = true;
                     let Some(wave) = inst.wave else { continue };
                     if !self.mixer.is_attached(id) && self.voice_live(id) {
                         if self.attach_wave(id, inst, wave, pb.req.cue_guid) {
