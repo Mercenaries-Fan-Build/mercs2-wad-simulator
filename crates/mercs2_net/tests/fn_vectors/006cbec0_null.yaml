@@ -1,4 +1,4 @@
-name: network manager controller input, 0x6CBEC0 (Session::controller_input)
+name: network manager controller input, 0x6CBEC0 (Session::controller_input), no node, the box answering 0
 function: 0x006cbec0
 convention: thiscall
 pops: 8
@@ -7,8 +7,8 @@ fpu_cw: 0x027F
 # Globals: [0x17C0BC8] mode, [0x1175A6C] the pad it listens to, [0x17C0BBF], the transport at manager+0x144 (0x14CF36C) with
 # its inner object at +0x3C (state at +0x24), [[0x1175CDC]+0x61], [0x1175FDC], [0x1175C7C] with a hash at +4, [0xD1E50C],
 # the UI object [0x1175FB0] (+4, +0xC, list at +0x5C with its count at +8), [0x1175FE4] the answer's word, manager+0xF140
-# (0x14DE368). 0x8445B0 (cdecl, the node) answers 0x14D8000 here and 0 in 006cbec0_null.yaml; 0x60D4C0 (stdcall, the entry)
-# answers 0x14D9000. The other callees are recording stubs: 0x60D420 and 0x60D530 stdcall, 0x60D570 stdcall with the list in
+# (0x14DE368). As 006cbec0.yaml, with 0x8445B0 (cdecl, the node) answering 0 and the box 0x615680 answering 0; 0x60D4C0
+# (stdcall, the entry) answers 0x14D9000. The other callees are recording stubs: 0x60D420 and 0x60D530 stdcall, 0x60D570 stdcall with the list in
 # esi, 0x84ACD0 with the node in esi, 0x615580 with esi and edi, 0x841490 thiscall with two words, 0x4BDDA0 stdcall.
 # The cases: mode not 1; another pad; [0x17C0BBF] clear; the inner state not 2; the flag byte set with [0x1175FDC] clear and
 # set; no screen object; the hashes 0x7D0B162C, 0xB8CB300C and another; the UI object off, its +0xC set, the list's count
