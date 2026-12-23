@@ -345,7 +345,7 @@ enum TopAgent {
     /// Command 4, agent3 #10 under the Nn TIM.
     Convex(Tim),
     /// Command 6, agent3 #1: the bridge `0x8D20E0` made an agent2 instance for the pair, which the Nn machine's command 6
-    /// calls through `0x8D2150` and the removal through `0x8D1FC0`.
+    /// processes through the instance's slot `+0x18` itself (`0x909CCC`) and the removal cleans up through `0x8D1FC0`.
     Bridge(Agent2Instance),
     /// An agent3 type the port does not run ([`unported_agent`]): the entry is made, the pair makes no
     /// contacts.
