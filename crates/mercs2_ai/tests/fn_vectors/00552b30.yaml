@@ -1,0 +1,100 @@
+# 0x552B30: one step of road driving. Stack: record, cruise, angle, reason out; `ret 0x10`; answers in xmm0.
+# Reads: +0x04, +0x08, +0x0C, +0x10, +0x18, +0x1C, +0x20, +0x30, +0x34, +0x7C, +0xA0..+0xB4, +0x1B8, +0x1B9, +0x1C4,
+# +0x1DC, +0x1E4, +0x2F0, +0x2F4. Writes +0x1B9 (bit 0), the reason, and what 0x552200 writes.
+# 0x552200, 0x552740, 0x552900 and 0x5515F0 run as they are; the probe's timer is left running (+0x2F0 above 0), so
+# 0x552200 answers with +0x1B8 bit 6 (it has its own vectors for the other branch).
+# Replaced for the run by bytes that log their arguments in the block at 0x17CB000 and answer from it:
+#   0x551C60 (cdecl, 11 words): the words at +0x60, the point at +0x90; writes [+0x44..] through the position out,
+#            [+0x50] distance, [+0x54] speed, [+0x58] t; answers [+0x40];
+#   0x6CD880 (edi): +0x34 answer, +0x38 edi, +0x3C count;   0x5857E0 (eax, ecx): +0x00, +0x04/+0x08, +0x0C;
+#   0x4DE0A0 (edi): +0x28 answer, +0x2C edi, +0x30 count;   0x672140: +0x10 answer, +0x14..+0x20 words, +0x24 count.
+# Branches: fixed values (cases 1, 2), blocked (3), no vehicle ahead (4), faster one ahead (5), followed: closing,
+# near, not ahead (6, 7, 8), standing and tested true / false (9, 10), followed at 8..30 m and not taken (11),
+# beyond 30 (12), no way on (13), a way on (14), no row (15), junction lowers (16, 17).
+function: 0x00552b30
+name: drive
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005857E0, bytes: "A304B07C01890D08B07C01FF050CB07C01A100B07C01C3"}
+  - {address: 0x00672140, bytes: "A314B07C01890D18B07C01893D1CB07C018B442404A320B07C01FF0524B07C01A110B07C01C20400"}
+  - {address: 0x004DE0A0, bytes: "893D2CB07C01FF0530B07C01A128B07C01C3"}
+  - {address: 0x006CD880, bytes: "893D38B07C01FF053CB07C01A134B07C01C3"}
+  - {address: 0x00551C60, bytes: "8B442404A360B07C018B442408A364B07C018B44240CA368B07C018B442410A36CB07C018B442414A370B07C018B442418A374B07C018B44241CA378B07C018B442420A37CB07C018B442424A380B07C018B442428A384B07C018B44242CA388B07C018B4C24048B01A390B07C018B4104A394B07C018B4108A398B07C018B4C241CA144B07C018901A148B07C01894104A14CB07C018941088B4C2420A150B07C0189018B4C2424A154B07C0189018B4C2428A158B07C018901A140B07C01C3"}
+args:
+  - name: rec
+    kind: inout
+    size: 0x300
+    fields:
+      - {name: vehicle, offset: 0x04, kind: int, default: 0x900, edges: none}
+      - {name: road, offset: 0x08, kind: int, default: 7, edges: none}
+      - {name: lane, offset: 0x0C, kind: int, min: -3, max: 3, default: 1, edges: none}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: t, offset: 0x18, kind: f32, min: 0, max: 1, default: 0.5, edges: none}
+      - {name: speed, offset: 0x1C, kind: f32, min: 0, max: 30, default: 12}
+      - {name: inv, offset: 0x20, kind: f32, min: 0, max: 0.05, default: 0.01}
+      - {name: end, offset: 0x30, kind: int, default: 0x31, edges: none}
+      - {name: way, offset: 0x34, kind: int, default: 0x66, edges: none}
+      - {name: target, offset: 0x7C, kind: f32, min: 0.7, max: 1, default: 0.5}
+      - {name: px, offset: 0xA0, kind: f32, min: -2, max: 2, default: 0, edges: none}
+      - {name: py, offset: 0xA4, kind: f32, min: -2, max: 2, default: 0, edges: none}
+      - {name: pz, offset: 0xA8, kind: f32, min: -2, max: 2, default: 0, edges: none}
+      - {name: fx, offset: 0xAC, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: fy, offset: 0xB0, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: fz, offset: 0xB4, kind: f32, min: -1, max: 1, default: 1}
+      - {name: flags, offset: 0x1B8, kind: u8, min: 0, max: 7, default: 4}
+      - {name: flags2, offset: 0x1B9, kind: u8, default: 0}
+      - {name: signal, offset: 0x1C4, kind: int, default: 0x77, edges: none}
+      - {name: kind, offset: 0x1DC, kind: int, min: 1, max: 5, default: 1, edges: bounded}
+      - {name: state, offset: 0x1E4, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+      - {name: timer, offset: 0x2F0, kind: f32, min: 0.01, max: 0.4, default: 0.2, edges: none}
+      - {name: since, offset: 0x2F4, kind: f32, min: 0, max: 5, default: 1, edges: none}
+  - {name: cruise, kind: f32, min: 0, max: 30, default: 15}
+  - {name: angle, kind: f32, min: -1, max: 1, default: 0, edges: none}
+  - {name: reason, kind: out, size: 4}
+  - name: log
+    kind: global
+    address: 0x017CB000
+    size: 0x100
+    fields:
+      - {name: row, offset: 0x00, kind: int, min: 0, max: 0x0AB0, default: 0x0AB0, edges: none}
+      - {name: allow, offset: 0x10, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: waygap, offset: 0x28, kind: int, min: -1, max: 1, default: 0, edges: bounded}
+      - {name: parked, offset: 0x34, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: found, offset: 0x40, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: ox, offset: 0x44, kind: f32, min: -3, max: 3, default: 0, edges: none}
+      - {name: oy, offset: 0x48, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: oz, offset: 0x4C, kind: f32, min: -5, max: 30, default: 10}
+      - {name: dist, offset: 0x50, kind: f32, min: 0, max: 40, default: 10}
+      - {name: ospeed, offset: 0x54, kind: f32, min: -5, max: 25, default: 5}
+  - name: dt
+    kind: global
+    address: 0x01175E34
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 0.1, default: 0.033}]
+capture: [xmm0, "out:reason", "out:rec", "out:log"]
+cases:
+  - {rec: {flags: 0x10}}
+  - {rec: {flags: 0x30}}
+  - {rec: {flags: 0x40}}
+  - {log: {found: 0}}
+  - {log: {found: 1, ospeed: 20}}
+  - {log: {found: 1, dist: 10, ospeed: 5}}
+  - {log: {found: 1, dist: 7, oz: 7, ospeed: 12}}
+  - {log: {found: 1, oz: -5, ospeed: 5}}
+  - {log: {found: 1, dist: 3, ospeed: 0, parked: 1}}
+  - {log: {found: 1, dist: 3, ospeed: 1, parked: 0}}
+  - {cruise: 15, rec: {speed: 5}, log: {found: 1, dist: 20, ospeed: 6}}
+  - {cruise: 15, rec: {speed: 5}, log: {found: 1, dist: 33, ospeed: 6}}
+  - {rec: {target: 0.95}, log: {waygap: -1}}
+  - {rec: {target: 0.95}, log: {waygap: 1}}
+  - {rec: {target: 0.95}, log: {row: 0, waygap: -1}}
+  - {rec: {kind: 2, target: 0.96}}
+  - {rec: {kind: 3, target: 0.96}, log: {waygap: 0}}
+  - {rec: {kind: 2, state: 2}, log: {found: 1, dist: 20, ospeed: 6}}
+  - {rec: {kind: 2, target: 0.95, direction: -1}}
+  - {cruise: 5, log: {found: 1, ospeed: 5, dist: 12}}
+  - {cruise: "nan", log: {found: 1}}
+  - {log: {found: 1, ospeed: "nan"}}
+  - {cruise: 15, rec: {speed: 5, kind: 2, state: 2}, log: {found: 1, dist: 20, ospeed: 6}}
+generate: {seed: 7, count: 150, edges: false}
