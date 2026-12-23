@@ -1,17 +1,15 @@
-name: EAX 2 fill where the card's Get answers once and then writes nothing (FUN_00832470), review probe
+name: EAX 2 fill where only the first Get fills the buffer (FUN_00832470)
 function: 0x00832470
 convention: stdcall
 pops: 4
 fpu_cw: 0x027F
-# The Get is code poked at 0x19FAC00 that stands in for the card's IKsPropertySet::Get: it counts its calls in the word at
-# 0x19FAD08, writes the answer's retlen through its last argument, and on the FIRST call only writes dword 0 = 0x11223344 and dword
-# 13 = 0x55667788 into the caller's buffer; on every later call it writes no byte of the buffer. Then it jumps to the recording
-# stub ps_get (rel32 to 0x0D200010). Assembled by hand:
-#   push edi; mov edi,[esp+0x1c]; inc dword [0x19FAD08]; cmp dword [0x19FAD08],1; jne +0xD;
-#   mov dword [edi],0x11223344; mov dword [edi+0x34],0x55667788; mov edx,[esp+0x24]; mov eax,[0x19FAD00]; mov [edx],eax;
-#   pop edi; jmp 0x0D200010.
+# The same function and stubs as 00832470.yaml with another Get. The exe's 0x38-byte Get buffer is at ESP+0x18 of its frame and is
+# not cleared between rows (only the retlen word is, at 0x8324E9); every row copies it (0x832517). The Get poked at 0x19FAC00 is
+# the one of 00832470.yaml with 14 bytes added after it counts the call: `cmp dword [0x19FAD08],1; je +5; mov ecx,1`, so the first
+# call writes all 14 dwords and every later call writes dword 0 only. Rows 1..25 therefore hold their own call's dword 0 and the
+# first call's dwords 1..13. Every byte of the buffer is written by the first call, so no captured word is uninitialised stack.
 poke:
-  - {address: 0x019FAC00, bytes: "578b7c241cff0508ad9f01833d08ad9f0101750dc70744332211c74734887766558b542424a100ad9f0189025fe9de53800b"}
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01833d08ad9f01017405b901000000a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9c453800b"}
 stubs:
   - name: ps_set
     convention: stdcall
@@ -51,6 +49,7 @@ args:
       - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
 capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
 cases:
-  - {}
-  - {self: {preset0: 25}}
-generate: {seed: 8324, count: 0, edges: false}
+  - {g: {pattern: "0x11223344"}}
+  - {g: {pattern: "0xFFFFFFFF"}, self: {preset0: 0}}
+  - {g: {pattern: "0x55667788"}, self: {preset0: 25}}
+generate: {seed: 8324, count: 2, edges: false}
