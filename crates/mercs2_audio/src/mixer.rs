@@ -54,7 +54,7 @@ use mercs2_core::glam::Vec3;
 use crate::filter::Biquad;
 use crate::spatial::{self, Listener, ListenerSet};
 use crate::stream::StreamedPcm;
-use crate::voice::{VoiceId, VoicePool};
+use crate::voice::{InstanceState, VoiceId, VoicePool};
 
 /// Mixer thread cadence in milliseconds (`Sleep(0x2d)` = 45, audio_code_map.md §2).
 pub const MIXER_TICK_MS: u32 = 45;
@@ -100,11 +100,11 @@ impl PcmData {
         }
     }
 
-    /// The sample of `frame`'s `channel`; 0 past the data.
+    /// The sample of `frame`'s `channel`; 0 past the data, and where a stream's block is not read yet.
     fn sample(&mut self, frame: usize, channel: usize, channels: usize) -> i16 {
         match self {
             PcmData::Resident(d) => d.get(frame * channels + channel).copied().unwrap_or(0),
-            PcmData::Streamed(s) => s.sample(frame as u64, channel),
+            PcmData::Streamed(s) => s.mix_sample(frame as u64, channel),
         }
     }
 }
@@ -684,7 +684,15 @@ impl PcmSource {
     /// `+0x114`, `0x00839230`). `0xFF` is 255 like any other count: 256 plays.
     pub fn with_loops(mut self, loops: u32) -> PcmSource {
         self.base.loops = loops;
+        if let PcmData::Streamed(s) = &mut self.data {
+            s.set_loops(loops);
+        }
         self
+    }
+
+    /// Whether the samples are streamed: such a source holds region nodes until it is dropped.
+    fn is_streamed(&self) -> bool {
+        matches!(self.data, PcmData::Streamed(_))
     }
 
     /// Play on at `src_rate` Hz (a pitch change). Only a source built with
@@ -704,10 +712,14 @@ impl PcmSource {
         self.freq
     }
 
-    /// Start at `seconds` into the wave (wave vtable `+0x88`), counted at its own rate.
+    /// Start at `seconds` into the wave (wave vtable `+0x88`), counted at its own rate. A stream that has
+    /// not opened yet reads from there.
     pub fn seek(&mut self, seconds: f32) {
         let rate = self.freq.or(self.dst_rate).unwrap_or(0);
         self.pos = ((f64::from(seconds) * f64::from(rate)) as i64) << 32;
+        if let PcmData::Streamed(s) = &mut self.data {
+            s.set_start(u64::try_from(self.pos >> 32).unwrap_or(0));
+        }
     }
 
     /// The read position in seconds (wave vtable `+0x84`), counted at the playback frequency.
@@ -759,22 +771,60 @@ impl PcmSource {
         }
         self.pos -= len << 32;
         self.base.loops -= 1;
+        if let PcmData::Streamed(s) = &mut self.data {
+            s.wrapped();
+        }
         true
+    }
+
+    /// Whether the wave runs in this mix: a stream only in states 3 and 4 (`0x00839AE0`), and not at all
+    /// once it has failed, which finishes it.
+    fn begin_mix(&mut self) -> bool {
+        match &mut self.data {
+            PcmData::Resident(_) => true,
+            PcmData::Streamed(s) => {
+                if s.state() == 5 {
+                    self.finished = true;
+                    return false;
+                }
+                s.begin_mix()
+            }
+        }
+    }
+
+    /// Give a stream its play position.
+    fn end_mix(&mut self) {
+        let at = u64::try_from(self.pos >> 32).unwrap_or(0);
+        if let PcmData::Streamed(s) = &mut self.data {
+            s.end_mix(at);
+        }
     }
 
     /// `FUN_0083a440`: advance `frames` output frames without mixing.
     fn advance_silent(&mut self, frames: usize, rate: u32) {
+        if !self.begin_mix() {
+            return;
+        }
         self.pos = self.pos.wrapping_add(self.step(rate).wrapping_mul(frames as i64));
         while self.pos_int() >= self.frames() {
             if !self.end_of_data() {
                 break;
             }
         }
+        self.end_mix();
     }
 
     /// `FUN_00839fd0` / `FUN_0083a200`: mix `frames` output frames into the 6-channel `scratch` with
     /// integer gains `g`.
     fn mix(&mut self, scratch: &mut [i32], frames: usize, rate: u32, g: [i32; 6]) {
+        if self.begin_mix() {
+            self.kernel(scratch, frames, rate, g);
+            self.end_mix();
+        }
+    }
+
+    /// The kernel loop of [`PcmSource::mix`].
+    fn kernel(&mut self, scratch: &mut [i32], frames: usize, rate: u32, g: [i32; 6]) {
         let step = self.step(rate);
         let len = self.frames();
         let mut left = frames as i64;
@@ -1235,6 +1285,13 @@ impl Mixer {
             self.scratch.resize(n, 0);
         }
         let mut finished: Vec<VoiceId> = Vec::new();
+
+        // A stream's wave gives its region nodes back when its instance is gone (`0x008395B0`, from the
+        // instance's release): a stopped voice's source goes here.
+        self.voices.retain(|&id, v| {
+            !matches!(&v.source, VoiceSource::Pcm(p) if p.is_streamed())
+                || pool.get(id).is_some_and(|x| x.state != InstanceState::Free && !x.state.is_terminal())
+        });
 
         let mut keys: Vec<SourceKey> = self.emitters.iter().map(|e| SourceKey::Emitter(e.key)).collect();
         keys.push(SourceKey::Flat);
