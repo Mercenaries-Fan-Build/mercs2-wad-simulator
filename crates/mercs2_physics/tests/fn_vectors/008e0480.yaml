@@ -1,0 +1,29 @@
+name: getConstraintInfo of hkpPrismaticConstraintData, 0x8E0480 (JointData::info, Prismatic arm, joint.rs)
+function: 0x008e0480
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX += 0x10 (the atom stream), then 0x8F5310(atoms, 0xC0, info), RET 4. 0x8F5310 ends in a jump through the SecuROM slot
+# [0x0244F974], which `slots: auto` sends to the body the census and the dump name. The walk reads the atoms' type words and
+# the ANG atom's count (+0xBB), which varies; the enable bytes vary too, since an atom is counted whether or not it is on.
+slots: auto
+args:
+  - {name: self, kind: this, size: 0xd0, fields: [
+      {name: t_frames, offset: 0x10, kind: u16, default: 2, edges: none, min: 2, max: 2},
+      {name: t_motor, offset: 0xa0, kind: u16, default: 11, edges: none, min: 11, max: 11},
+      {name: en_motor, offset: 0xa2, kind: u8, min: 0, max: 1, edges: none},
+      {name: t_friction, offset: 0xb0, kind: u16, default: 10, edges: none, min: 10, max: 10},
+      {name: en_friction, offset: 0xb2, kind: u8, min: 0, max: 1, edges: none},
+      {name: t_ang, offset: 0xb8, kind: u16, default: 13, edges: none, min: 13, max: 13},
+      {name: ang_count, offset: 0xbb, kind: u8, min: 0, max: 3, edges: none, default: 3},
+      {name: t_lin1, offset: 0xbc, kind: u16, default: 7, edges: none, min: 7, max: 7},
+      {name: t_lin2, offset: 0xc0, kind: u16, default: 7, edges: none, min: 7, max: 7},
+      {name: t_limit, offset: 0xc4, kind: u16, default: 9, edges: none, min: 9, max: 9}]}
+  - {name: info, kind: out, size: 0x18}
+capture: ["out:info"]
+cases:
+  - {}
+  - {self: {ang_count: 0}}
+  - {self: {ang_count: 1}}
+  - {self: {ang_count: 2, en_motor: 1}}
+generate: {seed: 13, count: 20, edges: false}
