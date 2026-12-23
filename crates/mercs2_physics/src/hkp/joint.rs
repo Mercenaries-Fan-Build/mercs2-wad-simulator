@@ -312,6 +312,52 @@ pub struct Ragdoll {
     pub plane: ConeLimit,
 }
 
+/// `hkpHingeConstraintData` (vtable `0xB59764`, 0xB0 bytes): a hinge without limits, motor or friction. Its stream
+/// (`+0x10`) is SET_LOCAL_TRANSFORMS (frames at `+0x20`..`+0x9F`), 2D_ANG (`+0xA0`, `+0xA2` the free axis) and
+/// BALL_SOCKET (`+0xA4`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hinge {
+    pub frames: LocalFrames,
+    pub free_axis: u8,
+}
+
+impl Hinge {
+    /// The constructor `0x8E5D80`: identity frames at each body's origin, the free axis 0.
+    pub fn new() -> Hinge {
+        Hinge { frames: LocalFrames::ORIGIN, free_axis: 0 }
+    }
+
+    /// setInBodySpace `0x8E5960(pivotA, pivotB, axisA, axisB)` (`ret 0x10`): the pivots as given, and in each body the
+    /// frame [axis normalized, a perpendicular of it normalized, their cross product] ([`axis_frame`]).
+    pub fn set_in_body_space(&mut self, pivot_a: V3, pivot_b: V3, axis_a: V3, axis_b: V3) {
+        self.frames = LocalFrames { pivot_a, pivot_b, axes_a: axis_frame(axis_a), axes_b: axis_frame(axis_b) };
+    }
+}
+
+impl Default for Hinge {
+    fn default() -> Hinge {
+        Hinge::new()
+    }
+}
+
+/// One body's frame of `0x8E5960` (A `0x8E59C0`–`0x8E5B89`, B `0x8E5BA3`–`0x8E5D6F`): the axis normalized
+/// ([`normalize_body_axis`]: the same operations in the same order); the perpendicular takes i, the larger of |x| and
+/// |y| (y on a tie or unordered), and j, z unless |z| is under both, then the other of x and y: p[i] = a[j],
+/// p[j] = −a[i], normalized; the third is a × p.
+fn axis_frame(axis: V3) -> Axes {
+    let a = normalize_body_axis(axis);
+    let abs = a.map(f32::abs);
+    // `fcomp; test ah, 0x41; jnz` (`0x8E5A7B`): |x| is the larger only when ordered and greater.
+    let (i, other) = if abs[0] > abs[1] { (0, 1) } else { (1, 0) };
+    // `fcompp; test ah, 0x41; jnz` (`0x8E5A99`): z stays unless the smaller of x and y is above it, ordered.
+    let j = if abs[other] > abs[2] { other } else { 2 };
+    let mut p = [0.0f32; 3];
+    p[i] = a[j];
+    p[j] = -a[i];
+    let p = normalize_body_axis(p);
+    [a, p, cross(a, p)]
+}
+
 /// `hkpRagdollLimitsData` (vtable `0xB599F4`, getType 0x13 `0x8E9930`): the ragdoll's three limits with no pivot, the
 /// one that keeps the winch's cargo turned with its hook (`0x444AC0`; the copter capture's `0x1EE045C0` between the
 /// cargo and the hook). Its stream (`+0x10`, 0xAC bytes, getConstraintInfo `0x8E9730`) is SET_LOCAL_ROTATIONS (type 4:
