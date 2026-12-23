@@ -1,0 +1,73 @@
+# FUN_00896E60(motionState, time, dt, out): cdecl (plain `ret` at 0x8971CD), x87, the physics step's main thread
+# (cw 0x027F).
+#
+# Reads: [esp+4] the hkMotionState's sweep (motion + 0x40): com0 +0x00 (w = start time), com1 +0x10 (w = inverse
+# length), rot0 +0x20, rot1 +0x30, comLocal +0x40 (x, y, z); [esp+8] time; [esp+0xC] dt; [esp+0x10] out (16 floats).
+# Constants, all read from the image: f64 0xBEB950, 0xB149A0, 0xBEA940, 0xBEA9F0, 0xBEA968 and f32 0xB1499C.
+# Calls 0x88D070 (the matrix of a quaternion) and, when |q|^2 is not 0, `_CIsqrt` (the run's C runtime).
+#
+# Branches: u < 0.5 ordered (`first_segment`), u >= 0.5 (`second_segment`, `split`), u unordered (`nan_time`);
+# |q|^2 == 0 (`opposite_rotations`, `all_zero`) and not. The `dt0_*` cases are the same as 00896b00.yaml's: with
+# dt = 0 the two functions differ only by this one's extra stores.
+function: 0x00896e60
+name: fn_00896e60
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - name: state
+    kind: in
+    size: 0x4C
+    fields:
+      - {name: c0x, offset: 0x00, kind: f32, min: -100, max: 100}
+      - {name: c0y, offset: 0x04, kind: f32, min: -100, max: 100}
+      - {name: c0z, offset: 0x08, kind: f32, min: -100, max: 100}
+      - {name: c0w, offset: 0x0C, kind: f32, min: 0, max: 0.5}
+      - {name: c1x, offset: 0x10, kind: f32, min: -100, max: 100}
+      - {name: c1y, offset: 0x14, kind: f32, min: -100, max: 100}
+      - {name: c1z, offset: 0x18, kind: f32, min: -100, max: 100}
+      - {name: c1w, offset: 0x1C, kind: f32, min: 0.5, max: 1.5}
+      - {name: r0x, offset: 0x20, kind: f32, min: -1, max: 1}
+      - {name: r0y, offset: 0x24, kind: f32, min: -1, max: 1}
+      - {name: r0z, offset: 0x28, kind: f32, min: -1, max: 1}
+      - {name: r0w, offset: 0x2C, kind: f32, min: -1, max: 1}
+      - {name: r1x, offset: 0x30, kind: f32, min: -1, max: 1}
+      - {name: r1y, offset: 0x34, kind: f32, min: -1, max: 1}
+      - {name: r1z, offset: 0x38, kind: f32, min: -1, max: 1}
+      - {name: r1w, offset: 0x3C, kind: f32, min: -1, max: 1}
+      - {name: lx, offset: 0x40, kind: f32, min: -3, max: 3}
+      - {name: ly, offset: 0x44, kind: f32, min: -3, max: 3}
+      - {name: lz, offset: 0x48, kind: f32, min: -3, max: 3}
+  - {name: time, kind: f32, min: 0, max: 1.25}
+  - {name: dt, kind: f32, min: -0.25, max: 0.25}
+  - {name: out, kind: out, size: 0x40}
+capture: ["out:out"]
+cases:
+  # first_segment
+  - {time: 0.25, state: {c1w: 1.0, r0w: 1.0, r1y: 0.70710677, r1w: 0.70710677, c0x: 1.0, c1x: 3.0, ly: 0.5}}
+  # second_segment
+  - {time: 0.75, state: {c1w: 1.0, r0w: 1.0, r1y: 0.70710677, r1w: 0.70710677, c0x: 1.0, c1x: 3.0, ly: 0.5}}
+  # split: u exactly 0.5, one ulp under, one ulp over
+  - {time: 0.5, state: {c1w: 1.0, r0x: 0.5, r0w: 0.5, r1y: 0.5, r1w: -0.25, lx: 1.0, ly: 2.0, lz: 3.0}}
+  - {time: "0x3EFFFFFF", state: {c1w: 1.0, r0x: 0.5, r0w: 0.5, r1y: 0.5, r1w: -0.25, lx: 1.0, ly: 2.0, lz: 3.0}}
+  - {time: "0x3F000001", state: {c1w: 1.0, r0x: 0.5, r0w: 0.5, r1y: 0.5, r1w: -0.25, lx: 1.0, ly: 2.0, lz: 3.0}}
+  # opposite_rotations: the sum is zero, so m is zero; at u = 0 and 1 q is not
+  - {time: 0.0, state: {c1w: 1.0, r0w: 1.0, r1w: -1.0, lx: 1.0}}
+  - {time: 0.5, state: {c1w: 1.0, r0w: 1.0, r1w: -1.0, lx: 1.0}}
+  - {time: 1.0, state: {c1w: 1.0, r0w: 1.0, r1w: -1.0, lx: 1.0}}
+  # all_zero
+  - {time: 0.0, state: {c1w: 0.0, r0x: 0, r0y: 0, r0z: 0, r0w: 0, r1x: 0, r1y: 0, r1z: 0, r1w: 0, c0x: 0, c0y: 0, c0z: 0, c1x: 0, c1y: 0, c1z: 0, c0w: 0, lx: 0, ly: 0, lz: 0}}
+  # nan_time
+  - {time: "nan", state: {r0w: 1.0, r1w: 1.0, c0x: 1.0, c1x: 2.0, lx: 1.0}}
+  # wide_times
+  - {time: 16777216.0, state: {c0w: -1.0, c1w: 3.0, r0w: 1.0, r1x: 1.0, c0x: 1.0, c1x: 2.0, lx: 1.0}}
+  - {time: -1.0e30, state: {c0w: 1.0, c1w: 1.0e9, r0w: 1.0, r1x: 1.0, c0x: 1.0, c1x: 2.0, lx: 1.0}}
+  # dt0_*
+  - {time: 0.7, dt: 0.0, state: {c0w: 0.001, c1w: 1.3, r0w: 1.0, r1y: 0.6, r1w: 0.8, c0x: 10, c1x: 11, c0y: -5, c1y: 3, ly: 0.5}}
+  - {time: 0.3, dt: 0.0, state: {c0w: 0.0007, c1w: 1.1, r0w: 1.0, r1x: 0.6, r1w: 0.8, c0x: 7, c1x: -3, c0z: 2, c1z: 9, lx: 1.0, lz: -2.0}}
+  - {time: 1.0, dt: 0.0, state: {c0w: 2.9802322e-8, c1w: 0.3, r0x: 0.2, r0w: 0.9, r1z: 0.6, r1w: 0.8, c0x: 1000, c1x: 2000, lz: 1.5}}
+  - {time: 0.9, dt: 0.0, state: {c0w: 0.0123, c1w: 0.77, r0y: 0.3, r0w: 0.95, r1z: -0.6, r1w: 0.8, c0x: -40, c1x: 55, c0y: 1, c1y: 2, lx: 0.3, ly: 0.2, lz: 0.1}}
+  - {time: 0.41, dt: 0.0, state: {c0w: 0.0031, c1w: 0.93, r0z: 0.5, r0w: 0.8, r1x: -0.6, r1w: 0.8, c0x: 3, c1x: 4, c0y: 5, c1y: 6, c0z: 7, c1z: 8, lx: -1.3, ly: 0.7, lz: 2.1}}
+generate: {seed: 896, count: 400}
