@@ -1,0 +1,56 @@
+name: "0x248E030 release of the bit 0x6CE150 claims (reached as 0x6CE190)"
+function: 0x0248e030
+convention: stdcall
+fpu_cw: 0x027F
+# [esp+4] = the word holding the claimed value (ret 4). Value 0: nothing. Else index = !value: and word [0x17C3C3C] with
+# ~(1 << index) ([0x2460828] = 1, as in the mid-mission dump); [0x17C3C40 + 4*index] non-zero: count = [0x17C3C38] (signed); when
+# count > 0 the array 0x1A54030(0x245D140, esp) answers (stub: the address of g_words) has each of the first count words anded;
+# the table word = 0; a word that became 0: 0x6CE210 (stub). *arg = 0.
+# Reaches: value 0; index 0..15; table word 0 / non-zero; count 0, negative, 1..8; a word emptied / none. Values whose index is
+# past the table's 16 words (which write outside it) are not run.
+poke:
+  - {address: 0x02460828, bytes: "01000000"}
+stubs:
+  - {name: words, convention: stdcall, args: [{name: a}, {name: b}], returns: 0x017F0600, at: 0x01A54030}
+  - {name: compact, convention: cdecl, args: [], returns: 0, at: 0x006CE210}
+args:
+  - {name: p, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0xFFFFFFFF}]}
+  - {name: g_set, kind: global, address: 0x017C3C3C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0xFFFFFFFF}]}
+  - name: g_tab
+    kind: global
+    address: 0x017C3C40
+    size: 64
+    fields:
+      - {name: t0, offset: 0, kind: int, default: 1}
+      - {name: t1, offset: 4, kind: int, default: 2}
+      - {name: t2, offset: 8, kind: int, default: 0}
+      - {name: t15, offset: 60, kind: int, default: 5}
+  - {name: g_cnt, kind: global, address: 0x017C3C38, size: 4, fields: [{name: v, offset: 0, kind: int, default: 4}]}
+  - name: g_words
+    kind: global
+    address: 0x017F0600
+    size: 16
+    fields:
+      - {name: w01, offset: 0, kind: int, default: 0x00030001}
+      - {name: w23, offset: 4, kind: int, default: 0xFFFF8000}
+      - {name: w45, offset: 8, kind: int, default: 0x00040002}
+      - {name: w67, offset: 12, kind: int, default: 0x00010001}
+capture: ["out:p", "mem:0x017C3C3C:4", "mem:0x017C3C40:64", "mem:0x017F0600:16", calls]
+cases:
+  - {p: {v: 0}}
+  - {p: {v: "0xFFFFFFFF"}}
+  - {p: {v: "0xFFFFFFFE"}}
+  - {p: {v: "0xFFFFFFFD"}}
+  - {p: {v: "0xFFFFFFF0"}}
+  - {p: {v: "0xFFFFFFF8"}}
+  - {p: {v: "0xFFFFFFFF"}, g_set: {v: "0xABCD0001"}}
+  - {p: {v: "0xFFFFFFFF"}, g_cnt: {v: 0}}
+  - {p: {v: "0xFFFFFFFF"}, g_cnt: {v: "0xFFFFFFFF"}}
+  - {p: {v: "0xFFFFFFFF"}, g_cnt: {v: "0x80000000"}}
+  - {p: {v: "0xFFFFFFFF"}, g_cnt: {v: 1}}
+  - {p: {v: "0xFFFFFFFF"}, g_cnt: {v: 8}}
+  - {p: {v: "0xFFFFFFFF"}, g_words: {w01: 0x00030003, w23: 0x00070007, w45: 0x00050005, w67: 0x00030003}}
+  - {p: {v: "0xFFFFFFFE"}, g_words: {w01: 0x00030003, w23: 0x00070007, w45: 0x00050005, w67: 0x00030003}}
+  - {p: {v: "0xFFFFFFFE"}}
+  - {p: {v: "0xFFFFFFF0"}, g_words: {w01: 0x80008000, w23: 0x80008000}}
+  - {p: {v: "0xFFFFFFF0"}, g_words: {w01: 0x80018001, w23: 0x80018001, w45: 0x80018001, w67: 0x80018001}, g_tab: {t15: 0}}
