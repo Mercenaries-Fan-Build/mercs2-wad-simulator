@@ -37,7 +37,7 @@ args:
       - {name: load, offset: 0x10, kind: f32, min: 0, max: 1}
       - {name: health, offset: 0x24, kind: f32, min: 0, max: 1}
       - {name: submerged, offset: 0x2C, kind: f32, min: 0, max: 1}
-      - {name: rise, offset: 0x34, kind: f32, min: 0, max: 1}
+      - {name: turning, offset: 0x34, kind: f32, min: 0, max: 1}
       - {name: g_rpm, offset: 0x38, kind: f32, min: 0, max: 9000}
       - {name: g_gear, offset: 0x3C, kind: int, min: 0, max: 2}
       - {name: g_shifting, offset: 0x40, kind: u8, min: 0, max: 1}
