@@ -1,0 +1,30 @@
+name: wave output-channel multiplier setter, 0x8391D0 (slot +0x10C)
+function: 0x008391d0
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave; stack (index, f32), ret 8. No index check in the exe; its caller 0x836C70 pushes 0..5 (0x837452 on),
+# which is the range here. Dirty byte +0xF8 as in the other float setters.
+args:
+  - name: obj
+    kind: this
+    size: 0x120
+    fill: 0xCD
+    fields:
+      - {name: c0, offset: 0xD8, kind: f32, min: -0.01, max: 0.01}
+      - {name: c1, offset: 0xDC, kind: f32, min: -0.01, max: 0.01}
+      - {name: c2, offset: 0xE0, kind: f32, min: -0.01, max: 0.01}
+      - {name: c3, offset: 0xE4, kind: f32, min: -0.01, max: 0.01}
+      - {name: c4, offset: 0xE8, kind: f32, min: -0.01, max: 0.01}
+      - {name: c5, offset: 0xEC, kind: f32, min: -0.01, max: 0.01}
+      - {name: dirty, offset: 0xF8, kind: u8, min: 0, max: 1, default: 0}
+  - {name: index, kind: int, min: 0, max: 5, edges: bounded}
+  - {name: v, kind: f32, min: -0.01, max: 0.01}
+capture: ["out:obj"]
+generate: {seed: 8391, count: 80, edges: true}
+cases:
+  - {index: 0, v: 0.001, obj: {dirty: 0}}
+  - {index: 1, v: 1.0, obj: {c1: 1.0, dirty: 0}}
+  - {index: 2, v: 1.003, obj: {c2: 1.0, dirty: 0}}
+  - {index: 3, v: "nan", obj: {c3: 1.0, dirty: 0}}
+  - {index: 4, v: 1.0, obj: {c4: 1.0, dirty: 2}}
+  - {index: 5, v: 0.0, obj: {c5: "0x3B031270", dirty: 0}}
