@@ -1,0 +1,40 @@
+name: event queue post, kind 0, 0x6C83D0, on a stack that holds a chosen word
+function: 0x006c7190
+convention: stdcall
+fpu_cw: 0x027F
+# The entry is a FIXTURE at 0x6C7190: it fills the 0x80 bytes of stack below the entry with the word at 0x14A3200 and jumps to
+#   0x6C83D0, so the record the post builds (0x40 bytes) and the local it hands 0x6D3A10 (the word below the record) start as
+#   that word. 0x6D3A10 runs as it is. In bytes: push ebx; mov ebx,[0x14A3200]; lea edx,[esp-0x80]; L: mov [edx],ebx;
+#   add edx,4; cmp edx,esp; jb L; pop ebx; jmp 0x6C83D0. Arguments and globals as in 006c83d0.yaml; the queue is all zero.
+# Cases: a24 plain (both top bits clear), so the stack word's bit 31 is kept 0; a24 with bit 30 set 1; with bit 31 set 2; 0 3;
+#   a plain a24 on a stack word with bit 31 clear 4; al 0: nothing built 5.
+poke: [{address: 0x006C7190, bytes: "538B1D00324A018D542480891A83C20439E272F75BE926120000"}]
+args:
+  - {name: has, kind: int, reg: eax}
+  - {name: key, kind: int, reg: ecx}
+  - {name: q, kind: int, edges: bounded, min: 0x014FF4A0, max: 0x014FF4A0, default: 0x014FF4A0}
+  - {name: a0c, kind: int, default: 0x11111111}
+  - {name: a10, kind: int, default: 0x22222222}
+  - {name: a14, kind: int, default: 0x33333333}
+  - {name: a18, kind: int, default: 0x44}
+  - {name: a1c, kind: int, default: 0x55}
+  - {name: a20, kind: int, default: 0x66}
+  - {name: a24, kind: int, default: 0x11111111}
+  - {name: a28, kind: int, default: 0x88888888}
+  - {name: a2c, kind: int, default: 0x99999999}
+  - {name: a30, kind: int, default: 0xAA}
+  - {name: a34, kind: int, default: 0x01}
+  - {name: a38, kind: int, default: 0x01}
+  - {name: a3c, kind: int, default: 0xCCCCCCCC}
+  - {name: a40, kind: int, default: 0xDD}
+  - {name: queue, kind: global, address: 0x014FF4A0, size: 0x11020, fields: [{name: use3, offset: 0x1F0, kind: u8, default: 0}]}
+  - {name: cur, kind: global, address: 0x01176198, size: 2, fields: [{name: c, offset: 0, kind: u16, edges: bounded, min: 5, max: 5, default: 5}]}
+  - {name: residue, kind: global, address: 0x014A3200, size: 4, fields: [{name: v, offset: 0, kind: int, default: "0x80000000"}]}
+capture: ["mem:0x014FF760:0x88", eax]
+cases:
+  - {has: 1, key: 0x1234}
+  - {has: 1, key: 0x1234, a24: 0x77777777}
+  - {has: 1, key: 0x1234, a24: "0x80000005"}
+  - {has: 1, key: 0x1234, a24: 0}
+  - {has: 1, key: 0x1234, residue: {v: 0x12345678}}
+  - {has: 0, key: 0x1234}
