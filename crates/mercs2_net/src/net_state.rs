@@ -639,7 +639,9 @@ pub const CHANNEL_SEARCH: u16 = 0x384;
 /// The modulus of the cursor step in `0x6C7880` (`mov ecx,0x383`).
 pub const CHANNEL_WRAP: i32 = 0x383;
 
-/// One slot of the net state table (`0x18` bytes from `+0x20`; vtable `0xBB0A34` at `+0`, not modelled).
+/// One slot of the net state table (`0x18` bytes from `+0x20`; vtable `0xBB0A34` at `+0`, not modelled): a layer record
+/// with its outgoing half `+4..+0xC` (key, id, flags), its incoming half `+0xC..+0x14` (the same three) and the pending
+/// bits. `0x6F9D50` clears both halves, `0x6F9DF0` copies the incoming one over the outgoing one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChannelSlot {
     /// `+4`: the key `0x6C7880` searches for.
@@ -648,9 +650,14 @@ pub struct ChannelSlot {
     pub id: u16,
     /// `+0xA`: bits 0..2 the kind, `0x8` in use.
     pub flags: u16,
-    /// `+0x12`: `0x6C77B0` clears bit `0x20` after the slot took a message.
+    /// `+0xC`: the incoming key.
+    pub incoming_key: u32,
+    /// `+0x10`: the incoming id.
+    pub incoming_id: u16,
+    /// `+0x12`: the incoming flags, laid out as `flags`. `0x6C77B0` clears bit `0x20` after the slot took a message.
     pub flags_12: u16,
-    /// `+0x14`: bit 0 cleared by the element constructor `0x6C71B0`; bit 1 set by `0x6C7320` and `0x6C7390`.
+    /// `+0x14`, the pending bits: bit 0 cleared by the element constructor `0x6C71B0`; bit 1, a send is pending, set by
+    /// `0x6C7320` and `0x6C7390`; bit 2, an incoming half is pending, cleared by `0x6F9DF0`.
     pub flags_14: u8,
 }
 
