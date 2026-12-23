@@ -82,9 +82,10 @@ fn fn_006c96c0_connected() {
         let net = c.inputs[3][0] != 0;
         let mode = word(&c.inputs[4], 0);
         let mut s = Session::new();
+        s.net_mode = mode;
         s.enabled = c.inputs[5][0] != 0;
         if word(&c.inputs[6], 0) != 0 {
-            s.connection = Some(Connection { mode, up: c.inputs[1][9] != 0, state: word(&c.inputs[2], 0x24) });
+            s.connection = Some(Connection { up: c.inputs[1][9] != 0, state: word(&c.inputs[2], 0x24) });
         }
         let al = (c.output_u32(0) & 0xFF) as u8;
         assert_eq!(u8::from(s.connected(net)), al, "case {}", c.index);
@@ -108,8 +109,9 @@ fn fn_006c9700_online() {
         let mut s = Session::new();
         s.enabled = c.inputs[5][0] != 0;
         s.server_online = srv != 0;
+        s.net_mode = mode;
         if word(&c.inputs[6], 0) != 0 {
-            s.connection = Some(Connection { mode, up: c.inputs[1][9] != 0, state: word(&c.inputs[2], 0x24) });
+            s.connection = Some(Connection { up: c.inputs[1][9] != 0, state: word(&c.inputs[2], 0x24) });
         }
         let al = (c.output_u32(0) & 0xFF) as u8;
         let want_al = if s.connected(net) { srv } else { 0 };
@@ -205,7 +207,8 @@ fn fn_006c8de0_refresh_enabled() {
         let (flag, mode) = (word(&c.inputs[1], 0), word(&c.inputs[2], 0));
         let mut s = Session::new();
         s.enabled = c.inputs[3][0] != 0;
-        let goes_on = s.refresh_enabled(flag, mode);
+        s.net_mode = mode;
+        let goes_on = s.refresh_enabled(flag);
         assert_eq!(u8::from(s.enabled), c.outputs[0][0], "case {} +0x158", c.index);
         let seen = calls(&c.outputs[1], &[&[0], &[4]]);
         if goes_on {
