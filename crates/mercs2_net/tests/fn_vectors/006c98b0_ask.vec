@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x006c98b0
 # name: network manager hosting request, 0x6C98B0 (Session::host_game), the box and 0x6CCB00 answer 1
-# spec_sha256: 2e579339789cb69a53caa2ad008ecb6192c2cfa17011b0b23cfea98bad5ee885
+# spec_sha256: 481d4a3f3bc8fbd768dd53e7bae2c59ed37ca35f8688b4272e708ff05531a2c5
 # convention: thiscall
 # pops: 4
 # fpu_cw: 0x027f
