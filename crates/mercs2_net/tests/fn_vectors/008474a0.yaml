@@ -1,0 +1,62 @@
+name: "0x8474A0 (eax: block): maps the alternate core's state to +0x18 and posts onlineConnectionFailure"
+function: 0x008474a0
+convention: cdecl
+fpu_cw: 0x027F
+# Slot 0x0C of the alternate core is code returning [0x017DA000], so each case can give its own state. [0x1176054] holds
+# 0x017CE77C, so that [[0x1176054]+0xA884] is the word at 0x017D9000. 0x61C550 (esi = owner, edi = the event's name, three
+# stack words; ret 0xC) posts the Lua event.
+poke: [{address: 0x00973800, bytes: "A100A07D01C3"}, {address: 0x01176054, bytes: "7CE77C01"}]
+stubs:
+  - {name: x9828d0, convention: cdecl, args: [], returns: 0, at: 0x009828D0}
+  - {name: xdad0, convention: cdecl, args: [], returns: 0x017D0C80, at: 0x0096DAD0}
+  - {name: x61c550, convention: stdcall, args: [{name: owner, reg: esi}, {name: event, reg: edi}, {name: p}, {name: a}, {name: b}], returns: 0, at: 0x0061C550}
+args:
+  - {name: blk, kind: int, reg: eax, min: 0x017D7000, max: 0x017D7000, edges: bounded, default: 0x017D7000}
+  - {name: block, kind: global, address: 0x017D7000, size: 0x1C, fields: [{name: c, offset: 0xC, kind: u8}, {name: d, offset: 0xD, kind: u8}, {name: e, offset: 0xE, kind: u8}, {name: w, offset: 0x18, kind: int}]}
+  - {name: state, kind: global, address: 0x017DA000, size: 4, fields: [{name: s, offset: 0, kind: int}]}
+  - {name: owner, kind: global, address: 0x017D9000, size: 4, fields: [{name: o, offset: 0, kind: int}]}
+  - {name: obj_alt, kind: global, address: 0x017D0C80, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2800, max: 0x017D2800, edges: bounded, default: 0x017D2800}]}
+  - {name: vt_alt, kind: global, address: 0x017D2800, size: 0x80, fields: [{name: f, offset: 0x0C, kind: int, min: 0x00973800, max: 0x00973800, edges: bounded, default: 0x00973800}]}
+capture: [calls, "mem:0x017D7000:0x1C"]
+cases:
+  # flags none
+  - {state: {s: 0}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  - {state: {s: 1}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  - {state: {s: 2}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  - {state: {s: 3}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  - {state: {s: 4}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  - {state: {s: 5}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  - {state: {s: 6}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  - {state: {s: -1}, owner: {o: 1}, block: {c: 0, d: 0, e: 0, w: 9}}
+  # +0x0D set (with the others)
+  - {state: {s: 0}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: 1}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: 2}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: 3}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: 4}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: 5}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: 6}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: -1}, owner: {o: 1}, block: {c: 1, d: 1, e: 1, w: 9}}
+  # +0x0E set, +0x0D clear
+  - {state: {s: 0}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: 1}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: 2}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: 3}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: 4}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: 5}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: 6}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: -1}, owner: {o: 1}, block: {c: 1, d: 0, e: 1, w: 9}}
+  # only +0x0C set
+  - {state: {s: 0}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: 1}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: 2}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: 3}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: 4}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: 5}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: 6}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: -1}, owner: {o: 1}, block: {c: 1, d: 0, e: 0, w: 9}}
+  # no owner
+  - {state: {s: 0}, owner: {o: 0}, block: {c: 1, d: 1, e: 1, w: 9}}
+  - {state: {s: 1}, owner: {o: 0}, block: {c: 1, d: 0, e: 1, w: 9}}
+  - {state: {s: 5}, owner: {o: 0}, block: {c: 1, d: 0, e: 0, w: 9}}
+  - {state: {s: 4}, owner: {o: 0}, block: {c: 0, d: 0x80, e: 0, w: 9}}
