@@ -1,0 +1,30 @@
+name: "0x6D0AD0: the four bytes it writes through 0x6D30F0"
+function: 0x006d0ad0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# 006d0ad0.yaml with 0x6D30F0 running as the exe has it (msvcr80's floor: needs --dump). XMM4/XMM3/XMM2 = 50.0 (0xB984AC),
+# XMM1/XMM7 = -50.0 (0xBEAC30), XMM5 = -100.0 (0xBEAAE8). The destination is 8 bytes; four are written. No branch.
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - name: dest
+    kind: inout
+    reg: eax
+    size: 8
+  - name: v
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -100, max: 100, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -100, max: 100, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -100, max: 100, edges: none}
+capture: ["out:dest"]
+cases:
+  - {v: {x: 0, y: 0, z: 0}}
+  - {v: {x: nan, y: inf, z: -0}}
+  - {v: {x: -50, y: -100, z: -50}}
+  - {v: {x: 50, y: 50, z: 50}}
+  - {v: {x: 1, y: nan, z: nan}}
+generate: {seed: 0x6D0AD0, count: 40, edges: false}
