@@ -712,7 +712,7 @@ impl Session {
     /// calls `0x846760` with the inner object + `0x38`, `arg` and 1.
     ///
     /// A method of the leaderboard screen, not of the game list: `0x846760` asks the rank service (GetRankedStats).
-    pub fn lobby_select(&mut self, host: &mut dyn NetHost, arg: u32) {
+    pub fn leaderboard_ranked_stats(&mut self, host: &mut dyn NetHost, arg: u32) {
         if !self.ready(host) {
             return;
         }
@@ -727,7 +727,7 @@ impl Session {
     /// `edi` = `0xBCFD80`, three zero words).
     ///
     /// A method of the leaderboard screen, not of the game list: `0x846760` asks the rank service (GetRankedStats).
-    pub fn lobby_name_select(&mut self, host: &mut dyn NetHost, name: &[u8]) {
+    pub fn leaderboard_ranked_stats_by_name(&mut self, host: &mut dyn NetHost, name: &[u8]) {
         if !self.ready(host) {
             return;
         }
@@ -756,7 +756,7 @@ impl Session {
     /// `edi` = 1; then as `0x6CA470` ends.
     ///
     /// A method of the leaderboard screen, not of the game list: `0x8468F0` asks the rank service (GetTopN).
-    pub fn lobby_select_default(&mut self, host: &mut dyn NetHost, arg: u32) {
+    pub fn leaderboard_top(&mut self, host: &mut dyn NetHost, arg: u32) {
         if !self.ready(host) {
             return;
         }
@@ -1159,7 +1159,7 @@ impl Session {
     /// `a` - 0xF otherwise; then the name is cleared (`memset`, 0x40). Without a name: the three bytes equal to "BC\0"
     /// (`0xBBD158`) and `b` not 0.0 give `[[0x1176054]+0x3594]` = 1000000000 and `[[0x1176054]+0x3590]` = `b`, or `[0xBEAA2C]` (-0.0) - `b` for a
     /// positive `b`, truncated (`cvttss2si`); any other row gives `[..+0x3590]` = 0xFFFFFFFF and `[..+0x3594]` = `b` truncated (`fistp`).
-    pub fn lobby_player_row(&mut self, host: &mut dyn NetHost, row: &[u8]) {
+    pub fn leaderboard_player_row(&mut self, host: &mut dyn NetHost, row: &[u8]) {
         let a = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
         let b = f32::from_bits(u32::from_le_bytes([row[4], row[5], row[6], row[7]]));
         self.lobby.field_168 = a;
