@@ -1,0 +1,41 @@
+# 0x5733D0 RemarkBoxes::store_cue (post.rs). eax = a cue record (24 bytes), ecx = the mind. With the byte +0x1744 of
+# the mind 0, the 24 bytes go to +0x1734, and for a kind (+4) of 0xB00CF020 or 0x74DC4E1B 1.0 then goes to +0x1740.
+# Branches: full, empty, each of the two kinds, another kind.
+name: fn_005733d0
+function: 0x005733d0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: cue
+    kind: global
+    address: 0x017C9000
+    size: 24
+    fields:
+      - {name: speaker, offset: 0, kind: int}
+      - {name: kind, offset: 4, kind: int}
+      - {name: a08, offset: 8, kind: int}
+      - {name: seconds, offset: 12, kind: int}
+      - {name: flag, offset: 16, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: a14, offset: 20, kind: int}
+  - name: box
+    kind: global
+    address: 0x017CB734
+    size: 24
+    fields:
+      - {name: b0, offset: 0, kind: int}
+      - {name: b1, offset: 4, kind: int}
+      - {name: b2, offset: 8, kind: int}
+      - {name: b3, offset: 12, kind: int}
+      - {name: full, offset: 16, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: b5, offset: 20, kind: int}
+  - {name: record, kind: int, reg: eax, min: 0x017C9000, max: 0x017C9000, default: 0x017C9000, edges: none}
+  - {name: mind, kind: int, reg: ecx, min: 0x017CA000, max: 0x017CA000, default: 0x017CA000, edges: none}
+capture: ["mem:0x017CB734:24"]
+cases:
+  - {}
+  - {cue: {kind: 0xB00CF020}}
+  - {cue: {kind: 0x74DC4E1B}}
+  - {cue: {kind: 0x74DC4E1C}}
+  - {box: {full: 1}}
+  - {box: {full: 1}, cue: {kind: 0xB00CF020}}
+generate: {seed: 132, count: 40}
