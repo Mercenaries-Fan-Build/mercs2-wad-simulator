@@ -460,8 +460,11 @@ fn fn_006c98b0_copy_block() {
             ..Host::default()
         };
         s.host_game(&mut host, record);
-        assert_eq!(s.lobby.block_d9c8[..], c.outputs[0][0xD9C8..0xDA60], "case {}: the block", c.index);
-        assert_eq!(s.lobby.record_78[..], c.outputs[0][0x78..0x144], "case {}: +0x78", c.index);
-        assert_eq!(s.lobby.field_164.to_le_bytes()[..], c.outputs[0][0x164..0x168], "case {}: +0x164", c.index);
+        // the whole manager: the case's bytes with the three things the method writes
+        let mut after = manager.to_vec();
+        after[0x78..0x144].copy_from_slice(&s.lobby.record_78);
+        after[0x164..0x168].copy_from_slice(&s.lobby.field_164.to_le_bytes());
+        after[0xD9C8..0xDA60].copy_from_slice(&s.lobby.block_d9c8);
+        assert_eq!(after, c.outputs[0], "case {}: the manager", c.index);
     }
 }
