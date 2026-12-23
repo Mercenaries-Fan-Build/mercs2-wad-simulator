@@ -1,0 +1,47 @@
+# 0x008424B0: Endpoint::open_first. esi = the endpoint; stack: a pointer to the 8-byte address, the route word; ret 8.
+# 0x00843200 on slot 0 (+0x10), then slot +0/+4 = the address, +0x71 = 1, +0x60 = 0, +0x5C = 3, +0x68 = +0x6C = route, and the
+# handler's virtual [[[esi+0x7414]]+4](this [esi+8], esi, 0) (thiscall, the stub `opened`).
+# Slot i is at +0x10 + 0x74*i; its queues at +0x24 and +0x40 (head, tail, count). Pool and SecuROM slot as in 00840690.yaml.
+# Stale stack words: the region below the entry stack pointer (global `stk`) is filled with 0xA5: slot +4 is overwritten by the
+# address, released nodes' +0x10 is 0xA5A40000.
+# Branches: none of its own; the cases vary what the reset finds in slot 0.
+function: 0x008424B0
+name: fn_008424b0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245ACD0, bytes: "20BB08A0"}]
+stubs:
+  - {name: opened, convention: thiscall, args: [{name: self}, {name: context}, {name: endpoint}, {name: index}], returns: 0}
+args:
+  - {name: self, kind: inout, reg: esi, size: 0x745C, fields: [
+      {name: ctx, offset: 0x8, kind: int, default: 0x0C0C0C0C},
+      {name: s0a, offset: 0x10, kind: int, default: 0x01010101}, {name: s0b, offset: 0x14, kind: int, default: 0x02020202},
+      {name: s0f8, offset: 0x18, kind: int, default: 7}, {name: s0ack, offset: 0x1C, kind: int, default: 8}, {name: s0t14, offset: 0x24, kind: int, default: 0x3F800000},
+      {name: s0ph, offset: 0x34, kind: int, default: 0}, {name: s0pt, offset: 0x38, kind: int, default: 1}, {name: s0pc, offset: 0x3C, kind: int, default: 2},
+      {name: s0hh, offset: 0x50, kind: int, default: 2}, {name: s0ht, offset: 0x54, kind: int, default: 2}, {name: s0hc, offset: 0x58, kind: int, default: 1},
+      {name: s0state, offset: 0x6C, kind: int, default: 9}, {name: s0sub, offset: 0x70, kind: int, default: 9}, {name: s0f64, offset: 0x74, kind: int, default: 9},
+      {name: s0taken, offset: 0x80, kind: u8, default: 1}, {name: s0open, offset: 0x81, kind: u8, default: 0},
+      {name: count, offset: 0x7410, kind: int, default: 2}, {name: handler, offset: 0x7414, kind: ptr, to: h}]}
+  - {name: address, kind: ptr, to: addr}
+  - {name: route, kind: int, min: 0, max: 7, edges: none, default: 5}
+  - {name: addr, kind: heap, size: 8, fields: [{name: lo, offset: 0, kind: int, default: 0x11223344}, {name: hi, offset: 4, kind: int, default: 0x55667788}]}
+  - {name: h, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x14, fields: [{name: opened, offset: 4, kind: stub, to: opened}]}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x5A, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: 1}, {name: n0prev, offset: 0x04, kind: int, default: -1},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: 0},
+      {name: n2next, offset: 0x48, kind: int, default: -1}, {name: n2prev, offset: 0x4C, kind: int, default: -1},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: -1}]}
+  - {name: free, kind: heap, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: stk, kind: global, address: 0x0F0EFE00, size: 0x200, fill: 0xA5, fields: [{name: last, offset: 0x1FC, kind: int, default: -1515870811}]}
+capture: ["mem:0x0E000110:0xE8", "out:nodes", "out:free", calls]
+cases:
+  - {}
+  - {route: 0}
+  - {self: {s0pc: 0, s0hc: 0}}
+  - {self: {s0open: 1, s0taken: 0, count: 0}}
