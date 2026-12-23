@@ -555,7 +555,8 @@ impl Session {
 
     /// `0x6CC1A0` (`ret 0xC`, the third stack word unused): with a shell movie from `0x609940([0x1175FB0])` whose `+0x1E8` is
     /// 3, invokes `pleaseWaitStop` (`0xBCFE38`). Then, when the low byte of `arg0` is set, the movie is asked for again and
-    /// `ViewEATerms` (`0xBCFE48`) is invoked with the boolean true and the number word `arg1` (type 4).
+    /// `ViewEATerms` (`0xBCFE48`) is invoked with the boolean true and the string `arg1` points to (`arg1` is the pointer,
+    /// type word 4).
     pub fn view_terms(host: &mut dyn NetHost, arg0: u32, arg1: u32) {
         let movie = shell_movie(host);
         if let Some(movie) = movie {
