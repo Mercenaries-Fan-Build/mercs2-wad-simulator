@@ -1,0 +1,29 @@
+# 0x004EC3C0 (eax = the manager, one stack f32 `secs`, `ret 4`): the restore. Writes [0xDCD430] = 1 (the start buffer's +0x10), calls
+# 0x4EBF90(mgr+0x1C, mgr+0x20) with esi = the manager (a recording stub, `ret 8`), then `comiss secs, 0 ; jc`: mgr+0x10 = secs unless secs is
+# below 0 or unordered.
+# Branches: secs >= 0 and secs < 0 / NaN: the edge values and draws.
+function: 0x004EC3C0
+name: fn_004ec3c0
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: change, at: 0x004EBF90, convention: stdcall, args: [{name: key}, {name: setting}], returns: 0}
+args:
+  - name: mgr
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: duration, offset: 0x10, kind: f32, min: -1, max: 4, default: 2}
+      - {name: elapsed, offset: 0x14, kind: f32, min: -1, max: 4, default: 0.5}
+      - {name: key, offset: 0x1C, kind: int, min: 1, max: 1000000, default: 0x000CC774}
+      - {name: setting, offset: 0x20, kind: int, min: 1, max: 1000000, default: 0x0001C11C}
+  - {name: self, kind: ptr, to: mgr, reg: eax}
+  - {name: secs, kind: f32, min: -2, max: 8, default: 0.6}
+capture: [calls, "out:mgr", "mem:0x00DCD430:4"]
+cases:
+  - {}
+  - {secs: 0}
+  - {secs: "-0"}
+  - {secs: -1}
+  - {secs: "nan"}
+generate: {seed: 12, count: 60, edges: true}
