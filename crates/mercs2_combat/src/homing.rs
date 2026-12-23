@@ -443,9 +443,9 @@ pub struct WeaponHold {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetRow {
     pub cache: HomingTargetCache,
-    /// `+0x24`: what a seeker of kind 1 reads (the heat, INFERRED from `HomingTarget`'s order).
+    /// `+0x24`: the `HomingTarget` record's heat (`0x006692AF`), what a seeker of kind 1 reads.
     pub heat: f32,
-    /// `+0x28`: what a seeker of kind 2 reads (the radar, likewise).
+    /// `+0x28`: the record's radar (`0x006692BF`), what a seeker of kind 2 reads.
     pub radar: f32,
     /// `+0x2C`: the `HomingTarget` record's `+0x08` (`Grapple`); the lock-on pass does not read it.
     pub grapple: f32,
@@ -466,8 +466,9 @@ pub trait HomingRowHost {
 /// [`RuntimeHomingWeapon::built`] with the ammo's turn rate and lose angle, in radians, and its detonation radius.
 /// The exe inserts it into pool `0x017BF6C0` under the weapon's guid; the caller does.
 ///
-/// For a row new to the pool the exe also adds 1 to the container's count `[0x017BF6F0]` and, with `[0x00CFB58A]`
-/// set, reports the attach to `0x00665590` with the id `[0x017BF6AC]`; both are logged once, not done.
+/// For a row new to the pool the exe also adds 1 to the container's change stamp `[0x017BF6F0]` (its `+0x48`,
+/// which only makes cached row handles look again, and the port keeps none) and, with `[0x00CFB58A]` set, reports
+/// the attach to `0x00665590` with the id `[0x017BF6AC]`; both are logged once, not done.
 pub fn add_lock_row<H: HomingRowHost + ?Sized>(weapon: u32, host: &mut H) -> Result<Option<RuntimeHomingWeapon>, String> {
     let ammo = host.weapon_ammo(weapon)?;
     let Some(record) = host.homing_projectile(ammo)? else { return Ok(None) };
@@ -479,7 +480,7 @@ pub fn add_lock_row<H: HomingRowHost + ?Sized>(weapon: u32, host: &mut H) -> Res
     };
     static COUNT: Once = Once::new();
     static REPORT: Once = Once::new();
-    COUNT.call_once(|| println!("[unported] 0x017BF6F0 the RuntimeHomingWeapon count is not kept"));
+    COUNT.call_once(|| println!("[unported] 0x017BF6F0 the RuntimeHomingWeapon change stamp is not kept"));
     REPORT.call_once(|| println!("[unported] 0x00665590 the RuntimeHomingWeapon attach reports are not made"));
     Ok(Some(row))
 }
@@ -490,8 +491,8 @@ pub fn add_lock_row<H: HomingRowHost + ?Sized>(weapon: u32, host: &mut H) -> Res
 /// five are whatever the exe's stack held, so the caller says what that is. The exe inserts the row into pool
 /// `0x017BF760`; the caller does. A thing without the record is an error, as the exe reads through it.
 ///
-/// For a row new to the pool the exe also adds 1 to `[0x017BF790]` and reports the attach to `0x00665590` with the
-/// id `[0x017BF74C]`; both are logged once, not done.
+/// For a row new to the pool the exe also adds 1 to the container's change stamp `[0x017BF790]` and reports the
+/// attach to `0x00665590` with the id `[0x017BF74C]`; both are logged once, not done.
 pub fn add_target_row<H: HomingRowHost + ?Sized>(
     guid: u32,
     unwritten_flags: u8,
@@ -503,7 +504,7 @@ pub fn add_target_row<H: HomingRowHost + ?Sized>(
     let flags = (unwritten_flags & 0xF8) | (u8::from(record.needs_driver) << 2);
     static COUNT: Once = Once::new();
     static REPORT: Once = Once::new();
-    COUNT.call_once(|| println!("[unported] 0x017BF790 the RuntimeHomingTarget count is not kept"));
+    COUNT.call_once(|| println!("[unported] 0x017BF790 the RuntimeHomingTarget change stamp is not kept"));
     REPORT.call_once(|| println!("[unported] 0x00665590 the RuntimeHomingTarget attach reports are not made"));
     Ok(TargetRow {
         cache: HomingTargetCache { frame_key: guid, model_key: guid, flags },
@@ -755,7 +756,8 @@ pub fn run_lock_machine<H: LockHost + ?Sized>(
                     Some(_) if row.target != seen => {
                         row.timer = record.lock_time;
                         if record.minimum > 0.0 {
-                            // `0x0052DF51`: the minimum over the quality the last ray took, which is that minimum.
+                            // `0x0052DF51`: the minimum over the record's minimum again, which is also the quality
+                            // this iteration's ray takes (both are the `+0x04` loaded at `0x0052DDFA`).
                             let quality = record.minimum;
                             let scaled = (record.minimum / quality) * record.lock_time;
                             // `comiss; jbe`: a NaN stays.
