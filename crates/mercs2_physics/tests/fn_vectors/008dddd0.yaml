@@ -1,0 +1,53 @@
+name: "hkpEntity::addEntityListener, 0x8DDDD0: put the listener into the first emptied slot of the +0xCC block's second array, or append it"
+function: 0x008dddd0
+convention: thiscall
+pops: 4
+# fpu_cw 0x027F: integer code only.
+fpu_cw: 0x027F
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+libraries: [msvcr80.dll]
+# Reads (PROVEN, disassembly 0x8DDDD0..0x8DDEA2): ecx = the entity, [ecx+0xCC] = the block, [esp+4] = the listener. A null
+# block is allocated from the thread's pool (TlsGetValue([0xDFE750]), free list head +0x48, count +0x4C): both arrays data 0,
+# count 0, capacity word 0x8000. The array is at block+8 (data +0, u16 count +4, u16 capacity +6). Slots are scanned from 0
+# for a zero; found: the listener goes there. None (or count 0): when count == capacity & 0x3FFF the array grows through
+# 0x894830 (which runs as the code, its pool alloc 0x88CB70 bumped), then data[count] = listener, count += 1.
+# Branches: emptied slot at 0 / in the middle / at the end, no emptied slot (append), count 0 (append), no block (allocate,
+# then grow from capacity 0). The grown array is in allocator memory, which is not captured.
+poke:
+  - {address: 0x00DFE750, bytes: "05000000"}
+thread: {tls_slots: {5: pool}}
+args:
+  - {name: this, kind: this, size: 0xD0, fields: [{name: blk, offset: 0xCC, kind: ptr, to: blk}]}
+  - {name: listener, kind: int, min: 1, max: 9, edges: bounded}
+  - {name: blk, kind: heap, size: 0x10, fields: [
+      {name: data, offset: 8, kind: ptr, to: arr},
+      {name: count, offset: 0xC, kind: u16, min: 0, max: 7, edges: bounded},
+      {name: cap, offset: 0xE, kind: u16, min: 0x8008, max: 0x8008}]}
+  - {name: arr, kind: heap, size: 0x20, fields: [
+      {name: a0, offset: 0x00, kind: int, min: 0, max: 3, edges: bounded},
+      {name: a1, offset: 0x04, kind: int, min: 0, max: 3, edges: bounded},
+      {name: a2, offset: 0x08, kind: int, min: 0, max: 3, edges: bounded},
+      {name: a3, offset: 0x0C, kind: int, min: 0, max: 3, edges: bounded},
+      {name: a4, offset: 0x10, kind: int, min: 0, max: 3, edges: bounded},
+      {name: a5, offset: 0x14, kind: int, min: 0, max: 3, edges: bounded},
+      {name: a6, offset: 0x18, kind: int, min: 0, max: 3, edges: bounded},
+      {name: a7, offset: 0x1C, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: pool, kind: heap, size: 0x50, fields: [
+      {name: free, offset: 0x48, kind: ptr, to: fresh},
+      {name: nfree, offset: 0x4C, kind: int, min: 1, max: 1}]}
+  - {name: fresh, kind: heap, size: 0x10}
+capture: ["out:this", "out:blk", "out:arr", "out:fresh"]
+cases:
+  - {blk: {count: 0}, listener: 5}
+  - {blk: null, listener: 5}
+  - {blk: {count: 3}, listener: 6, arr: {a0: 0, a1: 1, a2: 2}}
+  - {blk: {count: 3}, listener: 6, arr: {a0: 1, a1: 0, a2: 2}}
+  - {blk: {count: 3}, listener: 6, arr: {a0: 1, a1: 2, a2: 0}}
+  - {blk: {count: 3}, listener: 6, arr: {a0: 1, a1: 2, a2: 3}}
+  - {blk: {count: 7}, listener: 8, arr: {a0: 1, a1: 2, a2: 3, a3: 1, a4: 2, a5: 3, a6: 1, a7: 0}}
+generate: {seed: 5, count: 60, edges: false}
