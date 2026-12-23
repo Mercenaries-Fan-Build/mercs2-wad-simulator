@@ -1,0 +1,24 @@
+name: network manager join by name, 0x6C97B0, the strncpy into the manager (Session::join_by_name)
+function: 0x006c97b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+# As 006c97b0_ask1.yaml with the manager as a buffer (0xF140 bytes, 0xAA; this = mgr + 0x14), so that the strncpy of the name
+# to +0xF0E5 (0x3F bytes) runs in the harness and the whole manager is compared. [inner+8] is 0 (no 0x844B60 call), the box
+# answers 0.
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}], returns: 0, at: 0x00615680}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: name, kind: in, size: 0x60}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, default: 0}, {name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: mgr, kind: inout, size: 0xF140, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, default: 1}]}
+capture: ["out:mgr", calls]
+cases:
+  - {name: "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {name: "4a656e6e6966657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {name: "4142434445464748494a4b4c4d4e4f505152535455565758595a6162636465666768696a6b6c6d6e6f707172737475767778797a3031323334353637383941424344454647484900000000000000000000000000000000000000000000000000"}
