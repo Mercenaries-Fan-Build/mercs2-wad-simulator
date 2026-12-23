@@ -1,0 +1,17 @@
+# 0x005F7910 on a label longer than 255 bytes (see 005f7910.yaml): 300 bytes of 'a', hashed cut to 255.
+function: 0x005f7910
+name: fn_005f7910_long
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+poke:
+  - {address: 0x02460048, bytes: "ff000000"}
+args:
+  - {name: begin, kind: ptr, to: txt, reg: eax}
+  - {name: end, kind: ptr, to: txt, at: 300, reg: ecx}
+  - {name: txt, kind: heap, size: 304, fill: 0x61, fields: [{name: last, offset: 303, kind: u8, default: 0}]}
+capture: [eax]
+cases:
+  - {}
