@@ -1,0 +1,15 @@
+name: "0x409DE0: the first link of an instance built for a node"
+# EDX = the instance, EDI = the node. The instance holds its links at +0x4C (an array when +0x54 is not 0, else
+# +0x4C is the one link), their number at +0x50; a link's node is at +0x4C. Answers the link in EAX, 0 if none.
+function: 0x00409DE0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: instance, kind: this, size: 0x58, reg: edx, fields: [{name: links, offset: 0x4C, kind: ptr, to: array}, {name: count, offset: 0x50, kind: int, min: 0, max: 3, edges: bounded}, {name: flag, offset: 0x54, kind: int, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: node, kind: int, reg: edi, min: 0, max: 3, edges: bounded}
+  - {name: array, kind: heap, size: 0x0C, fields: [{name: l0, offset: 0, kind: ptr, to: link0}, {name: l1, offset: 4, kind: ptr, to: link1}, {name: l2, offset: 8, kind: ptr, to: link2}]}
+  - {name: link0, kind: heap, size: 0x50, fields: [{name: node, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: link1, kind: heap, size: 0x50, fields: [{name: node, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: link2, kind: heap, size: 0x50, fields: [{name: node, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded}]}
+capture: [eax]
+generate: {seed: 409, count: 120, edges: true}
