@@ -2,8 +2,8 @@ name: the guided missile's step, 0x52CBB0 (FUN_0052CBB0, homing::step_missile), 
 function: 0x0052cbb0
 convention: stdcall
 pops: 12
-# The main thread's x87 control word: the one caller 0x675E50 is the RuntimeHomingProjectile pool's pass, called from
-# 0x4C997D.
+# The main thread's x87 control word, INFERRED: the one caller 0x675E50 is the RuntimeHomingProjectile pool's pass,
+# called from 0x4C997D; which thread runs that has not been read.
 fpu_cw: 0x027F
 imports: auto
 libraries: [msvcr80.dll, d3dx9_36.dll]
