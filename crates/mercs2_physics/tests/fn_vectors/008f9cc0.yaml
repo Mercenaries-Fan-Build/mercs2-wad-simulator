@@ -8,7 +8,9 @@ pops: 0
 # `jmp 0x8F9BC0` (008f9bc0.yaml). Here every listener's slot +4 is 0x8F9E00 (addPhantomListener), which appends the phantom to the
 # listener's own +0x8C array; compared: each listener's count word and larr[0], the phantom's own count word and entries after the tail.
 fpu_cw: 0x027F
-slots: auto
+# The tail is run as its plain twin 0x8F9C00: the poke puts `jmp 0x8F9C00` at 0x8F9BC0.
+poke:
+  - {address: 0x008F9BC0, bytes: "e93b000000"}
 args:
   - {name: this, kind: this, size: 0xA0, fields: [
       {name: data, offset: 0x8C, kind: ptr, to: ents},
