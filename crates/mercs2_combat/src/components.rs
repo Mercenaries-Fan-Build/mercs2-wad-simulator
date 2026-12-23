@@ -125,7 +125,7 @@ pub struct RuntimeWeapon {
 /// A frame as the fire path passes it (`FUN_0051A4A0` writes one, `FUN_0051E2B0` reads and writes
 /// one): `+0x00` position, `+0x0C` a counter the writers bump (`add [out+0xC], 1` at `0x0051A56A`,
 /// `add [out+0xC], 2` at `0x0051E497`), `+0x10` quaternion x, y, z, w.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WeaponFrame {
     pub pos: [f32; 3],
     pub stamp: u32,
@@ -560,6 +560,52 @@ pub struct RuntimeHomingProjectile {
     pub age: f32,
     /// `+0x54`: [`HOMING_NO_DELAY`], [`HOMING_AT_WEAPON_POINT`].
     pub flags: u8,
+}
+
+/// The words of a `RuntimeHomingProjectile` row (`0x017BF6F8`, stride `0x58`) that the seeker pass `FUN_0052E1F0`
+/// and the pool walk `FUN_0052DAA0` use and [`RuntimeHomingProjectile`] does not hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HomingSeek {
+    /// `+0x14`: the key of the handle at `+0x10`, the launching weapon's `HomingWeapon` record.
+    pub record_key: u32,
+    /// `+0x44`: the guid of a target being acquired in flight; 0 for none.
+    pub candidate: u32,
+    /// `+0x48`: the seconds left before the candidate becomes the target.
+    pub timer: f32,
+    /// `+0x50`: the handle of the world ray submitted last tick; 0 for none.
+    pub ray: u32,
+}
+
+/// The `RuntimeHomingWeapon` row (container `0x017BF6A8`, stride `0x54`, pool `0x017BF6C0`): the lock-on state of one
+/// weapon, keyed by the weapon's guid. The lock pass `FUN_0052E730` reads and writes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RuntimeHomingWeapon {
+    /// `+0x04`: the key of the handle at `+0x00`, the weapon's `HomingWeapon` record.
+    pub record_key: u32,
+    /// `+0x14`: the key of the handle at `+0x10`, the record that holds the weapon's owner.
+    pub weapon_key: u32,
+    /// `+0x20`: the launch keeps [`target`](Self::target) only when this is not above 0.
+    pub timer: f32,
+    /// `+0x24`: the locked target's guid; 0 for none.
+    pub target: u32,
+    /// `+0x28`: the point a wire-guided missile steers to.
+    pub aim: [f32; 3],
+    /// `+0x34`: the wire-guided missiles of this weapon in flight.
+    pub missiles: u32,
+    /// `+0x38`: the handle of the wire-guided aim's world ray; 0 for none.
+    pub ray: u32,
+    /// `+0x3C`: the turn rate a launched missile takes.
+    pub turn_rate: f32,
+    /// `+0x40`: the detonation radius a launched missile takes.
+    pub radius: f32,
+    /// `+0x44`: the lose angle a launched missile takes.
+    pub lose_angle: f32,
+    /// `+0x48`: a target held after the trigger; 0 for none. While set the weapon takes no new lock.
+    pub hold_target: u32,
+    /// `+0x4C`: the seconds [`hold_target`](Self::hold_target) is still held.
+    pub hold_time: f32,
+    /// `+0x50`: the player told of a lock and not yet told it cleared; 0 for none.
+    pub notified: u32,
 }
 
 /// `RuntimeHomingProjectile+0x54` bit `0x1`: the step runs from the first tick (without it, nothing before 0.1 s
