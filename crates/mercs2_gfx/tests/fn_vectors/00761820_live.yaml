@@ -1,0 +1,42 @@
+# GASValue::IsEqual, 0x761820, with the running game's environment (thiscall, ECX = this value, [esp+4] = the environment
+# 0x1EADC6A0, [esp+8] = the other value, ret 8; AL = the answer): the rows a NULL environment cannot run. A value is as in
+# 00761820_num.yaml; +4 of a string is its node and of an object the object. The environment, the string nodes and the
+# objects are those of 00762090_live.yaml and 00762090_fall.yaml: 0x1EAC1AA0 "[object Object]", 0x1EAC1D70 "true",
+# 0x1F293E40 MovieClip.prototype, 0x1EC3E2C0 Object.prototype.
+# Branches reached: string against string (0x761925, node pointers); string against number and number against string
+# (ToNumber of a string that is no number is NaN, and two NaNs are equal); boolean against string; an object against a
+# string, a number or a boolean (ToPrimitive 0x762090 through the live valueOf answers the object, so 0x760290 refuses);
+# two objects.
+function: 0x00761820
+name: fn_00761820_live
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  - {name: strings, kind: dump, address: 0x294AA000, size: 0x3000}
+  # The C runtime's locale objects in the game's heap, on which its string-to-number call counts references.
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 3, max: 3, edges: none}, {name: w, offset: 4, kind: int, default: 0, edges: none}, {name: n, offset: 8, kind: f64}]}
+  - {name: env, kind: int, default: 0x1EADC6A0, edges: none}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 3, max: 3, edges: none}, {name: w, offset: 4, kind: int, default: 0, edges: none}, {name: n, offset: 8, kind: f64}]}
+capture: [eax]
+cases:
+  - {ecx: {t: 4, w: 0x1EAC1AA0}, s1: {t: 4, w: 0x1EAC1AA0}}
+  - {ecx: {t: 4, w: 0x1EAC1AA0}, s1: {t: 4, w: 0x1EAC1D70}}
+  - {ecx: {t: 4, w: 0x1EAC1D70}, s1: {t: 3, n: "nan"}}
+  - {ecx: {t: 4, w: 0x1EAC1D70}, s1: {t: 3, n: 1.0}}
+  - {ecx: {t: 3, n: "nan"}, s1: {t: 4, w: 0x1EAC1D70}}
+  - {ecx: {t: 3, n: 1.0}, s1: {t: 4, w: 0x1EAC1D70}}
+  - {ecx: {t: 4, w: 0x1EAC1D70}, s1: {t: 2, w: 1}}
+  - {ecx: {t: 2, w: 1}, s1: {t: 4, w: 0x1EAC1D70}}
+  - {ecx: {t: 5, w: 0x1F293E40}, s1: {t: 4, w: 0x1EAC1AA0}}
+  - {ecx: {t: 4, w: 0x1EAC1AA0}, s1: {t: 5, w: 0x1F293E40}}
+  - {ecx: {t: 5, w: 0x1EC3E2C0}, s1: {t: 3, n: 0.0}}
+  - {ecx: {t: 3, n: "nan"}, s1: {t: 5, w: 0x1EC3E2C0}}
+  - {ecx: {t: 5, w: 0x1EC3E2C0}, s1: {t: 2, w: 1}}
+  - {ecx: {t: 5, w: 0x1EC3E2C0}, s1: {t: 5, w: 0x1EC3E2C0}}
+  - {ecx: {t: 5, w: 0x1EC3E2C0}, s1: {t: 5, w: 0x1F293E40}}
