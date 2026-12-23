@@ -1,0 +1,113 @@
+# FUN_005C6C40 (pc-v10, 0x5C6C40..0x5C6D2F, 240 bytes): `Net.StartServer(name, level, script, max)`. Reads three
+# strings (0x59FA40; a failed read leaves the index where it is and takes the buffer 0x17C0BCC, 0x1175AB8, 0x1175B78)
+# and an integer (0x59F820; on failure [0x17C0DD0]). Calls 0x6B3560 (eax = name, edi = a record on its stack; stack:
+# level, script, integer, 1), posts what it returns through 0x4BDE40 and pushes true.
+# Both callees belong to other areas; stubbed. 0x6B3560 returns a marker word that the post receives.
+function: 0x005c6c40
+name: fn_005c6c40
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+stubs:
+  - name: server_record
+    convention: cdecl
+    args:
+      - {name: nm, reg: eax, bytes: 16}
+      - {name: level, bytes: 16}
+      - {name: script, bytes: 16}
+      - {name: max}
+      - {name: one}
+    returns: 0x0BADF00D
+    at: 0x006b3560
+  - name: post_net_event
+    convention: stdcall
+    args:
+      - {name: record}
+    returns: 0
+    at: 0x004bde40
+args:
+  - name: dmax
+    kind: global
+    address: 0x017c0dd0
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: int, default: 2}
+  - name: d1
+    kind: global
+    address: 0x017c0bcc
+    size: 16
+    fields:
+      - {name: c0, offset: 0, kind: int, default: 0x31666544, edges: none}
+  - name: d2
+    kind: global
+    address: 0x01175ab8
+    size: 16
+    fields:
+      - {name: c0, offset: 0, kind: int, default: 0x32666544, edges: none}
+  - name: d3
+    kind: global
+    address: 0x01175b78
+    size: 16
+    fields:
+      - {name: c0, offset: 0, kind: int, default: 0x33666544, edges: none}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: s1, offset: 0, kind: ptr, to: s}
+      - {name: t1, offset: 4, kind: int, default: 4, edges: none}
+      - {name: s2, offset: 8, kind: ptr, to: u}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 16, kind: ptr, to: w}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+      - {name: v4, offset: 24, kind: f32, default: 4.0}
+      - {name: t4, offset: 28, kind: int, default: 3, edges: none}
+  - name: s
+    kind: heap
+    size: 0x40
+    fill: 0x41
+    fields:
+      - {name: e, offset: 0x13, kind: u8, default: 0, edges: none}
+  - name: u
+    kind: heap
+    size: 0x40
+    fill: 0x42
+    fields:
+      - {name: e, offset: 0x15, kind: u8, default: 0, edges: none}
+  - name: w
+    kind: heap
+    size: 0x40
+    fill: 0x43
+    fields:
+      - {name: e, offset: 0x17, kind: u8, default: 0, edges: none}
+  # the C runtime's locale block, which sprintf reference-counts when a number is read as a string
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v4: -3.9}}
+  - {stk: {v4: 3000000000.0}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 1}}
+  - {stk: {t2: 0}}
+  - {stk: {t3: 0}}
+  - {stk: {t4: 0}}
+  - {stk: {t4: 1}, dmax: {v: 7}}
+  - {stk: {t1: 0, t2: 0}}
+  - {stk: {t1: 0, t2: 0, t3: 0, t4: 0}}
+  # A number read as a string (0x59FA40 -> the runtime's sprintf) faults in the harness's locale data: not a case here.
