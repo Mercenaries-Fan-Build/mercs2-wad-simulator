@@ -1338,6 +1338,22 @@ fn objecthealth_guid_without_a_health_record_is_rejected() {
     assert!(rejected, "a guid with no record is rejected by the parse");
 }
 #[test]
+fn objecthealthlessthan_a_guid_without_a_live_record_registers_and_bad_arguments_answer_nil() {
+    // `0x5F1410` refuses on the authored `Health` row, which the host cannot be asked about: a guid without a live record is
+    // registered. The argument refusals (`0x5F1443`, `0x5F145A`) answer nil.
+    use mercs2_luac::rt::{LightUserData, Value};
+    let (sh, _h) = setup();
+    sh.lua().globals().set("uUnrealized", Value::LightUserData(LightUserData(0x3039usize as *mut std::ffi::c_void))).unwrap();
+    let (registered, not_a_handle, no_threshold): (bool, bool, bool) = sh
+        .eval(
+            r#"return Event.Create(Event.ObjectHealthLessThan, {uUnrealized, 50}, function() end) ~= nil,
+                      Event.Create(Event.ObjectHealthLessThan, {12345, 50}, function() end) == nil,
+                      Event.Create(Event.ObjectHealthLessThan, {uUnrealized}, function() end) == nil"#,
+        )
+        .unwrap();
+    assert!(registered && not_a_handle && no_threshold, "{registered} {not_a_handle} {no_threshold}");
+}
+#[test]
 fn objecthealth_stops_when_its_object_loses_its_record() {
     // The exe's read fails for a guid whose record is gone, so the test is false: no fire after the object is removed.
     let (sh, _h) = setup();
