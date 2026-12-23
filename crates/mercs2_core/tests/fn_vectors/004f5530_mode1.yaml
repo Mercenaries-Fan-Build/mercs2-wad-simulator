@@ -1,4 +1,4 @@
-name: timer step 0x4F5530 (Time::step_timer), mode 1 (the frame-rate controller) and the modes that tear it down
+name: timer step 0x4F5530 (Time::step_timer_controlled), mode 1 (the frame-rate controller) and the modes that tear it down
 function: 0x004f5530
 convention: stdcall
 pops: 16
