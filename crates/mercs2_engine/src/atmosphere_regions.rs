@@ -1434,7 +1434,7 @@ mod tests {
     }
 }
 
-/// The atmosphere object's constructor `0x4EB1D0`, its static initialiser `0x4EB100` and the clock step `0x4EB250`
+/// The atmosphere object's static constructor `0x4EB100`, its destructor `0x4EB1D0` and the clock step `0x4EB250`
 /// against the exe's own bytes (`tests/fn_vectors/<va>.vec`, from the spec beside each).
 #[cfg(test)]
 mod fn_vectors_w_atmos {
@@ -1457,7 +1457,7 @@ mod fn_vectors_w_atmos {
 
     /// The bytes of the object that the port models, as the exe lays them out at `+0x10..+0x24`: the blend duration,
     /// elapsed time, the interpolating byte (`+0x18`), the immediate byte (`+0x1A`) and the current region key and
-    /// setting (`+0x1C`, `+0x20`). `+0x19` has no port field: the exe's constructors write 0 there and the tests
+    /// setting (`+0x1C`, `+0x20`). `+0x19` has no port field: the constructor and destructor write 0 there and the tests
     /// assert that of the exe's bytes.
     fn modelled(m: &AtmosphereRegions) -> [(usize, Vec<u8>); 6] {
         [
@@ -1482,13 +1482,15 @@ mod fn_vectors_w_atmos {
         assert!(b.iter().all(|&x| x == 0), "case {case}: {what} is not zeroed by the exe");
     }
 
-    /// `0x4EB1D0`, the object's constructor body (`ecx` the object, 0x30 bytes, random before): `+0x10` 1.0, `+0x14` 0.0,
+    /// `0x4EB1D0`, the object's destructor body (called by the deleting destructor `0x4EB1B0` and at exit by `0xB00450`; it
+    /// ends on the abstract base's vtable). It puts the fields back to the values the constructor `0x4EB100` gives, so the
+    /// port's [`AtmosphereRegions::empty`] is compared with it (`ecx` the object, 0x30 bytes, random before): `+0x10` 1.0, `+0x14` 0.0,
     /// the bytes `+0x18..+0x1A` 0, `+0x1C` and `+0x20` 0, and the globals `0xED3A00` / `0xED3900` (0x100 bytes each),
     /// `0xED3B00` (8) and `0xED2AEC` (20) zeroed. Input 0 is the object. The port's [`AtmosphereRegions::empty`] holds the
     /// first six; the globals have no port counterpart (the effect handles `0x4EC8B0` keeps and two buffers nothing in the
     /// port reads) and are asserted zero of the exe only. The vtable word and `+4..+0xF` are not compared (no port field).
     #[test]
-    fn fn_004eb1d0_atmosphere_object_constructor() {
+    fn fn_004eb1d0_atmosphere_object_destructor() {
         let v = load(include_str!("../tests/fn_vectors/004eb1d0.vec"), "0x004eb1d0");
         let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
         assert_eq!((ok.len(), v.cases.len() - ok.len()), (37, 0));
@@ -1502,7 +1504,7 @@ mod fn_vectors_w_atmos {
         }
     }
 
-    /// `0x4EB100`, the static initialiser of the object at `0x14B7E7C`: the same fields as `0x4EB1D0` on the global (vtable
+    /// `0x4EB100`, the static constructor of the object at `0x14B7E7C`: the same field values as `0x4EB1D0` on the global (vtable
     /// `0xBB13FC`), the flags byte `+4` masked with `0xFC`, and the same globals zeroed; returns the object's address.
     /// Output 0 is `eax`, 1 the object's 0x24 bytes, 2..5 the four globals. The flags byte is checked against the input
     /// byte (input 0 holds the object before).
