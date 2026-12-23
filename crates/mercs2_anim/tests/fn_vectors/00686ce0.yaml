@@ -63,18 +63,19 @@ args:
       - {name: p2, offset: 4, kind: u16, min: 0, max: 1, default: 0, edges: none}
       - {name: p3, offset: 6, kind: u16, min: 0, max: 2, default: 1, edges: none}
       - {name: p4, offset: 8, kind: u16, min: 0, max: 3, default: 3, edges: none}
+  # Records {t[4], q[4], s[4]} of the five bones; every range is off centre, so that no default is 0.
   - {name: local, kind: inout, size: 240, fields: [
-      {name: a0, offset: 0, kind: f32, min: -2, max: 2, edges: none}, {name: a1, offset: 16, kind: f32, min: -1, max: 1, edges: none}, {name: a2, offset: 28, kind: f32, min: -1, max: 1, edges: none}, {name: a3, offset: 32, kind: f32, min: 1, max: 1, default: 1, edges: none},
-      {name: b0, offset: 48, kind: f32, min: -2, max: 2, edges: none}, {name: b1, offset: 68, kind: f32, min: -1, max: 1, edges: none}, {name: b2, offset: 76, kind: f32, min: -1, max: 1, edges: none}, {name: b3, offset: 84, kind: f32, min: -2, max: 2, edges: none},
-      {name: c0, offset: 96, kind: f32, min: -2, max: 2, edges: none}, {name: c1, offset: 112, kind: f32, min: -1, max: 1, edges: none}, {name: c2, offset: 124, kind: f32, min: -1, max: 1, edges: none},
-      {name: d0, offset: 144, kind: f32, min: -2, max: 2, edges: none}, {name: d1, offset: 160, kind: f32, min: -1, max: 1, edges: none}, {name: d2, offset: 172, kind: f32, min: -1, max: 1, edges: none},
-      {name: e0, offset: 196, kind: f32, min: -2, max: 2, edges: none}, {name: e1, offset: 208, kind: f32, min: -1, max: 1, edges: none}, {name: e2, offset: 220, kind: f32, min: -1, max: 1, edges: none} ]}
+      {name: a0, offset: 0, kind: f32, min: -2, max: 2.5, edges: none}, {name: a1, offset: 4, kind: f32, min: -2, max: 1, edges: none}, {name: a2, offset: 8, kind: f32, min: -1, max: 1.5, edges: none}, {name: a3, offset: 16, kind: f32, min: -0.7, max: 0.9, edges: none}, {name: a4, offset: 20, kind: f32, min: -0.6, max: 1, edges: none}, {name: a5, offset: 24, kind: f32, min: -0.8, max: 0.6, edges: none}, {name: a6, offset: 28, kind: f32, min: 0.6, max: 1, edges: none}, {name: a7, offset: 32, kind: f32, min: 0.5, max: 1.6, edges: none}, {name: a8, offset: 36, kind: f32, min: 0.5, max: 1.5, edges: none}, {name: a9, offset: 40, kind: f32, min: 0.6, max: 1.5, edges: none},
+      {name: b0, offset: 48, kind: f32, min: -2, max: 3, edges: none}, {name: b1, offset: 52, kind: f32, min: -1, max: 2, edges: none}, {name: b2, offset: 56, kind: f32, min: -2, max: 1, edges: none}, {name: b3, offset: 64, kind: f32, min: -0.9, max: 0.6, edges: none}, {name: b4, offset: 68, kind: f32, min: -0.5, max: 0.9, edges: none}, {name: b5, offset: 72, kind: f32, min: -0.6, max: 0.9, edges: none}, {name: b6, offset: 76, kind: f32, min: 0.5, max: 1, edges: none}, {name: b7, offset: 80, kind: f32, min: 0.5, max: 1.7, edges: none}, {name: b8, offset: 84, kind: f32, min: 0.6, max: 1.6, edges: none}, {name: b9, offset: 88, kind: f32, min: 0.5, max: 1.5, edges: none},
+      {name: c0, offset: 96, kind: f32, min: -3, max: 2, edges: none}, {name: c1, offset: 100, kind: f32, min: -1, max: 1.4, edges: none}, {name: c2, offset: 104, kind: f32, min: -1.4, max: 1, edges: none}, {name: c3, offset: 112, kind: f32, min: -0.7, max: 0.8, edges: none}, {name: c4, offset: 116, kind: f32, min: -0.8, max: 0.5, edges: none}, {name: c5, offset: 120, kind: f32, min: -0.5, max: 0.8, edges: none}, {name: c6, offset: 124, kind: f32, min: 0.7, max: 1, edges: none}, {name: c7, offset: 128, kind: f32, min: 0.7, max: 1.5, edges: none}, {name: c8, offset: 132, kind: f32, min: 0.5, max: 1.8, edges: none}, {name: c9, offset: 136, kind: f32, min: 0.5, max: 1.4, edges: none},
+      {name: d0, offset: 144, kind: f32, min: -2, max: 1, edges: none}, {name: d1, offset: 148, kind: f32, min: -2, max: 3, edges: none}, {name: d2, offset: 152, kind: f32, min: -1, max: 2, edges: none}, {name: d3, offset: 160, kind: f32, min: -0.4, max: 0.9, edges: none}, {name: d4, offset: 164, kind: f32, min: -0.9, max: 0.4, edges: none}, {name: d5, offset: 168, kind: f32, min: -0.7, max: 0.9, edges: none}, {name: d6, offset: 172, kind: f32, min: 0.4, max: 1, edges: none}, {name: d7, offset: 176, kind: f32, min: 0.6, max: 1.5, edges: none}, {name: d8, offset: 180, kind: f32, min: 0.6, max: 1.7, edges: none}, {name: d9, offset: 184, kind: f32, min: 0.5, max: 1.9, edges: none},
+      {name: e0, offset: 192, kind: f32, min: -1, max: 3, edges: none}, {name: e1, offset: 196, kind: f32, min: -3, max: 2, edges: none}, {name: e2, offset: 200, kind: f32, min: -2, max: 1.2, edges: none}, {name: e3, offset: 208, kind: f32, min: -0.9, max: 0.7, edges: none}, {name: e4, offset: 212, kind: f32, min: -0.4, max: 0.8, edges: none}, {name: e5, offset: 216, kind: f32, min: -0.8, max: 0.7, edges: none}, {name: e6, offset: 220, kind: f32, min: 0.5, max: 1, edges: none}, {name: e7, offset: 224, kind: f32, min: 0.8, max: 1.5, edges: none}, {name: e8, offset: 228, kind: f32, min: 0.5, max: 1.5, edges: none}, {name: e9, offset: 232, kind: f32, min: 0.7, max: 1.7, edges: none} ]}
   - {name: modelrecs, kind: inout, size: 240, fields: [
-      {name: a0, offset: 0, kind: f32, min: -2, max: 2, edges: none}, {name: a1, offset: 16, kind: f32, min: -1, max: 1, edges: none}, {name: a2, offset: 28, kind: f32, min: -1, max: 1, edges: none}, {name: a3, offset: 32, kind: f32, min: 1, max: 1, default: 1, edges: none},
-      {name: b0, offset: 52, kind: f32, min: -2, max: 2, edges: none}, {name: b1, offset: 64, kind: f32, min: -1, max: 1, edges: none}, {name: b2, offset: 76, kind: f32, min: -1, max: 1, edges: none}, {name: b3, offset: 80, kind: f32, min: 0.5, max: 2, edges: none},
-      {name: c0, offset: 100, kind: f32, min: -2, max: 2, edges: none}, {name: c1, offset: 112, kind: f32, min: -1, max: 1, edges: none}, {name: c2, offset: 124, kind: f32, min: -1, max: 1, edges: none},
-      {name: d0, offset: 148, kind: f32, min: -2, max: 2, edges: none}, {name: d1, offset: 164, kind: f32, min: -1, max: 1, edges: none}, {name: d2, offset: 172, kind: f32, min: -1, max: 1, edges: none},
-      {name: e0, offset: 192, kind: f32, min: -2, max: 2, edges: none}, {name: e1, offset: 212, kind: f32, min: -1, max: 1, edges: none}, {name: e2, offset: 220, kind: f32, min: -1, max: 1, edges: none} ]}
+      {name: a0, offset: 0, kind: f32, min: -2.5, max: 2, edges: none}, {name: a1, offset: 4, kind: f32, min: -1, max: 2, edges: none}, {name: a2, offset: 8, kind: f32, min: -1.5, max: 1, edges: none}, {name: a3, offset: 16, kind: f32, min: -0.9, max: 0.7, edges: none}, {name: a4, offset: 20, kind: f32, min: -1, max: 0.6, edges: none}, {name: a5, offset: 24, kind: f32, min: -0.6, max: 0.8, edges: none}, {name: a6, offset: 28, kind: f32, min: 0.5, max: 1, edges: none}, {name: a7, offset: 32, kind: f32, min: 0.6, max: 1.5, edges: none}, {name: a8, offset: 36, kind: f32, min: 0.6, max: 1.5, edges: none}, {name: a9, offset: 40, kind: f32, min: 0.5, max: 1.6, edges: none},
+      {name: b0, offset: 48, kind: f32, min: -3, max: 2, edges: none}, {name: b1, offset: 52, kind: f32, min: -2, max: 1.4, edges: none}, {name: b2, offset: 56, kind: f32, min: -1, max: 2.2, edges: none}, {name: b3, offset: 64, kind: f32, min: -0.6, max: 0.9, edges: none}, {name: b4, offset: 68, kind: f32, min: -0.9, max: 0.5, edges: none}, {name: b5, offset: 72, kind: f32, min: -0.9, max: 0.6, edges: none}, {name: b6, offset: 76, kind: f32, min: 0.6, max: 1, edges: none}, {name: b7, offset: 80, kind: f32, min: 0.7, max: 1.5, edges: none}, {name: b8, offset: 84, kind: f32, min: 0.5, max: 1.6, edges: none}, {name: b9, offset: 88, kind: f32, min: 0.6, max: 1.6, edges: none},
+      {name: c0, offset: 96, kind: f32, min: -2, max: 3, edges: none}, {name: c1, offset: 100, kind: f32, min: -1.4, max: 1, edges: none}, {name: c2, offset: 104, kind: f32, min: -1, max: 1.4, edges: none}, {name: c3, offset: 112, kind: f32, min: -0.8, max: 0.7, edges: none}, {name: c4, offset: 116, kind: f32, min: -0.5, max: 0.8, edges: none}, {name: c5, offset: 120, kind: f32, min: -0.8, max: 0.5, edges: none}, {name: c6, offset: 124, kind: f32, min: 0.4, max: 1, edges: none}, {name: c7, offset: 128, kind: f32, min: 0.5, max: 1.7, edges: none}, {name: c8, offset: 132, kind: f32, min: 0.7, max: 1.5, edges: none}, {name: c9, offset: 136, kind: f32, min: 0.5, max: 1.8, edges: none},
+      {name: d0, offset: 144, kind: f32, min: -1, max: 2, edges: none}, {name: d1, offset: 148, kind: f32, min: -3, max: 2, edges: none}, {name: d2, offset: 152, kind: f32, min: -2, max: 1, edges: none}, {name: d3, offset: 160, kind: f32, min: -0.9, max: 0.4, edges: none}, {name: d4, offset: 164, kind: f32, min: -0.4, max: 0.9, edges: none}, {name: d5, offset: 168, kind: f32, min: -0.9, max: 0.7, edges: none}, {name: d6, offset: 172, kind: f32, min: 0.6, max: 1, edges: none}, {name: d7, offset: 176, kind: f32, min: 0.5, max: 1.9, edges: none}, {name: d8, offset: 180, kind: f32, min: 0.6, max: 1.5, edges: none}, {name: d9, offset: 184, kind: f32, min: 0.6, max: 1.7, edges: none},
+      {name: e0, offset: 192, kind: f32, min: -3, max: 1, edges: none}, {name: e1, offset: 196, kind: f32, min: -2, max: 3, edges: none}, {name: e2, offset: 200, kind: f32, min: -1.2, max: 2, edges: none}, {name: e3, offset: 208, kind: f32, min: -0.7, max: 0.9, edges: none}, {name: e4, offset: 212, kind: f32, min: -0.8, max: 0.4, edges: none}, {name: e5, offset: 216, kind: f32, min: -0.7, max: 0.8, edges: none}, {name: e6, offset: 220, kind: f32, min: 0.4, max: 1, edges: none}, {name: e7, offset: 224, kind: f32, min: 0.7, max: 1.7, edges: none}, {name: e8, offset: 228, kind: f32, min: 0.8, max: 1.5, edges: none}, {name: e9, offset: 232, kind: f32, min: 0.5, max: 1.5, edges: none} ]}
   - name: flags
     kind: inout
     size: 20
@@ -129,7 +130,7 @@ args:
       - {name: min, offset: 0x14, kind: f32, default: 0, edges: none}
       - {name: max, offset: 0x18, kind: f32, default: 1, edges: none}
       - {name: user, offset: 0x1C, kind: f32, default: -2147483648, edges: none}
-      - {name: word50, offset: 0x50, kind: f32, min: -1, max: 1, edges: none}
+      - {name: word50, offset: 0x50, kind: f32, min: -0.9, max: 1.2, edges: none}
   - name: n1
     kind: heap
     size: 0x54
@@ -140,7 +141,7 @@ args:
       - {name: min, offset: 0x14, kind: f32, default: 0, edges: none}
       - {name: max, offset: 0x18, kind: f32, default: 1, edges: none}
       - {name: user, offset: 0x1C, kind: f32, default: -2147483648, edges: none}
-      - {name: word50, offset: 0x50, kind: f32, min: -1, max: 1, edges: none}
+      - {name: word50, offset: 0x50, kind: f32, min: -0.9, max: 1.2, edges: none}
   - name: n2
     kind: heap
     size: 0x54
@@ -151,7 +152,7 @@ args:
       - {name: min, offset: 0x14, kind: f32, default: 0, edges: none}
       - {name: max, offset: 0x18, kind: f32, default: 1, edges: none}
       - {name: user, offset: 0x1C, kind: f32, default: -2147483648, edges: none}
-      - {name: word50, offset: 0x50, kind: f32, min: -1, max: 1, edges: none}
+      - {name: word50, offset: 0x50, kind: f32, min: -0.9, max: 1.2, edges: none}
   - name: vt
     kind: heap
     size: 0x20
@@ -174,35 +175,35 @@ args:
     kind: heap
     size: 264
     fields:
-      - {name: ax, offset: 8, kind: f32, min: -1, max: 1, edges: none}
-      - {name: ay, offset: 12, kind: f32, min: -1, max: 1, edges: none}
-      - {name: az, offset: 16, kind: f32, min: -1, max: 1, edges: none}
-      - {name: aqw, offset: 20, kind: f32, min: -1, max: 1, edges: none}
-      - {name: aqx, offset: 24, kind: f32, min: -1, max: 1, edges: none}
-      - {name: aqy, offset: 28, kind: f32, min: -1, max: 1, edges: none}
-      - {name: aqz, offset: 32, kind: f32, min: -1, max: 1, edges: none}
+      - {name: ax, offset: 8, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: ay, offset: 12, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: az, offset: 16, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: aqw, offset: 20, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: aqx, offset: 24, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: aqy, offset: 28, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: aqz, offset: 32, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: asx, offset: 36, kind: f32, default: 1, edges: none}
       - {name: asy, offset: 40, kind: f32, min: 0.5, max: 2, edges: none}
       - {name: asz, offset: 44, kind: f32, default: 1, edges: none}
-      - {name: acw, offset: 48, kind: f32, min: -1, max: 1, edges: none}
-      - {name: acx, offset: 52, kind: f32, min: -1, max: 1, edges: none}
-      - {name: acy, offset: 56, kind: f32, min: -1, max: 1, edges: none}
-      - {name: acz, offset: 60, kind: f32, min: -1, max: 1, edges: none}
+      - {name: acw, offset: 48, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: acx, offset: 52, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: acy, offset: 56, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: acz, offset: 60, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: alist, offset: 76, kind: ptr, to: cons0}
       - {name: acount, offset: 84, kind: int, min: 0, max: 3, default: 2, edges: none}
-      - {name: bx, offset: 96, kind: f32, min: -1, max: 1, edges: none}
-      - {name: bqw, offset: 108, kind: f32, min: -1, max: 1, edges: none}
-      - {name: bqx, offset: 112, kind: f32, min: -1, max: 1, edges: none}
-      - {name: bqy, offset: 116, kind: f32, min: -1, max: 1, edges: none}
-      - {name: bqz, offset: 120, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bx, offset: 96, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: bqw, offset: 108, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: bqx, offset: 112, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: bqy, offset: 116, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: bqz, offset: 120, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: bsx, offset: 124, kind: f32, default: 1, edges: none}
-      - {name: bcw, offset: 136, kind: f32, min: -1, max: 1, edges: none}
-      - {name: bcx, offset: 140, kind: f32, min: -1, max: 1, edges: none}
-      - {name: bcy, offset: 144, kind: f32, min: -1, max: 1, edges: none}
-      - {name: bcz, offset: 148, kind: f32, min: -1, max: 1, edges: none}
+      - {name: bcw, offset: 136, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: bcx, offset: 140, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: bcy, offset: 144, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: bcz, offset: 148, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: blist, offset: 164, kind: ptr, to: cons1}
       - {name: bcount, offset: 172, kind: int, min: 0, max: 3, default: 1, edges: none}
-      - {name: cx, offset: 184, kind: f32, min: -1, max: 1, edges: none}
+      - {name: cx, offset: 184, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: cqw, offset: 196, kind: f32, default: 1, edges: none}
       - {name: ccw, offset: 224, kind: f32, default: 1, edges: none}
       - {name: clist, offset: 252, kind: ptr, to: cons0}
@@ -212,35 +213,35 @@ args:
     size: 156
     fields:
       - {name: i0, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: none}
-      - {name: px0, offset: 12, kind: f32, min: -1, max: 1, edges: none}
-      - {name: py0, offset: 16, kind: f32, min: -1, max: 1, edges: none}
-      - {name: pz0, offset: 20, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qw0, offset: 24, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qx0, offset: 28, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qy0, offset: 32, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qz0, offset: 36, kind: f32, min: -1, max: 1, edges: none}
-      - {name: sx0, offset: 40, kind: f32, min: -1, max: 1, edges: none}
-      - {name: sy0, offset: 44, kind: f32, min: -1, max: 1, edges: none}
-      - {name: sz0, offset: 48, kind: f32, min: -1, max: 1, edges: none}
+      - {name: px0, offset: 12, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: py0, offset: 16, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: pz0, offset: 20, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qw0, offset: 24, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qx0, offset: 28, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qy0, offset: 32, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qz0, offset: 36, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: sx0, offset: 40, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: sy0, offset: 44, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: sz0, offset: 48, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: i1, offset: 52, kind: int, min: 0, max: 2, default: 1, edges: none}
-      - {name: px1, offset: 64, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qw1, offset: 76, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qx1, offset: 80, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qy1, offset: 84, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qz1, offset: 88, kind: f32, min: -1, max: 1, edges: none}
-      - {name: sy1, offset: 96, kind: f32, min: -1, max: 1, edges: none}
+      - {name: px1, offset: 64, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qw1, offset: 76, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qx1, offset: 80, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qy1, offset: 84, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qz1, offset: 88, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: sy1, offset: 96, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: i2, offset: 104, kind: int, min: 0, max: 2, default: 2, edges: none}
-      - {name: pz2, offset: 124, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qw2, offset: 128, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qx2, offset: 132, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qy2, offset: 136, kind: f32, min: -1, max: 1, edges: none}
-      - {name: qz2, offset: 140, kind: f32, min: -1, max: 1, edges: none}
+      - {name: pz2, offset: 124, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qw2, offset: 128, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qx2, offset: 132, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qy2, offset: 136, kind: f32, min: -0.9, max: 1.2, edges: none}
+      - {name: qz2, offset: 140, kind: f32, min: -0.9, max: 1.2, edges: none}
   - name: cons1
     kind: heap
     size: 156
     fields:
       - {name: i0, offset: 0, kind: int, min: 0, max: 2, default: 2, edges: none}
-      - {name: px0, offset: 12, kind: f32, min: -1, max: 1, edges: none}
+      - {name: px0, offset: 12, kind: f32, min: -0.9, max: 1.2, edges: none}
       - {name: qw0, offset: 24, kind: f32, min: 0.9, max: 1, edges: none}
       - {name: qx0, offset: 28, kind: f32, min: -0.3, max: 0.3, edges: none}
       - {name: qy0, offset: 32, kind: f32, min: -0.3, max: 0.3, edges: none}
@@ -249,7 +250,7 @@ args:
       - {name: qw1, offset: 76, kind: f32, min: -1, max: -0.9, edges: none}
       - {name: qx1, offset: 80, kind: f32, min: -0.3, max: 0.3, edges: none}
       - {name: i2, offset: 104, kind: int, min: 0, max: 2, default: 1, edges: none}
-      - {name: qz2, offset: 140, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz2, offset: 140, kind: f32, min: -0.9, max: 1.2, edges: none}
 capture: ["out:pose", "out:local", "out:modelrecs", "out:flags", "out:weights", "out:regs", "out:n0", "out:n1", "out:n2", "out:self"]
 cases:
   - {self: {model: 0, active: 1}}
