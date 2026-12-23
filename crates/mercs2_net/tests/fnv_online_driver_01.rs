@@ -72,7 +72,7 @@ mod support {
 }
 
 use mercs2_net::roster::{
-    claim_bit16, post_slot_event, send_listener_message, Block, EntityTable, EntityTableHolder, Listener, ListenerMessage, MemberHolder,
+    claim_bit16, post_slot_event, send_listener_message, Block, EntityTable, EntityTableHolder, EventEntry, Listener, ListenerMessage, MemberHolder,
     PlayerFlags, PlayerPositions, Roster, RosterHost, RosterRecord, StateBlock, ENTITY_TABLE_SIZE, PLAYER_STRING_ADDRESS, ROSTER_ADDRESS,
 };
 use mercs2_net::session_driver::{
@@ -253,13 +253,13 @@ impl RosterHost for Host {
     fn call_5a06b0(&mut self, pair: (u32, u32)) {
         self.ev.push(Ev::Callback(pair.0, pair.1));
     }
-    fn drain_60ce20(&mut self, handle: u32) -> i32 {
+    fn drain_60ce20(&mut self, handle: u32, _entries: &mut [EventEntry]) -> i32 {
         self.ev.push(Ev::Drain(handle));
         let n = self.drain.get(self.drained).copied().unwrap_or(0);
         self.drained += 1;
         n
     }
-    fn dispatch_6b3cf0(&mut self, remaining: u32) {
+    fn dispatch_6b3cf0(&mut self, _entry: &EventEntry, remaining: u32) {
         self.ev.push(Ev::Dispatch(remaining));
     }
     fn release_5ed390(&mut self, held: u32) {
@@ -922,7 +922,7 @@ fn fn_006d7da0_session_object_destruct_base() {
 }
 
 fn player_from(rec: &[u8]) -> Option<PlayerFlags> {
-    Some(PlayerFlags { joined: word(rec, 0x30) != 0xFFFF_FFFF, active: rec[0x58] == 0 })
+    Some(PlayerFlags { joined: word(rec, 0x30) != 0xFFFF_FFFF, local: rec[0x58] == 0 })
 }
 
 /// `0x6CD6D0` in one variant of the stubs: `with_player` says whether `0x6CDAF0` answered the record, `room` what `0x85D5D0` answered.
