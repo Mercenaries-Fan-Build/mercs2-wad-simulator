@@ -1,0 +1,37 @@
+# 0x743050 (ecx = the composite, the body of its deleting destructor 0x743030): releases (the body of 0x6895D0, inline) the
+# nodes +0x34, +0x30, +0x2C, +0x38, +0x3C, +0x40, +0x44, +0x28, then clears bits 0..1 of its own word. Each node is a global
+# at a fixed address whose slot 1 is a recording stub. Cases: counts 1 (deleted), more, kept by bit 2.
+function: 0x00743050
+name: fn_00743050_aim_tree_destruct
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: delete, convention: thiscall, args: [{name: self, reg: ecx}, {name: flag}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x6C, fields: [
+      {name: word, offset: 8, kind: u16, default: 0x000B},
+      {name: n28, offset: 0x28, kind: int, default: 27197440, min: 27197440, max: 27197440, edges: none},
+      {name: n2c, offset: 0x2C, kind: int, default: 27197504, min: 27197504, max: 27197504, edges: none},
+      {name: n30, offset: 0x30, kind: int, default: 27197568, min: 27197568, max: 27197568, edges: none},
+      {name: n34, offset: 0x34, kind: int, default: 27197632, min: 27197632, max: 27197632, edges: none},
+      {name: n38, offset: 0x38, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none},
+      {name: n3c, offset: 0x3C, kind: int, default: 27197760, min: 27197760, max: 27197760, edges: none},
+      {name: n40, offset: 0x40, kind: int, default: 27197824, min: 27197824, max: 27197824, edges: none},
+      {name: n44, offset: 0x44, kind: int, default: 27197888, min: 27197888, max: 27197888, edges: none}]}
+  - {name: a28, kind: global, address: 0x019F0000, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x000B}]}
+  - {name: a2c, kind: global, address: 0x019F0040, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: a30, kind: global, address: 0x019F0080, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: a34, kind: global, address: 0x019F00C0, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: a38, kind: global, address: 0x019F0100, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: a3c, kind: global, address: 0x019F0140, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: a40, kind: global, address: 0x019F0180, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: a44, kind: global, address: 0x019F01C0, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: w, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: vt, kind: heap, size: 8, fields: [{name: d, offset: 4, kind: stub, to: delete}]}
+capture: ["out:node", "out:a28", "out:a2c", "out:a30", "out:a34", "out:a38", "out:a3c", "out:a40", "out:a44", calls]
+cases:
+  - {}
+  - {a2c: {w: "0x000B"}, a30: {w: "0x000B"}, a34: {w: "0x000B"}, a38: {w: "0x000B"}, a3c: {w: "0x000B"}, a40: {w: "0x000B"}, a44: {w: "0x000B"}}
+  - {a28: {w: "0x000F"}, a2c: {w: "0x000F"}}
+  - {a28: {w: "0x0013"}}
+  - {node: {word: "0xFFFF"}}
+generate: {seed: 74305, count: 30, edges: false}
