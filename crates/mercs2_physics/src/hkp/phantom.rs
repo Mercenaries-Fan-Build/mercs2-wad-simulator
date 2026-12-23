@@ -1225,22 +1225,16 @@ mod fn_vectors_proxy2 {
         CachingShapePhantom::new(shape, &identity, 0)
     }
 
-    /// The rows that returned, and the index of the one `fault` row, which must be the first row whose count word (`count_in`
-    /// of the first input) is 1 or more.
-    fn load(text: &'static str, function: &str, count_at: usize) -> Vec<Case> {
+    /// The rows of a file, every one returned.
+    fn load(text: &'static str, function: &str) -> Vec<Case> {
         let v = Vectors::parse(text).expect("vectors file parses");
         assert_eq!(v.header("function"), Some(function));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
-        let first_vm = v.cases.iter().find(|c| word(&c.inputs[0], count_at) >= 1).map(|c| c.index);
-        let faults: Vec<u32> = v.cases.iter().filter(|c| c.end == End::Fault).map(|c| c.index).collect();
-        assert_eq!(faults.len(), 1, "one fault row");
-        assert_eq!(Some(faults[0]), first_vm, "the fault row is the first that enters the VM");
-        let rows: Vec<Case> = v.cases.into_iter().filter(|c| c.end != End::Fault).collect();
-        for c in &rows {
+        for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
         }
-        assert!(rows.len() > 20);
-        rows
+        assert!(v.cases.len() > 20);
+        v.cases
     }
 
     fn same_words(got: &[u8], want: &[u8], what: &str, case: u32) {
@@ -1267,11 +1261,11 @@ mod fn_vectors_proxy2 {
     }
 
     /// `0x8F9BC0` (`FUN_008f9bc0`), the tail: the count word and the entries, every word of the buffer compared, the words after the
-    /// new count against the shifted values.
+    /// new count against the shifted values. The rows are of its plain twin `0x8F9C00`: `0x8F9BC0` itself enters the SecuROM VM.
     #[test]
     fn fn_008f9bc0_remove_null_listeners() {
         let (mut removed, mut kept_all, mut empty) = (0, 0, 0);
-        for c in load(include_str!("../../tests/fn_vectors/008f9bc0.vec"), "0x008f9bc0", 4) {
+        for c in load(include_str!("../../tests/fn_vectors/008f9bc0.vec"), "0x008f9c00") {
             // inputs: [0] = the array header (12), [1] = the 8 entries
             let (arr, ents) = (&c.inputs[0], &c.inputs[1]);
             let count = word(arr, 4) as usize;
@@ -1303,7 +1297,7 @@ mod fn_vectors_proxy2 {
     /// phantom's address once any call ran, and the phantom's own array comes out as the tail leaves it.
     fn broadcast_rows(text: &'static str, function: &str, run: fn(&mut CachingShapePhantom, &mut Vec<u32>)) {
         let (mut skipped, mut called, mut none, mut compacted) = (0, 0, 0, 0);
-        for c in load(text, function, 0x90) {
+        for c in load(text, function) {
             // inputs: [0] = the phantom block (0xA0), [1] = the entries (32), [2..6] = the four listener blocks, [6] = vtable, [7] = shared array
             let (this, ents) = (&c.inputs[0], &c.inputs[1]);
             let count = word(this, 0x90) as usize;
