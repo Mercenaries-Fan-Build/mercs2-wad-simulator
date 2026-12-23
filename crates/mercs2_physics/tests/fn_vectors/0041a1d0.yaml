@@ -1,0 +1,47 @@
+name: "0x41A1D0: which builder a joint record's kind picks, and the per-record data cache"
+# cdecl(record, A, B, powered, system, motorTemplate, breakable). Data is built only when record +0x110 is 0, by the
+# builder the kind (+8) picks (jump table 0x41A550, kinds 3 to 9) and stored there; the instance 0x8E4910 is made of
+# it. The builders are stubbed (each answers its own word) and 0x8E4910 answers 0, which ends the factory at
+# 0x41A36B: the powered, breakable, world-add and activation parts are not reached.
+function: 0x0041A1D0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+stubs:
+  - {name: b418b80, at: 0x00418B80, convention: cdecl, args: [{name: record}, {name: a}], returns: 0x418B80}
+  - {name: b418760, at: 0x00418760, convention: cdecl, args: [{name: record}], returns: 0x418760}
+  - {name: b4194f0, at: 0x004194F0, convention: cdecl, args: [], returns: 0x4194F0}
+  - {name: b419da0, at: 0x00419DA0, convention: cdecl, args: [], returns: 0x419DA0}
+  - {name: b419990, at: 0x00419990, convention: cdecl, args: [{name: record}], returns: 0x419990}
+  - {name: instance, at: 0x008E4910, convention: thiscall, args: [{name: this}, {name: a}, {name: b}, {name: data}, {name: priority}], returns: 0}
+args:
+  - {name: record, kind: ptr, to: rec}
+  - {name: a, kind: ptr, to: obja}
+  - {name: b, kind: ptr, to: objb}
+  - {name: powered, kind: int, min: 0, max: 0, edges: none, default: 0}
+  - {name: system, kind: int, min: 0, max: 0, edges: none, default: 0}
+  - {name: template, kind: int, min: 0, max: 0, edges: none, default: 0}
+  - {name: breakable, kind: int, min: 0, max: 0, edges: none, default: 0}
+  - {name: rec, kind: heap, size: 0x118, fill: 0, fields: [{name: kind, offset: 8, kind: int, min: 0, max: 11, edges: bounded}, {name: data, offset: 0x110, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: obja, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: bodya}]}
+  - {name: objb, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: bodyb}]}
+  - {name: bodya, kind: heap, size: 0x10}
+  - {name: bodyb, kind: heap, size: 0x10}
+capture: [calls]
+cases:
+  - {rec: {kind: 2}}
+  - {rec: {kind: 3}}
+  - {rec: {kind: 4}}
+  - {rec: {kind: 5}}
+  - {rec: {kind: 6}}
+  - {rec: {kind: 7}}
+  - {rec: {kind: 8}}
+  - {rec: {kind: 9}}
+  - {rec: {kind: 10}}
+  - {rec: {kind: 4, data: 0x1234}}
+generate: {seed: 41, count: 60, edges: true}
