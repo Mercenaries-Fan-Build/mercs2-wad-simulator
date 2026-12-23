@@ -62,6 +62,7 @@ pub mod subscriber_queue;
 pub mod destruction;
 pub mod diag;
 pub mod door_ring;
+pub mod emote;
 pub mod explosion;
 pub mod facecast;
 pub mod faces;
