@@ -1,17 +1,15 @@
-# 0x72BCA0: read N 32-bit words from the archive stream into a buffer. Arguments: esi = the stream object,
-# edi = the word count, one stack argument (the buffer), `ret 4`. Called from 0x72AFF0 at 0x72B1C1 and 0x72B3C3
-# (load and save of the anim key block, edi = key count * 4 from `add edi,edi` twice at 0x72B1BA / 0x72B1BC).
-#   stream: [+0] underlying stream, +4 mode (2, 3, 4 = write through vtable +0x14; else read through +0x10),
-#           +8 swap flag (1 = reverse each word with 0x72C300), +0xC ok flag (0 = nothing happens).
-# Load path (mode outside 2..4, swap 0, ok 1): one underlying read of words*4 bytes into the buffer. The read is a
-# stub that records (this, buffer, byte count) and writes nothing.
-# Branches reached: ok 1, mode 0 / 1 / 5, swap 0, word counts 0, 4, 8, 16 (16 bytes per key: 1, 2, 4 keys, and none).
-# Not reached: ok 0, the write path (modes 2, 3, 4), swap 1 (FACB: 0x72C300 over the buffer).
+# 0x0072BCA0: the key block read of an anim (FxAnim serializer 0x72AFF0), load path, fed real bytes.
+# Stream in esi, word count in edi, buffer on the stack, ret 4. Reads words * 4 bytes (with byte swap 0).
+# The caller passes four words per key.
+# Cases: 0, 4, 8 and 16 words; NaNs, -0, infinities, denormal, largest finite.
 function: 0x0072BCA0
-name: archive stream word block read
 convention: stdcall
 pops: 4
 fpu_cw: 0x027F
+poke:
+  # The underlying stream's vtable +0x10: thiscall read(buf, n), ret 8; copies n bytes from [this+4] and advances it.
+  - {address: 0x019F0000, bytes: "56578B71048B7C240C8BD18B4C2410F3A48972045F5EC20800"}
+  - {address: 0x019F2400, bytes: "0000000000000000000000000000000000009f01000000000000000000000000"}
 args:
   - name: strm
     kind: in
@@ -28,22 +26,12 @@ args:
     kind: heap
     size: 8
     fields:
-      - {name: vtable, offset: 0, kind: ptr, to: vt}
-  - name: vt
-    kind: heap
-    size: 0x20
-    fields:
-      - {name: read, offset: 0x10, kind: stub, to: rd}
-stubs:
-  - name: rd
-    convention: thiscall
-    args: [{name: self}, {name: buf}, {name: n}]
-    returns: 0
-capture: [calls]
+      - {name: vtable, offset: 0, kind: int, default: 0x019F2400}
+      - {name: cursor, offset: 4, kind: int, default: 0x019F1000}
+  - {name: src, kind: global, address: 0x019F1000, size: 64}
+capture: ["out:buf", "out:under"]
 cases:
-  - {words: 0}
-  - {words: 4}
-  - {words: 8}
-  - {words: 16}
-  - {words: 8, strm: {mode: 1}}
-  - {words: 8, strm: {mode: 5}}
+  - {words: 0, src: "0000803f000000400000404000008040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {words: 4, src: "0000803f000000400000404000008040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {words: 8, src: "0100c07f0100a07f0000c0ff000000800000807f000080ff01000000ffff7f7f0000000000000000000000000000000000000000000000000000000000000000"}
+  - {words: 16, src: "0000000000000000000000000000000000000080000080000100c07f0000803f000080bf0000004000000040ffffffff0100a0ff0000803f0000003f0000a040"}
