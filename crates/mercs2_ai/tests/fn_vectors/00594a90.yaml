@@ -1,0 +1,18 @@
+# 0x594A90: `behaviours::path_leave`, the +0x24 of "PathFollower". ECX = the node. Calls 0x4BDEE0 with ECX -> {guid, kind 1, x, y, z,
+# word} on the stack: a move order of zero.
+# 0x4BDEE0 is replaced by a jump to a function poked into unused image memory that logs (0x16, [ecx+4k]) for k = 0..5 at 0x011A5000.
+function: 0x00594A90
+name: fn_00594a90
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004BDEE0, bytes: "e91b6dce00"}
+  - {address: 0x011A4C00, bytes: "8b1500501a01c704d504501a01160000008b018904d508501a01ff0500501a018b1500501a01c704d504501a01160000008b41048904d508501a01ff0500501a018b1500501a01c704d504501a01160000008b41088904d508501a01ff0500501a018b1500501a01c704d504501a01160000008b410c8904d508501a01ff0500501a018b1500501a01c704d504501a01160000008b41108904d508501a01ff0500501a018b1500501a01c704d504501a01160000008b41148904d508501a01ff0500501a01c3"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: p, kind: inout, size: 0x80, fields: [{name: actor, offset: 0x68, kind: ptr, to: a}]}
+  - {name: a, kind: inout, size: 0x98, fields: [{name: guid, offset: 0x70, kind: int, default: 7}]}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x34, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: ["mem:0x011A5000:0x34"]
+generate: {seed: 61, count: 8, edges: true}
