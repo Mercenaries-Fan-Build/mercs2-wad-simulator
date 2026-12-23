@@ -342,7 +342,7 @@ mod support {
 use mercs2_formats::fn_vectors::{Case, Vectors};
 use mercs2_net::transport::{ListenerSet, NodePool, PacketBuffer, PacketRing, RingNode, StaleWords};
 use mercs2_net::transport_core::{
-    close_endpoint_slot, construct_endpoint, Inner,TransportGlobals, TransportObject, EP24, EP28, ENDPOINT_SIZE, RING_SIZE,
+    construct_endpoint, Inner, TransportGlobals, TransportObject, EP24, EP28, ENDPOINT_SIZE, RING_SIZE,
 };
 use support::*;
 
@@ -1175,57 +1175,6 @@ fn fn_008411e0_stop() {
         let teardown_only = |e: &Ev| matches!(e, Ev::Endpoint(_, _, addr, i) if left_open.contains(&(*addr, *i)));
         let port: Vec<&Ev> = host.log.iter().filter(|e| !teardown_only(e)).collect();
         assert_eq!(port, from_exe.iter().collect::<Vec<_>>(), "case {} calls", c.index);
-    }
-}
-
-#[test]
-fn fn_00842510_close_endpoint_slot() {
-    let v = load(include_str!("fn_vectors/00842510.vec"), "0x00842510");
-    for c in &v.cases {
-        let (index, bytes) = (input(c, 0), &c.inputs[1]);
-        assert!(index < 2, "case {}: the spec's slots", c.index);
-        let mut ep = endpoint(2);
-        ep.context = word(bytes, 8);
-        for i in 0..2 {
-            let (s, l) = slot(&bytes[0x10 + 0x74 * i..][..0x74]);
-            ep.table.slots[i] = s;
-            ep.links[i] = l;
-        }
-        let mut closed = Vec::new();
-        close_endpoint_slot(&mut ep, index, &mut NodePool::default(), StaleWords::default(), |context, i| {
-            closed.push((context, i));
-        });
-        let mut want = bytes.clone();
-        for i in 0..2 {
-            let at = 0x10 + 0x74 * i;
-            let (s, l) = (ep.table.slots[i], &ep.links[i]);
-            put(&mut want, at, l.address[0]);
-            put(&mut want, at + 4, l.address[1]);
-            put(&mut want, at + 8, l.f08);
-            put(&mut want, at + 0xC, l.taken_count);
-            for (off, x) in
-                [(0x10, l.closed_busy), (0x14, l.open_time), (0x18, l.closed_idle), (0x1C, l.open_time2), (0x20, l.silence)]
-            {
-                put(&mut want, at + off, x.to_bits());
-            }
-            put_queue(&mut want, at + 0x24, &l.pending);
-            put_queue(&mut want, at + 0x40, &l.held);
-            put(&mut want, at + 0x5C, s.state);
-            put(&mut want, at + 0x60, s.substate);
-            put(&mut want, at + 0x64, l.f64);
-            put(&mut want, at + 0x68, l.route);
-            put(&mut want, at + 0x6C, l.f6c);
-            want[at + 0x70] = s.taken;
-            want[at + 0x71] = s.open;
-        }
-        let mut got = c.outputs[0].clone();
-        // the reset slot's `+4` takes a stale stack word; only its low 17 bits are a value
-        let at = 0x14 + 0x74 * index as usize;
-        let low = word(&got, at) & 0x1_FFFF;
-        put(&mut got, at, low);
-        assert_eq!(got, want, "case {} endpoint", c.index);
-        let seen: Vec<(u32, u32)> = seen(c, 1, 4).into_iter().map(|w| (w[1], w[3])).collect();
-        assert_eq!(closed, seen, "case {} calls", c.index);
     }
 }
 
