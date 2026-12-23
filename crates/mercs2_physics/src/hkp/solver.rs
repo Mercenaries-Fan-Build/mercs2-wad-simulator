@@ -827,7 +827,8 @@ fn blended_velocity(si: &SolverInfo, a: &Accumulator, b: &Accumulator, ang_a: &[
 /// What a linear motor row measures (`0xA347E0`–`0xA34CB4`): [`blended_velocity`] with each lane's linear part added,
 /// the line's direction `n` dotted with the two bodies' velocity difference: the sum over the lanes of
 /// f32(f32((n·(ΣvA − ΣvB) + Jang·s)·f32(tau·f)) + f32(damping·(n·((vA − ΣvA) − (vB − ΣvB)) + Jang·(ω − s)))).
-fn blended_linear_velocity(si: &SolverInfo, a: &Accumulator, b: &Accumulator, lin: &[f32], ang_a: &[f32], ang_b: &[f32], tau: f32, damping: f32) -> f32 {
+fn blended_linear_velocity(si: &SolverInfo, a: &Accumulator, b: &Accumulator, row: &[f32; 17]) -> f32 {
+    let (lin, ang_a, ang_b, tau, damping) = (&row[0..3], &row[4..7], &row[8..11], row[15], row[16]);
     let (sa, sb) = (a.sum_angular_velocity(), b.sum_angular_velocity());
     let t = ld(st(ld(tau) * ld(si.inv_integrate_velocity_factor[0])));
     let lanes = [0, 1, 2].map(|j| {
@@ -989,7 +990,7 @@ fn joint_row(si: &SolverInfo, record: &SchemaRecord, a: &mut Accumulator, b: &mu
         // `0xA347B0`: as the angular motor, with the linear part.
         SchemaRecord::LinearMotor(r) => {
             elem[2] = st(ld(r[14]) * ld(first_micro) + ld(elem[2]));
-            let v = blended_linear_velocity(si, a, b, &r[0..3], &r[4..7], &r[8..11], r[15], r[16]);
+            let v = blended_linear_velocity(si, a, b, r);
             let goal = st(ld(elem[2]) + ld(r[3]));
             let mut lambda = st(ld(st(ld(r[15]) * ld(goal) - ld(v))) * ld(r[7]));
             elem[1] = 1.0;
