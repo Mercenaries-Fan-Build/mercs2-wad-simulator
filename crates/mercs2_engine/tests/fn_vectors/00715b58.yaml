@@ -1,0 +1,23 @@
+# The near clamp of 0x7159B0, its own instructions from 0x715B58 to 0x715B72, run alone because its high arm cannot be
+# reached through 0x710840 (which starts at 1 and only lowers it).
+# Reads: xmm0 (the sweep's answer), [0xB9854C] = 0.2, [0xB9B664] = 1. Exit: `ret` poked at 0x715B75, where xmm0 is what
+# 0x715B7F stores to the near plane.
+# Branches: under 0.2 (0.2); above 1 (1); else, and unordered, kept.
+function: 0x00715b58
+name: site_00715b58
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00715b75, bytes: "c3"}]
+args:
+  - {name: c, kind: f32, reg: xmm0, min: -2, max: 3}
+capture: [xmm0_lo32]
+cases:
+  - ["0x3e4ccccc"]
+  - ["0x3e4ccccd"]
+  - ["0x3e4cccce"]
+  - ["0x3f7fffff"]
+  - [1.0]
+  - ["0x3f800001"]
+  - ["0xffc00000"]
+  - ["0x7fa00001"]
+generate: {seed: 715, count: 100, edges: true}
