@@ -18,4 +18,7 @@ cases:
   - {old: {refs: 2}, new: {refs: 4}}
   - {new: null, old: {refs: 1}}
   - {new: null, old: {refs: 3}}
+  # A data with no motor yet, as the constructor leaves it: the powered row's first call.
+  - {self: {motor: 0}, new: {refs: 1}}
+  - {self: {motor: 0}, new: null}
 generate: {seed: 8, count: 20, edges: false}
