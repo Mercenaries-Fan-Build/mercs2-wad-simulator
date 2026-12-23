@@ -3,7 +3,7 @@
 //!
 //! Three static objects take part. The layer records are the 902 slots of [`NetStateTable`] (vtable `0xBB0A34`): slots
 //! 900 and 901 open and close a layer event group. The faction block is the static `0xF77C98` with the masks of players
-//! still owed a send. The 64-byte records are entries of the event queue (vtable `0xBB0A70`).
+//! still owed a send. The 64-byte records are entries of the event queue (vtable `0xBB0A74`).
 //!
 //! Callees that no port has are methods of the host traits, each documented with its address. Critical sections are not
 //! modelled. Where the exe indexes past an array, the port prints a line and leaves that element alone.
@@ -468,7 +468,7 @@ impl LayerRecord {
         *cursor = 0;
     }
 
-    /// `0x6F9D70` (vtable `0xBB0A34` slot `+0x14`): with bit 1 of `+0x14` set and the record in use (`+0xA` bit `0x8`),
+    /// `0x6F9D70` (vtable `0xBB0A34` slot `+0x18`): with bit 1 of `+0x14` set and the record in use (`+0xA` bit `0x8`),
     /// hands the eight bytes `{key, id, flags}` to `0x6BA070` once more than one player is counted; accepted, a record of
     /// kind 1 or 3 is no longer in use, bit 1 is cleared and the result is 1. A record not in use only loses bit 1. With
     /// one player or a refused send nothing changes. `send` is `0x6BA070`.
@@ -503,7 +503,7 @@ impl LayerRecord {
         self.slot.flags_14 &= !0x4;
     }
 
-    /// `0x6F9DF0` (vtable `0xBB0A34` slot `+0x18`), not on the server: applies the incoming half. Below id 900 only with
+    /// `0x6F9DF0` (vtable `0xBB0A34` slot `+0x1C`), not on the server: applies the incoming half. Below id 900 only with
     /// bit 2 of `+0x14`, and nothing but clearing that bit when key and kind equal the outgoing ones and the kind is not
     /// 2; at 900 and above nothing but clearing the bit unless the incoming record is in use. Otherwise by the incoming
     /// kind: 0 [`apply_layer_added`] with flag bit 4; 1 [`apply_layer_removed`], then not in use; 2
@@ -760,7 +760,7 @@ pub fn serialize_reconcile(record: &mut ReconcileRecord, stream: &mut BitStream,
 /// Bytes of one half of a 64-byte record.
 pub const BODY: usize = 0x40;
 
-/// A record of 64 replicated bytes (vtable `0xBB0A70`): the outgoing half at `+4`, the incoming at `+0x44`, the pending
+/// A record of 64 replicated bytes (vtable `0xBB0A74`): the outgoing half at `+4`, the incoming at `+0x44`, the pending
 /// bits at `+0x84`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Replica64 {
