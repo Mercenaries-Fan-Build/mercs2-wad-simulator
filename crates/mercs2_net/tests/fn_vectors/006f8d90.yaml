@@ -14,7 +14,7 @@ stubs:
   - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A3000, 0x014A3000, 0x014A3500, 0x014A3500], at: 0x006CDAF0}
   - {name: records, convention: cdecl, args: [{name: message, reg: eax, bytes: 72}], returns: 0, at: 0x006F8650}
   - {name: done, convention: cdecl, args: [{name: message, reg: eax, bytes: 72}], returns: [1, 0], at: 0x006F86E0}
-  - {name: send, convention: stdcall, args: [{name: message, bytes: 72}], returns: 1, at: 0x006BA0F0}
+  - {name: send, convention: stdcall, args: [{name: message, bytes: 72}, {name: player, reg: edi}], returns: 1, at: 0x006BA0F0}
 args:
   - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
   - {name: owed_rel, kind: global, address: 0x00EDAD25, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xFF, edges: none}]}
