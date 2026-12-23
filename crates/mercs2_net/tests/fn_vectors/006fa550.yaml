@@ -1,0 +1,11 @@
+name: 64-byte record reset, 0x6FA550 (Replica64::reset)
+function: 0x006fa550
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+# ecx = the record. Writes +0x44..+0x84, +4..+0x44 and the word [0x1176198]; +0x84 is left.
+args:
+  - {name: rec, kind: this, size: 0x88}
+  - {name: cursor, kind: global, address: 0x01176198, size: 4, fill: 0x9C}
+capture: [this, "mem:0x01176198:4"]
+generate: {seed: 4, count: 6, edges: true}
