@@ -1,0 +1,85 @@
+# The comparison of `sortOn` (stdcall, ret 0xC: the comparator, then two element pointers; EAX the answer). Read
+#   (disassembly 0x78BBA0..0x78BDC8, through the splice 0x4DDB07): for each of the comparator's fields (+0x14 of them;
+#   +0x10 their comparators, 0x1C bytes each; +4 the names), a NULL element is read as undefined; an element of type 5,
+#   7 (with a function) or 6 has an object interface, any other value has none. When both have one and both GetMember
+#   calls (interface slot +0x2C) answer true, 0x78B760 compares the two members with the field's comparator and a
+#   nonzero answer returns. Every other case goes to the next field; after the last the answer is 0.
+# Here the elements are arrays of three numbers and the names "0", "1", "2", so the exe's own GetMember (0x78DB90) and
+#   compare (0x78B760, NUMERIC set, numbers only) run. No stub. Each field's options: NUMERIC (16), NUMERIC|DESCENDING
+#   (18) or NUMERIC|CASEINSENSITIVE (17). The numbers are bytes +0xE of doubles 0x40kk000000000000, so ties are common
+#   and every field is reached. An element whose type is 3 (a number) has no object interface.
+function: 0x0078BBA0
+name: fn_0078bba0_compare_fields
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - name: ctx
+    kind: in
+    size: 0x18
+    fields:
+      - {name: names, offset: 4, kind: ptr, to: namevec}
+      - {name: env, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: none}
+      - {name: fields, offset: 0x10, kind: ptr, to: fieldvec}
+      - {name: n, offset: 0x14, kind: int, default: 3, min: 0, max: 3, edges: none}
+  - {name: x, kind: in, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 5, min: 5, max: 5, edges: none}, {name: p, offset: 4, kind: ptr, to: ox}]}
+  - {name: y, kind: in, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 5, min: 5, max: 5, edges: none}, {name: p, offset: 4, kind: ptr, to: oy}]}
+  - {name: namevec, kind: heap, size: 4, fields: [{name: data, offset: 0, kind: ptr, to: namedata}]}
+  - {name: namedata, kind: heap, size: 12, fields: [{name: a, offset: 0, kind: ptr, to: n0}, {name: b, offset: 4, kind: ptr, to: n1}, {name: c, offset: 8, kind: ptr, to: n2}]}
+  - {name: n0, kind: heap, size: 4, fields: [{name: s, offset: 0, kind: ptr, to: c0}]}
+  - {name: n1, kind: heap, size: 4, fields: [{name: s, offset: 0, kind: ptr, to: c1}]}
+  - {name: n2, kind: heap, size: 4, fields: [{name: s, offset: 0, kind: ptr, to: c2}]}
+  - {name: c0, kind: heap, size: 4, fields: [{name: ch, offset: 0, kind: u8, default: 0x30, min: 0x30, max: 0x30, edges: none}]}
+  - {name: c1, kind: heap, size: 4, fields: [{name: ch, offset: 0, kind: u8, default: 0x31, min: 0x31, max: 0x31, edges: none}]}
+  - {name: c2, kind: heap, size: 4, fields: [{name: ch, offset: 0, kind: u8, default: 0x32, min: 0x32, max: 0x32, edges: none}]}
+  - name: fieldvec
+    kind: heap
+    size: 0x54
+    fields:
+      - {name: o0, offset: 4, kind: int, default: 16, min: 16, max: 18, edges: bounded}
+      - {name: o1, offset: 0x20, kind: int, default: 16, min: 16, max: 18, edges: bounded}
+      - {name: o2, offset: 0x3c, kind: int, default: 16, min: 16, max: 18, edges: bounded}
+  - name: ox
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: data, offset: 0x34, kind: ptr, to: dx}
+      - {name: n, offset: 0x38, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - name: oy
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: vt, offset: 0x10, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: data, offset: 0x34, kind: ptr, to: dy}
+      - {name: n, offset: 0x38, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - {name: dx, kind: heap, size: 12, fields: [{name: a, offset: 0, kind: ptr, to: x0}, {name: b, offset: 4, kind: ptr, to: x1}, {name: c, offset: 8, kind: ptr, to: x2}]}
+  - {name: dy, kind: heap, size: 12, fields: [{name: a, offset: 0, kind: ptr, to: y0}, {name: b, offset: 4, kind: ptr, to: y1}, {name: c, offset: 8, kind: ptr, to: y2}]}
+  - {name: x0, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: h, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}, {name: k, offset: 14, kind: u8, default: 0, min: 0, max: 2, edges: bounded}]}
+  - {name: x1, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: h, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}, {name: k, offset: 14, kind: u8, default: 0, min: 0, max: 2, edges: bounded}]}
+  - {name: x2, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: h, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}, {name: k, offset: 14, kind: u8, default: 0, min: 0, max: 2, edges: bounded}]}
+  - {name: y0, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: h, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}, {name: k, offset: 14, kind: u8, default: 0, min: 0, max: 2, edges: bounded}]}
+  - {name: y1, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: h, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}, {name: k, offset: 14, kind: u8, default: 0, min: 0, max: 2, edges: bounded}]}
+  - {name: y2, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: h, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}, {name: k, offset: 14, kind: u8, default: 0, min: 0, max: 2, edges: bounded}]}
+capture: [eax]
+libraries: [msvcr80.dll]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+cases:
+  # no field; all equal; the first field decides each way, and descending; the second and the third decide
+  - {ctx: {n: 0}, x0: {k: 2}}
+  - {}
+  - {x0: {k: 1}}
+  - {y0: {k: 1}}
+  - {x0: {k: 1}, fieldvec: {o0: 18}}
+  - {x1: {k: 1}}
+  - {y1: {k: 1}, fieldvec: {o1: 18}}
+  - {x2: {k: 1}}
+  - {y2: {k: 1}}
+  - {ctx: {n: 1}, x1: {k: 1}}
+  # a NULL element, and an element that is a number: no member to ask
+  - {x: null, y0: {k: 1}}
+  - {y: null, x0: {k: 1}}
+  - {x: {t: 3}, y0: {k: 1}}
+  - {y: {t: 3}, x0: {k: 1}}
+generate: {seed: 31, count: 120, edges: false}
