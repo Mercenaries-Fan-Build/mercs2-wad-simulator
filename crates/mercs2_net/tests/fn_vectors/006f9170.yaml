@@ -1,0 +1,35 @@
+name: reconcile record serialiser, 0x6F9170 (serialize_reconcile)
+function: 0x006f9170
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# eax = the stream {+0 mode, +4 buffer, +8 bits}, one stack argument = the record. Stubbed: 0x6F4430 (the record's
+# first word), 0x6B6620 (eax = the word), 0x840A80 (edi = the buffer, value and bit count). 0x840AF0 is replaced by
+# code that answers from the list at 0x14A4610 and writes each bit count to the log at 0x14A4640:
+#   mov ecx,[0x14A4600]; mov edx,[ecx]; add [0x14A4600],4; mov ecx,[esp+4]; mov [ecx],edx;
+#   mov ecx,[0x14A4604]; mov edx,[esp+8]; mov [ecx],edx; add [0x14A4604],4; ret 8
+poke:
+  - {address: 0x00840AF0, bytes: "8B0D00464A018B11830500464A01048B4C240489118B0D04464A018B5424088911830504464A0104C20800"}
+stubs:
+  - {name: key, convention: stdcall, args: [{name: record}, {name: stream, reg: eax}], returns: 1, at: 0x006F4430}
+  - {name: handle, convention: cdecl, args: [{name: word, reg: eax}], returns: 1, at: 0x006B6620}
+  - {name: write, convention: stdcall, args: [{name: value}, {name: bits}, {name: buffer, reg: edi}], returns: 0, at: 0x00840A80}
+args:
+  - {name: rec, kind: in, size: 0x1C, fields: [{name: k, offset: 0, kind: int, default: 0x55, edges: none}, {name: a, offset: 4, kind: u8, default: 0, edges: none}, {name: b, offset: 5, kind: u8, default: 0, edges: none}, {name: extra, offset: 0x18, kind: int, default: 0x11223344, edges: none}]}
+  - {name: stream, kind: in, size: 12, reg: eax, fields: [{name: mode, offset: 0, kind: int, default: 2, edges: none}, {name: buf, offset: 4, kind: int, default: 0x7000, edges: none}, {name: bits, offset: 8, kind: int, default: 100, edges: none}]}
+  - {name: cursor, kind: global, address: 0x014A4600, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014A4610, edges: none}]}
+  - {name: logp, kind: global, address: 0x014A4604, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014A4640, edges: none}]}
+  - {name: answers, kind: global, address: 0x014A4610, size: 16, fields: [{name: r0, offset: 0, kind: int, default: 1, edges: none}, {name: r1, offset: 4, kind: int, default: 0, edges: none}, {name: r2, offset: 8, kind: int, default: 0x99887766, edges: none}]}
+  - {name: log, kind: global, address: 0x014A4640, size: 16, fill: 0}
+capture: [eax, "out:rec", "out:stream", "mem:0x014A4640:16", calls]
+cases:
+  - {}
+  - {rec: {a: 1}}
+  - {rec: {a: 0x80, b: 3}}
+  - {stream: {buf: 0}}
+  - {stream: {buf: 0}, rec: {a: 2, b: 0xFF}}
+  - {stream: {mode: 1}}
+  - {stream: {mode: 0}, answers: {r0: 0, r1: 5, r2: -1}}
+  - {stream: {mode: 3}, answers: {r0: 1, r1: 1}}
+  - {stream: {bits: -1}, rec: {extra: -2}}
+  - {stream: {mode: 1}, answers: {r0: 0, r1: 0, r2: 0}, rec: {a: 1, b: 1, extra: 7}}
