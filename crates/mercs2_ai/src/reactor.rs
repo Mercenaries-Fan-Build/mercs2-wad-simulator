@@ -381,7 +381,7 @@ fn minus_from_neg_zero(x: f32) -> f32 {
 }
 
 /// The `comiss old, new; ja` of `0x597C3E` and `0x597BCD`: `old` when it is above `new`, else `new`.
-fn later(old: f32, new: f32) -> f32 {
+pub(crate) fn later(old: f32, new: f32) -> f32 {
     if old > new {
         old
     } else {
