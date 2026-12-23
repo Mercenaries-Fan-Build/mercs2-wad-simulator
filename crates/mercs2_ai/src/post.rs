@@ -1754,16 +1754,13 @@ pub trait LineOut: ChatterEngine {
     fn send_line(&mut self, speaker: u32, line: u32);
     /// `[0x1175D12]`.
     fn at_1175d12(&self) -> u8;
-    /// The byte `0x4F1490` gets from `0x1E68C18` through `0x1A53CE0`: whether the line is played here (else its event
-    /// only is sent). The function is SecuROM's virtual machine and is not read: none unless a game gives it.
-    fn plays_here(&mut self, _message: &Message) -> Option<bool> {
-        static UNREAD: Once = Once::new();
-        UNREAD.call_once(|| println!("[unported] 0x01E68C18 whether a chatter line is played here: the line is not said"));
-        None
-    }
     /// `0x874150` on `(voice, 0xFA0B8DBC)`: the chatter asset and its state (`+0x14`; 2 and 4 are ready).
     fn chatter_asset(&self, voice: u32) -> Option<(u16, &ChatterAsset)>;
 }
+
+/// The byte `0x4F1490` hands `0x4F1230`, that the line is played here: `0x1A53CE0` on the expression `0x245C03B`, which
+/// SecuROM's evaluator `0x1E68C18` works out from its own data to 1.
+pub const PLAYED_HERE: bool = true;
 
 /// The calls the walks `0x4F13F0` and `0x4F1440` make.
 pub trait Saying {
@@ -1893,15 +1890,14 @@ impl Chatter {
         false
     }
 
-    /// What `0x4F1490(message)` (slot body `0x2479C50`) hands `0x4F1230`: whether the line is played here
-    /// ([`LineOut::plays_here`]) and the rows of the message's chatter asset that weigh above 0 for it. None for a
-    /// voice whose asset is not loaded and ready, and without the byte.
+    /// The rows `0x4F1490(message)` (slot body `0x2479C50`) hands `0x4F1230`, with [`PLAYED_HERE`]: those of the
+    /// message's chatter asset that weigh above 0 for it. None for a voice whose asset is not loaded and ready.
     pub fn rows_to_say(
         message: &Message,
         flag_d0094a: bool,
         world: &(impl ConditionWorld + ?Sized),
-        game: &mut impl LineOut,
-    ) -> Option<(bool, Vec<usize>)> {
+        game: &impl LineOut,
+    ) -> Option<Vec<usize>> {
         let ctx = RemarkContext {
             speaker: message.sender,
             kind: message.kind,
@@ -1912,8 +1908,7 @@ impl Chatter {
         let Some((2 | 4, asset)) = game.chatter_asset(message.voice) else {
             return None;
         };
-        let rows = rows_for(asset, &ctx, flag_d0094a, world);
-        Some((game.plays_here(message)?, rows))
+        Some(rows_for(asset, &ctx, flag_d0094a, world))
     }
 
     /// `0x4F1490(message)`: [`Chatter::rows_to_say`], said with [`Chatter::say_row`].
@@ -1925,14 +1920,14 @@ impl Chatter {
         world: &(impl ConditionWorld + ?Sized),
         game: &mut impl LineOut,
     ) {
-        let Some((here, rows)) = Self::rows_to_say(message, flag_d0094a, world, game) else {
+        let Some(rows) = Self::rows_to_say(message, flag_d0094a, world, game) else {
             return;
         };
         // The asset is borrowed from the game, which the say also calls.
         let Some(asset) = game.chatter_asset(message.voice).map(|(_, asset)| asset.clone()) else {
             return;
         };
-        self.say_row(message, here, &asset, &rows, seed, game);
+        self.say_row(message, PLAYED_HERE, &asset, &rows, seed, game);
     }
 }
 
