@@ -1,0 +1,37 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x005f7910
+# name: fn_005f7910
+# spec_sha256: eae1ae7e8e2614fbf79c88d66fd52307f32742eed51887662265a84b07e47b1b
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: begin:ptr->txt+0x0,end:ptr->txt+0x10,txt:heap20
+# captures: eax
+# cases: 8
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model msvcr80.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# via: 5 | msvcr80.dll!isspacex10
+# via: 0-1 | msvcr80.dll!isspacex13
+# via: 6 | msvcr80.dll!isspacex15
+# via: 3 | msvcr80.dll!isspacex16
+# via: 4,7 | msvcr80.dll!isspacex2
+# via: 2 | msvcr80.dll!isspacex4
+# via: 0-7 | msvcr80.dll!strncpyx1
+# via: 1-7 | slot 0x02455CA0 -> 0x004F318B (dump chris-jacobs-mid-mission)
+# via: 0 | slot 0x02455CA0 -> 0x004F318B (dump chris-jacobs-mid-mission, 0 bytes of body differ from the file)
+# via: 1-7 | slot 0x0245F448 -> 0x005A10E0 (dump chris-jacobs-mid-mission)
+# via: 0 | slot 0x0245F448 -> 0x005A10E0 (dump chris-jacobs-mid-mission, 0 bytes of body differ from the file)
+0	returned	-	0001000e,1001000e,68756d616e202020202020202020202000000000	f01b43ad
+1	returned	-	0001000e,1001000e,202048756d616e202020202020202020ffff0000	f01b43ad
+2	returned	-	0001000e,1001000e,4c697374656e696e6720506f7374202000000000	6ecb2350
+3	returned	-	0001000e,1001000e,202020202020202020202020202020207a000000	00000000
+4	returned	-	0001000e,1001000e,000000000000000000000000000000000000ffff	00000000
+5	returned	-	0001000e,1001000e,41412028616263292020202020202020ffff0000	dea09382
+6	returned	-	0001000e,1001000e,09090a5a5a5a0d0d0d0d0d0d0d0d0d0d00000000	154869b1
+7	returned	-	0001000e,1001000e,5658595a5658595a5658595a5658595a5a000000	95bb6a41
