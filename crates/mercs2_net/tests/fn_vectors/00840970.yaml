@@ -1,0 +1,21 @@
+# 0x00840970: NodeQueue::front. eax = the queue; plain ret. 0 when the count is 0 or the head is -1, else
+# [0x01176414] + head * 0x24.
+# Branches: count 0; head -1; head 0 to 3; a count other than 0 that is negative.
+function: 0x00840970
+name: fn_00840970
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: q, kind: in, reg: eax, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: count, offset: 8, kind: int, default: 1}]}
+  - {name: nodes, kind: heap, size: 0x90}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+capture: [eax]
+cases:
+  - {}
+  - {q: {count: 0}}
+  - {q: {head: -1}}
+  - {q: {head: 0}}
+  - {q: {head: 3, count: -1}}
+generate: {seed: 4, count: 20}
