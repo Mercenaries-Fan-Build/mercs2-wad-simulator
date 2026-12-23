@@ -1789,12 +1789,14 @@ mod fn_vectors_prismatic_data {
         skips: usize,
         branches: std::collections::BTreeMap<&'static str, usize>,
         motor_saturated: usize,
+        /// By row: the motor's and the limit's summed impulse, and the motor's last scale.
+        impulses: std::collections::BTreeMap<u32, (Option<(f32, f32)>, f32)>,
     }
 
     /// Runs the port's walk, solver and export over every row of an island vectors file and compares every word. Body A
     /// and B are the accumulators the row's query names (`+0x50`, `+0x54`; 0 is the fixed one).
     fn island(v: &Vectors) -> Reached {
-        let Reached { mut records, mut skips, mut branches, mut motor_saturated } = Reached::default();
+        let Reached { mut records, mut skips, mut branches, mut motor_saturated, mut impulses } = Reached::default();
         for c in &v.cases {
             let [atoms, q, si, accs, ta, tb, motor, runtime] = [0, 2, 4, 9, 10, 11, 12, 13].map(|i| c.inputs[i].as_slice());
             let mut motors = Slab::default();
@@ -1843,6 +1845,12 @@ mod fn_vectors_prismatic_data {
             let mut e = 0;
             for record in &schema {
                 motor_saturated += usize::from(matches!(record, SchemaRecord::LinearMotor(_)) && elem[e + 1] != 1.0);
+                let row = impulses.entry(c.index).or_default();
+                match record {
+                    SchemaRecord::LinearMotor(_) => row.0 = Some((elem[e], elem[e + 1])),
+                    SchemaRecord::LinearLimit(_) => row.1 = elem[e],
+                    _ => {}
+                }
                 e += record.elem_temps();
             }
             // Which branch each row's solve took, where one walk leaves it to be read: the impulse and its scale.
@@ -1868,7 +1876,7 @@ mod fn_vectors_prismatic_data {
                 }
             }
         }
-        Reached { records, skips, branches, motor_saturated }
+        Reached { records, skips, branches, motor_saturated, impulses }
     }
 
     /// 0x00A1C940 (its prismatic cases), 0x00A2F840 (opcodes 7, 8 and 9 with 5 and 0xB) and 0x00A3CE20 over one island
@@ -1898,6 +1906,15 @@ mod fn_vectors_prismatic_data {
         let got = island(&v);
         assert!(got.records.get(&9).copied().unwrap_or(0) > 60 && !got.records.contains_key(&8), "{:?}", got.records);
         assert!(got.motor_saturated > 0, "no row saturates the motor");
+        // Rows 5 and 6 are past the open and the closed limit: the limit pushes, each its own way; row 7, between
+        // them, gets nothing from it.
+        let limit = |case| got.impulses[&case].1;
+        assert!(limit(5) != 0.0 && limit(6) != 0.0 && (limit(5) > 0.0) != (limit(6) > 0.0), "{} {}", limit(5), limit(6));
+        assert_eq!(limit(7), 0.0);
+        // Row 8 has its motor off and so no motor row.
+        assert!(got.impulses[&8].0.is_none());
+        // Rows 2 and 3 hold the door open and closed against gravity, inside the motor's force.
+        assert!([2, 3].iter().all(|case| matches!(got.impulses[case].0, Some((impulse, scale)) if impulse < 0.0 && scale == 1.0)));
     }
 
     fn is_nan_bits(w: u32) -> bool {
