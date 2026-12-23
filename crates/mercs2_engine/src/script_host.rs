@@ -353,7 +353,9 @@ pub struct GameScriptHost {
     /// `Vehicle.SetParts` lamp switches `(vehicle key, part id, on)`, applied to the vehicles' node tables by the
     /// frame ([`Self::take_part_switches`]); and the part names that are not lamps, logged once each.
     pending_part_switches: Vec<(u32, u32, bool)>,
-    unported_parts: std::collections::BTreeSet<String>,
+    /// The `Object` animation calls of this frame, in call order ([`Self::take_object_animations`]).
+    pending_object_animations: Vec<mercs2_script::bindings::ObjectAnimation>,
+unported_parts: std::collections::BTreeSet<String>,
     /// `Sys.RequiredAsset` requests not yet served (`+0x50`, count `+0x54` of the game state), as
     /// `(name, type, priority)`; [`service_required_assets`] serves them.
     required_assets: Vec<(String, String, i64)>,
@@ -1429,6 +1431,7 @@ impl GameScriptHost {
             tiny_inits: 0,
             pending_game_states: Vec::new(),
             pending_part_switches: Vec::new(),
+            pending_object_animations: Vec::new(),
             unported_parts: std::collections::BTreeSet::new(),
             required_assets: Vec::new(),
             required_level: None,
@@ -1842,6 +1845,12 @@ impl GameScriptHost {
         use mercs2_anim::bone_controllers::door_message;
         let category = self.door_controller_category;
         self.door_ring.drain(category).into_iter().filter(|m| m.kind <= door_message::CLOSE).collect()
+    }
+
+    /// The `Object` animation calls made since the last drain, for
+    /// [`crate::game_world::StreamingWorld::object_animations`].
+    pub fn take_object_animations(&mut self) -> Vec<mercs2_script::bindings::ObjectAnimation> {
+        std::mem::take(&mut self.pending_object_animations)
     }
 
     /// Drain the seat transitions queued by `Vehicle.Enter`/`Vehicle.Exit`:
@@ -5956,7 +5965,17 @@ impl EngineHost for GameScriptHost {
                 }
                 true
             }
-            _ => false,
+            _ => match mercs2_script::bindings::ObjectAnimation::parse(verb, &args) {
+                Some(Ok(call)) => {
+                    self.pending_object_animations.push(call);
+                    true
+                }
+                Some(Err(why)) => {
+                    println!("[anim] {why}");
+                    false
+                }
+                None => false,
+            },
         };
         self.script_cmds.push((verb.to_string(), args));
         acted
