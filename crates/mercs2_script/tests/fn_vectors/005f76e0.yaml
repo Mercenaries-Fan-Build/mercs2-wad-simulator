@@ -1,0 +1,34 @@
+# 0x005F76E0, ObjectFilter.Eval: nil unless both arguments are userdata; else the evaluator 0x005F8390's boolean
+# (stubbed: true; 005f76e0_no.yaml: false).
+function: 0x005f76e0
+name: fn_005f76e0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: eval, at: 0x005f8390, convention: cdecl, args: [{name: filter, reg: eax}, {name: guid, reg: esi}], returns: 1}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x50}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0x40, kind: int, default: 0x1234, edges: none}
+      - {name: t1, offset: 0x44, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 0x48, kind: int, default: 0x5678, edges: none}
+      - {name: t2, offset: 0x4c, kind: int, default: 2, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 0}}
+  - {stk: {t2: 3}}
+  - {stk: {t2: 4}}
