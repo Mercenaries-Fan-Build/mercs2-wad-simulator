@@ -1,0 +1,86 @@
+# 0x005FCF80: the sound translator's arm that sounds a record naming two objects. Stack arguments: (translator's arg, record,
+# translator block); `ret 0xC`. The record: +4 guid A, +8 guid B, +0xC / +0x10 a word per side, +0x14 (u32 + u16) / +0x1A (u32 + u16)
+# six bytes per side, +0x38 f32, +0x3C / +0x40 the two keys of the table 0x632360. The block: the 3-slot list 0x5FF9A0 is at +0x10
+# (count +0x10, entries +0x14, tracked minimum +0x44, its index +0x48).
+#
+# Branches: B-force + A-force (0 for a missing object) not above [block+0x44] -> nothing; else both keys (0x5FD210), the table value
+# when both counts [0x17BBD34] / [0x17BBD30] are not 0, the kind test 0x5FD440 (either object's virtual +0xE0 answers 1; it runs as the
+# exe's code) -> only then the pair filter 0x5FCD80; the cue start 0x5FD360 with flag = value > [0xB9B690] (0.0); a cue not 0 is posted
+# as {A, cue, [0xB9B664] - [0xB9B700] / ([rec+0x38] + [0xB9B700]), sum} through 0x5FF9A0 (the exe's code).
+#
+# Stubs: the handle lookup 0x432740 (guid in edi), 0x5FD210 (object in eax, translator arg in esi; ret 0x10), 0x632360 (key in esi;
+# ret 4), 0x5FCD80 (ret 0xC), 0x5FD360 (ret 0x10). The objects are globals; their vtable's +0x60 is the exe's `fld dword [ecx+8]; ret`
+# at 0x6E72F0 and +0xE0 its `mov eax,[ecx+4]; ret` at 0x895370, so each object's float and kind are case inputs.
+#
+# In this file both objects exist, the filter answers 1 and the start answers a cue. The files 005fcf80_*.yaml answer otherwise.
+function: 0x005FCF80
+name: fn_005fcf80_both
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: lookup, convention: cdecl, at: 0x00432740, args: [{name: guid, reg: edi}], returns: [0x0122D000, 0x0122D100]}
+  - {name: key, convention: stdcall, at: 0x005FD210, args: [{name: obj, reg: eax}, {name: tr, reg: esi}, {name: guid}, {name: low}, {name: high}, {name: word}], returns: [0x4B455941, 0x4B455942]}
+  - {name: table, convention: stdcall, at: 0x00632360, args: [{name: row, reg: esi}, {name: col}], returns: 0x0122D300}
+  - {name: filter, convention: stdcall, at: 0x005FCD80, args: [{name: set}, {name: a}, {name: b}], returns: 1}
+  - {name: start, convention: stdcall, at: 0x005FD360, args: [{name: tr}, {name: a}, {name: b}, {name: flag}], returns: 0x43554531}
+args:
+  - {name: tr, kind: int, default: 0x7EA50001}
+  - name: rec
+    kind: in
+    size: 0x44
+    fields:
+      - {name: a, offset: 0x04, kind: int, default: 0x000A0001}
+      - {name: b, offset: 0x08, kind: int, default: 0x000B0002}
+      - {name: wa, offset: 0x0C, kind: int, default: 0x0C0C0C0C}
+      - {name: wb, offset: 0x10, kind: int, default: 0x10101010}
+      - {name: pa_low, offset: 0x14, kind: int, default: 0x14141414}
+      - {name: pa_high, offset: 0x18, kind: u16, default: 0x1818}
+      - {name: pb_low, offset: 0x1A, kind: int, default: 0x1A1A1A1A}
+      - {name: pb_high, offset: 0x1E, kind: u16, default: 0x1E1E}
+      - {name: f38, offset: 0x38, kind: f32, min: 0, max: 100, default: 3.0, edges: none}
+      - {name: col, offset: 0x3C, kind: int, default: 0x3C3C3C3C}
+      - {name: row, offset: 0x40, kind: int, default: 0x40404040}
+  - {name: block, kind: int, default: 0x0122D400, edges: none, min: 0x0122D400, max: 0x0122D400}
+  - {name: oa, kind: global, address: 0x0122D000, size: 12, fields: [{name: vt, offset: 0, kind: int, default: 0x0122D200, edges: none, min: 0x0122D200, max: 0x0122D200}, {name: kind, offset: 4, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: force, offset: 8, kind: f32, min: -50, max: 50, default: 10.0, edges: none}]}
+  - {name: ob, kind: global, address: 0x0122D100, size: 12, fields: [{name: vt, offset: 0, kind: int, default: 0x0122D200, edges: none, min: 0x0122D200, max: 0x0122D200}, {name: kind, offset: 4, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: force, offset: 8, kind: f32, min: -50, max: 50, default: 5.0, edges: none}]}
+  - {name: vt, kind: global, address: 0x0122D200, size: 0xE4, fields: [{name: force, offset: 0x60, kind: int, default: 0x006E72F0, edges: none, min: 0x006E72F0, max: 0x006E72F0}, {name: kind, offset: 0xE0, kind: int, default: 0x00895370, edges: none, min: 0x00895370, max: 0x00895370}]}
+  - {name: value, kind: global, address: 0x0122D300, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -10, max: 10, default: 1.0, edges: none}]}
+  - {name: rows, kind: global, address: 0x017BBD30, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: cols, kind: global, address: 0x017BBD34, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - name: list
+    kind: global
+    address: 0x0122D400
+    size: 0x50
+    fields:
+      - {name: count, offset: 0x10, kind: int, min: 0, max: 3, default: 0, edges: none}
+      - {name: s0, offset: 0x20, kind: f32, min: -20, max: 20, default: 1.0, edges: none}
+      - {name: s1, offset: 0x30, kind: f32, min: -20, max: 20, default: 2.0, edges: none}
+      - {name: s2, offset: 0x40, kind: f32, min: -20, max: 20, default: 3.0, edges: none}
+      - {name: min, offset: 0x44, kind: f32, min: -20, max: 20, default: 0.0, edges: none}
+      - {name: index, offset: 0x48, kind: int, min: 0, max: 2, default: 0, edges: none}
+capture: [calls, "mem:0x0122D400:0x50"]
+cases:
+  - {}
+  - {oa: {kind: 1}}
+  - {ob: {kind: 1}}
+  - {oa: {kind: 1}, ob: {kind: 1}}
+  - {oa: {force: 2.0}, ob: {force: 3.0}, list: {min: 5.0}}     # sum equals the minimum: nothing
+  - {oa: {force: 2.0}, ob: {force: 3.5}, list: {min: 5.0}}
+  - {oa: {force: -2.0}, ob: {force: 1.0}}                      # below 0.0: nothing
+  - {oa: {force: -2.0}, ob: {force: 1.0}, list: {min: -5.0}}
+  - {oa: {force: "nan"}}                                       # unordered: nothing
+  - {oa: {force: "inf"}, ob: {force: 1.0}}
+  - {value: {v: 0.0}}
+  - {value: {v: -1.0}}
+  - {value: {v: "nan"}}
+  - {cols: {n: 0}}
+  - {rows: {n: 0}}
+  - {cols: {n: "0x80000000"}, rows: {n: "0xFFFFFFFF"}}
+  - {rec: {f38: -5.0}}                                         # divides by 0.0
+  - {rec: {f38: 0.0}}
+  - {list: {count: 3, min: 0.0}}
+  - {list: {count: 3, min: -4.0, index: 2, s2: -4.0}}
+  - {list: {count: 3, min: 20.0}}
+  - {list: {count: 2, min: 1.0}}
+  - {rec: {a: 0, b: 0}}
+generate: {seed: 80, count: 60, edges: false}
