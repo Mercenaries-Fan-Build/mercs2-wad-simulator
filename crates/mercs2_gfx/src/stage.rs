@@ -711,6 +711,11 @@ impl Movie {
         // Masks in force: the depth each ends at and its draws, to take back down.
         let mut masks: Vec<(i32, Vec<Draw>)> = Vec::new();
         for (depth, child) in &children {
+            // The display list asks for visibility before anything else (`0x007E0460`), so an invisible
+            // mask raises no stencil and what it would have masked draws unmasked.
+            if !child.visible {
+                continue;
+            }
             while masks.last().is_some_and(|(end, _)| depth > end) {
                 let (_, draws) = masks.pop().expect("checked");
                 out.push(Item::MaskPop(draws));
