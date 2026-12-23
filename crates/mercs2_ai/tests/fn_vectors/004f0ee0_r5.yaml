@@ -1,0 +1,72 @@
+# 0x4F0EE0 Chatter::hold_kind (post.rs). ecx = the kind. Unless the byte [0xCFDD19] is 0, looks the kind up in the
+# duration table (value of a miss [0x16E930C], values from 0x16E9310, 0x80 keys at 0x16E9510) and, for seconds above 0,
+# calls 0x4F25C0 on the kinds' table 0x14C8660 (its slots poked as in 004f25c0.yaml). The kinds' table starts with one
+# row in use (key 3, row 0) and two free. Branches: the byte 0, a kind with seconds, with 0, below 0, NaN, a miss with
+# a value above 0, the key that already has a row.
+name: fn_004f0ee0_r5
+function: 0x004f0ee0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245844C, bytes: "a0d55800"}
+  - {address: 0x024601A8, bytes: "ffffffff"}
+  - {address: 0x024595D4, bytes: "f0f84702"}
+  - {address: 0x0246059C, bytes: "00020000"}
+args:
+  - {name: kind, kind: int, reg: ecx, min: 1, max: 20, default: 3, edges: none}
+  - {name: on, kind: global, address: 0x00CFDD19, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - name: miss
+    kind: global
+    address: 0x016E930C
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: f32, min: -1, max: 3, default: 0.0, edges: none}
+  - name: values
+    kind: global
+    address: 0x016E9310
+    size: 0x200
+    fields:
+      - {name: v3, offset: 0x0C, kind: f32, min: -1, max: 9, default: 4.0, edges: none}
+      - {name: v5, offset: 0x14, kind: f32, min: -1, max: 9, default: 7.5, edges: none}
+      - {name: v7, offset: 0x1C, kind: f32, min: -1, max: 9, default: 0.0, edges: none}
+  - name: keys
+    kind: global
+    address: 0x016E9510
+    size: 0x200
+    fields:
+      - {name: k3, offset: 0x0C, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: k5, offset: 0x14, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: k7, offset: 0x1C, kind: int, min: 7, max: 7, default: 7, edges: none}
+  - name: t
+    kind: global
+    address: 0x014C8660
+    size: 0x1824
+    fields:
+      - {name: live, offset: 0x000, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: s0, offset: 0x004, kind: f32, min: 1, max: 1, default: 1.0, edges: none}
+      - {name: w0, offset: 0x404, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: a0, offset: 0x804, kind: u16, min: 0, max: 0, default: 0, edges: none}
+      - {name: acount, offset: 0xA08, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: acap, offset: 0xA0C, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: f0, offset: 0xA10, kind: u16, min: 2, max: 2, default: 2, edges: none}
+      - {name: f1, offset: 0xA12, kind: u16, min: 1, max: 1, default: 1, edges: none}
+      - {name: fcount, offset: 0xC14, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: fcap, offset: 0xC18, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: held, offset: 0xC1C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: miss, offset: 0xC20, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: r3, offset: 0xC28, kind: u16, min: 0, max: 0, default: 0, edges: none}
+      - {name: k3, offset: 0x1030, kind: int, min: 3, max: 3, default: 3, edges: none}
+capture: ["mem:0x014C8660:0x1824"]
+cases:
+  - {}
+  - {kind: 5}
+  - {kind: 7}
+  - {kind: 5, on: {v: 0}}
+  - {kind: 9}
+  - {kind: 9, miss: {v: 2.5}}
+  - {kind: 9, miss: {v: -1.0}}
+  - {kind: 5, values: {v5: "nan"}}
+  - {kind: 5, values: {v5: -1.0}}
+  - {kind: 3, values: {v3: 0.0}}
+  - {kind: 3, values: {v3: -2.0}}
+generate: {seed: 67, count: 16, edges: false}
