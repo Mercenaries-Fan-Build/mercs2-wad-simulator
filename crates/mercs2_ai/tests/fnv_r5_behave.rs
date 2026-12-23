@@ -63,18 +63,6 @@ mod support {
         (mantissa as f64 * 2f64.powi(i32::from(top) - 16383 - 63)) as f32
     }
 
-    /// Equal float words. An invalid operation gives `0xFFC00000` on the x86 exe and `0x7FC00000` from the same Rust on
-    /// arm64, which is what the tests run on. On a row with a signalling NaN among the float inputs, the exe's x87 moves
-    /// run in an emulator that keeps the signalling bit where a processor quiets it, so there the bit is set on both
-    /// sides before comparing.
-    pub fn same(exe: u32, port: u32, signalling_row: bool) -> bool {
-        let quiet = |w: u32| if signalling_row && f32::from_bits(w).is_nan() { w | 0x0040_0000 } else { w };
-        quiet(exe) == quiet(port) || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
-    }
-
-    pub fn signalling(w: u32) -> bool {
-        f32::from_bits(w).is_nan() && w & 0x0040_0000 == 0
-    }
 }
 
 use mercs2_ai::behaviours::{
@@ -86,7 +74,7 @@ use mercs2_ai::mind::Command;
 use mercs2_ai::reactor::{Actor, Behaviour, Behaviours, Path, Reactor};
 use mercs2_core::random::Lcg;
 use mercs2_formats::hash::pandemic_hash_m2;
-use support::{all_returned, float, load, pool, put, same, signalling, st0, word};
+use support::{all_returned, float, load, pool, put, st0, word};
 
 /// What one node's poked functions answer.
 #[derive(Clone, Copy, Default)]
@@ -241,8 +229,7 @@ fn assert_node(port: &Behaviour, before: &[u8], exe: &[u8], what: &str) {
     let mut expected = before.to_vec();
     put(&mut expected, 0x2C, port.flags);
     for (off, value) in [(0x28, port.since), (0x40, port.phase), (0x54, port.score_time)] {
-        let e = word(exe, off);
-        put(&mut expected, off, if same(e, value.to_bits(), false) { e } else { value.to_bits() });
+        put(&mut expected, off, value.to_bits());
     }
     expected[0x58] = u8::from(port.answer);
     assert_eq!(expected, exe, "{what}");
@@ -305,8 +292,7 @@ fn fn_00593300_keep_or_weighted() {
     check_choice(include_str!("fn_vectors/00593300.vec"), "0x00593300", true, keep_or_weighted);
 }
 
-/// `00592b50.yaml`: args self, dt, vt, p, c0..c3, a, log. The exe's x87 pushes the time it passes on, so a signalling
-/// `dt` arrives quietened.
+/// `00592b50.yaml`: args self, dt, vt, p, c0..c3, a, log.
 #[test]
 fn fn_00592b50_tick_group() {
     let v = load(include_str!("fn_vectors/00592b50.vec"), "0x00592b50");
@@ -352,19 +338,9 @@ fn fn_00592600_tick_leaf() {
         let answer = tick_leaf(&mut fake, 0, c.input_f32(1));
         assert_eq!(answer, c.output_u32(0), "case {}", c.index);
         let mut expected = p.clone();
-        let exe = word(&c.outputs[1], 0x40);
-        let port = fake.actor.behaviours.all[0].phase.to_bits();
-        put(&mut expected, 0x40, if same(exe, port, false) { exe } else { port });
+        put(&mut expected, 0x40, fake.actor.behaviours.all[0].phase.to_bits());
         assert_eq!(expected, c.outputs[1], "case {}: the node", c.index);
-        // The x87 push of the time quietens a signalling NaN.
-        let mut log = pairs(&c.outputs[2]);
-        let mut own = fake.log.clone();
-        if signalling(c.input_u32(1)) {
-            for pair in log.iter_mut().chain(own.iter_mut()).filter(|p| p.0 == 3) {
-                pair.1 |= 0x0040_0000;
-            }
-        }
-        assert_eq!(own, log, "case {}: the calls", c.index);
+        assert_eq!(fake.log, pairs(&c.outputs[2]), "case {}: the calls", c.index);
         ran += u32::from(!fake.log.is_empty());
         waited += u32::from(fake.log.is_empty());
     }
@@ -531,8 +507,7 @@ fn flee_node(b: &[u8]) -> Behaviour {
 fn assert_flee_node(port: &Behaviour, before: &[u8], exe: &[u8], case: u32) {
     let mut expected = before.to_vec();
     for (off, w) in [(0x78, port.at_78), (0x7C, port.at_7c)] {
-        let e = word(exe, off);
-        put(&mut expected, off, if same(e, w, false) { e } else { w });
+        put(&mut expected, off, w);
     }
     expected[0x80] = port.at_80;
     assert_eq!(expected, exe, "case {case}: the node");
@@ -552,13 +527,13 @@ fn fn_00597a50_flee_timers() {
         let calls = match given {
             GivenUp::No => vec![],
             GivenUp::Delete => vec![(0x0D, guid)],
-            GivenUp::Scatter => vec![(0x0E, guid)],
+            GivenUp::Call596BD0 => vec![(0x0E, guid)],
         };
         assert_eq!(calls, pairs(&c.outputs[1]), "case {}: the calls", c.index);
         match given {
             GivenUp::No => no += 1,
             GivenUp::Delete => deleted += 1,
-            GivenUp::Scatter => scattered += 1,
+            GivenUp::Call596BD0 => scattered += 1,
         }
     }
     assert!(no > 0 && deleted > 0 && scattered > 0);
@@ -605,7 +580,6 @@ fn fn_005974f0_run_in_dir_enter() {
     for c in all_returned(&v) {
         let (p, a, follower, at) = (&c.inputs[1], &c.inputs[2], &c.inputs[5], &c.inputs[6]);
         let position = (at[12] != 0).then(|| [float(at, 0), float(at, 4), float(at, 8)]);
-        let snan = [0, 4, 8].iter().any(|&o| signalling(word(at, o))) || [0x74, 0x78, 0x7C].iter().any(|&o| signalling(word(p, o)));
         let mut fake = Fake { position, ..Fake::default() };
         fake.actor.guid = word(a, 0x70);
         let node = Behaviour { at_74: word(p, 0x74), at_78: word(p, 0x78), at_7c: word(p, 0x7C), ..Behaviour::default() };
@@ -620,7 +594,7 @@ fn fn_005974f0_run_in_dir_enter() {
         for i in 0..2 {
             for k in 0..3 {
                 let (e, own) = (word(exe, 0x78 + 12 * i + 4 * k), path.points[i][k].to_bits());
-                assert!(same(e, own, snan), "case {}: point {i} axis {k}: exe {e:08X} port {own:08X}", c.index);
+                assert_eq!(e, own, "case {}: point {i} axis {k}: exe {e:08X} port {own:08X}", c.index);
             }
         }
         // Everything but the 64 points and flags, which are the copy of the exe's stack record.
