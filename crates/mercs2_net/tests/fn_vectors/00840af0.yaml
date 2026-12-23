@@ -31,12 +31,12 @@ args:
 capture: ["out:dst", "out:st", "out:nodes"]
 cases:
   # The refill's branches (position 32).
-  - {st: {pos: 32}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
-  - {st: {pos: 32}, nodes: {n0pos: 8}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
-  - {st: {pos: 32}, nodes: {n0pos: 8, n1cap: 3}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
-  - {st: {pos: 32}, nodes: {n0pos: 8, n0next: 2, n2cap: 2}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
-  - {st: {pos: 32}, nodes: {n0pos: 8, n0next: -1}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
-  - {st: {pos: 32, flag: 0}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {st: {pos: 32}}
+  - {st: {pos: 32}, nodes: {n0pos: 8}}
+  - {st: {pos: 32}, nodes: {n0pos: 8, n1cap: 3}}
+  - {st: {pos: 32}, nodes: {n0pos: 8, n0next: 2, n2cap: 2}}
+  - {st: {pos: 32}, nodes: {n0pos: 8, n0next: -1}}
+  - {st: {pos: 32, flag: 0}}
   # Every width at every bit position 0..7.
   - {width: 0, st: {pos: 0}}
   - {width: 1, st: {pos: 0}}
