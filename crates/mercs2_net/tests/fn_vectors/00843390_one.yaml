@@ -1,0 +1,24 @@
+# 0x00843390: PacketRing::push on a full ring of one node (head = tail = node 0): the head's next (0) becomes the head, the
+# node is linked to itself and then its next cleared, so the ring ends with no head and tail = the node. See 00843390.yaml.
+function: 0x00843390
+name: fn_00843390_one
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: eax, kind: inout, reg: eax, size: 0x34, fields: [
+      {name: head, offset: 0, kind: ptr, to: nodes}, {name: tail, offset: 4, kind: ptr, to: nodes},
+      {name: nodes, offset: 8, kind: ptr, to: nodes}, {name: data, offset: 0xC, kind: ptr, to: slab},
+      {name: filled, offset: 0x10, kind: int, default: 1},
+      {name: size, offset: 0x14, kind: int, default: 8}, {name: count, offset: 0x18, kind: int, default: 1}]}
+  - {name: id, kind: int}
+  - {name: src, kind: in, size: 8}
+  - {name: len, kind: int, min: 0, max: 8, edges: none, default: 4}
+  - {name: nodes, kind: heap, size: 0x14, fields: [
+      {name: n0id, offset: 0, kind: int, default: 0x11}, {name: n0data, offset: 4, kind: ptr, to: slab}, {name: n0len, offset: 8, kind: int, default: 1}, {name: n0free, offset: 0x10, kind: u8, default: 0}]}
+  - {name: slab, kind: heap, size: 8}
+capture: ["out:eax", "out:nodes", "out:slab"]
+cases:
+  - {id: 0x42, src: "1112131415161718", len: 5}
+  - {id: 0x43, src: "2122232425262728", len: 8}
