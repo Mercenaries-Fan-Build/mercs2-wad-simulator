@@ -913,7 +913,8 @@ impl HavokGame {
         }
         let mut handles = Vec::with_capacity(bodies.len());
         for (k, ((b, action), scaler)) in bodies.into_iter().zip(buoyancy).zip(gravity).enumerate() {
-            let WorldBody { body, shape, collision_filter_info, quality_type } = b.into_world_body().map_err(|e| format!("tank 0x{guid:08X} link {k}: {e}"))?.ok_or_else(|| format!("tank 0x{guid:08X} link {k}: its body has no shape, so no collidable to put in the world"))?;
+            let WorldBody { body, shape, collision_filter_info, quality_type } = b.into_world_body().map_err(|e| format!("tank 0x{guid:08X} link {k}: {e}"))?;
+            let shape = shape.ok_or_else(|| format!("tank 0x{guid:08X} link {k}: its body has no shape, so no collidable to put in the world"))?;
             let e = world.create_entity(body, shape, collision_filter_info, quality_type);
             let mut actions = Vec::new();
             if k == 0 && actor.is_some() {
@@ -1069,7 +1070,7 @@ impl HavokGame {
             mercs2_physics::hkp::RigidBody::new(b.motion.clone(), b.material, b.uid, b.process_contact_callback_delay)
         };
         let shape = world.narrowphase.body(b0).shape.clone();
-        let main_link = Some(CarMainLink { shape: &shape, transform: body_transform(&body) });
+        let main_link = shape.as_ref().map(|shape| CarMainLink { shape, transform: body_transform(&body) });
         let flag_40 = links.owner_flag_40(guid).ok_or_else(|| format!("tank 0x{guid:08X} has no owner record in the links"))?;
         let pushes = actor
             .probe_casts(&body, flag_40, &mut CarRays { owner: &mut tank.owner, main_link, world: &mut CarRayHavok { world: &mut *world, links: &mut *links } }, dt, first)
@@ -1100,7 +1101,7 @@ impl HavokGame {
         let b0 = tank.bodies[0];
         let shape = world.narrowphase.body(b0).shape.clone();
         let transform = body_transform(&world.entities.bodies[b0]);
-        tank.owner.move_phantom(world, Some(CarMainLink { shape: &shape, transform }), links);
+        tank.owner.move_phantom(world, shape.as_ref().map(|shape| CarMainLink { shape, transform }), links);
     }
 }
 
