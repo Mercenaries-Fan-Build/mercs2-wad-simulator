@@ -1,0 +1,37 @@
+# 0x742CD0 (slot 2 of 0xBD3288; ecx = the node, stack = a frame pool and the skeleton context; ret 8): the Result node
+# (+0x28) is evaluated once per pass (its vt[+0x08], a recording stub) and its input's pose (+0x28) goes to the first output
+# slot. The Result node's output count is 0 in every case, so 0x736880 copies nothing.
+function: 0x00742cd0
+name: fn_00742cd0_aim_tree_evaluate
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: eval, convention: thiscall, args: [{name: self, reg: ecx}, {name: pool}, {name: skeleton}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x6C, fields: [
+      {name: out, offset: 0x0C, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none},
+      {name: result, offset: 0x28, kind: int, default: 27197440, min: 27197440, max: 27197440, edges: none}]}
+  - {name: pool, kind: int, default: 7, edges: none}
+  - {name: ctx, kind: in, size: 8, fields: [{name: skel, offset: 4, kind: ptr, to: skel}]}
+  - name: result
+    kind: global
+    address: 0x019F0000
+    size: 0x30
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: f, offset: 0x1C, kind: u8, default: 0, min: 0, max: 0, edges: none}
+      - {name: pose, offset: 0x28, kind: int, default: 0x1234, min: 1, max: 100000, edges: none}
+  - {name: link, kind: global, address: 0x019F0100, size: 8}
+  - {name: skel, kind: heap, size: 0x18}
+  - {name: vt, kind: heap, size: 0x0C, fields: [{name: e, offset: 8, kind: stub, to: eval}]}
+capture: ["out:link", "out:result", calls]
+cases:
+  - {}
+  - {result: {f: "0x08"}}
+  - {result: {f: "0x10"}}
+  - {result: {f: "0x80"}}
+  - {result: {f: "0x88"}}
+  - {result: {f: "0xF0"}}
+  - {result: {f: "0xF8"}}
+  - {result: {pose: 1}}
+  - {result: {f: "0x08", pose: 100000}}
