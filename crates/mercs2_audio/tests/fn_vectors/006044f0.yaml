@@ -1,0 +1,46 @@
+name: the engine model of a vehicle's actor class
+function: 0x006044f0
+convention: cdecl
+fpu_cw: 0x027F
+# ESI = the engine (guid at +0, the model out at +0xC). It reads the actor (pool 0x017BF888) and its class (slot +0xE0),
+# asks 0x84AC20 for the model (stubbed: it answers the 0xA0 bytes at 0x01190000) and has the class' maker fill them:
+# 2 the car's (0x6041F0), 3 the tank's (0x604350), 4 and 10 in place. Another class, or no actor, leaves +0xC as it was.
+# The pool takes the fast path of 0x5857E0 (flag bit 3); the class slot is the harness's accessor mov eax,[ecx+0x10]; ret.
+poke:
+  - {address: 0x00980000, bytes: "8B4110C3"}
+stubs:
+  - {name: allocate, convention: cdecl, args: [{name: size}, {name: one}], returns: 0x01190000, at: 0x0084AC20}
+args:
+  - {name: engine, kind: inout, reg: esi, size: 16, fields: [{name: guid, offset: 0, kind: int, default: 1}, {name: model, offset: 0xC, kind: int, default: 0x5A5A5A5A}]}
+  - {name: memory, kind: global, address: 0x01190000, size: 0xA0, fill: 0xCD}
+  - name: actors
+    kind: global
+    address: 0x017BF888
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8}
+      - {name: n, offset: 0x20, kind: int, default: 4}
+      - {name: stride, offset: 0x24, kind: u16, default: 4}
+      - {name: shift, offset: 0x26, kind: u8, default: 2}
+      - {name: rows, offset: 0x28, kind: int, default: 4}
+      - {name: mult, offset: 0x2C, kind: int, default: 1}
+      - {name: keys, offset: 0x34, kind: ptr, to: keys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: blocks}
+  - {name: keys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k1, offset: 4, kind: int, default: 1}]}
+  - {name: blocks, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: arows}]}
+  - {name: arows, kind: heap, size: 16, fields: [{name: r1, offset: 4, kind: ptr, to: actor}]}
+  - {name: actor, kind: heap, size: 0x14, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}, {name: class, offset: 0x10, kind: int}]}
+  - {name: vtable, kind: heap, size: 0xE4, fields: [{name: se0, offset: 0xE0, kind: int, default: 0x00980000}]}
+capture: ["out:engine", "mem:0x01190000:160", calls]
+cases:
+  - {actor: {class: 2}}
+  - {actor: {class: 3}}
+  - {actor: {class: 4}}
+  - {actor: {class: 10}}
+  - {actor: {class: 0}}
+  - {actor: {class: 1}}
+  - {actor: {class: 5}}
+  - {actor: {class: 9}}
+  - {actor: {class: 11}}
+  - {actor: {class: -1}}
+  - {keys: {k1: 5}, actor: {class: 4}}
