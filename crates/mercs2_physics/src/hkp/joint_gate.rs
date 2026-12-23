@@ -189,7 +189,7 @@ fn object_of(data: &JointData, slots: &[u32]) -> Object {
             o.set(0x138, 5);
             o
         }
-        JointData::RagdollLimits(_) => unreachable!("the constructors' table holds hinges and ragdolls"),
+        JointData::RagdollLimits(_) | JointData::Prismatic(_) => unreachable!("the constructors' table holds hinges and ragdolls"),
     }
 }
 
@@ -240,7 +240,7 @@ fn the_atom_streams_are_the_exes() {
         let (on, friction) = match &data {
             JointData::LimitedHinge(h) => (h.motor_enabled, h.friction.enabled),
             JointData::Ragdoll(r) => (r.motors_enabled, r.friction.enabled),
-            JointData::RagdollLimits(_) => unreachable!("the constructors' table holds hinges and ragdolls"),
+            JointData::RagdollLimits(_) | JointData::Prismatic(_) => unreachable!("the constructors' table holds hinges and ragdolls"),
         };
         assert_ne!(on, friction, "{name}");
         motors_on += usize::from(on);
