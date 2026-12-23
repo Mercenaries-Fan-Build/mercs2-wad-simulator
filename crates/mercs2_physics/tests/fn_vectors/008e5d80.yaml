@@ -1,0 +1,9 @@
+name: "0x8E5D80: hkpHingeConstraintData's constructor"
+# thiscall on the 0xB0-byte object, no arguments. The object starts as random bytes: what the exe writes is read back.
+function: 0x008e5d80
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0xB0}
+capture: [this]
+generate: {seed: 3, count: 4, edges: true}
