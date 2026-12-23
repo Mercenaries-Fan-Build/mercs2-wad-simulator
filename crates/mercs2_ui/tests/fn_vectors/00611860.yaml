@@ -1,0 +1,143 @@
+# 0x611860: the draws of the text marks; stack: overlay, view index, buffer index; ret 0xC.
+# Views object at 0x01900000 ([0xDFC2F8]; its first word a vtable at 0x019B4000 whose +0x28 is the quad draw
+# stub): current view u16 at +0x2B92, view i at +i*0xE80: eye +0xB20, width/height +0x28/+0x2C, size factor
+# +0x34, world-to-clip +0xB70; aspect +0x2BD0. Overlay at 0x01800000: counts +0x18, records +0xCC20.
+# The texture table: [[0x1175FB0]+0x60] = 0x019B1000, +0x10 -> 0x019B2000, +4 -> 0x019B3000 (so the quad draw
+# receives 0x019B3020); 0x6189B0 (resident?) is a stub answering 1 and recording the hash, 0x8242B0 a stub
+# answering -1. 0x617D50 and 0x617EA0 run; the text command reaches the stub at 0x618500. 0x6657F0 is a stub
+# answering 1, 0, 1 by mark. D3DXVec4Transform (0x96BCA0) runs. Branches: context 0, no marks, clamp or cull,
+# each cull bound, texture 0, empty text, fade below 25, between, above 900.
+function: 0x00611860
+convention: stdcall
+fpu_cw: 0x027F
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+libraries: [d3dx9_36.dll]
+poke:
+  - {address: 0x00DFC2F8, bytes: "00009001"}
+  - {address: 0x01900000, bytes: "00409B01"}
+  - {address: 0x01175FB0, bytes: "00009B01"}
+  - {address: 0x019B1010, bytes: "00209B01"}
+  - {address: 0x019B2004, bytes: "00309B01"}
+  - {address: 0x00ED2796, bytes: "14"}
+  - {address: 0x00EDAFB0, bytes: "000061440000C841"}
+stubs:
+  - {name: flagged, at: 0x006657f0, convention: cdecl, args: [{name: guid, reg: esi}], returns: [1, 0, 1]}
+  - {name: resident, at: 0x006189b0, convention: cdecl, args: [{name: hash, reg: ecx}], returns: 1}
+  - {name: lookup, at: 0x008242b0, convention: cdecl, args: [{name: size}], returns: 0xFFFFFFFF}
+  - {name: quad, convention: stdcall, args: [{name: verts, bytes: 192}, {name: count}, {name: texture}, {name: z}, {name: flag}], returns: 0}
+  - {name: text, at: 0x00618500, convention: stdcall, args: [{name: context}, {name: command, bytes: 112}], returns: 0}
+args:
+  - {name: self, kind: int, min: 0x01800000, max: 0x01800000, edges: bounded}
+  - {name: view, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: bufarg, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: vt, kind: global, address: 0x019B4028, size: 4, fields: [{name: draw, offset: 0, kind: stub, to: quad}]}
+  - {name: context, kind: global, address: 0x019B0060, size: 4, fields: [{name: ptr, offset: 0, kind: int, min: 0x019B1000, max: 0x019B1000, edges: bounded}]}
+  - {name: current, kind: global, address: 0x01902B92, size: 2, fields: [{name: cur, offset: 0, kind: u16, min: 0, max: 1, edges: bounded}]}
+  - {name: aspect, kind: global, address: 0x01902BD0, size: 4, fields: [{name: a, offset: 0, kind: f32, min: 0.5, max: 1.5}]}
+  - name: v0
+    kind: global
+    address: 0x01900028
+    size: 16
+    fields:
+      - {name: w, offset: 0, kind: int, min: 320, max: 1920}
+      - {name: h, offset: 4, kind: int, min: 240, max: 1080}
+      - {name: scale, offset: 12, kind: f32, min: 0.5, max: 2}
+  - name: v1
+    kind: global
+    address: 0x01900EA8
+    size: 16
+    fields:
+      - {name: w, offset: 0, kind: int, min: 320, max: 1920}
+      - {name: h, offset: 4, kind: int, min: 240, max: 1080}
+      - {name: scale, offset: 12, kind: f32, min: 0.5, max: 2}
+  - name: e0
+    kind: global
+    address: 0x01900B20
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -20, max: 20}
+      - {name: y, offset: 4, kind: f32, min: -20, max: 20}
+      - {name: z, offset: 8, kind: f32, min: -20, max: 20}
+  - name: e1
+    kind: global
+    address: 0x019019A0
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -20, max: 20}
+      - {name: y, offset: 4, kind: f32, min: -20, max: 20}
+      - {name: z, offset: 8, kind: f32, min: -20, max: 20}
+  - name: m0
+    kind: global
+    address: 0x01900B70
+    size: 64
+    fields:
+      - {name: m00, offset: 0, kind: f32, min: 0.02, max: 0.1}
+      - {name: m11, offset: 20, kind: f32, min: 0.02, max: 0.1}
+      - {name: m22, offset: 40, kind: f32, min: 0.02, max: 0.05}
+      - {name: m23, offset: 44, kind: f32, min: -0.02, max: 0.02}
+      - {name: m30, offset: 48, kind: f32, min: -0.3, max: 0.3}
+      - {name: m31, offset: 52, kind: f32, min: -0.3, max: 0.3}
+      - {name: m32, offset: 56, kind: f32, min: 0, max: 0.3}
+      - {name: m33, offset: 60, kind: f32, min: 1, max: 1}
+  - name: m1
+    kind: global
+    address: 0x019019F0
+    size: 64
+    fields:
+      - {name: m00, offset: 0, kind: f32, min: 0.02, max: 0.1}
+      - {name: m11, offset: 20, kind: f32, min: 0.02, max: 0.1}
+      - {name: m22, offset: 40, kind: f32, min: 0.02, max: 0.05}
+      - {name: m23, offset: 44, kind: f32, min: -0.02, max: 0.02}
+      - {name: m30, offset: 48, kind: f32, min: -0.3, max: 0.3}
+      - {name: m31, offset: 52, kind: f32, min: -0.3, max: 0.3}
+      - {name: m32, offset: 56, kind: f32, min: 0, max: 0.3}
+      - {name: m33, offset: 60, kind: f32, min: 1, max: 1}
+  - {name: counts, kind: global, address: 0x01800018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 3, edges: bounded}, {name: c1, offset: 4, kind: int, min: 0, max: 3, edges: bounded}]}
+  - name: records
+    kind: global
+    address: 0x0180CC20
+    size: 216
+    fields:
+      - {name: ax, offset: 0, kind: f32, min: -30, max: 30}
+      - {name: ay, offset: 4, kind: f32, min: -30, max: 30}
+      - {name: az, offset: 8, kind: f32, min: -30, max: 30}
+      - {name: atex, offset: 16, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: aclamp, offset: 20, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: at0, offset: 21, kind: u8, min: 0, max: 0, edges: none}
+      - {name: bx, offset: 36, kind: f32, min: -30, max: 30}
+      - {name: by, offset: 40, kind: f32, min: -30, max: 30}
+      - {name: bz, offset: 44, kind: f32, min: -30, max: 30}
+      - {name: btex, offset: 52, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: bclamp, offset: 56, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: bt0, offset: 57, kind: u8, min: 49, max: 49}
+      - {name: cx, offset: 72, kind: f32, min: -30, max: 30}
+      - {name: cy, offset: 76, kind: f32, min: -30, max: 30}
+      - {name: cz, offset: 80, kind: f32, min: -30, max: 30}
+      - {name: ctex, offset: 88, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: cclamp, offset: 92, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: ct0, offset: 93, kind: u8, min: 49, max: 49}
+      - {name: ct1, offset: 94, kind: u8, min: 50, max: 50}
+      - {name: ct2, offset: 95, kind: u8, min: 51, max: 51}
+      - {name: dx, offset: 108, kind: f32, min: -30, max: 30}
+      - {name: dy, offset: 112, kind: f32, min: -30, max: 30}
+      - {name: dz, offset: 116, kind: f32, min: -30, max: 30}
+      - {name: dtex, offset: 124, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: dclamp, offset: 128, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: ex, offset: 144, kind: f32, min: -30, max: 30}
+      - {name: ey, offset: 148, kind: f32, min: -30, max: 30}
+      - {name: ez, offset: 152, kind: f32, min: -30, max: 30}
+      - {name: etex, offset: 160, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: eclamp, offset: 164, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: fx, offset: 180, kind: f32, min: -30, max: 30}
+      - {name: fy, offset: 184, kind: f32, min: -30, max: 30}
+      - {name: fz, offset: 188, kind: f32, min: -30, max: 30}
+      - {name: ftex, offset: 196, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: fclamp, offset: 200, kind: u8, min: 0, max: 1, edges: bounded}
+capture: [calls]
+cases:
+  - {self: 0x01800000, view: 0, bufarg: 0, context: {ptr: 0x019B1000}, current: {cur: 0}, counts: {c0: 3, c1: 0}, e0: {x: 0, y: 0, z: 0}, records: {ax: 3, ay: 0, az: 0, atex: 1, cx: 0, cy: 0, cz: 0, ex: 40, ey: 0, ez: 0, etex: 1}}
+  - {self: 0x01800000, view: 0, bufarg: 0, context: {ptr: 0x019B1000}, current: {cur: 0}, counts: {c0: 2, c1: 0}, e0: {x: 0, y: 0, z: 0}, records: {ax: 25, ay: 0, az: 0, atex: 1, cx: 5, cy: 0, cz: 0, ex: 30, ey: 0, ez: 0, etex: 1}}
+  - {self: 0x01800000, view: 1, bufarg: 1, context: {ptr: 0x019B1000}, current: {cur: 1}, counts: {c0: 0, c1: 3}}
+  - {self: 0x01800000, view: 0, bufarg: 0, context: {ptr: 0x019B1000}, current: {cur: 0}, counts: {c0: 0, c1: 0}}
+generate: {seed: 70, count: 80, edges: false}
