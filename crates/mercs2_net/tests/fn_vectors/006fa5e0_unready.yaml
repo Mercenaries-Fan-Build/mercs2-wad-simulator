@@ -1,0 +1,18 @@
+name: 0x6FA5E0, the resource known and not ready
+function: 0x006fa5e0
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: list, convention: stdcall, args: [{name: incoming}, {name: current, reg: edi}], returns: 0, at: 0x006FB3E0}
+  - {name: remove, convention: cdecl, args: [{name: current, reg: edi}], returns: 0, at: 0x006FAF60}
+  - {name: transform, convention: cdecl, args: [{name: object, reg: edi}], returns: 1, at: 0x00665AF0}
+  - {name: known, convention: stdcall, args: [{name: name, bytes: 8}], returns: 1, at: 0x008732D0}
+  - {name: ready, convention: cdecl, args: [], returns: 0, at: 0x00441810}
+args:
+  - {name: rec, kind: this, size: 0x88, fields: [{name: w3c, offset: 0x3C, kind: int, default: 2, edges: none}, {name: w7c, offset: 0x7C, kind: int, default: 2, edges: none}, {name: w38, offset: 0x38, kind: int, default: 0x10000, edges: none}, {name: w80, offset: 0x80, kind: int, default: 1, edges: none}, {name: w74, offset: 0x74, kind: int, default: 0, edges: none}, {name: pend, offset: 0x84, kind: u8, default: 0xFF, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: refs, kind: global, address: 0x01176140, size: 4}
+capture: [this, calls]
+cases:
+  - {}
+  - {rec: {w80: 0}}
