@@ -17,6 +17,7 @@
 //! §A.3, §A.4), the constructors and the two placing virtuals are read from their disassembly at the
 //! addresses given.
 
+use super::shape::Transform;
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_core::glam::{Quat, Vec3};
 
@@ -59,6 +60,17 @@ pub const NEVER_DEACTIVATE: u8 = 0xFF;
 /// The double 0.0 at `0xBEA968` the exe adds to a lane it copies through the x87 stack, and
 /// multiplies the inverse mass by in the sphere's applyPointImpulse (`0x8F58DB`).
 const ZERO: f64 = 0.0;
+
+/// `f64 [0xBEB950]`, the constant term of the sweep's inverse-root estimate.
+const SWEEP_START: f64 = 0.75;
+/// `f64 [0xB149A0]`, the slope of that estimate.
+const SWEEP_SLOPE: f64 = 0.125;
+/// `f64 [0xBEA940]` and `f64 [0xBEA9F0]`: the Newton step's 0.5 and 1.5.
+const SWEEP_HALF: f64 = 0.5;
+const SWEEP_THREE_HALVES: f64 = 1.5;
+/// `f32 [0xB1499C]`: the fraction at which the sweep's rotation passes from its first segment to its
+/// second.
+const SWEEP_SPLIT: f32 = 0.5;
 
 /// The vtable slots whose function is not the same in the box, sphere, stabilized, thin-box and
 /// character vtables (slots 3, 5–10 and 19–23; the vtable offset is 4·slot).
@@ -561,6 +573,83 @@ impl Motion {
         self.rotation = quat_to_matrix(q);
         self.translation = p;
         self.place_center_of_mass(p);
+    }
+
+    /// `FUN_00896B00(motionState, time, out)` (x87): the body's transform at `time` of its sweep. The
+    /// fraction is u = f32((time − com0.w) · com1.w), one store, then [`Motion::swept_transform`].
+    pub fn transform_at(&self, time: f32) -> Transform {
+        self.swept_transform(st(fmul(fsub(ld(time), ld(self.com0[3])), ld(self.com1[3]))))
+    }
+
+    /// `FUN_00896E60(motionState, time, dt, out)` (x87): the body's transform `dt` after `time`. The
+    /// fraction is u = f32(f32(f32(time − com0.w) + dt) · com1.w), a store after each operation
+    /// (`0x896E74`, `0x896E7F`, `0x896E8A`), so it differs from [`Motion::transform_at`] at dt = 0 when
+    /// time − com0.w is not a float. The rest is [`Motion::swept_transform`].
+    pub fn transform_after(&self, time: f32, dt: f32) -> Transform {
+        let elapsed = st(fsub(ld(time), ld(self.com0[3])));
+        let later = st(fadd(ld(elapsed), ld(dt)));
+        self.swept_transform(st(fmul(ld(later), ld(self.com1[3]))))
+    }
+
+    /// What `0x896B00` and `0x896E60` do after their fraction `u` (`0x896E8E`..`0x8971C6`; the same
+    /// operations at `0x896B1B`..`0x896E53`).
+    ///
+    /// The rotation is a two-segment blend through m, the sum rot0 + rot1 scaled by one step of an
+    /// inverse square root: d = f32(|sum|²), a = f32(0.75 − 0.125·d), r = f32((1.5 − ((0.5·d)·a)·a)·a),
+    /// m = f32(sum·r) (the constants `0xBEB950`, `0xB149A0`, `0xBEA940`, `0xBEA9F0`). With v = 2u: below
+    /// u = 0.5 (`0xB1499C`; ordered) q = v·m + f32(1 − v)·rot0, otherwise, with s = f32(v − 1),
+    /// q = f32(1 − s)·m + s·rot1. q is normalised by f32(1 / f32(√|q|²)) (`_CIsqrt`), by 0 when |q|² is
+    /// 0, and gives the columns (`0x88D070`). The translation is com0·f32(1 − u) + com1·u, stored, less
+    /// R·comLocal; its w lane has 0 subtracted (`0xBEA968`).
+    fn swept_transform(&self, u: f32) -> Transform {
+        let (rot0, rot1) = (self.rot0, self.rot1);
+        let sum: [f32; 4] = core::array::from_fn(|k| st(fadd(ld(rot1[k]), ld(rot0[k]))));
+        let [x, y, z, w] = sum.map(ld);
+        let d = ld(st(fadd(fmul(w, w), fadd(fadd(fmul(y, y), fmul(x, x)), fmul(z, z)))));
+        let a = ld(st(fsub(SWEEP_START, fmul(d, SWEEP_SLOPE))));
+        let half = fmul(d, SWEEP_HALF);
+        let r = ld(st(fmul(fsub(SWEEP_THREE_HALVES, fmul(fmul(half, a), a)), a)));
+        let mid = sum.map(|c| ld(st(fmul(ld(c), r))));
+
+        let v = fadd(ld(u), ld(u));
+        let blend: [f32; 4] = if ld(u) < ld(SWEEP_SPLIT) {
+            let v = ld(st(v));
+            let from = ld(st(fsub(1.0, v)));
+            core::array::from_fn(|k| st(fadd(fmul(v, mid[k]), fmul(from, ld(rot0[k])))))
+        } else {
+            let s = ld(st(fsub(v, 1.0)));
+            let from = ld(st(fsub(1.0, s)));
+            core::array::from_fn(|k| st(fadd(fmul(from, mid[k]), fmul(s, ld(rot1[k])))))
+        };
+
+        let [bx, by, bz, bw] = blend.map(ld);
+        let n = st(fadd(fadd(fadd(fmul(by, by), fmul(bx, bx)), fmul(bz, bz)), fmul(bw, bw)));
+        let inv = if ld(n) == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(n))))) };
+        let q = blend.map(|c| st(fmul(ld(inv), ld(c))));
+        let col = quat_to_matrix(q);
+
+        let from = ld(st(fsub(1.0, ld(u))));
+        let u = ld(u);
+        let mut t: [f32; 4] = core::array::from_fn(|k| st(fadd(fmul(ld(self.com0[k]), from), fmul(ld(self.com1[k]), u))));
+        t[3] = st(fadd(fmul(u, ld(self.com1[3])), fmul(from, ld(self.com0[3]))));
+
+        let [cx, cy, cz] = [ld(self.com_local[0]), ld(self.com_local[1]), ld(self.com_local[2])];
+        let c = col.map(|c| c.map(ld));
+        let offset = [
+            st(fadd(fmul(c[2][0], cz), fadd(fmul(c[1][0], cy), fmul(c[0][0], cx)))),
+            st(fadd(fadd(fmul(c[1][1], cy), fmul(c[0][1], cx)), fmul(c[2][1], cz))),
+            st(fadd(fmul(c[2][2], cz), fadd(fmul(c[1][2], cy), fmul(c[0][2], cx)))),
+        ];
+        for k in 0..3 {
+            t[k] = st(fsub(ld(t[k]), ld(offset[k])));
+        }
+        t[3] = st(fsub(ld(t[3]), ZERO));
+
+        let mut out = [0.0f32; 16];
+        for (k, lanes) in col.iter().chain(std::iter::once(&t)).enumerate() {
+            out[4 * k..4 * k + 4].copy_from_slice(lanes);
+        }
+        out
     }
 
     /// The common tail of slots 12 and 14 (`0x897D92`–`0x897DE3`, `0x897FE8`–`0x89804F`). The exe
