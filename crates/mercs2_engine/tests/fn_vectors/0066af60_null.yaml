@@ -90,9 +90,11 @@ args:
       - {name: n2, offset: 0x08, kind: int, default: 0}
       - {name: n3, offset: 0x0C, kind: int, default: 0x22220003}
   - {name: named, kind: global, address: 0x00DF6BBC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
-  - {name: named_flags, kind: global, address: 0x00DF6B90, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: named_flags, kind: global, address: 0x00DF6B90, size: 4, fields: [{name: v, offset: 0, kind: int, default: 8, min: 8, max: 8, edges: none}]}
 capture: [calls, "mem:0x00ED3B18:4"]
 cases:
+  - {key: 1, count: {n: 4}, names: {flags: 8}}
+  - {key: 2, count: {n: 4}, names: {used: 0}}
   - {key: 1, count: {n: 0}}
   - {key: 1, count: {n: 4}}
   - {key: 2, count: {n: 4}, srows: {t0: 3, t1: 3, t2: 4, t3: "0x80000001"}}
