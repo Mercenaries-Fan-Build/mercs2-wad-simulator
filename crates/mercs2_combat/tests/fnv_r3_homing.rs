@@ -102,6 +102,9 @@ struct Host {
     named: u32,
     kills: Vec<KillRecord>,
     releases: Vec<u32>,
+    /// The spec's `asked` words: the call sequence, its value at the kill and at the release, and the keys given to
+    /// the weapon's row, the target's row, the target's record and the box lookups.
+    asked: [u32; 7],
 }
 
 impl HomingHost for Host {
@@ -110,7 +113,7 @@ impl HomingHost for Host {
         Ok(&mut self.round)
     }
     fn weapon_aim(&mut self, weapon: u32) -> Result<Option<[f32; 3]>, String> {
-        assert_eq!(weapon, 0x5001);
+        self.asked[3] = weapon;
         Ok(self.weapon_row)
     }
     fn weapon_missile_lost(&mut self, weapon: u32) -> Result<(), String> {
@@ -118,7 +121,8 @@ impl HomingHost for Host {
         self.count = self.count.wrapping_sub(1);
         Ok(())
     }
-    fn target_cache(&mut self, _target: u32) -> Result<Option<HomingTargetCache>, String> {
+    fn target_cache(&mut self, target: u32) -> Result<Option<HomingTargetCache>, String> {
+        self.asked[4] = target;
         Ok(self.cache)
     }
     fn target_box(&mut self, key: u32) -> Result<Option<[[f32; 3]; 2]>, String> {
@@ -127,6 +131,9 @@ impl HomingHost for Host {
             None => (7, self.idx_found),
         };
         assert_eq!(key, expected);
+        if self.cache.is_none() {
+            self.asked[6] = key;
+        }
         Ok((found && self.has_box).then_some(self.bounds))
     }
     fn target_frame(&mut self, key: u32) -> Result<Option<WeaponFrame>, String> {
@@ -135,6 +142,9 @@ impl HomingHost for Host {
             None => (7, self.has_record),
         };
         assert_eq!(key, expected);
+        if self.cache.is_none() {
+            self.asked[5] = key;
+        }
         Ok(found.then_some(self.target_frame))
     }
     fn part_position(&mut self, _key: u32, _frame: &WeaponFrame, name: u32) -> Result<Option<[f32; 3]>, String> {
@@ -142,10 +152,14 @@ impl HomingHost for Host {
         Ok(self.node)
     }
     fn kill(&mut self, record: KillRecord) -> Result<(), String> {
+        self.asked[0] += 1;
+        self.asked[1] = self.asked[0];
         self.kills.push(record);
         Ok(())
     }
     fn release(&mut self, round: u32) -> Result<(), String> {
+        self.asked[0] += 1;
+        self.asked[2] = self.asked[0];
         self.releases.push(round);
         Ok(())
     }
@@ -157,23 +171,27 @@ struct Launcher {
     handle: (u32, u32),
     node: Option<[f32; 16]>,
     xform: Option<([f32; 3], [f32; 4])>,
+    /// The spec's `asked` words: the weapon given to the record lookup, the view key, the node name and the weapon
+    /// given to the transform lookup.
+    asked: [u32; 4],
 }
 
 impl AimSourceHost for Launcher {
     fn view(&mut self, key: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
-        assert_eq!(key, 0x77);
+        self.asked[1] = key;
         Ok(self.view)
     }
     fn weapon_handle(&mut self, weapon: u32) -> Result<(u32, u32), String> {
-        assert_eq!(weapon, 0x5001);
+        self.asked[0] = weapon;
         Ok(self.handle)
     }
     fn node_matrix(&mut self, key: u32, name: u32) -> Result<Option<[f32; 16]>, String> {
-        assert_eq!((key, name), self.handle);
+        assert_eq!(key, self.handle.0);
+        self.asked[2] = name;
         Ok(self.node)
     }
     fn transform(&mut self, weapon: u32) -> Result<Option<([f32; 3], [f32; 4])>, String> {
-        assert_eq!(weapon, 0x5001);
+        self.asked[3] = weapon;
         Ok(self.xform)
     }
 }
@@ -194,11 +212,14 @@ fn fn_0052ed00_aim_source() {
             handle: (u32_at(rwp, 0x04), u32_at(rwp, 0x34)),
             node: (u32_at(answers, 4) != 0).then_some(matrix),
             xform: (u32_at(answers, 8) != 0).then(|| (floats(xform, 0), floats(xform, 16))),
+            asked: [0; 4],
         };
         let (pos, dir) = aim_source(&mut host, u32_at(get("record"), 0x1C), u32_at(get("weapon"), 0)).expect("it answers");
         let bytes = |p: [f32; 3]| p.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         assert_words(&c.outputs[0], &bytes(pos), &format!("case {} position", c.index));
         assert_words(&c.outputs[1], &bytes(dir), &format!("case {} direction", c.index));
+        let asked: Vec<u8> = host.asked.iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert_words(&c.outputs[2], &asked, &format!("case {} lookups asked", c.index));
     }
 }
 
@@ -280,6 +301,7 @@ fn check_aim_point(text: &str, cached: bool) {
             named: 0,
             kills: Vec::new(),
             releases: Vec::new(),
+            asked: [0; 7],
         };
         let cache = host.cache;
         let point = aim_point(&mut host, cache, u32_at(get("target"), 0), u32_at(get("part"), 0)).expect("it answers");
@@ -336,6 +358,7 @@ fn fn_0052cbb0_step_missile() {
             named: 0,
             kills: Vec::new(),
             releases: Vec::new(),
+            asked: [0; 7],
         };
         let before = host.round;
         let mut row = row_of(row_in);
@@ -364,6 +387,8 @@ fn fn_0052cbb0_step_missile() {
             assert_eq!((u32_at(&c.outputs[5], 0), u32_at(&c.outputs[5], 4)), (key, 0x017B_F6F8), "{what} release");
         }
         assert_eq!(u32_at(&c.outputs[6], 0), host.named, "{what} part name asked");
+        let asked: Vec<u8> = host.asked.iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert_words(&c.outputs[7], &asked, &format!("{what} call order and lookup keys"));
         killed += host.kills.len();
         released += host.releases.len();
         turned += usize::from(host.round != before);
