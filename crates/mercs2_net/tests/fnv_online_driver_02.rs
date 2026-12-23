@@ -1,0 +1,652 @@
+//! The support-character messages (`0x6CE410`, `0x6CE690`), the release of a claimed bit (`0x248E030`) and the parts of
+//! the roster's teardown and leave (`0x6CD120`, `0x6CD590`) that move entry bytes and the unbound-leave text, against the
+//! exe's own bytes: each test reads the vectors file `mercs2_probe fn-vectors` wrote for its spec
+//! (`tests/fn_vectors/<va>[_variant].yaml` -> `.vec`), feeds the same inputs to the port's own item and compares every
+//! captured output and every call the exe made.
+//!
+//! Regenerate a file with
+//! `mercs2_probe fn-vectors tests/fn_vectors/<name>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<name>.vec`.
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// Every case of the file, asserting that all of them returned and that there are `rows`.
+    pub fn rows(v: &Vectors, rows: usize) -> Vec<&Case> {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (rows, 0), "every row returned");
+        ok
+    }
+
+    pub fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// One call a recording stub saw: the stub's index, its argument words and the bytes behind each argument that declares
+    /// them (the `calls` output layout `mercs2_probe`'s `fn_vectors` module doc gives).
+    pub struct Call {
+        pub stub: u32,
+        pub words: Vec<u32>,
+        pub bytes: Vec<Vec<u8>>,
+    }
+
+    /// Decode a `calls` output. `layout[stub]` lists each argument's byte count (0 = a word only).
+    pub fn calls(out: &[u8], layout: &[&[usize]]) -> Vec<Call> {
+        let n = word(out, 0) as usize;
+        // A record is at least its stub index and return address: a larger count is not this output's.
+        assert!(n <= (out.len() - 4) / 8, "calls: {n} records in {} bytes", out.len());
+        let mut at = 4;
+        let mut v = Vec::new();
+        for _ in 0..n {
+            let stub = word(out, at);
+            at += 8;
+            let mut words = Vec::new();
+            let mut bytes = Vec::new();
+            for &len in layout[stub as usize] {
+                words.push(word(out, at));
+                at += 4;
+                bytes.push(out[at..at + len].to_vec());
+                at += len;
+            }
+            v.push(Call { stub, words, bytes });
+        }
+        assert_eq!(at, out.len(), "the calls output is decoded to its end");
+        v
+    }
+}
+
+use mercs2_net::roster::{
+    receive_support_message, release_bit16, send_support_message, Bit16Host, Block, EventEntry, ListenerMessage, PlayerFlags,
+    PlayerPositions, Roster, RosterHost, ScriptTable, SupportHost, SupportMessage, SupportPlayer, SupportRequest,
+    SUPPORT_MESSAGE_SIZE, SUPPORT_POOL_FIRST, SUPPORT_POOL_SECOND, UNBOUND_LEAVE_FORMAT_ADDRESS,
+};
+use support::{calls, load, rows, word};
+
+/// What the port asked its host, one value per exe call that the vectors record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ev {
+    Ref(u32),
+    Ref2(u32),
+    Push(u32, Vec<u8>),
+    Begin,
+    Table(u32),
+    SetBool(u32, bool),
+    Post(u32, u32, u32),
+    Release(i32),
+    Target(u32),
+    Value(u32),
+    Nil,
+    Float(u32),
+    Delete(u32, u8),
+    Spawn([u32; 3]),
+}
+
+/// The answers a case gives the support functions, and what the port asked.
+#[derive(Default)]
+struct SupportAnswers {
+    /// `0x6FC4A0`: two `(handle, parent)` links.
+    links: [(u32, u32); 2],
+    unlisted: u32,
+    local: i32,
+    player: Option<SupportPlayer>,
+    row1: Option<u32>,
+    row2: Option<u32>,
+    position: Option<[f32; 3]>,
+    refs: [u32; 2],
+    ref2: u32,
+    record: Option<i32>,
+    table: (bool, i32),
+    parents_asked: u32,
+    refs_given: usize,
+    /// The words the replaced callees log: the slot index, the two pool keys, the object asked for a position, the record id.
+    log_index: u32,
+    log_key1: u32,
+    log_key2: u32,
+    log_object: u32,
+    log_id: u32,
+    ev: Vec<Ev>,
+}
+
+impl SupportHost for SupportAnswers {
+    fn parent_6fc4a0(&mut self, object: u32) -> u32 {
+        self.parents_asked += 1;
+        assert!(self.parents_asked < 16, "the case's parent links form a loop");
+        self.links.iter().find(|(from, _)| *from == object).map_or(0, |(_, to)| *to)
+    }
+    fn listed_6b2e80(&mut self, object: u32) -> i32 {
+        if object == self.unlisted {
+            -1
+        } else {
+            0
+        }
+    }
+    fn net_ref_56a680(&mut self, object: u32) -> u32 {
+        self.ev.push(Ev::Ref(object));
+        let answer = self.refs[self.refs_given];
+        self.refs_given += 1;
+        answer
+    }
+    fn net_ref_6d3a10(&mut self, value: u32) -> u32 {
+        self.ev.push(Ev::Ref2(value));
+        self.ref2
+    }
+    fn local_index_6cd960(&mut self, local: u32) -> i32 {
+        assert_eq!(local, 0, "the first local player is asked for");
+        self.local
+    }
+    fn player_6cdaf0(&mut self, index: u32) -> Option<SupportPlayer> {
+        self.log_index = index;
+        self.player
+    }
+    fn row_word_5857e0(&mut self, pool: u32, key: u32, offset: u32) -> Option<u32> {
+        if pool == SUPPORT_POOL_FIRST {
+            assert_eq!(offset, 0);
+            self.log_key1 = key;
+            self.row1
+        } else {
+            assert_eq!((pool, offset), (SUPPORT_POOL_SECOND, 8));
+            self.log_key2 = key;
+            self.row2
+        }
+    }
+    fn position_665af0(&mut self, object: u32) -> Option<[f32; 3]> {
+        self.log_object = object;
+        self.position
+    }
+    fn push_64a000(&mut self, queue: u32, message: &SupportMessage) {
+        self.ev.push(Ev::Push(queue, message.bytes.to_vec()));
+    }
+    fn record_59d670(&mut self, id: u32) -> Option<i32> {
+        self.log_id = id;
+        self.record
+    }
+    fn delete_4f2a00(&mut self, handle: u32, flag: u8) {
+        self.ev.push(Ev::Delete(handle, flag));
+    }
+    fn spawn_628740(&mut self, position: [f32; 3]) -> u32 {
+        self.ev.push(Ev::Spawn(position.map(f32::to_bits)));
+        0x5555_0001
+    }
+    fn resolve_6c6170(&mut self, reference: u32) -> u32 {
+        reference ^ 0x5A5A_5A5A
+    }
+    fn resolve_6b4fa0(&mut self, reference: u32) -> u32 {
+        reference ^ 0xA5A5_A5A5
+    }
+    fn event_begin_59dd70(&mut self) {
+        self.ev.push(Ev::Begin);
+    }
+    fn event_target_5a0290(&mut self, id: u32) {
+        self.ev.push(Ev::Target(id));
+    }
+    fn push_value_4b1270(&mut self, value: u32) {
+        self.ev.push(Ev::Value(value));
+    }
+    fn push_nil_4b2a50(&mut self) {
+        self.ev.push(Ev::Nil);
+    }
+    fn push_float_56a640(&mut self, value: f32) {
+        self.ev.push(Ev::Float(value.to_bits()));
+    }
+    fn table_new_514f10(&mut self, count: u32) -> ScriptTable {
+        self.ev.push(Ev::Table(count));
+        ScriptTable { ok: self.table.0, count: self.table.1 }
+    }
+    fn table_set_bool_59f300(&mut self, _table: &ScriptTable, key_address: u32, value: bool) {
+        self.ev.push(Ev::SetBool(key_address, value));
+    }
+    fn table_release_59dbe0(&mut self, table: &ScriptTable) {
+        self.ev.push(Ev::Release(table.count));
+    }
+    fn post_event_5a0cc0(&mut self, hash: u32, table: u32, count: u32) {
+        self.ev.push(Ev::Post(hash, table, count));
+    }
+}
+
+/// The bytes of a message the exe writes: not `+1..4`, not bits 3..7 of `+0x38` nor `+0x39..`, and the position only with
+/// bit 2 of `+0x38`. The others are stack the exe leaves as it found it.
+fn written(mut message: Vec<u8>) -> Vec<u8> {
+    message[1..4].fill(0);
+    if message[0x38] & 4 == 0 {
+        message[0x2C..0x38].fill(0);
+    }
+    message[0x38] &= 7;
+    message[0x39..].fill(0);
+    message
+}
+
+/// The first word of a global argument of a case.
+fn global(c: &mercs2_formats::fn_vectors::Case, index: usize) -> u32 {
+    word(&c.inputs[index], 0)
+}
+
+/// `0x6CE410`: the message and the calls that fill it.
+#[test]
+fn fn_006ce410_send_support_message() {
+    let v = load(include_str!("fn_vectors/006ce410.vec"), "0x006ce410");
+    let (mut seated, mut unseated, mut zero_refs, mut no_player) = (0, 0, 0, 0);
+    for c in rows(&v, 21) {
+        let plr = &c.inputs[24];
+        let mut host = SupportAnswers {
+            links: [(global(c, 11), global(c, 12)), (global(c, 13), global(c, 14))],
+            unlisted: global(c, 15),
+            local: global(c, 16) as i32,
+            player: (global(c, 17) != 0).then(|| SupportPlayer { word1c: word(plr, 0x1C), character: word(plr, 0x20) }),
+            row1: (global(c, 18) != 0).then(|| global(c, 25)),
+            row2: (global(c, 19) != 0).then(|| word(&c.inputs[26], 8)),
+            position: (global(c, 23) & 0xFF != 0).then(|| [20, 21, 22].map(|i| f32::from_bits(global(c, i)))),
+            refs: [global(c, 27), global(c, 28)],
+            ref2: global(c, 29),
+            ..SupportAnswers::default()
+        };
+        let request = SupportRequest {
+            object: global(c, 0),
+            id: global(c, 1),
+            value8: f32::from_bits(global(c, 2)),
+            queue: global(c, 3),
+            value_c: f32::from_bits(global(c, 4)),
+            value10: f32::from_bits(global(c, 5)),
+            other: global(c, 6),
+            word14: global(c, 7),
+            word18: global(c, 8),
+            source28: global(c, 9),
+            word1c: global(c, 10),
+        };
+        send_support_message(&mut host, &request);
+
+        let want: Vec<Ev> = calls(&c.outputs[0], &[&[0, 0], &[0, 0], &[0, 64]])
+            .iter()
+            .map(|k| match k.stub {
+                0 => Ev::Ref(k.words[1]),
+                1 => Ev::Ref2(k.words[0]),
+                _ => {
+                    assert_eq!(word(&k.bytes[1], 0), 0, "case {}: the word before the message", c.index);
+                    Ev::Push(k.words[0], written(k.bytes[1][4..4 + SUPPORT_MESSAGE_SIZE].to_vec()))
+                }
+            })
+            .collect();
+        let got: Vec<Ev> = host
+            .ev
+            .iter()
+            .map(|e| match e {
+                Ev::Push(q, m) => Ev::Push(*q, written(m.clone())),
+                other => other.clone(),
+            })
+            .collect();
+        assert_eq!(got, want, "case {}: the calls and the message", c.index);
+        assert_eq!(host.log_index, word(&c.outputs[1], 0), "case {}: the player slot asked for", c.index);
+        assert_eq!(host.log_key1, word(&c.outputs[2], 0), "case {}: the first pool's key", c.index);
+        assert_eq!(host.log_key2, word(&c.outputs[3], 0), "case {}: the second pool's key", c.index);
+        assert_eq!(host.log_object, word(&c.outputs[4], 0), "case {}: the object asked for a position", c.index);
+
+        match host.ev.last() {
+            Some(Ev::Push(_, m)) if m[0x38] & 4 != 0 => seated += 1,
+            _ => unseated += 1,
+        }
+        if want.contains(&Ev::Ref(0)) {
+            zero_refs += 1;
+        }
+        if host.player.is_none() {
+            no_player += 1;
+        }
+    }
+    assert!(seated > 0 && unseated > 0 && zero_refs > 0 && no_player > 0, "{seated} {unseated} {zero_refs} {no_player}");
+}
+
+/// The x87 rule of BRIEF_LANE.md: the processor quiets a signalling NaN at `fld m32`, the harness's emulator keeps its bits.
+/// On a row whose float input is a signalling NaN only, every NaN number the exe pushed gets its top mantissa bit set on
+/// both sides. Answers whether the row is one.
+fn quiet_pushed_nans(message: &[u8], want: &mut [Ev], got: &mut [Ev]) -> bool {
+    let is_nan = |b: u32| (b & 0x7F80_0000) == 0x7F80_0000 && (b & 0x007F_FFFF) != 0;
+    let signalling = [8, 0xC, 0x10].iter().any(|&at| is_nan(word(message, at)) && word(message, at) & 0x0040_0000 == 0);
+    if signalling {
+        for e in want.iter_mut().chain(got.iter_mut()) {
+            if let Ev::Float(bits) = e {
+                if is_nan(*bits) {
+                    *bits |= 0x0040_0000;
+                }
+            }
+        }
+    }
+    signalling
+}
+
+/// `0x6CE690`: the two message types through the script event calls.
+#[test]
+fn fn_006ce690_receive_support_message() {
+    let v = load(include_str!("fn_vectors/006ce690.vec"), "0x006ce690");
+    let layout: &[&[usize]] = &[
+        &[4, 0, 0, 0],
+        &[4],
+        &[8, 0, 0],
+        &[0, 0, 4, 0, 0, 0],
+        &[4],
+        &[0, 4],
+        &[0, 4],
+        &[4],
+        &[0, 4],
+        &[0, 0],
+        &[12],
+    ];
+    let (mut rosters, mut posted, mut spawned, mut deleted, mut released, mut nils) = (0, 0, 0, 0, 0, 0);
+    let mut snan_rows = 0;
+    for c in rows(&v, 42) {
+        let plr = &c.inputs[4];
+        let mut message = SupportMessage::zeroed();
+        message.bytes.copy_from_slice(&c.inputs[0]);
+        let mut host = SupportAnswers {
+            player: (global(c, 1) != 0).then(|| SupportPlayer { word1c: word(plr, 0x1C), character: word(plr, 0x20) }),
+            row1: (global(c, 2) != 0).then(|| global(c, 5)),
+            row2: (global(c, 3) != 0).then(|| word(&c.inputs[6], 8)),
+            table: (global(c, 7) & 0xFF != 0, global(c, 8) as i32),
+            record: (global(c, 9) != 0).then(|| word(&c.inputs[10], 0x40) as i32),
+            ..SupportAnswers::default()
+        };
+        let mut stand_in = global(c, 11);
+        let answer = receive_support_message(&mut host, &mut stand_in, &message);
+
+        assert_eq!(u32::from(answer), word(&c.outputs[0], 0) & 0xFF, "case {}: al", c.index);
+        let mut want: Vec<Ev> = calls(&c.outputs[1], layout)
+            .iter()
+            .map(|k| match k.stub {
+                0 => Ev::Table(k.words[3]),
+                1 => Ev::Begin,
+                2 => Ev::SetBool(k.words[1], k.words[2] & 0xFF != 0),
+                3 => {
+                    assert_eq!((k.words[4], k.words[5]), (0, 0), "case {}: the post's last arguments", c.index);
+                    Ev::Post(k.words[0], k.words[1], k.words[3])
+                }
+                4 => Ev::Release(word(&k.bytes[0], 0) as i32),
+                5 => Ev::Target(k.words[0]),
+                6 => Ev::Value(k.words[0]),
+                7 => Ev::Nil,
+                8 => Ev::Float(k.words[0]),
+                9 => Ev::Delete(k.words[0], k.words[1] as u8),
+                _ => Ev::Spawn([0, 4, 8].map(|o| word(&k.bytes[0], o))),
+            })
+            .collect();
+        let mut got = host.ev.clone();
+        snan_rows += usize::from(quiet_pushed_nans(&c.inputs[0], &mut want, &mut got));
+        assert_eq!(got, want, "case {}: the calls, in order", c.index);
+        assert_eq!(host.log_index, word(&c.outputs[2], 0), "case {}: the player slot asked for", c.index);
+        assert_eq!(host.log_key1, word(&c.outputs[3], 0), "case {}: the first pool's key", c.index);
+        assert_eq!(host.log_key2, word(&c.outputs[4], 0), "case {}: the second pool's key", c.index);
+        assert_eq!(host.log_id, word(&c.outputs[5], 0), "case {}: the record id asked for", c.index);
+        assert_eq!(stand_in, word(&c.outputs[6], 0), "case {}: the stand-in object word", c.index);
+
+        for e in &want {
+            match e {
+                Ev::Table(_) => rosters += 1,
+                Ev::Post(0x762C_8F61, ..) => posted += 1,
+                Ev::Spawn(_) => spawned += 1,
+                Ev::Delete(..) => deleted += 1,
+                Ev::Release(_) => released += 1,
+                Ev::Nil => nils += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(rosters > 0 && posted > 0 && spawned > 0 && deleted > 0 && released > 0 && nils > 0);
+    assert_eq!(snan_rows, 1, "the vectors hold one signalling-NaN row");
+}
+
+/// The word array `0x1A54030` answers and what was asked of it.
+struct Bits {
+    words: Vec<u16>,
+    asked: Vec<bool>,
+}
+
+impl Bit16Host for Bits {
+    fn words_1a54030(&mut self) -> &mut [u16] {
+        self.asked.push(false);
+        &mut self.words
+    }
+    fn compact_6ce210(&mut self) {
+        self.asked.push(true);
+    }
+}
+
+/// `0x248E030`: the release of a claimed bit.
+#[test]
+fn fn_0248e030_release_bit16() {
+    let v = load(include_str!("fn_vectors/0248e030.vec"), "0x0248e030");
+    let (mut compacted, mut cleared_words, mut untouched) = (0, 0, 0);
+    for c in rows(&v, 16) {
+        let mut held = global(c, 0);
+        let mut set = global(c, 1);
+        let mut table = [0u32; 16];
+        for (i, t) in table.iter_mut().enumerate() {
+            *t = word(&c.inputs[2], 4 * i);
+        }
+        let count = global(c, 3) as i32;
+        let mut host = Bits {
+            words: c.inputs[4].as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect(),
+            asked: Vec::new(),
+        };
+        release_bit16(&mut held, &mut set, &mut table, count, &mut host);
+
+        assert_eq!(held, word(&c.outputs[0], 0), "case {}: the held word", c.index);
+        assert_eq!(set, word(&c.outputs[1], 0), "case {}: the set", c.index);
+        let exe_table: Vec<u32> = (0..16).map(|i| word(&c.outputs[2], 4 * i)).collect();
+        assert_eq!(table.to_vec(), exe_table, "case {}: the table", c.index);
+        let exe_words: Vec<u16> = c.outputs[3].as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+        assert_eq!(host.words, exe_words, "case {}: the words", c.index);
+        let want: Vec<bool> = calls(&c.outputs[4], &[&[0, 0], &[]]).iter().map(|k| k.stub == 1).collect();
+        assert_eq!(host.asked, want, "case {}: the calls", c.index);
+
+        compacted += usize::from(want.contains(&true));
+        cleared_words += usize::from(want.len() == 1);
+        untouched += usize::from(want.is_empty());
+    }
+    assert!(compacted > 0 && cleared_words > 0 && untouched > 0);
+}
+
+/// What the roster's teardown and leave ask, for the two vectors files of this job.
+#[derive(Debug, PartialEq, Eq)]
+enum RosterEv {
+    Drain(u32),
+    Dispatch(Vec<u8>, u32),
+    Release60cfc0(u32),
+    Release5ed390(u32),
+    GetPlayer(u32),
+    Begin,
+    Room,
+    Str(u32),
+    Callback(u32, u32),
+    LogLeave(u32),
+}
+
+#[derive(Default)]
+struct RosterAnswers {
+    /// The count the drain answers first; 0 after it.
+    first_drain: i32,
+    drains: usize,
+    /// The Lua stack's value slots; `top` is an offset into them.
+    stk: Vec<u8>,
+    top: usize,
+    ev: Vec<RosterEv>,
+}
+
+impl RosterAnswers {
+    fn push_slot(&mut self, value: u32, kind: u32) {
+        self.stk[self.top..self.top + 4].copy_from_slice(&value.to_le_bytes());
+        self.stk[self.top + 4..self.top + 8].copy_from_slice(&kind.to_le_bytes());
+        self.top += 8;
+    }
+}
+
+impl RosterHost for RosterAnswers {
+    fn array_construct(&mut self, _array: u32, _size: u32, _count: u32, _ctor: u32) {
+        unreachable!("neither function constructs an array");
+    }
+    fn claim_id_60cf90(&mut self) -> u32 {
+        unreachable!("neither function claims an id");
+    }
+    fn acquire_5ed360(&mut self) -> u32 {
+        unreachable!("neither function calls 0x5ED360");
+    }
+    fn release_60cfc0(&mut self, held: u32) {
+        self.ev.push(RosterEv::Release60cfc0(held));
+    }
+    fn release_6ce190(&mut self, _held: u32) {
+        unreachable!("neither function calls 0x6CE190");
+    }
+    fn alloc_84ac20(&mut self, _size: u32, _flag: u32) -> bool {
+        unreachable!("neither function allocates");
+    }
+    fn free_84acd0(&mut self) {
+        unreachable!("neither function frees");
+    }
+    fn queue_delete_4f30d0(&mut self, _key: u32) {
+        unreachable!("neither function queues a delete");
+    }
+    fn is_server(&self) -> bool {
+        unreachable!("neither function reads the server flag");
+    }
+    fn call_member_slot(&mut self, _vtable_offset: u32) {
+        unreachable!("neither function calls a member");
+    }
+    fn call_member_message(&mut self, _message: &ListenerMessage) {
+        unreachable!("neither function sends a listener message");
+    }
+    fn event_begin(&mut self) {
+        self.ev.push(RosterEv::Begin);
+    }
+    fn lua_room(&mut self) -> bool {
+        self.ev.push(RosterEv::Room);
+        true
+    }
+    fn lua_push_nil(&mut self) {
+        unreachable!("neither function pushes nil");
+    }
+    fn post_5a0cc0(&mut self, _hash: u32, _table: u32) {
+        unreachable!("neither function posts an event");
+    }
+    fn player_6cdaf0(&mut self, index: u32) -> Option<PlayerFlags> {
+        self.ev.push(RosterEv::GetPlayer(index));
+        None
+    }
+    fn lua_fill_to_limit(&mut self) {
+        unreachable!("no player is answered");
+    }
+    fn lua_push_number(&mut self, value: f32) {
+        self.push_slot(value.to_bits(), 3);
+    }
+    fn lua_push_string(&mut self, address: u32) {
+        self.ev.push(RosterEv::Str(address));
+    }
+    fn lua_push_bool(&mut self, value: bool) {
+        self.push_slot(u32::from(value), 1);
+    }
+    fn call_5a06b0(&mut self, pair: (u32, u32)) {
+        self.ev.push(RosterEv::Callback(pair.0, pair.1));
+    }
+    fn drain_60ce20(&mut self, handle: u32, entries: &mut [EventEntry]) -> i32 {
+        self.ev.push(RosterEv::Drain(handle));
+        self.drains += 1;
+        if self.drains > 1 {
+            return 0;
+        }
+        let n = self.first_drain;
+        assert!(n <= 3, "the spec's counts are at most 3");
+        for (i, entry) in entries.iter_mut().take(n.max(0) as usize).enumerate() {
+            entry[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            entry[0x11C..].copy_from_slice(&(i as u32).to_le_bytes());
+        }
+        n
+    }
+    fn dispatch_6b3cf0(&mut self, entry: &EventEntry, remaining: u32) {
+        self.ev.push(RosterEv::Dispatch(entry.to_vec(), remaining));
+    }
+    fn release_5ed390(&mut self, held: u32) {
+        self.ev.push(RosterEv::Release5ed390(held));
+    }
+    fn log_unbound_leave(&mut self, name_address: u32) {
+        self.ev.push(RosterEv::LogLeave(name_address));
+    }
+}
+
+/// `0x6CD120`: the entries the drain writes reach the dispatch, each whole and in order.
+#[test]
+fn fn_006cd120_entries_teardown_dispatches_the_drained_entries() {
+    let v = load(include_str!("fn_vectors/006cd120_entries.vec"), "0x006cd120");
+    let mut dispatched = 0;
+    for c in rows(&v, 5) {
+        let mut r: Roster = Block::zeroed();
+        r.bytes.copy_from_slice(&c.inputs[0]);
+        let mut host = RosterAnswers { first_drain: global(c, 1) as i32, ..RosterAnswers::default() };
+        r.teardown(&mut host);
+        assert_eq!(r.bytes.to_vec(), c.outputs[0], "case {}: the roster", c.index);
+
+        let exe = calls(&c.outputs[1], &[&[0, 288, 0], &[4], &[4], &[0]]);
+        let release = exe.iter().find(|k| k.stub == 1).expect("the handle is released");
+        let mut want = Vec::new();
+        for k in &exe {
+            want.push(match k.stub {
+                0 => {
+                    assert_eq!(k.words[0], release.words[0] - 4, "case {}: ecx is the roster + 0x14", c.index);
+                    dispatched += 1;
+                    RosterEv::Dispatch(k.bytes[1].clone(), k.words[2])
+                }
+                1 => RosterEv::Release60cfc0(word(&k.bytes[0], 0)),
+                2 => RosterEv::Release5ed390(word(&k.bytes[0], 0)),
+                _ => RosterEv::GetPlayer(k.words[0]),
+            });
+        }
+        // The drain is replaced code, not a recording stub: its handle is compared by 006cd120_n3.
+        let got: Vec<RosterEv> = host.ev.into_iter().filter(|e| !matches!(e, RosterEv::Drain(_))).collect();
+        assert_eq!(got, want, "case {}: the calls, in order", c.index);
+    }
+    assert_eq!(dispatched, 6, "one, two and three entries");
+}
+
+/// `0x6CD590` with `[0x17C0BC8]` zero: the text is formatted and logged before the rest.
+#[test]
+fn fn_006cd590_unbound_leave_player_logs_first() {
+    let v = load(include_str!("fn_vectors/006cd590_unbound.vec"), "0x006cd590");
+    let mut with_callback = 0;
+    for c in rows(&v, 4) {
+        let mut r: Roster = Block::zeroed();
+        r.bytes.copy_from_slice(&c.inputs[2]);
+        let mut pos: PlayerPositions = Block::zeroed();
+        pos.bytes.copy_from_slice(&c.inputs[9]);
+        let exe = calls(&c.outputs[4], &[&[4], &[0, 0], &[0], &[0, 4, 8, 0, 0], &[0, 0, 0, 0], &[0]]);
+        let text = exe.iter().find(|k| k.stub == 4).expect("the text is formatted");
+        assert_eq!((text.words[1], text.words[2]), (0x7F, UNBOUND_LEAVE_FORMAT_ADDRESS), "case {}: size, format", c.index);
+        let name = text.words[3];
+        let p = &c.inputs[1];
+        let mut host = RosterAnswers { stk: c.inputs[8].clone(), top: 0x10, ..RosterAnswers::default() };
+        r.leave_player(&mut pos, word(&c.inputs[3], 0) != 0, name, word(p, 0x40) as i32, p[0x44] != 0, &mut host);
+
+        assert_eq!(r.bytes.to_vec(), c.outputs[0], "case {}: the roster", c.index);
+        assert_eq!(pos.bytes.to_vec(), c.outputs[1], "case {}: the positions", c.index);
+        assert_eq!(host.stk, c.outputs[3], "case {}: the Lua stack", c.index);
+        let mut want = Vec::new();
+        for k in &exe {
+            want.push(match k.stub {
+                0 => RosterEv::Begin,
+                1 => RosterEv::Room,
+                2 => RosterEv::Str(k.words[0]),
+                3 => RosterEv::Callback(word(&k.bytes[2], 0), word(&k.bytes[2], 4)),
+                4 => RosterEv::LogLeave(k.words[3]),
+                _ => {
+                    assert_eq!(k.words[0], text.words[0], "case {}: the formatted buffer is logged", c.index);
+                    continue;
+                }
+            });
+        }
+        assert_eq!(host.ev, want, "case {}: the calls, in order", c.index);
+        with_callback += usize::from(want.iter().any(|e| matches!(e, RosterEv::Callback(..))));
+    }
+    assert!(with_callback > 0 && with_callback < 4);
+}
