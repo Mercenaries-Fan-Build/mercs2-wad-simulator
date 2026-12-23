@@ -15,7 +15,8 @@ use super::broadphase::BroadphaseHandle;
 use super::entity::RigidBody;
 use super::havok_world::{EntityListener, HavokWorld, NoListener};
 use super::input::AgentConfig;
-use super::motion::{MOTION_FIXED, MOTION_KEYFRAMED};
+use super::motion::{Motion, MOTION_FIXED, MOTION_KEYFRAMED};
+use super::sse;
 use super::phantom::CachingShapePhantom;
 use super::shape::{CapsuleShape, Convex, RootShape, Transform, Vec4};
 use super::raycast::NO_KEY;
@@ -930,8 +931,8 @@ impl CharacterController {
     /// The game's applySurfaceInteractions `0x42DF80(stepInfo, gravity)` with its listener's objectInteraction
     /// `0x424C30`: each contact with a dynamic body pushes it. The impulse along the normal takes out 0.9 of the
     /// closing speed (and 0.4 of a penetration per step), at most characterStrength × the step, and the
-    /// character's weight presses on top. The listener's own change of the impulse for some bodies (`0x427670`
-    /// behind the VM test `0x24ED900`) is not read.
+    /// character's weight presses on top. The listener's own change of the impulse for bodies with a mass of their
+    /// own (property `0x2009`, `0x406130`) is [`push_on_massed_body`] (`0x427670`), which this does not call.
     fn push_bodies(&self, world: &mut HavokWorld, job: &ProxyJob) {
         for p in &self.manifold {
             let BroadphaseHandle::Entity(e) = p.body else { continue };
@@ -1022,6 +1023,81 @@ impl CharacterController {
             p.normal[1] >= self.max_slope_cosine && p.normal[3] < reach && leaving < SAME_CONTACT
         })
     }
+}
+
+/// `0x427670` (`eax` = the body, `ecx` = the contact's record; `[esp+4]` = the actor, `+8` = the impulse out,
+/// `+0xC` = the position out; `ret 0xC`): the push of a character on a body with a mass of its own, `Some`
+/// with the impulse at the contact's position when its part along the normal is over 0.0001.
+///
+/// The closing speed is `(v_body(p) - v_character) . n`. Where it is above 0 the impulse along the normal is
+/// `-closing / k` (`k` the body's inverse mass at the point, `inertia_inv_world` = the motion's virtual
+/// `+0x28` times the arm `(p - com) x n`, `0x88EBB0`); with `body_mass` above 0 (`0x427610`) it is raised to
+/// `min(0, -closing / (body_mass*k + k))`, and not left above 0. The character's weight over the step
+/// (`(g dt) . n`, less the closing speed where that is negative) is added where below `-1.19e-7`.
+/// `dt` is `[0x1175A90]`; a `dt` of 0 gives nothing.
+pub fn push_on_massed_body(
+    character_velocity: Vec4,
+    character_mass: f32,
+    position: Vec4,
+    normal: Vec4,
+    body: &Motion,
+    inertia_inv_world: impl FnOnce() -> [[f32; 4]; 3],
+    body_mass: f32,
+    gravity: [f32; 3],
+    dt: f32,
+) -> Option<[f32; 3]> {
+    if dt == 0.0 {
+        return None;
+    }
+    let v = body.point_velocity(position);
+    let c = character_velocity;
+    let n = normal;
+    let across = sse::add(sse::mul(sse::sub(v[2], c[2]), n[2]), sse::mul(sse::sub(v[1], c[1]), n[1]));
+    let closing = sse::add(across, sse::mul(n[0], sse::sub(v[0], c[0])));
+    let back = sse::sub(-0.0, closing);
+    let mut along = 0.0f32;
+    let mut impulse = [0.0f32; 3];
+    if 0.0 > back {
+        let m = inertia_inv_world();
+        let r: [f32; 3] = std::array::from_fn(|i| sse::sub(position[i], body.com1[i]));
+        let arm = [
+            sse::sub(sse::mul(r[1], n[2]), sse::mul(r[2], n[1])),
+            sse::sub(sse::mul(r[2], n[0]), sse::mul(n[2], r[0])),
+            sse::sub(sse::mul(n[1], r[0]), sse::mul(r[1], n[0])),
+        ];
+        let turned: [f32; 3] = std::array::from_fn(|i| {
+            st(fadd(fadd(fmul(ld(m[0][i]), ld(arm[0])), fmul(ld(m[1][i]), ld(arm[1]))), fmul(ld(m[2][i]), ld(arm[2]))))
+        });
+        let spin = sse::add(sse::add(sse::mul(turned[2], arm[2]), sse::mul(turned[1], arm[1])), sse::mul(arm[0], turned[0]));
+        let k = sse::add(spin, body.inertia_and_mass_inv[3]);
+        along = sse::div(back, k);
+        if body_mass > 0.0 {
+            let mut least = sse::div(back, sse::add(sse::mul(body_mass, k), k));
+            if least > 0.0 {
+                least = 0.0;
+            }
+            if least > along {
+                along = least;
+            } else if along > 0.0 {
+                along = 0.0;
+            }
+        }
+        impulse = [sse::mul(n[0], along), sse::mul(n[1], along), sse::mul(n[2], along)];
+    }
+    let step: [f32; 3] = std::array::from_fn(|i| sse::mul(gravity[i], dt));
+    let mut weight = sse::add(sse::add(sse::mul(step[2], n[2]), sse::mul(step[1], n[1])), sse::mul(step[0], n[0]));
+    if 0.0 > closing {
+        weight = sse::sub(weight, closing);
+    }
+    // float [0xBEAABC] = 0xB4000000
+    if f32::from_bits(0xB400_0000) > weight {
+        let press = sse::mul(character_mass, weight);
+        impulse[0] = sse::add(sse::mul(press, n[0]), impulse[0]);
+        impulse[1] = sse::add(sse::mul(press, n[1]), impulse[1]);
+        impulse[2] = sse::add(sse::mul(n[2], press), impulse[2]);
+    }
+    // 0x4279ED..0x427A01: fabs of the part along the normal against float [0xB977F8] = 0.0001
+    (along.abs() > 0.0001).then_some(impulse)
 }
 
 /// One human's share of the character pass: where its feet go without the moving bodies, and what it stands on.
