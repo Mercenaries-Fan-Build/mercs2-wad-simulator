@@ -266,8 +266,47 @@ pub struct CategoryRecord {
     pub word3: u32,
 }
 
-/// One 0x2C-byte category slot (`[slots + 4 + 0x2C * i]`), as words: `+0` the linked record's address, `+4` and `+8` 1.0 after
-/// initialisation, `+0xC` 2, `+0x10`, `+0x14` and `+0x28` 0.
+/// `[0x00B97EEC]` = 0.01: the duration `0x8301E0` gives a fade it opens straight into the holding state.
+const HELD_FADE_DURATION: f32 = 0.01;
+/// `[0x00B929D8]` = 0.001: how close to its target a stepped value counts as arrived (`0x83013B`, `0x8301B3`).
+const FADE_ARRIVED: f32 = 0.001;
+
+/// Word indices of a [`CategorySlot`].
+/// `+0`: the address of the linked record, 0 for a free slot.
+const SLOT_LINK: usize = 0;
+/// `+4`: the record's volume from before the fade.
+const SLOT_SAVED_VOLUME: usize = 1;
+/// `+8`: the record's pitch from before the fade.
+const SLOT_SAVED_PITCH: usize = 2;
+/// `+0xC`: the fade state, one of the `FADE_*` values.
+const SLOT_STATE: usize = 3;
+/// `+0x10`: what the slot fades: 0 the record's volume, anything else its pitch (`0x82EC40` sets 1 on slots 16..31).
+const SLOT_KIND: usize = 4;
+/// `+0x14`: how many fade requests hold the slot.
+const SLOT_REFS: usize = 5;
+/// `+0x18`: the value the running fade started from.
+const SLOT_START: usize = 6;
+/// `+0x1C`: the value the running fade goes to.
+const SLOT_TARGET: usize = 7;
+/// `+0x20`: the running fade's length in seconds.
+const SLOT_DURATION: usize = 8;
+/// `+0x24`: seconds of the running fade already stepped.
+const SLOT_ELAPSED: usize = 9;
+/// `+0x28`: the word `0x8301E0` takes in `esi`: the category guid of the request that took the slot.
+const SLOT_GUID: usize = 10;
+
+/// Slot state 0: going to the target.
+const FADE_IN: u32 = 0;
+/// Slot state 1: going back to the saved value.
+const FADE_OUT: u32 = 1;
+/// Slot state 2: free.
+const FADE_IDLE: u32 = 2;
+/// Slot state 3: arrived at the target and holding it.
+const FADE_HELD: u32 = 3;
+
+/// One 0x2C-byte category slot (`[slots + 4 + 0x2C * i]`), as words: `+0` the linked record's address, `+4` and `+8` the
+/// record's saved volume and pitch, `+0xC` the state, `+0x10` volume or pitch, `+0x14` the holders, `+0x18` start, `+0x1C`
+/// target, `+0x20` length, `+0x24` elapsed, `+0x28` the guid. Slots 0..16 fade volume, slots 16..32 pitch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CategorySlot {
     pub words: [u32; CATEGORY_SLOT_BYTES / 4],
@@ -286,47 +325,6 @@ impl CategorySlot {
     }
 }
 
-/// The exe functions the category items call and the port lacks. Each method is one call, with the arguments the exe passes.
-pub trait SlotCallees {
-    /// `0x0082FAF0` (`edx` = the slots object, `esi` = the record, `[esp]` = `value`): start the record's volume fade.
-    fn fade_record_volume(&mut self, record: usize, value: f32);
-    /// `0x0082FBB0` (same registers as `0x0082FAF0`): start the record's pitch fade.
-    fn fade_record_pitch(&mut self, record: usize, value: f32);
-    /// `0x0082FA80` (`ecx` = the record, `edi` = the slots object, `[esp]` = `guid`, `level`, `length`).
-    fn fade_down(&mut self, record: usize, guid: u32, level: f32, length: f32);
-    /// `0x0082FB30` (arguments as `0x0082FA80`).
-    fn fade_up(&mut self, record: usize, guid: u32, level: f32, length: f32);
-    /// `0x008303C0` (`eax` = the slot, `xmm0` = `level`), the tail call of `0x0082F280`.
-    fn set_slot_level(&mut self, slot: usize, level: f32);
-    /// `0x0082FBF0` (`eax` = the slots object, `[esp]` = 1): the master fade case of `0x6079C0`.
-    fn master_fade(&mut self);
-}
-
-/// The callees as the port has them: each logs its address and does nothing.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct UnportedSlotCallees;
-
-impl SlotCallees for UnportedSlotCallees {
-    fn fade_record_volume(&mut self, _record: usize, _value: f32) {
-        println!("[unported] 0x0082FAF0 category volume fade");
-    }
-    fn fade_record_pitch(&mut self, _record: usize, _value: f32) {
-        println!("[unported] 0x0082FBB0 category pitch fade");
-    }
-    fn fade_down(&mut self, _record: usize, _guid: u32, _level: f32, _length: f32) {
-        println!("[unported] 0x0082FA80 category fade down");
-    }
-    fn fade_up(&mut self, _record: usize, _guid: u32, _level: f32, _length: f32) {
-        println!("[unported] 0x0082FB30 category fade up");
-    }
-    fn set_slot_level(&mut self, _slot: usize, _level: f32) {
-        println!("[unported] 0x008303C0 category slot level");
-    }
-    fn master_fade(&mut self) {
-        println!("[unported] 0x0082FBF0 master fade");
-    }
-}
-
 /// The category part of the Pal machine (`[0x011763FC]`): `+4` the slots object, `+8` the record array with its count at
 /// `+0xC`, `+0x10` the sound database whose category keys the records follow.
 #[derive(Clone, Debug, PartialEq)]
@@ -335,6 +333,8 @@ pub struct CategoryTable {
     /// the `u16` at `db + 0xA`; the key is the entry's first word): [`SoundDb::categories`]' `category` words, the table
     /// [`SoundDb::parse`] reads at `+0xA` and `+0x14`; `None` for a null pointer.
     pub db: Option<Vec<u32>>,
+    /// Which loaded table `+0x10` points into, by its bank hash ([`SoundDb::remove_table`]'s key); `None` with no database.
+    pub db_table: Option<u32>,
     /// `+8`, `+0xC` entries: `records[i]` sits at `record_base + 16 * i`.
     pub records: Vec<CategoryRecord>,
     /// `+8`: the address of the first record, the value a slot's `+0` holds for record 0.
@@ -393,62 +393,325 @@ impl CategoryTable {
         }
     }
 
-    /// `0x006069F0` (`ecx` = the guid, `[esp+4]` = `length`, `ret 4`): hands the record and `length` to `0x82FAF0` when the guid
-    /// names a record.
-    pub fn start_volume_fade(&self, guid: u32, length: f32, ops: &mut dyn SlotCallees) {
+    /// `0x006069F0` (`ecx` = the guid, `[esp+4]` = `length`, `ret 4`), `Sound.FadeCategoryUp`: releases the named record's
+    /// volume fade over `length` seconds ([`Self::release_record_volume`]).
+    pub fn category_fade_up(&mut self, guid: u32, length: f32) {
         if let Some(i) = self.find_record(guid) {
-            ops.fade_record_volume(i, x87_quiet(length));
+            self.release_record_volume(i, x87_quiet(length));
         }
     }
 
-    /// `0x00606A30` (`ecx` = the guid, `[esp+4]` = `length`, `ret 4`): as `0x6069F0` with `0x82FBB0`.
-    pub fn start_pitch_fade(&self, guid: u32, length: f32, ops: &mut dyn SlotCallees) {
+    /// `0x00606A30` (`ecx` = the guid, `[esp+4]` = `length`, `ret 4`), `Sound.PitchCategoryDeactivate`: as `0x6069F0` with
+    /// the pitch fade ([`Self::release_record_pitch`]).
+    pub fn pitch_category_deactivate(&mut self, guid: u32, length: f32) {
         if let Some(i) = self.find_record(guid) {
-            ops.fade_record_pitch(i, x87_quiet(length));
+            self.release_record_pitch(i, x87_quiet(length));
         }
     }
 
     /// `0x0082F280` (`eax` = the machine, `ecx` = the guid, `xmm0` = `level`): the level clamped to [0, 1]; for a named record,
     /// a slot among the first sixteen whose `+0` is the record's address takes the level through `0x8303C0`, and otherwise
     /// the record's volume is the level.
-    pub fn set_volume(&mut self, guid: u32, level: f32, ops: &mut dyn SlotCallees) {
+    pub fn set_volume(&mut self, guid: u32, level: f32) {
         let level = clamp_unit(level);
         let Some(i) = self.find_record(guid) else { return };
-        let address = self.record_base.wrapping_add(16 * i as u32);
-        let linked = self.slots.iter().take(CATEGORY_SLOT_SEARCHED).position(|s| s.words[0] == address);
+        let address = self.record_address(i);
+        let linked = self.slots.iter().take(CATEGORY_SLOT_SEARCHED).position(|s| s.words[SLOT_LINK] == address);
         match linked {
-            Some(slot) => ops.set_slot_level(slot, level),
+            Some(slot) => self.set_slot_level(slot, level),
             None => self.records[i].volume = level,
         }
     }
 
-    /// `0x0082F310` (`eax` = the guid, `esi` = the machine, `[esp+4]` = `level`, `[esp+8]` = `length`, `ret 8`): the level
-    /// clamped to [0, 1]; for a named record, `0x82FA80` gets the record, the guid, the level and the length.
-    pub fn category_fade_down(&self, guid: u32, level: f32, length: f32, ops: &mut dyn SlotCallees) {
+    /// `0x0082F310` (`eax` = the guid, `esi` = the machine, `[esp+4]` = `level`, `[esp+8]` = `length`, `ret 8`),
+    /// `Sound.FadeCategoryDown`: the level clamped to [0, 1]; for a named record, a volume fade to it
+    /// ([`Self::fade_record_volume`]).
+    pub fn category_fade_down(&mut self, guid: u32, level: f32, length: f32) {
         let level = clamp_unit(level);
         if let Some(i) = self.find_record(guid) {
-            ops.fade_down(i, guid, x87_quiet(level), x87_quiet(length));
+            self.fade_record_volume(i, guid, x87_quiet(level), x87_quiet(length));
         }
     }
 
-    /// `0x0082F380` (registers and stack as `0x82F310`): as `0x82F310` with `0x82FB30`.
-    pub fn category_fade_up(&self, guid: u32, level: f32, length: f32, ops: &mut dyn SlotCallees) {
+    /// `0x0082F380` (registers and stack as `0x82F310`), `Sound.PitchCategoryActivate`: as `0x82F310` with the pitch fade
+    /// ([`Self::fade_record_pitch`]).
+    pub fn pitch_category_activate(&mut self, guid: u32, level: f32, length: f32) {
         let level = clamp_unit(level);
         if let Some(i) = self.find_record(guid) {
-            ops.fade_up(i, guid, x87_quiet(level), x87_quiet(length));
+            self.fade_record_pitch(i, guid, x87_quiet(level), x87_quiet(length));
+        }
+    }
+
+    /// The exe's address of record `record`.
+    fn record_address(&self, record: usize) -> u32 {
+        self.record_base.wrapping_add(16 * record as u32)
+    }
+
+    /// The record whose address is `address`, among the first `+0xC`.
+    fn record_at(&self, address: u32) -> Option<usize> {
+        let offset = address.wrapping_sub(self.record_base);
+        let index = (offset / 16) as usize;
+        (offset.is_multiple_of(16) && index < self.records.len()).then_some(index)
+    }
+
+    /// The record field a slot of kind `kind` fades: the volume (`+4`) for 0, the pitch (`+8`) otherwise.
+    fn faded(record: &mut CategoryRecord, kind: u32) -> &mut f32 {
+        if kind == 0 {
+            &mut record.volume
+        } else {
+            &mut record.pitch
+        }
+    }
+
+    /// The slot of the sixteen from `bank` that fades `record`, or else the first free one of them (`0x0082FA84..0x0082FAB9`).
+    fn slot_for(&self, bank: usize, record: usize) -> Option<usize> {
+        let address = self.record_address(record);
+        let bank = self.slots.iter().enumerate().skip(bank).take(CATEGORY_SLOT_SEARCHED);
+        let holds = |word: u32| bank.clone().find(|(_, s)| s.words[SLOT_LINK] == word).map(|(at, _)| at);
+        holds(address).or_else(|| holds(0))
+    }
+
+    /// `0x0082FA80` (`ecx` = the record, `edi` = the slots object, `[esp+4]` = `guid`, `level`, `length`, `ret 0xC`): the
+    /// record's volume slot, or a free one of the first sixteen, takes the fade (`0x8301E0`); with none, nothing.
+    pub fn fade_record_volume(&mut self, record: usize, guid: u32, level: f32, length: f32) {
+        if let Some(slot) = self.slot_for(0, record) {
+            self.fade_slot(slot, record, guid, x87_quiet(level), x87_quiet(length));
+        }
+    }
+
+    /// `0x0082FB30` (arguments as `0x82FA80`): the same among the second sixteen slots, the pitch bank (`slots + 0x2C4`).
+    pub fn fade_record_pitch(&mut self, record: usize, guid: u32, level: f32, length: f32) {
+        if let Some(slot) = self.slot_for(CATEGORY_SLOT_SEARCHED, record) {
+            self.fade_slot(slot, record, guid, x87_quiet(level), x87_quiet(length));
+        }
+    }
+
+    /// `0x008301E0` (`eax` = the slot, `ecx` = the record, `esi` = `guid`, `[esp+4]` = `level`, `[esp+8]` = `length`,
+    /// `ret 8`): one request on a slot, by the slot's state. Going in (0): a level at or below the target replaces the target.
+    /// Releasing (1): a level below the record's value starts a fade to it, any other holds the value where it is (state 3).
+    /// Free (2): the slot links the record and saves its volume and pitch; a level below the value starts a fade to it, any
+    /// other holds the value (target the value, length 0.01, elapsed `length`). Holding (3): a level below the record's value
+    /// starts a fade from the linked record's value. Each of these counts one more holder; a state above 3 does nothing.
+    pub fn fade_slot(&mut self, slot: usize, record: usize, guid: u32, level: f32, length: f32) {
+        let address = self.record_address(record);
+        let Some(&CategorySlot { mut words }) = self.slots.get(slot) else { return };
+        let Some(own) = self.records.get_mut(record) else { return };
+        let kind = words[SLOT_KIND];
+        let current = *Self::faded(own, kind);
+        // The value a new fade to `level` starts from, when this request starts one.
+        let from = match words[SLOT_STATE] {
+            FADE_IN => {
+                // A NaN on either side is not above, so it replaces the target (`JA` at 0x8301FD).
+                let above = level > f32::from_bits(words[SLOT_TARGET]);
+                if !above {
+                    words[SLOT_TARGET] = level.to_bits();
+                }
+                None
+            }
+            FADE_OUT => {
+                let above = current > level;
+                if !above {
+                    words[SLOT_STATE] = FADE_HELD;
+                }
+                above.then_some(current)
+            }
+            FADE_IDLE => {
+                let (volume, pitch) = (x87_quiet(own.volume), own.pitch);
+                words[SLOT_LINK] = address;
+                words[SLOT_GUID] = guid;
+                words[SLOT_SAVED_VOLUME] = volume.to_bits();
+                if current > level {
+                    words[SLOT_SAVED_PITCH] = pitch.to_bits();
+                    Some(if kind == 0 { volume } else { pitch })
+                } else {
+                    words[SLOT_SAVED_PITCH] = x87_quiet(pitch).to_bits();
+                    words[SLOT_TARGET] = if kind == 0 { words[SLOT_SAVED_VOLUME] } else { words[SLOT_SAVED_PITCH] };
+                    words[SLOT_DURATION] = HELD_FADE_DURATION.to_bits();
+                    words[SLOT_STATE] = FADE_HELD;
+                    words[SLOT_ELAPSED] = length.to_bits();
+                    None
+                }
+            }
+            FADE_HELD => {
+                if current > level {
+                    let linked = self.record_at(words[SLOT_LINK]);
+                    linked.map(|i| *Self::faded(&mut self.records[i], kind))
+                } else {
+                    None
+                }
+            }
+            _ => return,
+        };
+        if let Some(from) = from {
+            words[SLOT_START] = from.to_bits();
+            words[SLOT_DURATION] = length.to_bits();
+            words[SLOT_TARGET] = level.to_bits();
+            words[SLOT_STATE] = FADE_IN;
+            words[SLOT_ELAPSED] = 0;
+        }
+        words[SLOT_REFS] = words[SLOT_REFS].wrapping_add(1);
+        self.slots[slot].words = words;
+    }
+
+    /// `0x00830350` (`eax` = the slot, `[esp+4]` = `length`, `ret 4`): one holder fewer. When the slot is not already releasing
+    /// and no holder is left (signed count), a fade over `length` from the linked record's value back to the saved one starts.
+    pub fn release_slot(&mut self, slot: usize, length: f32) {
+        let Some(&CategorySlot { mut words }) = self.slots.get(slot) else { return };
+        words[SLOT_REFS] = words[SLOT_REFS].wrapping_sub(1);
+        if words[SLOT_STATE] != FADE_OUT && words[SLOT_REFS] as i32 <= 0 {
+            let kind = words[SLOT_KIND];
+            words[SLOT_TARGET] = if kind == 0 { words[SLOT_SAVED_VOLUME] } else { words[SLOT_SAVED_PITCH] };
+            words[SLOT_ELAPSED] = 0;
+            words[SLOT_DURATION] = length.to_bits();
+            if let Some(i) = self.record_at(words[SLOT_LINK]) {
+                words[SLOT_START] = Self::faded(&mut self.records[i], kind).to_bits();
+            }
+            words[SLOT_STATE] = FADE_OUT;
+        }
+        self.slots[slot].words = words;
+    }
+
+    /// The first of the sixteen slots from `bank` linked to `record`.
+    fn linked_slot(&self, bank: usize, record: usize) -> Option<usize> {
+        let address = self.record_address(record);
+        (bank..bank + CATEGORY_SLOT_SEARCHED).find(|&at| self.slots.get(at).is_some_and(|s| s.words[SLOT_LINK] == address))
+    }
+
+    /// `0x0082FAF0` (`edx` = the slots object, `esi` = the record, `[esp+4]` = `length`, `ret 4`): releases the record's slot
+    /// among the first sixteen (`0x830350`); with none, nothing.
+    pub fn release_record_volume(&mut self, record: usize, length: f32) {
+        if let Some(slot) = self.linked_slot(0, record) {
+            self.release_slot(slot, x87_quiet(length));
+        }
+    }
+
+    /// `0x0082FBB0` (registers as `0x82FAF0`): the same among the second sixteen slots, the pitch bank.
+    pub fn release_record_pitch(&mut self, record: usize, length: f32) {
+        if let Some(slot) = self.linked_slot(CATEGORY_SLOT_SEARCHED, record) {
+            self.release_slot(slot, x87_quiet(length));
+        }
+    }
+
+    /// `0x0082FBF0` (`eax` = the slots object, `[esp+4]` = `restore`, `ret 4`): every one of the 32 slots, `i` then `i + 16`,
+    /// becomes free (`+0 = 0`, `+4 = 1.0`, `+8 = 1.0`, `+0xC = 2`, `+0x14 = 0`); with `restore`, a linked record first gets
+    /// its saved volume or pitch back.
+    pub fn restore_slots(&mut self, restore: bool) {
+        for i in 0..CATEGORY_SLOT_COUNT / 2 {
+            for at in [i, i + CATEGORY_SLOT_COUNT / 2] {
+                let Some(&CategorySlot { mut words }) = self.slots.get(at) else { continue };
+                if restore && words[SLOT_LINK] != 0 {
+                    if let Some(record) = self.record_at(words[SLOT_LINK]) {
+                        let kind = words[SLOT_KIND];
+                        let saved = if kind == 0 { words[SLOT_SAVED_VOLUME] } else { words[SLOT_SAVED_PITCH] };
+                        *Self::faded(&mut self.records[record], kind) = x87_quiet(f32::from_bits(saved));
+                    }
+                }
+                words[SLOT_LINK] = 0;
+                words[SLOT_SAVED_VOLUME] = UNIT.to_bits();
+                words[SLOT_SAVED_PITCH] = UNIT.to_bits();
+                words[SLOT_STATE] = FADE_IDLE;
+                words[SLOT_REFS] = 0;
+                self.slots[at].words = words;
+            }
+        }
+    }
+
+    /// `0x008303C0` (`eax` = the slot, `xmm0` = `level`), the tail call of `0x82F280`: a set level on a record with a volume
+    /// slot. When the record's volume times its ancestors' is above `level` and the slot is releasing or holding, or is going
+    /// in to a target above `level`, the record's volume becomes `level` and the slot is freed; otherwise `level` becomes the
+    /// saved volume.
+    pub fn set_slot_level(&mut self, slot: usize, level: f32) {
+        let Some(&CategorySlot { mut words }) = self.slots.get(slot) else { return };
+        let Some(i) = self.record_at(words[SLOT_LINK]) else { return };
+        let current = self.combined(&self.records[i], |r| r.volume);
+        let takes_over = current > level
+            && match words[SLOT_STATE] {
+                FADE_OUT | FADE_HELD => true,
+                FADE_IN => f32::from_bits(words[SLOT_TARGET]) > level,
+                _ => false,
+            };
+        if takes_over {
+            self.records[i].volume = level;
+            words[SLOT_STATE] = FADE_IDLE;
+            words[SLOT_LINK] = 0;
+            words[SLOT_REFS] = 0;
+        } else {
+            words[SLOT_SAVED_VOLUME] = level.to_bits();
+        }
+        self.slots[slot].words = words;
+    }
+
+    /// `0x008300A0` (`eax` = the slot, `[esp+4]` = `dt`, `ret 4`): one step of a slot going in (state 0) or releasing (state
+    /// 1); any other state does nothing. The value is linear from the start over the length, at the elapsed time from before
+    /// this step, which then grows by `dt`. Going in, it is held at or above the target and at or below 1.0, and the slot
+    /// holds (state 3) once within 0.001 of the target. Releasing, it is held between 0 and the saved value, and the slot is
+    /// freed once within 0.001 of the target. The value is written to the linked record. A length of 0 at elapsed 0 makes the
+    /// value a NaN for that step.
+    pub fn step_slot(&mut self, slot: usize, dt: f32) {
+        let Some(&CategorySlot { mut words }) = self.slots.get(slot) else { return };
+        let state = words[SLOT_STATE];
+        if state != FADE_IN && state != FADE_OUT {
+            return;
+        }
+        let Some(record) = self.record_at(words[SLOT_LINK]) else { return };
+        let word = |at: usize| f32::from_bits(words[at]);
+        let kind = words[SLOT_KIND];
+        let goal = match state {
+            FADE_IN => word(SLOT_TARGET),
+            _ if kind == 0 => word(SLOT_SAVED_VOLUME),
+            _ => word(SLOT_SAVED_PITCH),
+        };
+        let (start, elapsed, target) = (word(SLOT_START), word(SLOT_ELAPSED), word(SLOT_TARGET));
+        let mut value = (goal - start) / word(SLOT_DURATION) * elapsed;
+        words[SLOT_ELAPSED] = (elapsed + dt).to_bits();
+        value += start;
+        if state == FADE_IN {
+            if goal > value {
+                value = goal;
+            } else if value > UNIT {
+                value = UNIT;
+            }
+        } else if 0.0 > value {
+            value = 0.0;
+        } else if value > goal {
+            value = goal;
+        }
+        *Self::faded(&mut self.records[record], kind) = value;
+        if (target - value).abs() <= FADE_ARRIVED {
+            if state == FADE_IN {
+                words[SLOT_STATE] = FADE_HELD;
+            } else {
+                words[SLOT_STATE] = FADE_IDLE;
+                words[SLOT_LINK] = 0;
+            }
+        }
+        self.slots[slot].words = words;
+    }
+
+    /// `0x0082FA40` (`eax` = the slots object, `[esp+4]` = `dt`, `ret 4`): steps every slot, `i` then `i + 16` for `i < 16`.
+    /// The machine's per-frame update `0x82EE60` calls it (`0x82F09F`).
+    pub fn step_fades(&mut self, dt: f32) {
+        let dt = x87_quiet(dt);
+        for i in 0..CATEGORY_SLOT_COUNT / 2 {
+            self.step_slot(i, dt);
+            self.step_slot(i + CATEGORY_SLOT_COUNT / 2, dt);
         }
     }
 
     /// `0x0082F770` (`eax` = the machine): `0x835DA0` removes the table `table_hash` from `catalog` ([`SoundDb::remove_table`]);
     /// when it removed one and the record count is 0, every slot of the two banks (`i` and `i + 16` for `i < 16`) gets
-    /// `+0 = 0`, `+4 = 1.0`, `+8 = 1.0`, `+0xC = 2`, `+0x14 = 0`. When the removed table is the category database the exe's
-    /// `0x835DA0` also frees the record array and sets the record count (`+0xC`) to 0; that part of the callee is not ported
-    /// and its line is logged when a table was removed.
+    /// `+0 = 0`, `+4 = 1.0`, `+8 = 1.0`, `+0xC = 2`, `+0x14 = 0`. When the removed table is the category database,
+    /// `0x835DA0` also frees the record array, sets the record count (`+0xC`) to 0 and clears the database pointer (`+0x10`)
+    /// (`0x835DCD..0x835DE8`).
     pub fn reset_slots(&mut self, catalog: &mut SoundDb, table_hash: u32) {
         if !catalog.remove_table(table_hash) {
             return;
         }
-        println!("[unported] 0x00835DA0 category records and count teardown of the removed database table");
+        if self.db_table == Some(table_hash) {
+            self.records.clear();
+            self.db = None;
+            self.db_table = None;
+        }
         if !self.records.is_empty() {
             return;
         }
@@ -473,18 +736,18 @@ impl CategoryTable {
         }
     }
 
-    /// `0x006079C0` (`edi` = the queue's owner, `ebx` = the entry's offset): one queued entry, by its kind word:
-    /// 0 master fade (`0x82FBF0`), 1 `set_volume` (`xmm0` = the entry's `+8`), 2 `start_volume_fade` (`+0xC`), 3 and 5
-    /// `category_fade_down` / `category_fade_up` (`+8` level, `+0xC` length), 6 `start_pitch_fade` (`+0xC`), 7 `set_pitch`
-    /// (`+8`); 4 and any kind above 7 do nothing.
-    pub fn apply_pending(&mut self, entry: &PendingEntry, ops: &mut dyn SlotCallees) {
+    /// The per-entry block of `0x006079C0` (`0x6079F0..0x607AC6`; `edi` = the queue's owner, `ebx` = the entry's offset): one
+    /// queued entry, by its kind word: 0 restore every slot (`0x82FBF0` with 1), 1 `set_volume` (`xmm0` = the entry's `+8`),
+    /// 2 `category_fade_up` (`+0xC`), 3 and 5 `category_fade_down` / `pitch_category_activate` (`+8` level, `+0xC` length), 6
+    /// `pitch_category_deactivate` (`+0xC`), 7 `set_pitch` (`+8`); 4 and any kind above 7 do nothing.
+    pub fn apply_pending(&mut self, entry: &PendingEntry) {
         match entry.kind {
-            0 => ops.master_fade(),
-            1 => self.set_volume(entry.guid, entry.value, ops),
-            2 => self.start_volume_fade(entry.guid, entry.length, ops),
-            3 => self.category_fade_down(entry.guid, entry.value, entry.length, ops),
-            5 => self.category_fade_up(entry.guid, entry.value, entry.length, ops),
-            6 => self.start_pitch_fade(entry.guid, entry.length, ops),
+            0 => self.restore_slots(true),
+            1 => self.set_volume(entry.guid, entry.value),
+            2 => self.category_fade_up(entry.guid, entry.length),
+            3 => self.category_fade_down(entry.guid, entry.value, entry.length),
+            5 => self.pitch_category_activate(entry.guid, entry.value, entry.length),
+            6 => self.pitch_category_deactivate(entry.guid, entry.length),
             7 => self.set_pitch(entry.guid, entry.value),
             _ => {}
         }
@@ -523,5 +786,24 @@ impl PendingQueue {
         }
         self.buffers[which][count] = PendingEntry { kind, guid, value, length };
         self.counts[which] += 1;
+    }
+
+    /// `0x006079C0` (`edi` = the owner): every entry of buffer `index`, in order, through
+    /// [`CategoryTable::apply_pending`]; the count is compared signed. The entry count and `index` are left as they are
+    /// ([`Self::swap`] clears the buffer). The loop's tail is behind the slot `[0x0244FEF0]` (`0x51DCC1`, then `0x607ACC`).
+    pub fn drain(&self, table: &mut CategoryTable) {
+        let which = (self.index & 1) as usize;
+        let count = usize::try_from(self.counts[which]).unwrap_or(0);
+        for entry in self.buffers[which].iter().take(count) {
+            table.apply_pending(entry);
+        }
+    }
+
+    /// The queue part of `0x00608110` (`esi` = the owner, `0x608111..0x60813A`): the drained buffer's count becomes 0 and
+    /// `index` flips, so the next drain takes the entries queued since.
+    pub fn swap(&mut self) {
+        let which = (self.index & 1) as usize;
+        self.counts[which] = 0;
+        self.index = self.index.wrapping_add(1) & 1;
     }
 }
