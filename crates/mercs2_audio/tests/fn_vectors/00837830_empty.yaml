@@ -1,0 +1,43 @@
+name: CreateWave 0x837830 with no wave free and no instance holding one (VoicePool::tick)
+function: 0x00837830
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+# As 00837830, with an empty list at [[0x11763FC]+0x68]: 0x82F990 returns 0, nothing is stolen, the empty ring gives no
+#   wave, and the state is 0 for a loop byte of 0xFF, else it stays 2.
+args:
+  - name: inst
+    kind: inout
+    reg: eax
+    size: 0x90
+    fields:
+      - {name: source, offset: 0x2C, kind: ptr, to: src}
+      - {name: cue, offset: 0x34, kind: ptr, to: cu}
+      - {name: vol, offset: 0x84, kind: f32, min: 0, max: 1, default: 1}
+      - {name: state, offset: 0x88, kind: int, default: 0, edges: none}
+  - {name: stackarg, kind: int, edges: none}
+  - {name: src, kind: heap, size: 0xA0, fields: [{name: three_d, offset: 0x98, kind: int, default: 2, edges: none}]}
+  - name: cu
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: own, offset: 0x0C, kind: u8, default: 1, edges: none}
+      - {name: prio, offset: 0x10, kind: f32, min: 0, max: 4, default: 2}
+      - {name: keep, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: loops, offset: 0x2C, kind: u8, default: 0, min: 0, max: 255}
+  - {name: wd, kind: global, address: 0x019C7100, size: 0x24, fields: [{name: waves, offset: 5, kind: u8, default: 1, edges: none}]}
+  - {name: allocp, kind: global, address: 0x01176400, size: 4, fields: [{name: ap, offset: 0, kind: ptr, to: alloc}]}
+  - {name: alloc, kind: heap, size: 0x80, fields: [{name: cap, offset: 0x50, kind: int, default: 64, edges: none}, {name: ring, offset: 0x60, kind: ptr, to: rdata}]}
+  - {name: rdata, kind: heap, size: 0x100}
+  - {name: catp, kind: global, address: 0x011763FC, size: 4, fields: [{name: cp, offset: 0, kind: ptr, to: m}]}
+  - {name: m, kind: heap, size: 0x78, fields: [{name: first, offset: 0x68, kind: ptr, to: n0}]}
+  - {name: n0, kind: heap, size: 0xC}
+stubs:
+  - {name: wavedata, convention: cdecl, args: [], returns: 0x019C7100, at: 0x0082E790}
+  - {name: steal, convention: cdecl, args: [{name: victim, reg: eax}], returns: 0, at: 0x00837C50}
+capture: [calls, eax, "out:inst", "out:cu"]
+cases:
+  - {cu: {loops: 0}}
+  - {cu: {loops: 255}}
+  - {cu: {loops: 3, prio: 4}}
