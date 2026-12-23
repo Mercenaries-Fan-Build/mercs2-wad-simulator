@@ -1,0 +1,75 @@
+name: "0x408590 (the point and normal of the fit probe at an angle and distance)"
+function: 0x00408590
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ESI = the probe, XMM0 = the angle (radians), stack: rho, &point out, &normal out (ret 0xc). AL answers.
+# Constants: 2pi 0xD2FA5C, 8.0 0xBAAFA4, -0.0 0xBEAA2C, 0.9 0xBB3E44, 1.0 0xB9B664. floor is msvcr80's (0x407840).
+# The caller 0x4754B0 passes an angle in [0, 2pi) (0x4758B6).
+# Branches: +0x190 set (case 1); either spoke word 0 (2, 3); spoke normals at and under 0.9 apart, NaN (4, 5); the
+# first spoke against the centre (6); the sector wrap 7 -> 0 (7); a whole sector (8).
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: probe, kind: in, size: 0x194, reg: esi, fields: [
+      {name: s0_nx, offset: 0x0, kind: f32, min: -0.2, max: 0.2, default: 0.0},
+      {name: s0_ny, offset: 0x4, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s0_px, offset: 0xC, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: s0_py, offset: 0x10, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: s0_pz, offset: 0x14, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: s0_w, offset: 0x20, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: s1_nx, offset: 0x2C, kind: f32, min: -0.2, max: 0.2, default: 0.0},
+      {name: s1_ny, offset: 0x30, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s1_px, offset: 0x38, kind: f32, min: -2, max: 2, default: 0.7},
+      {name: s1_pz, offset: 0x40, kind: f32, min: -2, max: 2, default: 0.7},
+      {name: s1_w, offset: 0x4C, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: s2_ny, offset: 0x5C, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s2_pz, offset: 0x6C, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: s2_w, offset: 0x78, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: s3_ny, offset: 0x88, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s3_px, offset: 0x90, kind: f32, min: -2, max: 2, default: -0.7},
+      {name: s3_w, offset: 0xA4, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: s4_ny, offset: 0xB4, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s4_px, offset: 0xBC, kind: f32, min: -2, max: 2, default: -1.0},
+      {name: s4_w, offset: 0xD0, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: s5_ny, offset: 0xE0, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s5_pz, offset: 0xF0, kind: f32, min: -2, max: 2, default: -0.7},
+      {name: s5_w, offset: 0xFC, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: s6_ny, offset: 0x10C, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s6_pz, offset: 0x11C, kind: f32, min: -2, max: 2, default: -1.0},
+      {name: s6_w, offset: 0x128, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: s7_nz, offset: 0x13C, kind: f32, min: -0.2, max: 0.2, default: 0.1},
+      {name: s7_ny, offset: 0x138, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: s7_px, offset: 0x140, kind: f32, min: -2, max: 2, default: 0.7},
+      {name: s7_w, offset: 0x154, kind: int, min: 1, max: 2, edges: none, default: 1},
+      {name: c_nx, offset: 0x160, kind: f32, min: -0.2, max: 0.2, default: 0.05},
+      {name: c_ny, offset: 0x164, kind: f32, min: 0.95, max: 1.05, default: 1.0},
+      {name: c_nz, offset: 0x168, kind: f32, min: -0.2, max: 0.2, default: -0.05},
+      {name: c_px, offset: 0x16C, kind: f32, min: -2, max: 2, default: 0.1},
+      {name: c_py, offset: 0x170, kind: f32, min: -2, max: 2, default: 0.2},
+      {name: c_pz, offset: 0x174, kind: f32, min: -2, max: 2, default: 0.3},
+      {name: radius, offset: 0x18C, kind: f32, min: 0.1, max: 3, default: 0.5},
+      {name: failed, offset: 0x190, kind: int, min: 0, max: 0, default: 0}]}
+  - {name: angle, kind: f32, reg: xmm0, min: 0, max: 6.2831, default: 0.4, edges: none}
+  - {name: rho, kind: f32, min: 0, max: 1, default: 0.25}
+  - {name: point, kind: out, size: 12, fill: 0xCD}
+  - {name: normal, kind: out, size: 12, fill: 0xCD}
+capture: [eax, "out:point", "out:normal"]
+cases:
+  - {}
+  - {probe: {failed: 1}}
+  - {probe: {s0_w: 0}}
+  - {probe: {s1_w: 0}}
+  - {probe: {s0_nx: 0.0, s0_ny: 1.0, s1_ny: "0x3F666666"}}
+  - {probe: {s0_nx: "nan"}}
+  - {probe: {c_ny: 0.5}}
+  - {angle: 5.9}
+  - {angle: 0.0}
+  - {angle: 1.5707964}
+  - {angle: 6.2831850}
+  - {angle: "0x40C90FDB"}
+  # 4pi: the spoke index is 16 - 8 = 8, the centre record.
+  - {angle: "0x41490FDB"}
+  - {rho: "nan", probe: {c_px: "-0", s0_px: "inf"}}
+  - {probe: {radius: 0.0}}
+generate: {seed: 4085, count: 120, edges: true}
