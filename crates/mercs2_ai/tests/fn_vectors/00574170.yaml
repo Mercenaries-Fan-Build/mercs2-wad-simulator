@@ -1,0 +1,107 @@
+# 0x574170 mind::consider: one record for one agent. eax = the entry he has for it (0 for none), stack (outer, record, byte),
+#   ret 0xC, al = it is still there. Reads the entry's +0x00, +0x04, +0x98, +0xE4, +0xE8, the record's +0x04 and +0x40, outer's
+#   +0x144C (the first slot's entry, +0x40) and +0x17DC; writes the entry's +0x64, +0x6C, +0x70, outer's +0x81C and the +0x74 of the
+#   sense 0x5808E0 answers.
+# 0x574185 jumps through [0x24500E0] to 0x47B33E (bit 6 of the entry's +0xE8). 0x56E830 and 0x5441D0 run as the exe has them.
+# Stubbed: 0x559B10, 0x56F390, 0x56EC10 (the entry goes), 0x56E4C0 (moved), 0x580490 (told).
+# Replaced by code (poke): 0x589430 (keeps edx at [0x17CB010], counts at +0x14, answers [0x17CB004]); 0x5808E0 (keeps eax, edx, ecx,
+#   the record's id, the guid and the byte at [0x17CB020..0x34], counts at +0x38, answers the pointer [0x17CB000]).
+# [0xDFDDCC] = -10, [0xB9B690] = 0, [0xBEACA4] = -38 are the image's.
+# Cases: no entry with and without a sense; bit 6 of +0xE8; flags2 0x10 with and without an entry; flags2 0x20 the same; the byte
+#   with a near relation, a far one, a suspect, the hold of bit 9, the player bit, the wary bit; +0x98 above, at and NaN; the
+#   relation -10 and NaN; the first slot's id equal and not; no sense with an entry.
+name: fn_00574170_consider
+function: 0x00574170
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+max_steps: 10000
+poke:
+  - {address: 0x024500E0, bytes: "3EB34700"}
+  - {address: 0x00589430, bytes: "891510b07c01ff0514b07c01a104b07c01c3"}
+  - {address: 0x005808E0, bytes: "a320b07c01891524b07c01890d28b07c018b4424048b4040a32cb07c018b442408a330b07c018b44240ca334b07c01ff0538b07c01a100b07c01c20c00"}
+stubs:
+  - {name: lose_a, convention: cdecl, args: [{name: slot, reg: eax}], returns: 0, at: 0x00559B10}
+  - {name: lose_b, convention: cdecl, args: [{name: at, reg: eax}, {name: entry, reg: edx}], returns: 0, at: 0x0056F390}
+  - {name: lose_c, convention: cdecl, args: [{name: entry, reg: eax}, {name: list, reg: ecx}], returns: 0, at: 0x0056EC10}
+  - {name: moved, convention: stdcall, args: [{name: list}], returns: 0, at: 0x0056E4C0}
+  - {name: told, convention: cdecl, args: [{name: at, reg: eax}, {name: entry, reg: esi}], returns: 0, at: 0x00580490}
+args:
+  - name: k
+    kind: inout
+    size: 0xF0
+    reg: eax
+    fields:
+      - {name: flags2, offset: 0x04, kind: int, default: 0}
+      - {name: guid, offset: 0x40, kind: int, default: 0x101}
+      - {name: sensed, offset: 0x64, kind: f32, default: 0.5}
+      - {name: heard, offset: 0x6C, kind: f32, default: 0.25}
+      - {name: seen, offset: 0x70, kind: f32, default: 0.75}
+      - {name: at_98, offset: 0x98, kind: f32, default: 0}
+      - {name: e4, offset: 0xE4, kind: f32, default: 0}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: agent
+    kind: inout
+    size: 0x1800
+    fields:
+      - {name: own, offset: 0x008, kind: int, default: 0x900}
+      - {name: found, offset: 0x81C, kind: int, default: 3}
+      - {name: slot, offset: 0x144C, kind: ptr, to: s0}
+      - {name: wary, offset: 0x17DC, kind: int, default: 0}
+  - name: r
+    kind: in
+    size: 0x98
+    fields:
+      - {name: flags2, offset: 0x04, kind: int, default: 0}
+      - {name: id, offset: 0x40, kind: int, default: 0x101}
+  - {name: byte, kind: int, default: 0}
+  - name: s0
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: guid, offset: 0x40, kind: int, default: 0x102}
+  - name: g
+    kind: global
+    address: 0x017CB000
+    size: 0x78
+    fields:
+      - {name: sense, offset: 0x00, kind: int, default: 0}
+      - {name: susp, offset: 0x04, kind: int, default: 0}
+      - {name: mark, offset: 0x74, kind: int, default: 0}
+capture: [eax, calls, "out:k", "out:agent", "mem:0x017CB010:0x30", "mem:0x017CB074:4"]
+cases:
+  - {k: null}
+  - {k: null, g: {sense: 0x017CB000, mark: 2}}
+  - {g: {sense: 0x017CB000}}
+  - {g: {sense: 0x017CB000, mark: 0xFFFFFFFD}}
+  - {k: {e8: 0x40}, g: {sense: 0x017CB000}}
+  - {k: {e8: 0xFFFFFFBF}, g: {sense: 0x017CB000}}
+  - {r: {flags2: 0x10}}
+  - {k: null, r: {flags2: 0x10}}
+  - {r: {flags2: 0x30}}
+  - {r: {flags2: 0x20}, g: {sense: 0x017CB000}}
+  - {r: {flags2: 0x20}}
+  - {k: null, r: {flags2: 0x20}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: -20}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: 0}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: 0}, g: {sense: 0x017CB000, susp: 1}}
+  - {byte: 1, k: {e4: -10}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: -10.000001}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: "nan"}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: -50, e8: 0x200}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: 0, e8: 0x200}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: 0, flags2: 0x40}, g: {sense: 0x017CB000}}
+  - {byte: 1, k: {e4: 0, flags2: 0x40}, agent: {wary: 0x80}, g: {sense: 0x017CB000}}
+  - {byte: 0, k: {flags2: 0x40}, g: {sense: 0x017CB000}}
+  - {byte: 0, k: {flags2: 0x40}, agent: {wary: 0x80}, g: {sense: 0x017CB000}}
+  - {byte: 0, k: {flags2: 0xFFFFFFBF}, g: {sense: 0x017CB000}}
+  - {byte: 0, k: {e4: -20}, g: {sense: 0x017CB000}}
+  - {k: {at_98: 1}, g: {sense: 0x017CB000}}
+  - {k: {at_98: 999.9}, byte: 1, g: {sense: 0x017CB000}}
+  - {k: {at_98: "nan"}, g: {sense: 0x017CB000}}
+  - {k: {at_98: "-0"}, g: {sense: 0x017CB000}}
+  - {k: {at_98: -1}, g: {sense: 0x017CB000}}
+  - {s0: {guid: 0x101}, g: {sense: 0x017CB000}}
+  - {s0: {guid: 0x101}, k: null}
+  - {agent: {found: 0xFFFFFFFF}, g: {sense: 0x017CB000}}
+  - {r: {flags2: 0xFFFFFFCF, id: 0x80000001}, g: {sense: 0x017CB000}}
