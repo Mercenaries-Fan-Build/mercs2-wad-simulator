@@ -156,7 +156,12 @@ struct Answers {
     state: bool,
     /// The row replaces `0x6FAF60` / `0x6FA8A0` by code that makes their writes to the record.
     writes: bool,
+    /// The table behind `[0x1176140]` that `send_owed` was given and `records_done` must be handed.
+    table: Option<Vec<u32>>,
 }
+
+/// What the `0x6F8D90` tests give `send_owed` as the table behind `[0x1176140]`.
+const SENT_TABLE: [u32; 2] = [0x0117_6140, 7];
 
 /// The game as a row gives it: what each callee answers, and what it was asked.
 #[derive(Default)]
@@ -281,9 +286,10 @@ impl FactionHost for Host {
     fn records_done(
         &mut self,
         sync: &mut FactionSync,
-        _table: Option<&[u32]>,
+        table: Option<&[u32]>,
         message: &[u8; FACTION_MESSAGE],
     ) -> bool {
+        assert_eq!(table, self.answers.table.as_deref(), "the table 0x6F86E0 reads");
         if self.answers.state {
             sync.records.sent[0] = 1;
             return true;
@@ -927,14 +933,16 @@ fn fn_006f8d90_send_owed() {
         players: vec![PLAYER_A, PLAYER_A, PLAYER_B, PLAYER_B],
         done: vec![true, false],
         send: vec![true],
+        table: Some(SENT_TABLE.to_vec()),
         ..Answers::default()
     };
     let refused = Answers { done: vec![true], send: vec![false, true, false], ..accepted.clone() };
-    let one = Answers { player_count: vec![1], ..Answers::default() };
+    let one = Answers { player_count: vec![1], table: accepted.table.clone(), ..Answers::default() };
     let alone = Answers {
         player_count: vec![2, 1, 1],
         players: vec![0, PLAYER_B, 0],
         done: vec![true],
+        table: accepted.table.clone(),
         ..Answers::default()
     };
     let files = [
@@ -963,7 +971,7 @@ fn fn_006f8d90_send_owed() {
                     host.objects.push((at, SyncPlayer { character: 0, word_30: word(b, 0x30), byte_58: b[0x58] }));
                 }
             }
-            sync.send_owed(value(&v, c, "server") != 0, None, &mut host);
+            sync.send_owed(value(&v, c, "server") != 0, Some(&SENT_TABLE), &mut host);
             // the one-player file captures the masks alone
             assert_eq!(vec![sync.owed_relations, sync.owed_records], c.outputs[0], "case {}", c.index);
             if has("parts") {
@@ -992,6 +1000,7 @@ fn fn_006f8d90_writes_faction_state() {
             players: vec![PLAYER_A, PLAYER_A, PLAYER_B, PLAYER_B],
             send: vec![true],
             state: true,
+            table: Some(SENT_TABLE.to_vec()),
             ..Answers::default()
         };
         let mut host = Host { answers, part: value(&v, c, "part") as u8, ..Host::default() };
@@ -999,7 +1008,7 @@ fn fn_006f8d90_writes_faction_state() {
             let b = input(&v, c, name);
             host.objects.push((at, SyncPlayer { character: 0, word_30: word(b, 0x30), byte_58: b[0x58] }));
         }
-        sync.send_owed(value(&v, c, "server") != 0, None, &mut host);
+        sync.send_owed(value(&v, c, "server") != 0, Some(&SENT_TABLE), &mut host);
         assert_eq!(vec![sync.owed_relations, sync.owed_records], c.outputs[0], "case {}", c.index);
         assert_eq!(sync.relations[0x120..0x12C].to_vec(), c.outputs[1], "case {}", c.index);
         assert_eq!(sync.records.sent[..4].to_vec(), c.outputs[2], "case {}", c.index);
