@@ -107,8 +107,8 @@ capture: ["out:col", calls]
 cases:
   # the early exits: no object property, no value, no object, byte +0x131
   - {body: {nprops: 0}}
-  - {props: {v0: 0}}
-  - {body: {object: 0}}
+  - {value: null}
+  - {object: null}
   - {object: {b131: 1}}
   # no rigid body (collidable type 2): the final test only, kind 2 (+ property 0x2005) and kind 1 (+0x224 / +0x225)
   - {body: {type: 2}}
@@ -117,13 +117,13 @@ cases:
   - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 0}}
   - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 1, b225: 1}}
   - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 1, b225: 2}}
-  - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 1, b225: 0}, col: {owner: 0}}
+  - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 1, b225: 0}, actor: null}
   # a character mass of 0: push, counter limit, fixed and keyframed, no owner
   - {props: {v1: 0}, body: {motion: 1}}
   - {props: {v1: 0}, col: {added: 32}}
   - {props: {v1: 0}, col: {added: 33}}
   - {props: {v1: 0}, col: {added: 0xFFFFFFFF}}
-  - {props: {v1: 0}, col: {owner: 0}}
+  - {props: {v1: 0}, actor: null}
   - {props: {v1: 0}, body: {motion: 6}}
   - {props: {v1: 0}, body: {motion: 7}}
   - {props: {v1: 0x80000000}}
@@ -137,13 +137,13 @@ cases:
   - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {nx: 0.5, ny: 1.0, nz: -0.25, nw: -1.0}}
   - {body: {filter: 0x33}, props: {k1: 0x200A}, rec: {ny: 1.0, nw: -3.0}}
   - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {nx: 0.5, ny: 1.0, nz: -0.25, nw: -5.5}, col: {count: 2}}
-  - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {ny: 1.0, nw: -5.5}, col: {owner: 0}}
+  - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {ny: 1.0, nw: -5.5}, actor: null}
   - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {ny: 1.0, nw: "nan"}}
   - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {nx: "nan", ny: "inf", nw: "-inf"}, col: {ax: 1.0, ay: "nan"}}
   # layer 10: moving up along the normal or not
   - {body: {filter: 10, vy: 2.0}, props: {k1: 0x200A}, rec: {ny: 1.0}}
   - {body: {filter: 10, vy: 0.25, vx: 0, vz: 0, wx: 0, wz: 0}, props: {k1: 0x200A}, rec: {nx: 0, ny: 1.0, nz: 0}}
-  - {body: {filter: 10, vy: 2.0}, props: {k1: 0x200A}, rec: {ny: 1.0}, col: {owner: 0}}
+  - {body: {filter: 10, vy: 2.0}, props: {k1: 0x200A}, rec: {ny: 1.0}, actor: null}
   - {body: {filter: 10, vy: "nan"}, props: {k1: 0x200A}, rec: {ny: 1.0}}
   - {body: {filter: 10, vy: -2.0, wx: 0, wy: 0, wz: 0, vx: 0, vz: 0}, props: {k1: 0x200A}, rec: {ny: 1.0}}
   # the 0x200A message: a player, byte +0x15, no property
