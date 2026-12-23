@@ -99,7 +99,7 @@ impl NetHostFill for Host {
         panic!("no method tested in this file fills a buffer through {target:#x}");
     }
     // the specs of this file replace such a callee with a recording stub, which writes nothing
-    fn call_writing(&mut self, target: u32, args: &[NetArg], _connection: &mut Option<Connection>, _transport: &mut TransportFields) {
+    fn call_writing(&mut self, target: u32, args: &[NetArg], _connection: &mut Option<Connection>, _transport: &mut TransportFields, _records: &mut Vec<[u8; RECORD_SIZE]>) {
         self.call(target, args);
     }
 }
