@@ -1,0 +1,46 @@
+name: network manager previous leaderboard page, 0x6CA6F0 (Session::request_leaderboard_previous)
+function: 0x006ca6f0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# As 006ca880.yaml's guard. step = 0x1E when (+0x174) > 0x1E signed, else (+0x174) - 1, nothing when <= 0. +0x174 -= step.
+# When (+0x1B8) >= (+0x174) + 0x5A: 0x401860, the list (+0x174 + 0x5A, +0x1B8 - +0x174 - 0x59), 0x61C550 (removeLeaderboard-
+# Entries), +0x1B8 = +0x174 + 0x59. Then +0x1BC = 1, 0x8468F0(inner+0x38, arg0, step; edi = +0x174), pleaseWaitStart.
+# `mem:0x0F0EFFD8:0x20` reads the list back.
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: fn}], returns: 0, at: 0x00401860}
+  - {name: invoke, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+  - {name: page, convention: stdcall, args: [{name: inner}, {name: arg}, {name: n}, {name: e, reg: edi}], returns: 0, at: 0x008468F0}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: arg0, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, min: 0, max: 1, edges: bounded, default: 1}, {name: kind, offset: 0x170, kind: int, min: 0, max: 3, edges: bounded, default: 0}, {name: first, offset: 0x174, kind: int, default: 100}, {name: last, offset: 0x1B8, kind: int, default: 200}, {name: busy, offset: 0x1BC, kind: u8, min: 0, max: 2, edges: bounded, default: 0}]}
+capture: ["out:mgr", "mem:0x0F0EFFD8:0x20", calls]
+cases:
+  - {}
+  - {mgr: {kind: 2}}
+  - {mgr: {kind: 1}}
+  - {mgr: {first: 0}}
+  - {mgr: {first: 1}}
+  - {mgr: {first: 2}}
+  - {mgr: {first: 30}}
+  - {mgr: {first: 31}}
+  - {mgr: {first: -2147483648}}
+  - {mgr: {first: 100, last: 159}}
+  - {mgr: {first: 100, last: 160}}
+  - {mgr: {first: 100, last: -1}}
+  - {mgr: {busy: 1}}
+  - {g_obj: {v: 2}}
+  - {g_net: {v: 0}}
+  - {mgr: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+generate: {seed: 612, count: 16, edges: true}
