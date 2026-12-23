@@ -447,7 +447,7 @@ fn fn_006ca3f0_lobby_select() {
     for c in ok {
         let (mut s, mut host, b, arg) = common(c);
         s.lobby.block_da65.fill(0xAA);
-        s.lobby_select(&mut host, arg);
+        s.leaderboard_ranked_stats(&mut host, arg);
         let exe = calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0, 0]]);
         same_calls(c.index, &exe, &[0x9EE8D8, 0x846760], &[0], &host.calls, &b);
         let memsets: Vec<&Call> = exe.iter().filter(|x| x.stub == 0).collect();
@@ -532,7 +532,7 @@ fn lobby_name_select_rows(text: &str, rows: usize, world: u32) {
         host.answers.push((0x609940, world));
         s.lobby.block_da65.fill(0xAA);
         let name = c.inputs[1].clone();
-        s.lobby_name_select(&mut host, &name);
+        s.leaderboard_ranked_stats_by_name(&mut host, &name);
         let exe = calls(&c.outputs[1], &[&[0, 0, 0], &[0, 0x40, 0], &[0], &[0; 5]]);
         same_calls(c.index, &exe, &[0x9EE8D8, 0x846760, 0x609940, 0x61C550], &[0], &host.calls, &b);
         let cleared = s.lobby.block_da65.iter().all(|x| *x == 0);
@@ -577,7 +577,7 @@ fn lobby_select_rows(text: &str, function: &str, rows: usize, world: u32, has_se
         host.loads.push((0x14D8000 + 0x1E8, word(&c.inputs[11], 0)));
         host.answers.push((0x609940, world));
         s.lobby.block_da65.fill(0xAA);
-        if has_select { s.lobby_select_default(&mut host, arg) } else { s.lobby_select_local(&mut host) }
+        if has_select { s.leaderboard_top(&mut host, arg) } else { s.lobby_select_local(&mut host) }
         let (exe, targets, skip): (Vec<Call>, &[u32], &[u32]) = if has_select {
             (calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0, 0, 0], &[0], &[0; 5]]), &[0x9EE8D8, 0x8468F0, 0x609940, 0x61C550], &[0])
         } else {
@@ -908,7 +908,7 @@ fn fn_006cbae0_lobby_player_row() {
         let mut host = Host { loads: vec![(0x1176054, word(&c.inputs[6], 0))], ..Host::default() };
         let row = &c.inputs[1];
         let named = s.lobby.name_178[0] != 0;
-        s.lobby_player_row(&mut host, row);
+        s.leaderboard_player_row(&mut host, row);
         let exe = calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0x40, 0, 0]]);
         same_calls(c.index, &exe, &[0x9EE8D8, 0x8468F0], &[0], &host.calls, &Bases { transport, inner: word(&c.inputs[2], 0x3C) });
         let memsets: Vec<&Call> = exe.iter().filter(|x| x.stub == 0).collect();
