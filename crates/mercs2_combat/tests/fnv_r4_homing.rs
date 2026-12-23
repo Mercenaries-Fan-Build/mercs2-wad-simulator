@@ -908,9 +908,15 @@ fn fn_0052e730_lock_pass() {
         let what = format!("case {}", c.index);
         let word = |name: &str| u32_at(input(&v, c, name), 0);
         let [pw, pm, pt, nw, nm, nt] = ["pw", "pm", "pt", "nw", "nm", "nt"].map(word);
-        // A count above its pool's size is no state the callees can be in.
-        if nw > pw || nm > pm || nt > pt {
+        // A count above its pool's size is no state the callees can be in. That rules a row out only where the exe
+        // calls them: with no target row, or neither a weapon nor a missile row, it leaves first (`0x0052E7BB`,
+        // `0x0052E7CC`) and the counts are not read.
+        let leaves = pt == 0 || (pw == 0 && pm == 0);
+        if !leaves && (nw > pw || nm > pm) {
             continue;
+        }
+        if leaves {
+            assert!(calls(&v, c, 0).is_empty(), "{what}: nothing is called");
         }
         let dt = f32_at(input(&v, c, "dt"), 0);
         let mut host = Fake { foot_locks: true, ..Fake::default() };
@@ -956,7 +962,7 @@ fn fn_0052e730_lock_pass() {
         seeks += seekers;
         compared += 1;
     }
-    assert!(compared > 20 && machines > 3 && seeks > 0, "{compared} {machines} {seeks}");
+    assert!(compared == 113 && machines > 3 && seeks > 0, "{compared} {machines} {seeks}");
 }
 
 #[test]
