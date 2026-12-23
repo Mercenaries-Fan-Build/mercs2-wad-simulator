@@ -194,7 +194,8 @@ fn fn_00a19a20_linear_atom_row_op6() {
 /// processor's: the atom's float `+4` there is a signalling NaN, which the harness keeps through the wrapper's
 /// `fld`/`fstp` (`0xA19AFF`), so `FMUL` in `0xA239D0` meets a signalling and a quiet NaN and keeps the quiet one. An x87
 /// quiets it at that load, and of the two quiet NaNs keeps the larger significand, as the port does. Both values are
-/// asserted; every other word of the row, and every other case, compares.
+/// asserted; every other word of the row, and every other case, compares. Case 4 gives the exe case 2's inputs with that
+/// float already quiet, and its word 12 is the port's.
 #[test]
 fn fn_00a19ab0_linear_atom_row_op7() {
     atom_rows(include_str!("fn_vectors/00a19ab0.vec"), "0x00a19ab0", 14, 0x40, |c| {
@@ -205,21 +206,31 @@ fn fn_00a19ab0_linear_atom_row_op7() {
             assert_eq!((row[12].to_bits(), word(&c.outputs[1], 0x30)), (0x7FE0_0000, 0xFFC0_0008), "case 2: the two sides' word 12");
             row[12] = f32::from_bits(word(&c.outputs[1], 0x30));
         }
+        if c.index == 4 {
+            assert_eq!((word(atom, 4), word(&c.outputs[1], 0x30)), (0x7FE0_0000, 0x7FE0_0000), "case 4 is case 2 with the float quiet");
+        }
         row
     });
 }
 
-/// `0x00A17860`: the port's item is `joint::distance_row`. Both sides of its compare are reached.
+/// `0x00A17860`: the port's item is `joint::distance_row`. Its compare is reached above 0, at 0 and unordered.
 #[test]
 fn fn_00a17860_distance_row() {
-    let n = std::cell::Cell::new((0, 0));
+    let n = std::cell::Cell::new((0, 0, 0));
     atom_rows(include_str!("fn_vectors/00a17860.vec"), "0x00a17860", 12, 0x30, |c| {
         let ((_, pa), (_, pb), (a, b)) = (frame(&c.inputs[0]), frame(&c.inputs[1]), bodies(c, 6));
-        let (above, not) = n.get();
-        n.set(if pa == pb { (above, not + 1) } else { (above + 1, not) });
+        let (above, zero, unordered) = n.get();
+        n.set(if (0..3).any(|k| (pa[k] - pb[k]).is_nan()) {
+            (above, zero, unordered + 1)
+        } else if pa == pb {
+            (above, zero + 1, unordered)
+        } else {
+            (above + 1, zero, unordered)
+        });
         distance_row(&a, &b, pa, pb, float(&c.inputs[2], 4), &query(&c.inputs[3])).to_vec()
     });
-    assert!(n.get().0 > 0 && n.get().1 > 0, "distances above 0 and not: {:?}", n.get());
+    let (above, zero, unordered) = n.get();
+    assert!(above > 0 && zero > 0 && unordered > 0, "distances above 0, at 0 and unordered: {:?}", n.get());
 }
 
 /// `0x00A1C7E0`, `(q, A, B, &cursor)` with the atom in `esi`: the port's item is `joint::linear_motor_row`. A row compares
