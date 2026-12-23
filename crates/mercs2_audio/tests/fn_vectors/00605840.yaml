@@ -1,0 +1,62 @@
+name: the wheels' shares and the vehicle off the ground, car and tank
+function: 0x00605840
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+thread: {tls_array: {0: block}}
+# EDX = the list {u32 count, f32 share[count]}; stack: the state (springs +0, changes +0x18, airborne +0x30), f32 dt, the
+# vehicle's guid, the engine record (+0 sound set, +0x180 min_compress). Messages go to the sound queue through 0x423AC0
+# (count 0x1228CB0, records of 0x20 bytes at 0x1228CD8: order, object, category, parameter, value, sound set, action, key).
+# Branches: count 0 (cases 1); each wheel's before < 0 / change > 0 / last <= lowest and NaN (cases 2-4); compressed sent
+# or not (min_compress above and below); off (share > 0.998) on the last wheel only; airborne up, down, held; landed.
+args:
+  - name: list
+    kind: in
+    reg: edx
+    size: 28
+    fields:
+      - {name: count, offset: 0, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s0, offset: 4, kind: f32, min: 0, max: 1}
+      - {name: s1, offset: 8, kind: f32, min: 0, max: 1}
+      - {name: s2, offset: 12, kind: f32, min: 0, max: 1}
+      - {name: s3, offset: 16, kind: f32, min: 0, max: 1}
+      - {name: s4, offset: 20, kind: f32, min: 0, max: 1}
+      - {name: s5, offset: 24, kind: f32, min: 0, max: 1}
+  - name: state
+    kind: inout
+    size: 0x34
+    fields:
+      - {name: p0, offset: 0x00, kind: f32, min: 0, max: 1}
+      - {name: p1, offset: 0x04, kind: f32, min: 0, max: 1}
+      - {name: p2, offset: 0x08, kind: f32, min: 0, max: 1}
+      - {name: p3, offset: 0x0C, kind: f32, min: 0, max: 1}
+      - {name: p4, offset: 0x10, kind: f32, min: 0, max: 1}
+      - {name: p5, offset: 0x14, kind: f32, min: 0, max: 1}
+      - {name: c0, offset: 0x18, kind: f32, min: -1, max: 1}
+      - {name: c1, offset: 0x1C, kind: f32, min: -1, max: 1}
+      - {name: c2, offset: 0x20, kind: f32, min: -1, max: 1}
+      - {name: c3, offset: 0x24, kind: f32, min: -1, max: 1}
+      - {name: c4, offset: 0x28, kind: f32, min: -1, max: 1}
+      - {name: c5, offset: 0x2C, kind: f32, min: -1, max: 1}
+      - {name: airborne, offset: 0x30, kind: f32, min: 0, max: 1}
+  - {name: dt, kind: f32, min: 0, max: 1}
+  - {name: guid, kind: int, min: 1, max: 1000, edges: bounded}
+  - name: record
+    kind: in
+    size: 0x184
+    fields:
+      - {name: set, offset: 0, kind: int}
+      - {name: min_compress, offset: 0x180, kind: f32, min: 0, max: 1}
+  - {name: queued, kind: global, address: 0x01228CB0, size: 8, fields: [{name: n, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+capture: ["out:state","mem:0x01228CB0:4", "mem:0x01228CD8:64"]
+cases:
+  - {list: {count: 0}, state: {airborne: 1.0}, dt: 0.1, guid: 5, record: {set: 7, min_compress: 0.2}}
+  - {list: {count: 1, s0: 0.9}, state: {p0: 0.1, c0: -0.5, airborne: 0.0}, dt: 0.1, guid: 5, record: {set: 7, min_compress: 0.2}}
+  - {list: {count: 2, s0: 0.9, s1: 0.999}, state: {p0: 0.1, c0: -0.5, p1: "nan", c1: -0.5}, dt: 0.1, guid: 5, record: {set: 7, min_compress: 0.2}}
+  - {list: {count: 3, s0: 0.9, s1: 0.95, s2: 0.99}, state: {p0: "nan", c0: -0.5, p1: 0.15, c1: -0.5, p2: 0.05, c2: -0.5}, dt: 0.1, guid: 5, record: {set: 7, min_compress: 0.2}}
+  - {list: {count: 6, s0: 1.0, s1: 1.0, s2: 1.0, s3: 1.0, s4: 1.0, s5: 1.0}, state: {airborne: 0.9}, dt: 0.25, guid: 9, record: {set: 7, min_compress: 0.2}}
+  - {list: {count: 6, s5: 0.5}, state: {airborne: 1.0}, dt: 0.25, guid: 9, record: {set: 7, min_compress: 0.2}}
+  - {list: {count: 6, s5: 0.5}, state: {airborne: 1.0}, dt: 0.0, guid: 9, record: {set: 7, min_compress: 0.2}}
+  - {list: {count: 6, s0: 0.5, s1: 0.998}, state: {airborne: 0.5}, dt: "nan", guid: 9, record: {set: 7, min_compress: "nan"}}
+generate: {seed: 605840, count: 120}
