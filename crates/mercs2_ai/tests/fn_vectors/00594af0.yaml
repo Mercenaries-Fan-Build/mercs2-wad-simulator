@@ -303,4 +303,8 @@ cases:
   - {self: {stick: "nan"}}
   - {recs: {g1x: "nan"}}
   - {self: {near: 1}, recs: {g2x: 3.0, g2z: 0.1}, velocity: {x1: "inf"}}
+  # A meeting is judged in the ground plane alone: one 12 m above pushes with weight 0, the clamp's lower end.
+  - {self: {near: 1}, recs: {g2x: 4.0, g2y: 12.0, g2z: 0.1}, velocity: {x2: -1.0}}
+  # Both radii above 0 and the meeting within 0.25 s, but further apart than the two together: no bump.
+  - {self: {near: 1, radius: 0.1, r0: 0.1}, recs: {g2x: 2.4, g2z: 0.3}, velocity: {x2: -1.0}}
 generate: {seed: 91, count: 85, edges: false}
