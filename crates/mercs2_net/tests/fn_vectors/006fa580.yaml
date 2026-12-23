@@ -1,0 +1,16 @@
+name: 64-byte record send, 0x6FA580 (Replica64::send), two players, accepted
+function: 0x006fa580
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the record: +4..+0x44 the outgoing half, +0x84 pending. Stubbed: 0x6CDAC0, 0x6BA170 (the 64 bytes).
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [2], at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: message, bytes: 64}], returns: 1, at: 0x006BA170}
+args:
+  - {name: rec, kind: this, size: 0x88, fields: [{name: w4, offset: 4, kind: int, default: 0x01020304, edges: none}, {name: w40, offset: 0x40, kind: int, default: 0x0A0B0C0D, edges: none}, {name: pend, offset: 0x84, kind: u8, default: 2, edges: none}]}
+capture: [eax, this, calls]
+cases:
+  - {}
+  - {rec: {pend: 0}}
+  - {rec: {pend: 0xFD}}
+  - {rec: {pend: 0xFF, w4: -1, w40: 0x55}}
