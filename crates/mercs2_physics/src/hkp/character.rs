@@ -2888,3 +2888,137 @@ mod fn_vectors_collector_g3 {
         assert!(supported > 3 && sliding > 3 && neither > 3, "supported {supported} sliding {sliding} neither {neither}");
     }
 }
+
+/// The measurement of `surface()` against `0x94E1B0` the review of `collector_g3` added.
+#[cfg(test)]
+mod fn_vectors_collector_g3_surface {
+    use super::fn_vectors::bodies;
+    use super::fn_vectors_i1_physics_character::controller;
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    fn word(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    fn float(b: &[u8], o: usize) -> f32 {
+        f32::from_bits(word(b, o))
+    }
+
+    /// The exe's 0x34-byte constraint and the port's, for one row.
+    fn row(c: &mercs2_formats::fn_vectors::Case) -> ([u32; 13], [u32; 13], u8) {
+        let [proxy, point, _out, time, body, ..] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+        let mut p = controller();
+        p.dynamic_friction = float(proxy, 0x34);
+        p.static_friction = float(proxy, 0x38);
+        p.extra_up_static_friction = float(proxy, 0x50);
+        p.extra_down_static_friction = float(proxy, 0x54);
+        p.keep_distance = float(proxy, 0x58);
+        p.penetration_recovery_speed = float(proxy, 0xA8);
+        let four = |b: &[u8], o: usize| -> [f32; 4] { std::array::from_fn(|k| float(b, o + 4 * k)) };
+        let mut w = bodies(1);
+        let kind = body[0xD8];
+        let m = w.motion_mut(0);
+        m.motion_type = kind;
+        m.com0 = four(body, 0x120);
+        m.com1 = four(body, 0x130);
+        m.delta_angle = four(body, 0x170);
+        m.linear_velocity = four(body, 0x1A0);
+        m.angular_velocity = four(body, 0x1B0);
+        let contact = ManifoldPoint::of_cast(four(point, 0), four(point, 0x10), BroadphaseHandle::Entity(0), NO_KEY);
+        let s = p.surface(&w, &contact, float(time, 0));
+        let mine = [s.plane[0], s.plane[1], s.plane[2], s.plane[3], s.velocity[0], s.velocity[1], s.velocity[2], s.velocity[3], s.static_friction, s.extra_up_static_friction, s.extra_down_static_friction, s.dynamic_friction];
+        let mut port: [u32; 13] = [0; 13];
+        for k in 0..12 {
+            port[k] = mine[k].to_bits();
+        }
+        port[12] = s.priority as u32;
+        (std::array::from_fn(|k| word(&c.outputs[0], 4 * k)), port, kind)
+    }
+
+    /// `0x94E1B0`, `CharacterController::surface`, on fixed bodies (their velocity is 0, as the game keeps it): every
+    /// word of the constraint but the velocity's w, which the exe also pushes on a penetrating plane (`0x94E421`).
+    ///
+    /// OPEN 0x94E1B0: on keyframed and moving bodies the port differs. It computes the turn's cross product and the
+    /// plane's step back rounding each f32 operation where the exe rounds once (`0x94E323`..`0x94E38D`,
+    /// `0x94E3AB`..`0x94E3B4`), and it leaves a moving body's velocity w at 0 where the exe has
+    /// `(com1.w - com0.w) * com1.w` (`0x94E285`..`0x94E38D`). Failing cases of the vectors file: row 16 (keyframed),
+    /// plane w: exe `3DBD91C5`, port `3DBD91C6`; row 25 (moving), velocity: exe `(4129B2C3, C16A14B6, 41DA7407,
+    /// 4554EA3D)`, port `(4129B2C2, C16A14B5, 41DA7407, 0)`.
+    #[test]
+    fn fn_0094e1b0_surface_of_fixed_bodies() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0094e1b0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0094e1b0"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let (mut fixed, mut pushed) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (mut exe, port, kind) = row(c);
+            let body = &c.inputs[4];
+            let at_rest = [0x1A0, 0x1A4, 0x1A8, 0x1B0, 0x1B4, 0x1B8].iter().all(|&o| float(body, o) == 0.0);
+            if kind == 7 && at_rest {
+                fixed += 1;
+                pushed += u32::from(exe[7] != 0);
+                exe[7] = port[7];
+                assert_eq!(exe, port, "case {}", c.index);
+            }
+        }
+        assert!(fixed > 3 && pushed > 0, "fixed {fixed} pushed {pushed}");
+    }
+
+    /// One row of the moving-body vectors of `0x428380`: the exe's bytes of the actor and the port's answer.
+    fn support_row(c: &mercs2_formats::fn_vectors::Case) -> (Vec<u8>, ActorSupport) {
+        let [_actor, down, proxy, man, col0, col1, ..] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+        let four = |b: &[u8], o: usize| -> [f32; 4] { std::array::from_fn(|k| float(b, o + 4 * k)) };
+        let mut w = bodies(2);
+        for (e, col) in [col0, col1].into_iter().enumerate() {
+            let m = w.motion_mut(e);
+            m.motion_type = col[0xD8];
+            m.com0 = four(col, 0x120);
+            m.com1 = four(col, 0x130);
+            m.delta_angle = four(col, 0x170);
+            m.linear_velocity = four(col, 0x1A0);
+            m.angular_velocity = four(col, 0x1B0);
+        }
+        let mut p = controller();
+        p.dynamic_friction = float(proxy, 0x34);
+        p.static_friction = float(proxy, 0x38);
+        p.up = four(proxy, 0x40);
+        p.extra_up_static_friction = float(proxy, 0x50);
+        p.extra_down_static_friction = float(proxy, 0x54);
+        p.keep_distance = float(proxy, 0x58);
+        p.max_character_speed_for_solver = float(proxy, 0x68);
+        p.max_slope_cosine = float(proxy, 0xA4);
+        p.penetration_recovery_speed = float(proxy, 0xA8);
+        let count = word(proxy, 0x78) as usize;
+        assert!(count <= 3, "case {}: {count} contacts", c.index);
+        p.manifold = (0..count).map(|i| ManifoldPoint::of_cast(four(man, 0x30 * i), four(man, 0x30 * i + 0x10), BroadphaseHandle::Entity(i % 2), NO_KEY)).collect();
+        (c.outputs[0].clone(), p.check_support(&w, [0.0, float(down, 0), 0.0, 0.0]).into())
+    }
+
+    /// `0x428380` over contacts on keyframed and moving bodies: the supported and sliding bytes and the normal.
+    ///
+    /// OPEN 0x428380: the surface velocity `+0x3EC..` differs from the exe in last bits on some such rows, because
+    /// `surface` does (see the test above). Row 16 of the vectors file is one.
+    #[test]
+    fn fn_00428380_moving_state() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00428380_moving.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00428380"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let (mut supported, mut sliding, mut neither) = (0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (got, port) = support_row(c);
+            assert_eq!((got[0x3E8], got[0x3E9]), (port.supported, port.sliding), "case {}", c.index);
+            for k in 0..3 {
+                assert_eq!(word(&got, 0x404 + 4 * k), port.normal[k].to_bits(), "case {} normal {k}", c.index);
+            }
+            match (port.supported, port.sliding) {
+                (1, _) => supported += 1,
+                (_, 1) => sliding += 1,
+                _ => neither += 1,
+            }
+        }
+        assert!(supported > 3 && sliding > 3 && neither > 3, "supported {supported} sliding {sliding} neither {neither}");
+    }
+}
