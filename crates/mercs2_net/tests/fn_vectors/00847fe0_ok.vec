@@ -1,0 +1,34 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00847fe0
+# name: 0x847FE0, the login request's callback for a result with no error
+# spec_sha256: 97c5f48725e8b46b11cb839609bdfa20aea73481b5318f3c17c1d01f96f2426d
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: result:int,extra:int,object:global36@0x01340000
+# captures: calls
+# cases: 3
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 invoke at=0x0061c550 args=esi:word,edi:word,arr:96,count:word,flag:word
+# stub: 1 elements at=0x00401860 args=array:word,size:word,count:word,ctor:word
+# stub: 2 failed at=0x0096f8a0 args=this:word
+# stub: 3 service at=0x0096dad0 args=
+# stub: 4 s44 at=0x0d200110 args=this:word,name:word,password:word,zero:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 invoke unchecked the exe's code at 0x0061c550 does not settle it: an indirect jump at 0x0061c550: where it goes is not in the code
+# stub_args: 1 elements unchecked the exe's code at 0x00401860 does not settle it: an indirect jump at 0x00401879: where it goes is not in the code
+# stub_args: 2 failed checked ret=0 at=0x0096f8a0
+# stub_args: 3 service unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dad0 does not say how many arguments its callers push
+# stub_args: 4 s44 unchecked no function of the image stands at 0x0d200110 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0-2 | stub elementsx1
+# via: 0-2 | stub failedx1
+# via: 0-2 | stub invokex1
+# via: 0-2 | stub s44x1
+# via: 0-2 | stub servicex1
+0	returned	-	00003401,00000000,000000000000000000000000000000000000000000000000000000000000000000000000	0500000002000000f87f840000003401010000003a82840098ff0e0f100000000600000050ea6c0000000000cd828400770700005871bb0098ff0e0f04000000000000005431be000000000004000000000000006431be00000000000300000000000000000000000000f03f0400000000000000ec71bb00000000000400000000000000098bba000000000003000000000000000000000000000000060000000000000003000000d282840004000000e782840000013001606417018064170100000000
+1	returned	-	00003401,05000000,0000000000000000000000000000000000000000000000000000000000000000b4000000	0500000002000000f87f840000003401010000003a82840098ff0e0f100000000600000050ea6c0000000000cd828400770700005871bb0098ff0e0f04000000000000005431be000000000004000000000000006431be00000000000300000000000000000000000000f03f0400000000000000ec71bb00000000000400000000000000098bba000000000003000000000000000000000000000000060000000000000003000000d282840004000000e782840000013001606417018064170100000000
+2	returned	-	00003401,ffffffff,0000000000000000000000000000000000000000000000000000000000000000ffffffff	0500000002000000f87f840000003401010000003a82840098ff0e0f100000000600000050ea6c0000000000cd828400770700005871bb0098ff0e0f04000000000000005431be000000000004000000000000006431be00000000000300000000000000000000000000f03f0400000000000000ec71bb00000000000400000000000000098bba000000000003000000000000000000000000000000060000000000000003000000d282840004000000e782840000013001606417018064170100000000
