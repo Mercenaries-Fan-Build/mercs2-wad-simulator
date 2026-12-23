@@ -21,6 +21,8 @@ args:
       {name: lnext, offset: 0x14, kind: ptr, to: list},
       {name: lprev, offset: 0x18, kind: ptr, to: list},
       {name: lnode, offset: 0x1C, kind: ptr, to: tail}]}
+  # Not read by the function: the new node's address, for the test.
+  - {name: addrs, kind: heap, size: 4, fields: [{name: node, offset: 0, kind: ptr, to: node}]}
 capture: ["out:node", "out:list", "out:tail"]
 cases:
   - {node: {held: 0, refs: 1}}
