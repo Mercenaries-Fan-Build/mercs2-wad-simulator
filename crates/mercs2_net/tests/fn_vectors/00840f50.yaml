@@ -1,0 +1,26 @@
+# 0x840F50: the destructor's body. edi = the object, plain ret. Stores the vtables, zeroes the ring pointer +0x7444 (not
+# freed), takes 1 off [0x0198DC44], runs 0x8431E0 on slots 255 down to 0 (each resets the slot and returns the nodes of
+# its two queues to the pool) and stores the base vtables. The endpoints +0x24 and +0x28 are not touched. Here slot 0
+# holds pool node 0 on +0x24 and slot 255 holds node 1 on +0x40; the pool's free queue is empty before.
+function: 0x00840F50
+name: fn_00840f50
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 400000
+args:
+  - {name: self, kind: inout, reg: edi, size: 0x7450, fields: [
+      {name: ep24, offset: 0x24, kind: int, default: 0x24242424}, {name: ep28, offset: 0x28, kind: int, default: 0x28282828},
+      {name: s0ph, offset: 0x64, kind: int, default: 0}, {name: s0pt, offset: 0x68, kind: int, default: 0}, {name: s0pc, offset: 0x6C, kind: int, default: 1},
+      {name: s255hh, offset: 0x740C, kind: int, default: 1}, {name: s255ht, offset: 0x7410, kind: int, default: 1}, {name: s255hc, offset: 0x7414, kind: int, default: 1},
+      {name: ring, offset: 0x7444, kind: int, default: 0x0BADF00D}]}
+  - {name: live, kind: global, address: 0x0198DC44, size: 4, fields: [{name: n, offset: 0, kind: int, default: 3}]}
+  - {name: nodes, kind: global, address: 0x017D3400, size: 0x90, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: -1}, {name: n0prev, offset: 0x04, kind: int, default: -1},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: -1}]}
+  - {name: free, kind: global, address: 0x017D3500, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D3400}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D3500}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+capture: ["out:self", "out:live", "out:nodes", "out:free"]
+cases:
+  - {}
