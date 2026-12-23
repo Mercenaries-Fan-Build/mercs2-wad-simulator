@@ -49,7 +49,10 @@ mod support {
     }
 }
 
-use mercs2_ai::reactor::{forward, position_or_zero, run_actor, Actor, Behaviour, BehaviourCalls, Behaviours, Reactor};
+use mercs2_ai::reactor::{
+    crowd_event, fake_dead_health, forward, position_or_zero, run_actor, Actor, Behaviour, BehaviourCalls, Behaviours, CrowdRecord, Reactor,
+    ReactorQueues,
+};
 use mercs2_core::random::Lcg;
 use mercs2_formats::hash::pandemic_hash_m2;
 use support::{all_returned, float, load, pool, word, HEAP};
@@ -384,4 +387,263 @@ fn fn_00593f50_run_actor() {
         }
     }
     assert!(built > 0 && again > 0, "built {built} again {again}");
+}
+
+/// What the exe's stubbed `+0xC` / `+0x10` record, and "FakeDead"'s setup as the port does it.
+struct Entering {
+    health: f32,
+    calls: Vec<(&'static str, usize, u32)>,
+}
+
+impl BehaviourCalls for Entering {
+    fn set_up(&mut self, actor: &mut Actor, node: usize) {
+        let b = &mut actor.behaviours.all[node];
+        if b.class.is_some_and(|c| c.name == "FakeDead") {
+            b.at_70 = fake_dead_health(Some(self.health)).to_bits();
+        }
+    }
+    fn select(&mut self, _: &mut Actor, node: usize, dt: f32) {
+        self.calls.push(("select", node, dt.to_bits()));
+    }
+    fn update(&mut self, _: &mut Actor, node: usize, dt: f32) {
+        self.calls.push(("update", node, dt.to_bits()));
+    }
+}
+
+/// `0x59AC20`: `Reactor::enter` refuses the same guids, builds the same nodes and table, runs them once, starts the flee
+/// of a waiting guid, frees its word and counts the actor.
+#[test]
+fn fn_0059ac20_enter() {
+    let v = load(include_str!("fn_vectors/0059ac20.vec"), "0x0059ac20");
+    let other_at = pool(&[0x10, 0x98])[1];
+    let (mut made, mut waiting, mut refused, mut full) = (0, 0, 0, 0);
+    for c in all_returned(&v) {
+        let guid = word(&c.inputs[0], 0);
+        let count = word(&c.inputs[1], 0) as usize;
+        assert!(count <= 512, "case {}: {count} actors", c.index);
+        let mut r = Reactor {
+            actors: (0..count).map(|_| Actor { guid: word(&c.inputs[7], 0x70), ..Actor::default() }).collect(),
+            clock: float(&c.inputs[4], 0),
+            ..Reactor::default()
+        };
+        for (i, slot) in r.pending.iter_mut().enumerate() {
+            *slot = word(&c.inputs[3], 4 * i);
+        }
+        let had = r.pending.contains(&guid);
+        let mut rng = Lcg::new(word(&c.inputs[5], 0));
+        let mut calls = Entering { health: float(&c.inputs[6], 4), calls: Vec::new() };
+        r.enter(guid, &mut rng, &mut calls);
+
+        assert_eq!(r.actors.len() as u32, word(&c.outputs[0], 0), "count of case {}", c.index);
+        assert_eq!(rng.state, word(&c.outputs[3], 0), "generator of case {}", c.index);
+        for (i, slot) in r.pending.iter().enumerate() {
+            assert_eq!(*slot, word(&c.outputs[2], 4 * i), "pending {i} of case {}", c.index);
+        }
+        let exe_calls: Vec<_> = v
+            .calls(c.index as usize, 5)
+            .expect("calls decode")
+            .iter()
+            .filter(|call| call.stub == "select" || call.stub == "update")
+            .map(|call| (if call.stub == "select" { "select" } else { "update" }, 0usize, call.args[1].word))
+            .collect();
+        assert_eq!(calls.calls, exe_calls, "calls of case {}", c.index);
+
+        if r.actors.len() == count {
+            for i in 0..count.min(4) {
+                assert_eq!(word(&c.outputs[1], 4 * i), other_at, "table {i} of case {}", c.index);
+            }
+            if count == 512 {
+                full += 1;
+            } else {
+                refused += 1;
+            }
+            continue;
+        }
+        made += 1;
+        waiting += had as usize;
+        let actor = &r.actors[count];
+        assert_eq!(word(&c.outputs[1], 4 * count), HEAP, "the new actor's word of case {}", c.index);
+        let heap = &c.outputs[4];
+        let node = |at: u32| -> &[u8] { &heap[(at - HEAP) as usize..] };
+        let nodes = tree(HEAP, &node);
+        assert_nodes(actor, &nodes, c.index);
+        let own = node(HEAP);
+        assert_eq!(own[0x79] != 0, actor.set_up, "byte +0x79 of case {}", c.index);
+        assert_eq!(word(own, 0x8C), 0, "a miss answers null, case {}", c.index);
+        let slots = word(own, 0x7C) as usize;
+        assert_eq!(slots, actor.behaviours.keys.len(), "table slots of case {}", c.index);
+        let (values, keys) = (node(word(own, 0x84)), node(word(own, 0x88)));
+        for s in 0..slots {
+            assert_eq!(word(keys, 4 * s), actor.behaviours.keys[s], "key {s} of case {}", c.index);
+            if actor.behaviours.keys[s] != 0 {
+                let want = actor.behaviours.values[s].map_or(0, |i| nodes[i].0);
+                assert_eq!(word(values, 4 * s), want, "value {s} of case {}", c.index);
+            }
+        }
+    }
+    assert!(made > 0 && waiting > 0 && refused > 0 && full > 0, "made {made} waiting {waiting} refused {refused} full {full}");
+}
+
+/// `0x59AD20`: `Reactor::leave` leaves both tables in the exe's order and answers the message the exe sends.
+#[test]
+fn fn_0059ad20_leave() {
+    let v = load(include_str!("fn_vectors/0059ad20.vec"), "0x0059ad20");
+    // a0, a1, a2, vt, row, obj, ovt, part_of
+    let at = pool(&[0x98, 0x98, 0x98, 0x10, 0x10, 0x20, 0x100, 0x70]);
+    let (mut left, mut stayed, mut second) = (0, 0, 0);
+    for c in all_returned(&v) {
+        let guid = word(&c.inputs[0], 0);
+        let count = word(&c.inputs[1], 0) as usize;
+        let count2 = word(&c.inputs[3], 0) as usize;
+        assert!(count <= 3 && count2 <= 4, "case {}: tables of {count} and {count2}", c.index);
+        let mut r = Reactor {
+            actors: (0..count).map(|i| Actor { guid: word(&c.inputs[5 + i], 0x70), ..Actor::default() }).collect(),
+            others: (0..count2).map(|i| word(&c.inputs[4], 4 * i)).collect(),
+            ..Reactor::default()
+        };
+        let object = (word(&c.inputs[10], 0x10), word(&c.inputs[12], 0x60));
+        let message = r.leave(guid, &|_| Some(object));
+
+        assert_eq!(r.actors.len() as u32, word(&c.outputs[0], 0), "count of case {}", c.index);
+        for (i, a) in r.actors.iter().enumerate() {
+            assert_eq!(at[a.guid as usize - 1], word(&c.outputs[1], 4 * i), "table {i} of case {}", c.index);
+        }
+        assert_eq!(r.others.len() as u32, word(&c.outputs[2], 0), "second count of case {}", c.index);
+        for (i, g) in r.others.iter().enumerate() {
+            assert_eq!(*g, word(&c.outputs[3], 4 * i), "second table {i} of case {}", c.index);
+        }
+        let sent: Vec<[u32; 4]> = v
+            .calls(c.index as usize, 4)
+            .expect("calls decode")
+            .iter()
+            .filter(|call| call.stub == "send")
+            .map(|call| [0, 4, 8, 12].map(|o| word(&call.args[0].bytes, o)))
+            .collect();
+        let port: Vec<[u32; 4]> = message.iter().map(|m| [m.at_00, m.at_04, m.at_08, m.at_0c]).collect();
+        assert_eq!(port, sent, "message of case {}", c.index);
+        if r.actors.len() < count {
+            left += 1;
+        } else {
+            stayed += 1;
+        }
+        second += (r.others.len() < count2) as usize;
+    }
+    assert!(left > 0 && stayed > 0 && second > 0, "left {left} stayed {stayed} second {second}");
+}
+
+/// The queues, answering the values the exe's stubbed subscribes answer and recording what is asked.
+#[derive(Default)]
+struct Queues {
+    calls: Vec<(usize, u32)>,
+}
+
+impl ReactorQueues for Queues {
+    fn subscribe(&mut self, queue: usize) -> u32 {
+        self.calls.push((queue, 0));
+        [0xFFFF_FFFF, 0xFFFF_FFFD, 0xFFFF_FFFB, 0xFFFF_FFF7][queue]
+    }
+    fn unsubscribe(&mut self, queue: usize, handle: u32) {
+        self.calls.push((queue, handle));
+    }
+}
+
+const QUEUE_STUBS: [&str; 4] = ["hit", "weapon", "damage", "destroy"];
+
+fn handles_reactor(handles: &[u8], client: &[u8]) -> Reactor {
+    let mut r = Reactor { client: client[0] != 0, ..Reactor::default() };
+    for (i, h) in r.handles.iter_mut().enumerate() {
+        *h = word(handles, 4 * i);
+    }
+    r
+}
+
+/// `0x59B990`: `Reactor::subscribe` takes the queues the exe takes, in its order, into the same words.
+#[test]
+fn fn_0059b990_subscribe() {
+    let v = load(include_str!("fn_vectors/0059b990.vec"), "0x0059b990");
+    let (mut took, mut client) = (0, 0);
+    for c in all_returned(&v) {
+        let mut r = handles_reactor(&c.inputs[0], &c.inputs[1]);
+        let mut q = Queues::default();
+        r.subscribe(&mut q);
+        let exe: Vec<(usize, u32)> = v
+            .calls(c.index as usize, 1)
+            .expect("calls decode")
+            .iter()
+            .map(|call| (QUEUE_STUBS.iter().position(|s| *s == call.stub).expect("a queue's stub"), 0))
+            .collect();
+        assert_eq!(q.calls, exe, "calls of case {}", c.index);
+        for (i, h) in r.handles.iter().enumerate() {
+            assert_eq!(*h, word(&c.outputs[0], 4 * i), "handle {i} of case {}", c.index);
+        }
+        took += (!exe.is_empty()) as usize;
+        client += r.client as usize;
+    }
+    assert!(took > 0 && client > 0);
+}
+
+/// `0x59B9F0`: `Reactor::unsubscribe` gives back the handles the exe gives back, in its order, and zeroes the words.
+#[test]
+fn fn_0059b9f0_unsubscribe() {
+    let v = load(include_str!("fn_vectors/0059b9f0.vec"), "0x0059b9f0");
+    let mut gave = 0;
+    for c in all_returned(&v) {
+        let mut r = handles_reactor(&c.inputs[0], &c.inputs[1]);
+        let mut q = Queues::default();
+        r.unsubscribe(&mut q);
+        let exe: Vec<(usize, u32)> = v
+            .calls(c.index as usize, 1)
+            .expect("calls decode")
+            .iter()
+            .map(|call| (QUEUE_STUBS.iter().position(|s| *s == call.stub).expect("a queue's stub"), word(&call.args[0].bytes, 0)))
+            .collect();
+        assert_eq!(q.calls, exe, "calls of case {}", c.index);
+        for (i, h) in r.handles.iter().enumerate() {
+            assert_eq!(*h, word(&c.outputs[0], 4 * i), "handle {i} of case {}", c.index);
+        }
+        gave += exe.len();
+    }
+    assert!(gave > 0);
+}
+
+/// `0x596DC0`: `crowd_event` sends the same event, or none, and leaves the record the same.
+#[test]
+fn fn_00596dc0_crowd_event() {
+    let v = load(include_str!("fn_vectors/00596dc0.vec"), "0x00596dc0");
+    let (mut sent, mut kept) = (0, 0);
+    let mut values = std::collections::BTreeSet::new();
+    for c in all_returned(&v) {
+        let b = &c.inputs[0];
+        let mut record = CrowdRecord {
+            wait_until: float(b, 0),
+            at_04: float(b, 4),
+            source: word(b, 8),
+            slots: [word(b, 0xC), word(b, 0x10), word(b, 0x14), word(b, 0x18)],
+        };
+        let event = crowd_event(&mut record, word(&c.inputs[1], 0), float(&c.inputs[2], 0));
+        let words = [record.wait_until.to_bits(), record.at_04.to_bits(), record.source, record.slots[0], record.slots[1], record.slots[2], record.slots[3]];
+        for (i, w) in words.into_iter().enumerate() {
+            let want = word(&c.outputs[0], 4 * i);
+            assert!(same_nan(f32::from_bits(want), f32::from_bits(w)), "record word {i} of case {}: {want:08X} {w:08X}", c.index);
+        }
+        let exe: Vec<[u32; 7]> = v
+            .calls(c.index as usize, 1)
+            .expect("calls decode")
+            .iter()
+            .map(|call| {
+                let m = &call.args[0].bytes;
+                [word(m, 0), word(m, 4), word(m, 8), word(m, 12), word(m, 16), word(m, 20), m[24] as u32]
+            })
+            .collect();
+        let port: Vec<[u32; 7]> = event.iter().map(|e| [0, e.source, 6, 0xE6B1_CC29, e.value.to_bits(), e.kind, 1]).collect();
+        assert_eq!(port, exe, "event of case {}", c.index);
+        match event {
+            Some(e) => {
+                sent += 1;
+                values.insert(e.value.to_bits());
+            }
+            None => kept += 1,
+        }
+    }
+    assert!(sent > 0 && kept > 0 && values.len() == 3, "sent {sent} kept {kept} values {values:?}");
 }
