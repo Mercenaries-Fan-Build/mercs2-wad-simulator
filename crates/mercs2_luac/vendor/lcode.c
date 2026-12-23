@@ -28,7 +28,7 @@
 
 
 /*
-** mercs2 patch 04: Lua 5.1.2, which compiled the shipped scripts, jumps on a
+** mercs2 patch 05: Lua 5.1.2, which compiled the shipped scripts, jumps on a
 ** constant condition. 5.1.5 dropped that: it generates wrong code for some
 ** boolean expressions (5.1.4 bugs 3 and 9). Off unless a caller compiles to
 ** compare with a shipped chunk (mercs2_luac::compile_as_shipped).
