@@ -1386,6 +1386,12 @@ fn priority_case(text: &str, null: bool) -> (usize, usize, usize) {
 fn fn_006c6640_send_priority() {
     let (own, scored, zero) = priority_case(include_str!("fn_vectors/006c6640.vec"), false);
     assert!(own > 0 && scored > 0 && zero > 0, "own {own}, scored {scored}, zero {zero}");
+    // with `0x424770` run as it is: `xmm0` after it is the answer (`0.0` for no viewer, not the point's radius)
+    let v = load(include_str!("fn_vectors/006c6640_real.vec"), "0x006c6640");
+    for c in returned(&v) {
+        let got = send_priority(c.input_u32(1), c.input_u32(0), &mut NoViewers);
+        assert_eq!(got.to_bits(), c.output_u32(0), "case {} xmm0", c.index);
+    }
 }
 
 /// A host whose `0x424770` answers what the exe's own does for a viewer list with no viewer.
@@ -1403,16 +1409,6 @@ impl PriorityHost for NoViewers {
     }
     fn score(&mut self, _viewers: u32, _position: [f32; 3], _radius: f32) -> f32 {
         0.0
-    }
-}
-
-/// `0x6C6640` with `0x424770` run as it is: `xmm0` after it is the answer (`0.0` for no viewer, not the point's radius).
-#[test]
-fn fn_006c6640_send_priority_real_score() {
-    let v = load(include_str!("fn_vectors/006c6640_real.vec"), "0x006c6640");
-    for c in returned(&v) {
-        let got = send_priority(c.input_u32(1), c.input_u32(0), &mut NoViewers);
-        assert_eq!(got.to_bits(), c.output_u32(0), "case {} xmm0", c.index);
     }
 }
 
