@@ -1,0 +1,22 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f8d90
+# name: owed faction sends, 0x6F8D90, one player
+# spec_sha256: e98d42a51da98c8ca22ef936ebeb80d935e1fd88119760bc0207b59d5bcc0b68
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: server:global1@0x00dfbd78,owed_rel:global1@0x00edad25,owed_rec:global1@0x00edad26
+# captures: mem:0x00EDAD25:2,calls
+# cases: 1
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 players at=0x006cdac0 args=
+# stub: 1 player at=0x006cdaf0 args=i:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 players unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006cdac0 does not say how many arguments its callers push
+# stub_args: 1 player unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006cdaf0 does not say how many arguments its callers push
+# via: 0 | stub playersx1
+0	returned	-	01,ff,ff	ffff,0100000000000000a98d6f00
