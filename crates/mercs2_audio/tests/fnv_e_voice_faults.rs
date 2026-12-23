@@ -388,7 +388,7 @@ mod soak {
             println!("{name}: {} cues", list.len());
             assert!(!list.is_empty(), "no {name} cue in the shipped banks");
         }
-        for seed in [0x1234_5678_9ABC, 0x0BAD_5EED_77, 0x7777_1111_2222] {
+        for seed in [0x1234_5678_9ABC, 0x000B_AD5E_ED77, 0x7777_1111_2222] {
             run(&mut eng, &kinds, seed, 4000);
         }
     }
