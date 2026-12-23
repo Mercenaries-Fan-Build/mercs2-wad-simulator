@@ -1,0 +1,27 @@
+# fn_006f8fa0: whether a key (eax) is one of five (0x800052F2, 0x800063E7, 0x800052F3, 0x80007CCE, 0x80007CCC): five
+# compares, eax = 1 on an equal one, else 0 (0x006F8FA0..0x006F8FCB, read this session; calls nothing, reads no memory).
+# Cases: each key, its neighbours, its low bits without the top bit, the int edges, seeded draws.
+function: 0x006f8fa0
+name: fn_006f8fa0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: key, kind: int, reg: eax}
+capture: [eax]
+cases:
+  - {key: 0x800052F2}
+  - {key: 0x800063E7}
+  - {key: 0x800052F3}
+  - {key: 0x80007CCE}
+  - {key: 0x80007CCC}
+  - {key: 0x800052F1}
+  - {key: 0x800052F4}
+  - {key: 0x800063E6}
+  - {key: 0x800063E8}
+  - {key: 0x80007CCB}
+  - {key: 0x80007CCD}
+  - {key: 0x80007CCF}
+  - {key: 0x000052F2}
+  - {key: 0x400063E7}
+  - {key: 0x00007CCE}
+generate: {seed: 8, count: 40, edges: true}
