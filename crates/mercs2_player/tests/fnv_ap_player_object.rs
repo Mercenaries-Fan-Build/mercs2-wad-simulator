@@ -201,7 +201,7 @@ fn fn_006a1650_advance_pulse() {
 #[test]
 fn fn_006a16c0_survival_effect() {
     let v = support::load(include_str!("fn_vectors/006a16c0.vec"), "0x006a16c0");
-    let (mut views_written, mut lights_written) = (0, 0);
+    let (mut views_written, mut lights_written, mut no_view) = (0, 0, 0);
     for c in support::all_returned(&v, 25) {
         // Inputs in the spec's order: dt, player, root, a, b, light, views, view.
         let i = c.index;
@@ -218,6 +218,14 @@ fn fn_006a16c0_survival_effect() {
         };
         let Some(index) = p.effect_view() else {
             assert_eq!((&c.outputs[0], &c.outputs[2]), (player, view_in), "no view: nothing written, case {i}");
+            assert_eq!(&c.outputs[1], light_in, "no view: the light is not written, case {i}");
+            // The port's item returns there too: the view value and the light handed to it (not 0, so that going on
+            // would change them) and the pulse clock stay.
+            let (mut view, mut light) = (0.5f32, 123.0f32);
+            p.survival_effect(f32::from_bits(dt), &mut view, &mut light);
+            assert_eq!((view.to_bits(), light.to_bits()), (0.5f32.to_bits(), 123.0f32.to_bits()), "no view, case {i}");
+            assert_eq!(p.survival.pulse.to_bits(), pulse, "no view: the clock, case {i}");
+            no_view += 1;
             continue;
         };
         let offset = usize::try_from(0x20 + 0x620 * index + 0x618).expect("index is at least -1");
@@ -251,6 +259,7 @@ fn fn_006a16c0_survival_effect() {
         assert_eq!(&rest, view_in, "only the view's +0x618, case {i}");
     }
     assert!(views_written >= 8 && lights_written >= 8, "both writes are reached: {views_written}, {lights_written}");
+    assert!(no_view >= 1, "the view index's bound is reached");
 }
 
 /// The mode a 0x20-byte block of the spec stands for: its address is the word the spec puts at `+0x0C`.
@@ -296,6 +305,14 @@ fn fn_006a0610_insert_mode() {
         let mut expected_player = c.inputs[0].clone();
         put(&mut expected_player, 4, order[0]);
         assert_eq!(c.outputs[0], expected_player, "only +0x04 of the player, case {i}");
+        // The mode's and the listed blocks: their next word +0x08 is what the order above reads; nothing else changes.
+        for (k, (after, before)) in c.outputs[1..5].iter().zip(&c.inputs[1..5]).enumerate() {
+            let mut rest = after.clone();
+            if !before.is_empty() {
+                put(&mut rest, 8, word_at(before, 8));
+            }
+            assert_eq!(&rest, before, "block {k} beyond +0x08, case {i}");
+        }
     }
 }
 
