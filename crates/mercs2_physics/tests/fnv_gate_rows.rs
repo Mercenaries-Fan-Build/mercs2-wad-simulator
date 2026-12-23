@@ -2,7 +2,7 @@
 
 use mercs2_formats::phy2_wrapper::{JointRecord, Node};
 use mercs2_physics::hkp::body::{instance_body, node_world_matrix, InstanceBody, Matrix};
-use mercs2_physics::hkp::gate::{body_matrix, builder, carried_by_b, command_row, gate_motor, hinge_position, joint_sites, row_targets, slider_position, step_row, travel_fraction, GateRow};
+use mercs2_physics::hkp::gate::{arrived_event, body_matrix, builder, carried_by_b, command_row, gate_motor, hinge_position, joint_sites, reader_of, row_targets, slider_position, step_row, stuck_event, travel_fraction, unstuck_event, GateRow, JOINT_PRIORITY};
 use mercs2_physics::hkp::Motion;
 
 mod support {
@@ -78,10 +78,14 @@ fn fn_00410490_gives_the_share_of_the_travel() {
     for c in &v.cases {
         let [p, r, o, s] = std::array::from_fn(|i| c.input_f32(i));
         let got = travel_fraction(p, r, o, s, c.input_u32(4) & 0xFF != 0);
-        let exe = c.output_f64_st0();
+        let (mut exe, mut got) = (c.output_f64_st0(), got);
+        // The signalling-NaN allowance of `same`, at double width.
+        if [p, r, o, s].iter().any(|x| x.is_nan() && x.to_bits() & 0x0040_0000 == 0) {
+            let quiet = |x: f64| if x.is_nan() { f64::from_bits(x.to_bits() | 0x0008_0000_0000_0000) } else { x };
+            (exe, got) = (quiet(exe), quiet(got));
+        }
         let nan_pair = exe.to_bits() == 0xFFF8_0000_0000_0000 && got.to_bits() == 0x7FF8_0000_0000_0000;
-        let quieted = [p, r, o, s].iter().any(|x| x.is_nan()) && exe.is_nan() && got.is_nan();
-        assert!(exe.to_bits() == got.to_bits() || nan_pair || quieted, "case {}: ({p}, {r}, {o}, {s}) exe {exe} ({:016X}) port {got} ({:016X})", c.index, exe.to_bits(), got.to_bits());
+        assert!(exe.to_bits() == got.to_bits() || nan_pair,"case {}: ({p}, {r}, {o}, {s}) exe {exe} ({:016X}) port {got} ({:016X})", c.index, exe.to_bits(), got.to_bits());
     }
 }
 
@@ -360,6 +364,90 @@ fn fn_0041a1d0_picks_the_builder_of_a_kind() {
             .collect();
         let port: Vec<u32> = if cached == 0 { builder(kind).into_iter().collect() } else { Vec::new() };
         assert_eq!(exe, port, "case {}: kind {kind}, cached {cached}", c.index);
+        // The instance is made of the record's data (each builder stub answers its own address; a cached word is
+        // used as it is) with the port's priority.
+        let instance = calls.iter().find(|k| k.stub == "instance").unwrap_or_else(|| panic!("case {}: no instance", c.index));
+        let data = if cached == 0 { builder(kind).unwrap_or(0) } else { cached };
+        assert_eq!((instance.args[3].word, instance.args[4].word), (data, u32::from(JOINT_PRIORITY)), "case {}: data and priority", c.index);
+    }
+}
+
+/// The event a stubbed helper run queued, as the port's type word.
+fn queued(v: &mercs2_formats::fn_vectors::Vectors, index: u32, output: usize) -> Option<u32> {
+    v.calls(index as usize, output).expect("the calls decode").iter().find(|k| k.stub == "queue").map(|k| {
+        assert_eq!((word(&k.args[0].bytes, 0), word(&k.args[0].bytes, 8)), (1, 0), "case {index}: the record's entity and third word");
+        word(&k.args[0].bytes, 4)
+    })
+}
+
+#[test]
+fn fn_00410bc0_reports_a_gate_open_when_all_rows_are_done() {
+    let v = load(include_str!("fn_vectors/00410bc0.vec"), "0x00410bc0");
+    for c in &v.cases {
+        let done = c.input_u32(0) != 0;
+        assert_eq!(queued(&v, c.index, 0), arrived_event(true, done).and_then(|k| k.queue_type()), "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_00410b80_reports_a_gate_closed_when_all_rows_are_done() {
+    let v = load(include_str!("fn_vectors/00410b80.vec"), "0x00410b80");
+    for c in &v.cases {
+        let done = c.input_u32(0) != 0;
+        assert_eq!(queued(&v, c.index, 0), arrived_event(false, done).and_then(|k| k.queue_type()), "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_00410cd0_reports_stuck_for_the_first_stuck_row() {
+    let v = load(include_str!("fn_vectors/00410cd0.vec"), "0x00410cd0");
+    for c in &v.cases {
+        let count = c.input_u32(0) as usize;
+        assert_eq!(queued(&v, c.index, 0), stuck_event(count).and_then(|k| k.queue_type()), "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_00410d10_reports_unstuck_when_no_row_is() {
+    let v = load(include_str!("fn_vectors/00410d10.vec"), "0x00410d10");
+    for c in &v.cases {
+        let count = c.input_u32(0) as usize;
+        assert_eq!(queued(&v, c.index, 0), unstuck_event(count).and_then(|k| k.queue_type()), "case {}", c.index);
+    }
+}
+
+#[test]
+fn fn_00410d50_picks_the_reader_of_the_row_kind() {
+    let v = load(include_str!("fn_vectors/00410d50.vec"), "0x00410d50");
+    for c in &v.cases {
+        let kind = word(inputs(c, 0), 0x18);
+        let exe: Vec<u32> = v.calls(c.index as usize, 0).expect("the calls decode").iter().filter_map(|k| u32::from_str_radix(k.stub.strip_prefix('r')?, 16).ok()).collect();
+        assert_eq!(exe, reader_of(kind).into_iter().collect::<Vec<_>>(), "case {}: kind {kind}", c.index);
+    }
+}
+
+#[test]
+fn fn_005d1a83_closes_a_row() {
+    let v = load(include_str!("fn_vectors/005d1a83.vec"), "0x005d1a83");
+    for c in &v.cases {
+        // Arguments: EBX, the row, its data.
+        let before = inputs(c, 1);
+        let mut row = row_of(before);
+        let (after, data) = (&c.outputs[0], &c.outputs[1]);
+        let target = command_row(&mut row, false);
+        assert_eq!(flags(&row), row_flags(after), "case {}: flags", c.index);
+        let at = match row.kind {
+            4 => Some(0xAC),
+            7 => Some(0xA8),
+            _ => None,
+        };
+        for off in [0xA8, 0xAC] {
+            if at == Some(off) {
+                same(c.index, "target", word(data, off), target.to_bits(), &[float(before, 0x20)]);
+            } else {
+                assert_eq!(word(data, off), word(inputs(c, 2), off), "case {}: data +{off:X} written", c.index);
+            }
+        }
     }
 }
 
@@ -377,7 +465,9 @@ mod retail {
     use mercs2_physics::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
     use mercs2_physics::hkp::{HavokWorld, JointData, NoListener, World, ACTIVATE};
 
-    /// `_global_gateentrance`: two kind-4 records on a frame body that has a shape.
+    /// `_global_gateentrance`: two kind-4 records on a frame body that has a shape. `_pmcoutpost_gate`
+    /// (`0x6307D65B`) and the PMC HQ doors (`0xFA91F7B7`, `0x7A4CEDB3`) hold their joints on a fixed body with no
+    /// shape, which the port's world cannot hold, so they get no joint here; so does `0x4594D8DA`.
     const GATE: u32 = 0xFA82_1B70;
 
     fn model(hash: u32) -> ModelPhysics {
