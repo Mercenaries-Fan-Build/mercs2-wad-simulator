@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x008e0430
 # name: hkpPrismaticConstraintData::setMotor, 0x8E0430
-# spec_sha256: 541bfd8c718a5e8ab26dfa41387982fe3a33d12b228aea6a1f530636e0e19d0f
+# spec_sha256: e90844672ec1f5bd730d6c85e503e1a98b903c829a9b4e985e6f09f149eedd4d
 # convention: thiscall
 # pops: 4
 # fpu_cw: 0x027f
