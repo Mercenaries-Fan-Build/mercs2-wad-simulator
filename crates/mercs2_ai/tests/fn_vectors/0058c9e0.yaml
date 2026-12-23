@@ -1,0 +1,40 @@
+# 0x58C9E0 BlameMemo::get (stimulus.rs): the value kept under a key. A JMP through [0x2458AE8]; the slot body 0x59F510 (dump) runs.
+#   Read before writing: edx = key; [esp+4] = out pointer (ret 4). Returns al. Globals: [0x246031C] the slot mask (0xFF in the mid-mission
+#   dump; the image has no value: poked), keys 0x17BA0A0 (256 u32), {value, stamp} 0x17B98A0 (256 x 8), clock [0x17BA4A0].
+#   Writes: the found slot's stamp = clock; *out = its value. Calls: none.
+# Table: slots 0..2, 0x10..0x11, 0xFE..0xFF are given; every other slot is empty. Keys with low byte 0xFE probe across the wrap.
+# Cases: key 0; empty slot; hit at once; hit after one and two steps; miss at the end of a run; wrap from 0xFF to 0.
+name: fn_0058c9e0
+function: 0x0058c9e0
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x0246031C, bytes: "FF000000"}
+args:
+  - {name: key, kind: int, reg: edx, default: 0, edges: none}
+  - {name: out, kind: inout, size: 4}
+  - {name: klow, kind: global, address: 0x017BA0A0, size: 0x10, fields: [{name: k0, offset: 0, kind: int, default: 0, edges: none}, {name: k1, offset: 4, kind: int, default: 0, edges: none}, {name: k2, offset: 8, kind: int, default: 0, edges: none}]}
+  - {name: kmid, kind: global, address: 0x017BA0E0, size: 0x10, fields: [{name: k10, offset: 0, kind: int, default: 0, edges: none}, {name: k11, offset: 4, kind: int, default: 0, edges: none}]}
+  - {name: khigh, kind: global, address: 0x017BA490, size: 0x10, fields: [{name: kfe, offset: 8, kind: int, default: 0, edges: none}, {name: kff, offset: 12, kind: int, default: 0, edges: none}]}
+  - {name: vlow, kind: global, address: 0x017B98A0, size: 0x20, fields: [{name: v0, offset: 0, kind: int, default: 0x500, edges: none}, {name: s0, offset: 4, kind: int, default: 1, edges: none}, {name: v1, offset: 8, kind: int, default: 0x501, edges: none}, {name: s1, offset: 12, kind: int, default: 2, edges: none}, {name: v2, offset: 16, kind: int, default: 0x502, edges: none}, {name: s2, offset: 20, kind: int, default: 3, edges: none}]}
+  - {name: vmid, kind: global, address: 0x017B9920, size: 0x20, fields: [{name: v10, offset: 0, kind: int, default: 0x510, edges: none}, {name: s10, offset: 4, kind: int, default: 4, edges: none}, {name: v11, offset: 8, kind: int, default: 0x511, edges: none}, {name: s11, offset: 12, kind: int, default: 5, edges: none}]}
+  - {name: vhigh, kind: global, address: 0x017BA080, size: 0x20, fields: [{name: vfe, offset: 16, kind: int, default: 0x5FE, edges: none}, {name: sfe, offset: 20, kind: int, default: 6, edges: none}, {name: vff, offset: 24, kind: int, default: 0x5FF, edges: none}, {name: sff, offset: 28, kind: int, default: 7, edges: none}]}
+  - {name: clock, kind: global, address: 0x017BA4A0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x12345, edges: all}]}
+capture: [eax, "out:out", "mem:0x017BA0A0:0x10", "mem:0x017BA0E0:0x10", "mem:0x017BA490:0x10", "mem:0x017B98A0:0x20", "mem:0x017B9920:0x20", "mem:0x017BA080:0x20", "mem:0x017BA4A0:4"]
+cases:
+  - {}
+  - {key: 0x710}
+  - {key: 0x710, kmid: {k10: 0x710}}
+  - {key: 0x710, kmid: {k10: 0x810, k11: 0x710}}
+  - {key: 0x710, kmid: {k10: 0x810, k11: 0x910}}
+  - {key: 0x8001}
+  - {key: 0x7100, klow: {k0: 0x200, k1: 0x300, k2: 0x7100}}
+  - {key: 0x7100, klow: {k0: 0x200, k1: 0x300, k2: 0x400}}
+  - {key: 0xABFE, khigh: {kfe: 0xABFE}}
+  - {key: 0xABFE, khigh: {kfe: 0x1FE, kff: 0xABFE}}
+  - {key: 0xABFE, khigh: {kfe: 0x1FE, kff: 0x1FF}, klow: {k0: 0x100, k1: 0xABFE}}
+  - {key: 0xABFE, khigh: {kfe: 0x1FE, kff: 0x1FF}, klow: {k0: 0x100}}
+  - {key: 0xFFFFFFFF, khigh: {kff: 0xFFFFFFFF}}
+  - {key: 0, khigh: {kff: 5}}
+  - {key: 0x80000001, klow: {k1: 0x80000001}, clock: {v: 0xFFFFFFFF}}
