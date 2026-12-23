@@ -6,28 +6,42 @@ fpu_cw: 0x027F
 # Reads: eax = the spawner block (0x94 bytes; the exe's NULL spawner returns first and is not given). esi = eax. Unit [+0x40], seat [+0x4C], float [+0x58],
 #   flags byte [+0x93]. Constant 20.0 = [0xB9B980] (bytes 0000A041, read in the image).
 # [+0x40] != 0 (0x4E0EB9): COMISS 20.0,[+0x58] JA releases (0x4E0ED4) (20.0 above the float; a NaN float does not); else [+0x4C] == -1 (0x4E0ECE) skips
-#   the release. Release: [+0x50] = [+0x40] (0x4E0ED6), edi = esi, call 0x4E2C10 (stub: edi = the spawner), flags & 8 clear -> call 0x5087E0 (stub, cdecl, [esp] =
-#   the unit; the caller pops 4), [+0x40] = 0 (0x4E0EF3).
-# 0x4E0EFA: call 0x4E2650 (stub: esi = the spawner), always, for a non-null spawner. 0x4E2650 clears [+0x40] and [+0x89] and queues; the stub does none
-#   of it, so the block's other words stay as the code above left them.
+#   the release. Release: [+0x50] = [+0x40] (0x4E0ED6), edi = esi, call 0x4E2C10, flags & 8 clear -> call 0x5087E0 (stub, cdecl, [esp] = the unit; the caller
+#   pops 4), [+0x40] = 0 (0x4E0EF3).
+# 0x4E0EFA: call 0x4E2650 (esi = the spawner), always, for a non-null spawner.
 # Respawn array: count [0xDCCAF4], cap [0xDCCAF8], items [0xDCC6F0 + 4 count]: count >= cap (signed, 0x4E0F0A JGE) skips; else the spawner (eax) is stored at
 #   items[count] and the count rises by 1. The spec keeps count in 0..7 and the cap in 0..8 (an array of 8 words is given); the image's cap word is 0x100.
-# Cases: handle 0 (explicit) skips everything but the 0x4E2650 call; a timer of exactly 20.0, a NaN timer, 19.5 and 25 with the seat -1 (explicit) reach COMISS above /
-#   not above / unordered; the generated draws reach seat -1 and not, flags bit 3 set and clear, count below / at / above the cap.
+# 0x4E2C10 and 0x4E2650 run as the exe's code (read 004e2c10_seat.yaml and 004e2650.yaml); their callees are stubbed: 0x648D80 answers slot 2, 0x535A30 an
+#   entrance, and the two seat tables are given (t2 word 0 is no seat).
+# Cases: handle 0 (explicit) skips everything but 0x4E2650; a timer of exactly 20.0, a NaN timer, 19.5 and 25 with the seat -1 (explicit) reach COMISS above /
+#   not above / unordered; the generated draws reach seat -1 and not, flags bits 1 and 3 set and clear, count below / at / above the cap.
 stubs:
-  - {name: free_slot, convention: cdecl, args: [{name: spawner, reg: edi}], returns: 0, at: 0x004E2C10}
-  - {name: free_unit, convention: cdecl, args: [{name: unit}], returns: 0, at: 0x005087E0}
-  - {name: reset, convention: cdecl, args: [{name: spawner, reg: esi}], returns: 0, at: 0x004E2650}
+  - {name: slot, convention: stdcall, args: [{name: handle}, {name: base, reg: esi}, {name: start, reg: eax}], returns: 2, at: 0x00648D80}
+  - {name: entrance, convention: cdecl, args: [{name: seat}], returns: 0x00ABC123, at: 0x00535A30}
+  - {name: post, convention: cdecl, args: [{name: record, reg: esi, bytes: 34}], returns: 0, at: 0x004239F0}
+  - {name: erase, convention: thiscall, args: [{name: table}, {name: owner}], returns: 0}
+  - {name: despawn, convention: cdecl, args: [{name: unit}], returns: 0, at: 0x005087E0}
 args:
-  - {name: spawner, kind: inout, size: 0x94, reg: eax, fields: [{name: unit, offset: 0x40, kind: int, default: 0x10001}, {name: released, offset: 0x50, kind: int, default: 0}, {name: seat, offset: 0x4C, kind: int, min: -2, max: 2, edges: bounded}, {name: timer, offset: 0x58, kind: f32, min: 10, max: 30}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 15, edges: bounded}]}
+  - {name: spawner, kind: inout, size: 0x94, reg: eax, fields: [{name: owner, offset: 0x24, kind: int}, {name: unit, offset: 0x40, kind: int, default: 0x10001}, {name: array, offset: 0x44, kind: ptr, to: slots}, {name: released, offset: 0x50, kind: int, default: 0}, {name: seat, offset: 0x4C, kind: int, min: -2, max: 2, edges: bounded}, {name: timer, offset: 0x58, kind: f32, min: 10, max: 30}, {name: state, offset: 0x89, kind: u8, min: 0, max: 5, edges: bounded}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 15, edges: bounded}]}
+  - {name: slots, kind: heap, size: 32, fields: [{name: s0, offset: 0, kind: int}, {name: s1, offset: 4, kind: int, min: 0, max: 1, edges: bounded}, {name: s2, offset: 8, kind: int}, {name: s3, offset: 12, kind: int, min: 0, max: 1, edges: bounded}]}
   - {name: count, kind: global, address: 0x00DCCAF4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 7, edges: bounded}]}
   - {name: cap, kind: global, address: 0x00DCCAF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 8, edges: bounded}]}
   - {name: items, kind: global, address: 0x00DCC6F0, size: 32}
-capture: [calls, "out:spawner", "out:count", "out:items"]
+  - {name: t1p, kind: global, address: 0x00DF846C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: t1}]}
+  - {name: t2p, kind: global, address: 0x00DF844C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: t2}]}
+  - {name: t1, kind: heap, size: 16, fields: [{name: s2, offset: 8, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: t2, kind: heap, size: 16, fields: [{name: a, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: b, offset: 4, kind: int, min: 1, max: 6, edges: bounded}, {name: c, offset: 8, kind: int, min: 1, max: 6, edges: bounded}, {name: d, offset: 12, kind: int, min: 1, max: 6, edges: bounded}]}
+  - {name: container, kind: global, address: 0x00DF9710, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 0x68, fields: [{name: erase, offset: 0x64, kind: stub, to: erase}]}
+  - {name: acount, kind: global, address: 0x00DCC6E4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: acap, kind: global, address: 0x00DCC6E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: pool, kind: global, address: 0x00DCC5E0, size: 24}
+capture: [calls, "out:spawner", "out:count", "out:items", "out:slots"]
 cases:
-  - {spawner: {unit: 0}}
-  - {spawner: {timer: "20"}}
-  - {spawner: {timer: "nan", seat: -1, flags: 0}}
-  - {spawner: {timer: "19.5", seat: -1, flags: 8}}
-  - {spawner: {timer: "25", seat: -1, flags: 0}}
+  - {spawner: {unit: 0, array: 0}}
+  - {spawner: {timer: "20", array: 0}}
+  - {spawner: {timer: "nan", seat: -1, flags: 0, array: 0}}
+  - {spawner: {timer: "19.5", seat: -1, flags: 8, array: 0}}
+  - {spawner: {timer: "25", seat: -1, flags: 0, array: 0}}
+  - {spawner: {timer: "19", flags: 0}, slots: {s0: 7, s2: 9}}
 generate: {seed: 21, count: 160, edges: true}
