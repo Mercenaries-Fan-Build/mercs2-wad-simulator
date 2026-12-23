@@ -149,7 +149,7 @@ const TRANSFORM_MULPS: [u32; 3] = [0x6CC9_F638, 0x6CC9_F645, 0x6CC9_F658];
 ///
 /// A row the vectors file marks `sse-two-nans` at one of [`TRANSFORM_MULPS`] is not the processor's answer there: the
 /// emulator keeps the larger significand, SSE keeps the destination's NaN. On such a row, with the local y NaN, each
-/// position word is compared with the listing's answer instead: the local y, quieted (the y term is the destination of
+/// position word is compared with the listing's answer and never with the run's: the local y, quieted (the y term is the destination of
 /// both `addps`, and `0x824C64` / `0x4E3D97` keep it through the two later sums).
 #[test]
 fn fn_004e3cd0_spawn_transform() {
@@ -174,7 +174,7 @@ fn fn_004e3cd0_spawn_transform() {
             let same = if i == 3 { exe == *w } else { same_f32(exe, *w, quiet) };
             let marked = v.marks(c.index).iter().any(|m| m.kind == MarkKind::SseTwoNans && TRANSFORM_MULPS.contains(&m.at));
             let y = word(block, 4);
-            if !same && i < 3 && marked && f32::from_bits(y).is_nan() {
+            if i < 3 && marked && f32::from_bits(y).is_nan() {
                 assert_eq!(*w, y | 0x0040_0000, "case {}: transform word {i}: the listing's NaN, port {w:#010x}", c.index);
                 by_listing += 1;
                 continue;
@@ -193,7 +193,8 @@ fn fn_004e3cd0_spawn_transform() {
             SpawnTransform::Built(_) => built += 1,
         }
     }
-    assert!(by_listing <= 3, "position words compared with the listing's answer: {by_listing}");
+    // rows 38 and 374, three words each at most
+    assert!(by_listing <= 6,"position words compared with the listing's answer: {by_listing}");
     assert!(no_owner > 0 && path > 0 && ignore > 0 && missing > 0 && built > 0, "{no_owner} {path} {ignore} {missing} {built}");
 }
 
