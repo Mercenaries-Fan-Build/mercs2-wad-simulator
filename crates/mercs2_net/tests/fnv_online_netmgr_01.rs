@@ -58,7 +58,7 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::Case;
-use mercs2_net::session::{Connection, NetArg, NetHost, RECORD_SIZE, Session};
+use mercs2_net::session::{Connection, NAME_BUFFER_SIZE, NetArg, NetHost, NetHostFill, RECORD_SIZE, Session, TransportFields};
 use support::{Call, calls, load, returned, word};
 
 /// An argument a method passed, owned.
@@ -92,6 +92,16 @@ struct Host {
     answers: Vec<(u32, u32)>,
     calls: Vec<(u32, Vec<Rec>)>,
     stores: Vec<(u32, u32)>,
+}
+
+impl NetHostFill for Host {
+    fn call_fill(&mut self, target: u32, _object: u32, _buffer: &mut [u8; NAME_BUFFER_SIZE]) {
+        panic!("no method tested in this file fills a buffer through {target:#x}");
+    }
+    // the specs of this file replace such a callee with a recording stub, which writes nothing
+    fn call_writing(&mut self, target: u32, args: &[NetArg], _connection: &mut Option<Connection>, _transport: &mut TransportFields) {
+        self.call(target, args);
+    }
 }
 
 impl NetHost for Host {
