@@ -188,9 +188,9 @@ impl CachingShapePhantom {
     }
 
     /// The tail `0x8F9BC0` (`eax` = the array header): with a count of 0 it returns; otherwise it enters the SecuROM VM
-    /// (`0x24BBA90`, whose body is not readable) and what it does to the array is the removal of the null entries: from the
-    /// last index to the first, each entry that is 0 leaves, every later entry moving down one place and the count dropping by
-    /// one. The words after the new count keep the shifted values (the buffer's stale tail), which a `Vec` does not hold.
+    /// (`0x24BBA90`). Its plain twin `0x8F9C00` removes the null entries: from the last index to the first, each entry that
+    /// is 0 leaves, every later entry moving down one place and the count dropping by one. The words after the new count keep
+    /// the shifted values (the buffer's stale tail), which a `Vec` does not hold.
     fn remove_null_listeners(&mut self) {
         let mut i = self.phantom_listeners.len();
         while i > 0 {
