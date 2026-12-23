@@ -1,0 +1,79 @@
+# FUN_00750970 / 0x00750989: bytes of a mip chain. The head (25 bytes) jumps to 0x004BC382, which
+# loads the table start from [0x0245D6D4] (= 0x00DFD6D8 in the image) and jumps to 0x00750989.
+# Inputs: two cdecl stack words (format, levels), eax and ecx (the two sides). levels stays small
+# except where noted: the exe loops it.
+# Cases 0..45 reach every table row; 46..47 an unknown format (the table walk's end); 48..50
+# levels <= 0; the rest the halving below 4x4 and below 1, odd sides, and 32-bit wrap.
+function: 0x00750970
+name: mip_chain_bytes
+convention: cdecl
+fpu_cw: 0x027F  # no x87 in the function
+args:
+  - {name: format, kind: int}
+  - {name: levels, kind: int, min: -2, max: 40}
+  - {name: height, kind: int, reg: eax}
+  - {name: width, kind: int, reg: ecx}
+capture: [eax]
+cases:
+  - [0x34, 3, 32, 64]
+  - [0x1C, 3, 32, 64]
+  - [0x32, 3, 32, 64]
+  - [0x29, 3, 32, 64]
+  - [0x1B, 3, 32, 64]
+  - [0x19, 3, 32, 64]
+  - [0x1A, 3, 32, 64]
+  - [0x33, 3, 32, 64]
+  - [0x28, 3, 32, 64]
+  - [0x1D, 3, 32, 64]
+  - [0x51, 3, 32, 64]
+  - [0x17, 3, 32, 64]
+  - [0x18, 3, 32, 64]
+  - [0x1E, 3, 32, 64]
+  - [0x14, 3, 32, 64]
+  - [0x1F, 3, 32, 64]
+  - [0x23, 3, 32, 64]
+  - [0x20, 3, 32, 64]
+  - [0x15, 3, 32, 64]
+  - [0x22, 3, 32, 64]
+  - [0x21, 3, 32, 64]
+  - [0x16, 3, 32, 64]
+  - [0x24, 3, 32, 64]
+  - [0x75, 3, 32, 64]
+  - [0x3C, 3, 32, 64]
+  - [0x3F, 3, 32, 64]
+  - [0x40, 3, 32, 64]
+  - [0x6E, 3, 32, 64]
+  - [0x3D, 3, 32, 64]
+  - [0x43, 3, 32, 64]
+  - [0x3E, 3, 32, 64]
+  - [0x31545844, 3, 32, 64]
+  - [0x32545844, 3, 32, 64]
+  - [0x33545844, 3, 32, 64]
+  - [0x34545844, 3, 32, 64]
+  - [0x35545844, 3, 32, 64]
+  - [0x42475247, 3, 32, 64]
+  - [0x47424752, 3, 32, 64]
+  - [0x59565955, 3, 32, 64]
+  - [0x32595559, 3, 32, 64]
+  - [0x6F, 3, 32, 64]
+  - [0x70, 3, 32, 64]
+  - [0x71, 3, 32, 64]
+  - [0x72, 3, 32, 64]
+  - [0x73, 3, 32, 64]
+  - [0x74, 3, 32, 64]
+  - [0, 3, 32, 64]
+  - [0x36545844, 3, 32, 64]
+  - [0x31545844, 0, 32, 64]
+  - [0x31545844, -1, 32, 64]
+  - [0x31545844, -2147483648, 32, 64]
+  - [0x31545844, 1, 4, 4]
+  - [0x31545844, 1, 2, 2]
+  - [0x31545844, 1, 1, 1]
+  - [0x31545844, 11, 1024, 1024]
+  - [0x35545844, 10, 256, 512]
+  - [0x35545844, 4, 3, 5]
+  - [0x15, 6, 7, 1000]
+  - [0x15, 33, 0x40000000, 3]
+  - [0x74, 2, 0xFFFFFFFF, 0xFFFFFFFF]
+  - [0x71, 40, 0x10000000, 0x10]
+  - [0x1C, 5, 0x80000000, 1]
