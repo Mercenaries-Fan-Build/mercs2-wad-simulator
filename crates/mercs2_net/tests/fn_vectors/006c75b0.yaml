@@ -1,0 +1,33 @@
+name: net state restart flag and revive, 0x6C75B0 (NetStateTable::set_restart)
+function: 0x006c75b0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+# A jump through the slot [0x245EC08]; the body 0x538E50 comes from the memory dump.
+# Reads: al = the value, edi = the table; [0xDFBD78]; [0x17C0DD0] (players); of each player object 0x6CDAF0 returns: +0x20, +0x30.
+# Writes +0x5550 or +0x5551, and +0x5552. Stubbed: 0x6CDAF0 (answers one object per call from the list), 0x6C7620 (eax).
+# Player objects at fixed addresses; the list: A, A, B, B, none, C, C, D, D.
+stubs:
+  - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A3000, 0x014A3000, 0x014A3040, 0x014A3040, 0, 0x014A3080, 0x014A3080, 0x014A30C0, 0x014A30C0], at: 0x006CDAF0}
+  - {name: revive, convention: cdecl, args: [{name: character, reg: eax}], returns: 0, at: 0x006C7620}
+args:
+  - {name: value, kind: int, reg: eax, default: 1, edges: none}
+  - {name: table, kind: int, reg: edi, default: 0x014F9F48, edges: none}
+  - {name: tail, kind: global, address: 0x014FF498, size: 8, fields: [{name: a, offset: 0, kind: u8, default: 7}, {name: b, offset: 1, kind: u8, default: 7}, {name: c, offset: 2, kind: u8, default: 7}, {name: d, offset: 3, kind: u8, default: 7}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: on, offset: 0, kind: u8, default: 1}]}
+  - {name: count, kind: global, address: 0x017C0DD0, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2, edges: none}]}
+  - {name: pa, kind: global, address: 0x014A3000, size: 0x34, fields: [{name: ch, offset: 0x20, kind: int, default: 0xA1}, {name: w30, offset: 0x30, kind: int, default: 0}]}
+  - {name: pb, kind: global, address: 0x014A3040, size: 0x34, fields: [{name: ch, offset: 0x20, kind: int, default: 0xB1}, {name: w30, offset: 0x30, kind: int, default: 1}]}
+  - {name: pc, kind: global, address: 0x014A3080, size: 0x34, fields: [{name: ch, offset: 0x20, kind: int, default: 0xC1}, {name: w30, offset: 0x30, kind: int, default: 2}]}
+  - {name: pd, kind: global, address: 0x014A30C0, size: 0x34, fields: [{name: ch, offset: 0x20, kind: int, default: 0xD1}, {name: w30, offset: 0x30, kind: int, default: 3}]}
+capture: ["mem:0x014FF498:8", calls]
+cases:
+  - {}
+  - {value: 0}
+  - {server: {on: 0}}
+  - {value: 0, server: {on: 0}}
+  - {count: {n: 0}}
+  - {count: {n: -1}}
+  - {count: {n: 4}}
+  - {count: {n: 4}, pa: {w30: -1}}
+  - {count: {n: 4}, pb: {ch: 0}, pc: {w30: -1}}
