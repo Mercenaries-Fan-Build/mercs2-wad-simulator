@@ -1,0 +1,19 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00410bc0
+# name: 0x410BC0: a row arrived open
+# spec_sha256: 65ab05f3fb171641e73991b2f2870f42ce401df0d6c0ff7b5cc00b48d8db5d2f
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: all_done:global4@0x00dfe000,row:this48
+# captures: calls
+# cases: 2
+# stub: 0 queue at=0x00410db0 args=record:12
+# stub_args: 0 queue unchecked the exe's code at 0x00410db0 does not settle it: an indirect jump at 0x00410db0: where it goes is not in the code
+# via: 1 | stub queuex1
+0	returned	-	00000000,010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000	00000000
+1	returned	-	01000000,010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000	0100000000000000f10b4100f4ff0e0f010000000100000000000000
