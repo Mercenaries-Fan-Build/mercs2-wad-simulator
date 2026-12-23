@@ -381,14 +381,19 @@ impl EaxObject {
     /// The loop `0x8325A0`, `0x832710` and `0x832A80` share: every row takes its defaults, then the card is told the row's id
     /// (property 2) and, when that succeeds, asked for the row's values (property 1); a reply of `0x70` bytes replaces the row's
     /// values.
+    ///
+    /// One `0x70`-byte buffer takes every row's answer and is not cleared between rows (only the byte count is, at `0x83263E`,
+    /// `0x8328D8` and `0x832C58`), so a row whose Get writes fewer bytes than it reports takes the rest from earlier Gets,
+    /// rejected ones included. A byte no Get of this call has written is uninitialised stack in the exe and zero here: a row
+    /// copied while such a byte remains is the one case that differs.
     fn read_back_v3(&self, table: &mut PresetTable, p: &mut dyn EaxPlatform) {
         let guid = self.guid_38c;
+        let mut out = [0u8; 0x70];
         for (row, defaults) in table.rows.iter_mut().zip(PRESET_DEFAULTS.iter()) {
             let id = row.id;
             row.v3 = *defaults;
             let hr = p.property_set_set(self.property_set, &guid, 2, &id.to_le_bytes());
             if p.hresult_ok(self, hr) {
-                let mut out = [0u8; 0x70];
                 let (hr, len) = p.property_get(self.property_set, &guid, 1, &mut out);
                 if p.hresult_ok(self, hr) && len == 0x70 {
                     row.v3 = bytes_to_words(&out);
@@ -411,18 +416,22 @@ impl EaxObject {
     }
 
     /// `0x832470`: fills the table with the EAX 2 values. The object's GUID becomes `0xB6A840`. For each row the card is told the
-    /// row's id (property `0xB`) and asked for the row's `0x38` bytes (property 1), which replace the row's values; the card's
-    /// answers are not checked, so a card that writes nothing leaves the row zero where the exe copies its stack. The first 14
-    /// dwords of the three blocks take listener 0's row, the level becomes 1.0, and the blocks go to the card (property 1).
-    /// Returns whether that last call succeeded.
+    /// row's id (property `0xB`) and asked for the row's `0x38` bytes (property 1), which replace the row's values whatever the
+    /// card answers. The first 14 dwords of the three blocks take listener 0's row, the level becomes 1.0, and the blocks go to
+    /// the card (property 1). Returns whether that last call succeeded.
+    ///
+    /// One buffer takes every row's answer and is not cleared between rows (the buffer is at `ESP+0x18`; only the byte count is
+    /// zeroed, at `0x8324E9`), so a byte a row's Get leaves alone keeps what an earlier Get wrote. A byte no Get of this call has
+    /// written yet, as when the first Get fails without writing, is uninitialised stack in the exe and zero here: a row copied
+    /// while such a byte remains is the one case that differs.
     pub fn fill_presets_v2(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> bool {
         self.guid_38c = GUID_B6A840;
         let guid = self.guid_38c;
+        let mut out = [0u8; 0x38];
         for row in table.rows.iter_mut() {
             let id = row.id;
             let hr = p.property_set_set(self.property_set, &guid, 0xB, &id.to_le_bytes());
             p.hresult_ok(self, hr);
-            let mut out = [0u8; 0x38];
             let (hr, _len) = p.property_get(self.property_set, &guid, 1, &mut out);
             p.hresult_ok(self, hr);
             row.v2 = bytes_to_words(&out);
