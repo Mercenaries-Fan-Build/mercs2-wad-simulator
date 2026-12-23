@@ -1,0 +1,183 @@
+# 0x00759350 PrecacheManager::Load(n), thiscall, ret 4: reads precache\<name><n>.precache and hands each record
+# header to the manager's AddResource (vtable+0) and, for a record with flags bit 1 clear, its data to the
+# resource's ReadData (vtable+0xc). The exe's own ReadData of each kind runs (texture and shader records use the
+# stub 0x848E20, which the shaders' vtables hold; the texture ReadData 0x7587F0 reads no file bytes).
+# The stand-ins of 00759020.yaml (memory file, allocator, log, free), plus:
+#   0x019F0200 AddResource (vtable 0x019F2900): takes the next object at 0x019F2000 + 0x100 * [0x019F0818], copies
+#     the record header (size = mgr+0x14) to +0x80 and to +0x18, sets id, flags, the vtable [0x019F0814] and the
+#     Direct3D object [0x019F0810]. 0x019F0280 is FreeAll (vtable+0x18): nothing.
+#   Lock hands out the sink at [0x019F081C] and steps it by 0x40; CreateVertexDeclaration (device at
+#     [[0x01176288]+0x5BC], vtable+0x158) copies 0x40 bytes of the elements to a sink; the surface upload 0x74DAA0
+#     copies its bytes to a sink.
+# Branches: count 0 (0), wrong magic (1), short header (2), short table (8), short record header (9), a ReadData that
+# meets the end of the file (10: Load still returns true), records with and without data.
+function: 0x00759350
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x019F0000, bytes: "56578B74240C8B4424100FAF4424148BC88B3D00089F0181C700109F01010500089F01F3A4A100089F013B0504089F017605A304089F018B4424145F5EC3"}
+  - {address: 0x019F0040, bytes: "56578B4424100FAF4424148BC8030500089F013B0504089F01771E8B3500089F0181C600109F01A300089F018B7C240CF3A48B4424145F5EC333C05F5EC3"}
+  - {address: 0x019F0080, bytes: "A100089F01C3"}
+  - {address: 0x019F00A0, bytes: "8B442408A300089F0133C0C3"}
+  - {address: 0x019F00D0, bytes: "8B542410A11C089F01890283051C089F014033C0C21400"}
+  - {address: 0x019F00F0, bytes: "33C0C20400"}
+  - {address: 0x019F0140, bytes: "A120089F018B4C240483C10F83E1F0010D20089F01C3"}
+  - {address: 0x019F0200, bytes: "5657A118089F01FF0518089F01C1E0080500209F018B74240C8DB8800000008B51148BCAF3A48B74240C8D78188BCAF3A48B501889500C8B501C8950108B1514089F0189108B1510089F018950205F5EC20400"}
+  - {address: 0x019F0280, bytes: "C20400"}
+  - {address: 0x019F02C0, bytes: "56578B7424108B3D1C089F0183051C089F0140B940000000F3A48B442414C7001111111133C05F5EC20C00"}
+  - {address: 0x0074DAA0, bytes: "56578B74240C8B4C24108B3D1C089F0183051C089F0140F3A45F5EC3"}
+  - {address: 0x009EE8F0, bytes: "E90B170001"}
+  - {address: 0x009EE8DE, bytes: "E95D170001"}
+  - {address: 0x009EE8EA, bytes: "E991170001"}
+  - {address: 0x009EE8E4, bytes: "E9B7170001"}
+  - {address: 0x0074D310, bytes: "8B442404A308089F01C3"}
+  - {address: 0x0084AC20, bytes: "E91B551A01"}
+  - {address: 0x008445B0, bytes: "E98BBB1A01"}
+  - {address: 0x0084ACD0, bytes: "C3"}
+  - {address: 0x019F2900, bytes: "00029F01"}
+  - {address: 0x019F2918, bytes: "80029F01"}
+  - {address: 0x019F3008, bytes: "C0877500208E8400308E8400"}
+  - {address: 0x019F3028, bytes: "2080750050807500F0807500"}
+  - {address: 0x019F3048, bytes: "A06E7500D06E7500C06F7500"}
+  - {address: 0x019F3068, bytes: "E07375001074750000757500"}
+  - {address: 0x019F3088, bytes: "E07A7500107B7500F07B7500"}
+  - {address: 0x019F30A8, bytes: "90847500208E8400308E8400"}
+  - {address: 0x019F30C8, bytes: "B0787500208E8400308E8400"}
+  - {address: 0x019F30E8, bytes: "D08C7500008D7500D08D7500"}
+  - {address: 0x019F4000, bytes: "00419F0100429F01"}
+  - {address: 0x019F412C, bytes: "D0009F01F0009F01"}
+  - {address: 0x01176288, bytes: "00509F01"}
+  - {address: 0x019F55BC, bytes: "00589F01"}
+  - {address: 0x019F5800, bytes: "00599F01"}
+  - {address: 0x019F5A58, bytes: "C0029F01"}
+stubs:
+  - {name: sprintf, at: 0x009EE344, convention: cdecl, args: [{name: dst}, {name: format}, {name: stem}, {name: n}], returns: 0}
+  - {name: fopen, at: 0x009EE374, convention: cdecl, args: [{name: path}, {name: mode}], returns: 1}
+  - {name: fclose, at: 0x009EE37A, convention: cdecl, args: [{name: file}], returns: 0}
+  - {name: hresult, at: 0x0074D410, convention: cdecl, args: [{name: file}, {name: line}], returns: 0}
+args:
+  - name: mgr
+    kind: this
+    size: 0x1c
+    fields:
+      - {name: vt, offset: 0, kind: int, default: 0x019F2900}
+      - {name: name, offset: 4, kind: int, default: 0x00BD65A4}
+      - {name: hsize, offset: 0x14, kind: int}
+  - {name: n, kind: int}
+  - name: file
+    kind: global
+    address: 0x019F1000
+    size: 0x100
+    fields:
+      - {name: w00, offset: 0x00, kind: int}
+      - {name: w01, offset: 0x04, kind: int}
+      - {name: w02, offset: 0x08, kind: int}
+      - {name: w03, offset: 0x0c, kind: int}
+      - {name: w04, offset: 0x10, kind: int}
+      - {name: w05, offset: 0x14, kind: int}
+      - {name: w06, offset: 0x18, kind: int}
+      - {name: w07, offset: 0x1c, kind: int}
+      - {name: w08, offset: 0x20, kind: int}
+      - {name: w09, offset: 0x24, kind: int}
+      - {name: w0a, offset: 0x28, kind: int}
+      - {name: w0b, offset: 0x2c, kind: int}
+      - {name: w0c, offset: 0x30, kind: int}
+      - {name: w0d, offset: 0x34, kind: int}
+      - {name: w0e, offset: 0x38, kind: int}
+      - {name: w0f, offset: 0x3c, kind: int}
+      - {name: w10, offset: 0x40, kind: int}
+      - {name: w11, offset: 0x44, kind: int}
+      - {name: w12, offset: 0x48, kind: int}
+      - {name: w13, offset: 0x4c, kind: int}
+      - {name: w14, offset: 0x50, kind: int}
+      - {name: w15, offset: 0x54, kind: int}
+      - {name: w16, offset: 0x58, kind: int}
+      - {name: w17, offset: 0x5c, kind: int}
+      - {name: w18, offset: 0x60, kind: int}
+      - {name: w19, offset: 0x64, kind: int}
+      - {name: w1a, offset: 0x68, kind: int}
+      - {name: w1b, offset: 0x6c, kind: int}
+      - {name: w1c, offset: 0x70, kind: int}
+      - {name: w1d, offset: 0x74, kind: int}
+      - {name: w1e, offset: 0x78, kind: int}
+      - {name: w1f, offset: 0x7c, kind: int}
+      - {name: w20, offset: 0x80, kind: int}
+      - {name: w21, offset: 0x84, kind: int}
+      - {name: w22, offset: 0x88, kind: int}
+      - {name: w23, offset: 0x8c, kind: int}
+      - {name: w24, offset: 0x90, kind: int}
+      - {name: w25, offset: 0x94, kind: int}
+      - {name: w26, offset: 0x98, kind: int}
+      - {name: w27, offset: 0x9c, kind: int}
+      - {name: w28, offset: 0xa0, kind: int}
+      - {name: w29, offset: 0xa4, kind: int}
+      - {name: w2a, offset: 0xa8, kind: int}
+      - {name: w2b, offset: 0xac, kind: int}
+      - {name: w2c, offset: 0xb0, kind: int}
+      - {name: w2d, offset: 0xb4, kind: int}
+      - {name: w2e, offset: 0xb8, kind: int}
+      - {name: w2f, offset: 0xbc, kind: int}
+  - name: vars
+    kind: global
+    address: 0x019F0800
+    size: 0x24
+    fields:
+      - {name: pos, offset: 0, kind: int}
+      - {name: end, offset: 4, kind: int}
+      - {name: log, offset: 8, kind: int}
+      - {name: d3d, offset: 0x10, kind: int}
+      - {name: vt, offset: 0x14, kind: int}
+      - {name: idx, offset: 0x18, kind: int}
+      - {name: sink, offset: 0x1c, kind: ptr, to: sinks}
+      - {name: arena, offset: 0x20, kind: ptr, to: arena}
+  - {name: sinks, kind: heap, size: 0x200, fields: [{name: s0, offset: 0, kind: int}]}
+  - {name: arena, kind: heap, size: 0x400, fields: [{name: a0, offset: 0, kind: int}]}
+capture: [eax, "mem:0x019F2000:0x300", "out:sinks", "out:arena", "mem:0x019F0818:4"]
+cases:
+  # 0: no records
+  - {mgr: {hsize: 0x1c}, n: 0, file: {w00: 0x50524543, w01: 2, w02: 0, w03: 0x1c}, vars: {end: 16}}
+  # 1: wrong magic
+  - {mgr: {hsize: 0x1c}, n: 1, file: {w00: 0x50524544, w01: 2, w02: 0, w03: 0x1c}, vars: {end: 16}}
+  # 2: shorter than the header
+  - {mgr: {hsize: 0x1c}, n: 2, file: {w00: 0x50524543, w01: 2}, vars: {end: 10}}
+  # 3: display list, 8 and 12 bytes
+  - mgr: {name: 0x00BD7350, hsize: 0x10}
+    n: 3
+    file: {w00: 0x50524543, w01: 7, w02: 2, w03: 0x10, w04: 0x4823, w06: 0x50, w08: 0x70, w0a: 8, w0c: 0x4824, w0e: 0x60, w10: 0x80, w12: 12, w14: 0x4823, w16: 0x283639D0, w17: 2, w18: 0x4824, w1a: 0x283639E0, w1b: 3, w1c: 6, w1d: 0x10, w1e: 0x58, w20: 0x9E887C19, w21: 1, w22: 7, w23: 0x58}
+    vars: {end: 0x90, d3d: 0, vt: 0x019F30E0}
+  # 4: index, 16 bytes
+  - mgr: {hsize: 0x1c}
+    n: 4
+    file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w06: 0x30, w08: 0x50, w0a: 16, w0c: 0x0CD5B660, w0e: 0x0CD5C000, w0f: 101, w10: 520, w12: 16, w13: 0x58, w14: 0x00010000, w15: 0x00030002, w16: 0x00050004, w17: 0x00070006}
+    vars: {end: 0x60, d3d: 0x019F4000, vt: 0x019F3040}
+  # 5: vertex: 16 bytes, then a record with none
+  - mgr: {name: 0x00BD231C, hsize: 0x1c}
+    n: 5
+    file: {w00: 0x50524543, w01: 3, w02: 2, w03: 0x1c, w04: 0xBE4D3D61, w06: 0x50, w08: 0x90, w0a: 16, w0c: 0x4D80C5B7, w0d: 3, w0e: 0x70, w14: 0xBE4D3D61, w16: 0x0CD5C000, w17: 100, w18: 520, w1a: 16, w1b: 0x58, w1c: 0x4D80C5B7, w1d: 3, w1e: 0x0CD5C010, w1f: 100, w20: 520, w21: 1, w22: 0, w23: 0x58, w24: 0x3F800000, w25: 0x40000000, w26: 0x40400000, w27: 0x40800000}
+    vars: {end: 0xa0, d3d: 0x019F4000, vt: 0x019F3060}
+  # 6: vertex declaration, two elements
+  - mgr: {name: 0x00BD6C30, hsize: 0x10}
+    n: 6
+    file: {w00: 0x50524543, w01: 4, w02: 1, w03: 0x10, w04: 0x0CD5AA20, w06: 0x30, w08: 0x40, w0a: 16, w0c: 0x0CD5AA20, w0e: 0x0CD5C000, w0f: 2, w10: 0, w11: 0x00000002, w12: 0x000000FF, w13: 0x00000011}
+    vars: {end: 0x50, d3d: 0, vt: 0x019F3080}
+  # 7: surfaces: one with 8 bytes, one without data
+  - mgr: {name: 0x00BD6E88, hsize: 0x28}
+    n: 7
+    file: {w00: 0x50524543, w01: 1, w02: 2, w03: 0x28, w04: 0xDC517E83, w05: 1, w06: 0x50, w08: 0xb0, w0a: 8, w0c: 0x3058571F, w0d: 3, w0e: 0x80, w14: 0xDC517E83, w15: 1, w16: 0x0CD5C000, w17: 75, w18: 2, w19: 1, w1c: 320, w1d: 240, w1e: 0x58, w20: 0x3058571F, w21: 3, w22: 0x0CD5C010, w23: 113, w24: 1, w28: 640, w29: 480, w2a: 0x58, w2c: 0x04030201, w2d: 0x08070605, w2e: 0x58}
+    vars: {end: 0xc0, d3d: 0x019F4000, vt: 0x019F3020}
+  # 8: the table is cut short
+  - mgr: {name: 0x00BD7350, hsize: 0x10}
+    n: 8
+    file: {w00: 0x50524543, w01: 7, w02: 2, w03: 0x10, w04: 0x4823, w06: 0x50, w08: 0x70, w0a: 8}
+    vars: {end: 0x34, d3d: 0, vt: 0x019F30E0}
+  # 9: the record header is cut short
+  - mgr: {hsize: 0x1c}
+    n: 9
+    file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w06: 0x30, w08: 0x50, w0a: 16, w0c: 0x0CD5B660, w0e: 0x0CD5C000, w0f: 101}
+    vars: {end: 0x40, d3d: 0x019F4000, vt: 0x019F3040}
+  # 10: the data is cut short
+  - mgr: {hsize: 0x1c}
+    n: 10
+    file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w06: 0x30, w08: 0x50, w0a: 16, w0c: 0x0CD5B660, w0e: 0x0CD5C000, w0f: 101, w10: 520, w12: 16, w13: 0x58, w14: 0x00010000, w15: 0x00030002}
+    vars: {end: 0x58, d3d: 0x019F4000, vt: 0x019F3040}
