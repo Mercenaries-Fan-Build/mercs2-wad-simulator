@@ -1,0 +1,24 @@
+name: network manager leaderboard row, 0x6CBC40, with no shell movie from 0x609940 (Session::add_leaderboard_row)
+function: 0x006cbc40
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 006cbc40.yaml with 0x609940 answering 0: the name is kept and +0x1B8 raised, then nothing (0x6CBCF9). The strncpy call
+# goes to the same code at 0x96D400.
+imports: auto
+poke:
+  - {address: 0x006CBCD0, bytes: "E82B172A0090"}
+  - {address: 0x0096D400, bytes: "56578B7C240C8B7424108B4C24148A068807473C007401464975F35F5EC3"}
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+  - {name: ctor, convention: thiscall, args: [{name: o, reg: ecx}], returns: 0, at: 0x0096D1D0}
+args:
+  - {name: prow, kind: int, edges: bounded, min: 0x017C1100, max: 0x017C1100, default: 0x017C1100}
+  - {name: row, kind: global, address: 0x017C1100, size: 0x60, fill: 0, fields: [{name: idx, offset: 0, kind: int, default: 1}, {name: rank, offset: 4, kind: int, default: 9}, {name: s0, offset: 0xC, kind: int, default: 0x626F42}]}
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: g_a, kind: global, address: 0x014CF390, size: 0x60, fill: 0, fields: [{name: top, offset: 0x50, kind: int, default: 4}]}
+  - {name: g_arr, kind: global, address: 0x014DCC4D, size: 0x16C0, fill: 0}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5151}]}
+capture: ["mem:0x014CF390:0x60", "mem:0x014DCC4D:0x16C0", calls]
+cases:
+  - {}
