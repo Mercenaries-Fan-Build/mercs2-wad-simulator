@@ -78,7 +78,7 @@ pub trait TransportHost: LobbySdk {
     /// `0x979170` (no argument).
     fn shutdown_sdk(&mut self);
     /// `0x841070` (`eax` = the object at `+0x3C`): its deleting destructor.
-    fn delete_inner(&mut self, inner: u32);
+    fn delete_inner(&mut self, inner: &Inner);
     /// `0x96DAD0` answers an object; its virtual `+0x30` (no argument).
     fn session_reset(&mut self);
     /// `0x96DAD0` answers an object; its virtual `+0x54` (stack: `reason`, `text`, the address of a string).
@@ -267,7 +267,7 @@ impl TransportObject {
             host.stop_lobby(inner.addr.wrapping_add(0x38));
             host.shutdown_sdk();
             inner.up = 0;
-            host.delete_inner(inner.addr);
+            host.delete_inner(inner);
         }
         self.inner = None;
         self.endpoints = [None, None];
