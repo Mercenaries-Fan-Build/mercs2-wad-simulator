@@ -1,0 +1,27 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00482350
+# spec_sha256: efcf609e252a710e013840f85ce8b1f4cae1b85b60e6fccb19f68e3087ce17a3
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:inout128
+# captures: out:self,calls
+# cases: 1
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 find at=0x00873140 args=pool:word,key:8
+# stub: 1 request at=0x00873f20 args=pool:word,key:8,priority:word
+# stub: 2 profile at=0x00482590 args=wake:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 find checked ret=4 at=0x00873140
+# stub_args: 1 request checked ret=8 at=0x00873f20
+# stub_args: 2 profile checked ret=4 at=0x00482590
+# via: 0 | EnterCriticalSectionx6
+# via: 0 | LeaveCriticalSectionx6
+# via: 0 | stub findx4
+# via: 0 | stub profilex1
+# via: 0 | stub requestx2
+0	returned	-	00000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd	00000000cdcdcdcdb3f2d8d100007001cdcdcdcd9bd1157b00027001cdcdcdcdd18d124b00037001cdcdcdcd8347c17100017001cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd,07000000000000007e23480000000000e4ff0e0fb3f2d8d17a1511f000000000f523480000000000ecff0e0f8347c1717a1511f0010000006224480000000000dcff0e0fb3f2d8d17a1511f003000000010000009324480000000000f4ff0e0f8347c1717a1511f00300000000000000c224480000000000f4ff0e0f9bd1157b7a1511f0000000003f25480000000000bcff0e0fd18d124b7a1511f002000000092548000001000e
