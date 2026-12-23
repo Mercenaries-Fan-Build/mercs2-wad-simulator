@@ -1,0 +1,58 @@
+name: the named object or a spawned one, 0x6F9670 (find_or_spawn_weapon)
+function: 0x006f9670
+convention: cdecl
+fpu_cw: 0x027F
+# Stack: the reconcile byte, the template, the position (three floats). Reads [0xDF9D28] the count and [0xDF9D54] the
+# object array. The four callees are replaced by code that answers from tables indexed by the object (0..7), because a
+# stub cannot answer by argument or write through a pointer:
+#   0x6654B0: mov eax,[esp+4]; mov eax,[eax*4+0x14A4100]; ret
+#   0x5857E0: cmp ecx,0x17BEC08; jne +8; mov eax,[eax*4+0x14A4140]; ret; mov eax,[eax*4+0x14A4180]; ret
+#   0x665AF0: (edi = object) the 16 bytes at 0x14A4200 + 16*edi: three words to [esi], al = the fourth
+#   0x6746D0: counts the call at 0x14A41D4, copies its template, position pointer and last two arguments to
+#             0x14A41C4.., writes 0x5555 through its fourth argument, ret 0x18
+poke:
+  - {address: 0x006654B0, bytes: "8B4424048B048500414A01C3"}
+  - {address: 0x005857E0, bytes: "81F908EC7B0175088B048540414A01C38B048580414A01C3"}
+  - {address: 0x00665AF0, bytes: "89F8C1E0048B8800424A01890E8B8804424A01894E048B8808424A01894E088A800C424A01C3"}
+  - {address: 0x006746D0, bytes: "FF05D4414A018B442410C700555500008B442408A3C4414A018B44240CA3C8414A018B442414A3CC414A018B442418A3D0414A01C21800"}
+args:
+  - {name: reconcile, kind: int, default: 1, edges: none}
+  - {name: template, kind: int, default: -7, edges: none}
+  - {name: position, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, default: 1.0, edges: none}, {name: y, offset: 4, kind: f32, default: 2.0, edges: none}, {name: z, offset: 8, kind: f32, default: 3.0, edges: none}]}
+  - {name: count, kind: global, address: 0x00DF9D28, size: 4, fields: [{name: n, offset: 0, kind: int, default: 1, edges: none}]}
+  - {name: array, kind: global, address: 0x00DF9D54, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014A4000, edges: none}]}
+  - {name: objects, kind: global, address: 0x014A4000, size: 16, fields: [{name: o0, offset: 0, kind: int, default: 1}, {name: o1, offset: 4, kind: int, default: 2}, {name: o2, offset: 8, kind: int, default: 3}, {name: o3, offset: 12, kind: int, default: 4}]}
+  - {name: templates, kind: global, address: 0x014A4100, size: 0x20, fields: [{name: t1, offset: 4, kind: int, default: -7}, {name: t2, offset: 8, kind: int, default: -7}, {name: t3, offset: 12, kind: int, default: -7}, {name: t4, offset: 16, kind: int, default: -7}]}
+  - {name: rows_a, kind: global, address: 0x014A4140, size: 0x20, fields: [{name: r1, offset: 4, kind: int, default: 0}, {name: r2, offset: 8, kind: int, default: 0}]}
+  - {name: rows_b, kind: global, address: 0x014A4180, size: 0x20, fields: [{name: r1, offset: 4, kind: int, default: 0}, {name: r2, offset: 8, kind: int, default: 0}]}
+  - {name: row, kind: global, address: 0x014A4300, size: 0x20, fields: [{name: zero, offset: 0, kind: int, default: 0}, {name: a, offset: 0x18, kind: int, default: 0}]}
+  - {name: held, kind: global, address: 0x014A4340, size: 0x20, fields: [{name: first, offset: 0, kind: int, default: 9}, {name: a, offset: 0x18, kind: int, default: 9}]}
+  - {name: places, kind: global, address: 0x014A4200, size: 0x50, fields: [
+      {name: x1, offset: 0x10, kind: f32, default: 1.0, edges: none}, {name: y1, offset: 0x14, kind: f32, default: 2.0, edges: none}, {name: z1, offset: 0x18, kind: f32, default: 3.0, edges: none}, {name: ok1, offset: 0x1C, kind: int, default: 1, edges: none},
+      {name: x2, offset: 0x20, kind: f32, default: 1.0, edges: none}, {name: y2, offset: 0x24, kind: f32, default: 2.0, edges: none}, {name: z2, offset: 0x28, kind: f32, default: 3.0, edges: none}, {name: ok2, offset: 0x2C, kind: int, default: 1, edges: none},
+      {name: x3, offset: 0x30, kind: f32, default: 100.0, edges: none}, {name: ok3, offset: 0x3C, kind: int, default: 1, edges: none}]}
+  - {name: spawned, kind: global, address: 0x014A41C0, size: 0x18, fill: 0}
+capture: [eax, "mem:0x014A41C4:0x14"]
+cases:
+  - {}
+  - {reconcile: 0}
+  - {reconcile: 0, template: 7}
+  - {reconcile: 0, template: 0}
+  - {reconcile: 0x100}
+  - {count: {n: 0}}
+  - {count: {n: -1}, template: 7}
+  - {template: -8}
+  - {template: 8}
+  - {templates: {t1: 5}, count: {n: 2}}
+  - {places: {x1: 4.0, z1: 4.0}}
+  - {places: {x1: 4.1, z1: 4.0}}
+  - {places: {x1: 3.999999, z1: 4.0}}
+  - {places: {x1: "nan"}}
+  - {places: {y1: "inf"}}
+  - {places: {ok1: 0}, count: {n: 2}}
+  - {places: {ok1: 0x100}, count: {n: 1}}
+  - {count: {n: 3}, places: {x1: 50.0, x2: 50.0}}
+  - {count: {n: 2}, rows_a: {r1: 0x014A4340}}
+  - {count: {n: 2}, rows_b: {r1: 0x014A4340}}
+  - {rows_a: {r1: 0x014A4300}, rows_b: {r1: 0x014A4340}}
+  - {rows_b: {r1: 0x014A4300}}
