@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x005fc8d0
 # name: tank engine model, parameters (slot +0x14)
-# spec_sha256: 64d27f14ba5056b7fc7c93131c0af1b8b8dab678cc39f5038f14993d0880e56d
+# spec_sha256: 59a3f1d6e723f08b12a5a263427944a7bc680e92fd8e5ce1f3421639e65a8225
 # convention: thiscall
 # pops: 4
 # fpu_cw: 0x027f
