@@ -668,6 +668,88 @@ mod fn_vectors_precache_formats {
     manager_init!(fn_007589a0_texture_manager, "../tests/fn_vectors/007589a0.vec", "0x007589a0", Kind::Texture, 0x00BA_FFA8);
     manager_init!(fn_00758e10_display_manager, "../tests/fn_vectors/00758e10.vec", "0x00758e10", Kind::DisplayList, 0x00BD_7350);
 
+    /// A run of padding for file position `pos`, with its stack bytes numbered from 0x80 so that a moved byte shows.
+    fn numbered_pad(pos: usize) -> Vec<u8> {
+        (0..pos.next_multiple_of(16) - pos).map(|i| if i == 0 { PAD_MARK } else { 0x80 + i as u8 }).collect()
+    }
+
+    /// The offsets at which two files of one length differ.
+    fn differing(a: &[u8], b: &[u8]) -> Vec<usize> {
+        assert_eq!(a.len(), b.len());
+        (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+    }
+
+    /// Changing one parsed field changes that field's bytes, in the table too where the table repeats it, and no others.
+    #[test]
+    fn write_changes_only_the_bytes_of_the_field_changed() {
+        const FLIP: u32 = 0xA5A5_A5A4; // every byte changes, the NO_DATA bit does not
+        for kind in Kind::ALL {
+            // Words after the third, sized so that each record's data block is 8 bytes.
+            let (words, data_len, length_word): (Vec<u32>, usize, Option<usize>) = match kind {
+                Kind::Texture => ((0x100..0x10A).collect(), 0, None),
+                Kind::Surface => ((0x200..0x207).collect(), 8, None),
+                Kind::IndexBuffer | Kind::VertexBuffer => (vec![0x300, 0x301, 0x302, 8], 8, Some(3)),
+                Kind::VertexDecl => (vec![1], 8, Some(0)),
+                Kind::DisplayList => (vec![2], 8, Some(0)),
+                Kind::VertexShader | Kind::PixelShader => (Vec::new(), 0, None),
+            };
+            let header = kind.header_size();
+            let mut pos = FILE_HEADER + 2 * TABLE_ENTRY;
+            let (mut records, mut header_at, mut data_at) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 0..2u32 {
+                let header_pad = numbered_pad(pos);
+                pos += header_pad.len();
+                header_at.push(pos);
+                pos += header;
+                let body = Body::from_words(kind, &words).expect("body");
+                records.push(Record { id: 0x1000 + i, flags: 1, stale_pointer: 0x2000 + i, body, header_pad, data: None });
+            }
+            for r in &mut records {
+                let pad = numbered_pad(pos);
+                pos += pad.len();
+                data_at.push(pos);
+                pos += data_len;
+                r.data = Some(Payload { pad, bytes: (1..=data_len as u8).collect() });
+            }
+            let file = Precache { kind, records, tail_pad: numbered_pad(pos) };
+            let bytes = write(&file).expect("write");
+            assert_eq!(read(&bytes).expect("read"), file, "{}", kind.stem());
+
+            let word_at = |at: usize| at..at + 4;
+            for i in 0..2 {
+                let (entry, at) = (FILE_HEADER + i * TABLE_ENTRY, header_at[i]);
+                let changed = |edit: &dyn Fn(&mut Record)| {
+                    let mut other = file.clone();
+                    edit(&mut other.records[i]);
+                    write(&other).map(|out| differing(&bytes, &out))
+                };
+                let id: Vec<usize> = word_at(entry).chain(word_at(at)).collect();
+                assert_eq!(changed(&|r| r.id ^= FLIP), Ok(id), "{} id {i}", kind.stem());
+                let flags: Vec<usize> = word_at(entry + 4).chain(word_at(at + 4)).collect();
+                assert_eq!(changed(&|r| r.flags ^= FLIP), Ok(flags), "{} flags {i}", kind.stem());
+                let pointer: Vec<usize> = word_at(at + 8).collect();
+                assert_eq!(changed(&|r| r.stale_pointer ^= FLIP), Ok(pointer), "{} pointer {i}", kind.stem());
+                for k in 0..words.len() {
+                    let got = changed(&|r| {
+                        let mut other = words.clone();
+                        other[k] ^= FLIP;
+                        r.body = Body::from_words(kind, &other).expect("body");
+                    });
+                    if length_word == Some(k) {
+                        assert!(got.is_err(), "{} length word {i}: {got:?}", kind.stem());
+                    } else {
+                        let want: Vec<usize> = word_at(at + 12 + 4 * k).collect();
+                        assert_eq!(got, Ok(want), "{} word {k} of record {i}", kind.stem());
+                    }
+                }
+                for j in 0..data_len {
+                    let got = changed(&|r| r.data.as_mut().expect("data").bytes[j] ^= 0xFF);
+                    assert_eq!(got, Ok(vec![data_at[i] + j]), "{} data byte {j} of record {i}", kind.stem());
+                }
+            }
+        }
+    }
+
     /// Every precache file of the installed game reads whole and writes back the same bytes.
     #[cfg(feature = "retail")]
     #[test]
