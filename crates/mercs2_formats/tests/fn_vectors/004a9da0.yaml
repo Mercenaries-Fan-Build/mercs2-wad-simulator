@@ -182,8 +182,8 @@ cases:
   - {drawbuf: {n0: 1, l0: 5, h0: 2, n1: 1, l1: 4, h1: 4}}
   # exactly 4 vertices (one unrolled pass), 5 (one pass and one scalar), 3 (scalar only)
   - {drawbuf: {n0: 1, l0: 0, h0: 3, n1: 1, l1: 0, h1: 4, n2: 1, l2: 0, h2: 2}}
-  # halves 0xFFFF on every axis of vertex 1, the other vertices positive (x, y, z of vertex 0 and 2) so that 0.0 would lower a min: draw 0
+  # halves 0xFFFF on every axis of vertex 1, vertices 0, 2 and 3 positive on every axis so that 0.0 would lower a min: draw 0
   # (vertices 0..1, the scalar loop) takes vertex 0 alone, draw 1 (vertex 1 alone) keeps the initial +-60000, draw 2 (vertices 0..3, the
   # unrolled loop) skips vertex 1
-  - {verts: {x1: 0xFFFF, y1: 0xFFFF, z1: 0xFFFF}, drawbuf: {n0: 1, l0: 0, h0: 1, n1: 1, l1: 1, h1: 1, n2: 1, l2: 0, h2: 3}}
+  - {verts: {x1: 0xFFFF, y1: 0xFFFF, z1: 0xFFFF, x3: 0x3C01, y3: 0x4901, z3: 0x5641}, drawbuf: {n0: 1, l0: 0, h0: 1, n1: 1, l1: 1, h1: 1, n2: 1, l2: 0, h2: 3}}
 generate: {seed: 9, count: 140, edges: false}
