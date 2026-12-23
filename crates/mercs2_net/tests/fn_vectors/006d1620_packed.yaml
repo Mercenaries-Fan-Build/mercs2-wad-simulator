@@ -1,0 +1,22 @@
+name: "0x6D1620: EAX = pose record; 0x6D0B60, then the three angle bytes and a zero position at +0x11"
+function: 0x006d1620
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: EAX record. Calls 0x6D0B60 (EAX = record; its stubs below), clears the low four bits of the u16 at +0x1C, calls 0x407840
+#   (floor) of 127.5 (0xBEB488 = 0x42FF0000) and stores the truncated low byte (0x7F) at +0x19, +0x1A, +0x1B (FISTP under the
+#   truncating control word), calls 0x6D2DD0 with EAX = &(0,0,0) and ESI = record+0x11. 0x407840 runs as the exe has it, through
+#   msvcr80's floor (services on). Returns nothing. No branch.
+# This variant runs both packers as the exe has them and captures the record's packed bytes.
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - name: rec
+    kind: inout
+    reg: eax
+    size: 0x40
+capture: ["out:rec"]
+cases:
+  - {rec: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+generate: {seed: 0x6D1620, count: 20, edges: true}
