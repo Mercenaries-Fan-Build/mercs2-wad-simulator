@@ -6,8 +6,13 @@
 //!
 //! A [`Loader`] is one such function: the fields it reads in order with their defaults, the record words it builds,
 //! and where it stores them. [`Loader::load`] reads through a [`FieldReader`] (the readers' seam) and returns what the
-//! exe passes to the container. A loader's container insert (the count and notification that follow `0x64A600`) is
-//! the container host's and is not here.
+//! exe passes to the container; [`Loader::after_insert`] is what the loader does after the insert. Every loader returns
+//! [`LOADED`].
+
+use crate::template_records::{Call, State, POOL_COUNTER_AT, POOL_ID_BELOW};
+
+/// What every loader returns in `eax`.
+pub const LOADED: u32 = 1;
 
 /// What one named-field read asks of the reader.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +25,8 @@ pub enum Kind {
     Enum { table: &'static str, default: Option<&'static str> },
     /// `FUN_00656890(default)`: one bit of the field's word.
     Bit(i32),
+    /// `FUN_00656610(default)`: three floats. A null default pointer answers zeros.
+    Vec3([f32; 3]),
 }
 
 /// One field a loader reads.
@@ -34,6 +41,8 @@ pub struct Field {
 pub enum Word {
     /// The value the loader read at this index of its fields.
     Field(usize),
+    /// One axis (0, 1, 2) of the vector read at this index of its fields.
+    Axis(usize, usize),
     /// A stack word the loader never writes.
     Unwritten,
     /// A stack word the loader clears bit 0 of (`and [esp+..], 0xFFFFFFFE`) and otherwise never writes.
@@ -74,6 +83,9 @@ pub trait FieldReader {
     fn enumeration(&mut self, name: &str, table: &str, default: Option<&str>) -> u32;
     /// `FUN_00656890`.
     fn bit(&mut self, name: &str, default: i32) -> i32;
+    /// `FUN_00656610`: a field whose table entry has type 10 is read; any other, or none, answers the default without a
+    /// seek.
+    fn vec3(&mut self, name: &str, default: [f32; 3]) -> [f32; 3];
     /// The seek every loader ends its reads with: to `0xEDC6C8 + 0xEDBABC`, the start of the record.
     fn seek_record(&mut self);
 }
@@ -107,11 +119,13 @@ impl Loader {
     pub fn load(&self, entity: u32, reader: &mut dyn FieldReader) -> Loaded {
         let mut values = Vec::with_capacity(self.fields.len());
         for f in self.fields {
+            let word = |w: u32| [w, 0, 0];
             values.push(match f.kind {
-                Kind::Int(d) => reader.int(f.name, d) as u32,
-                Kind::Float(d) => reader.float(f.name, d).to_bits(),
-                Kind::Enum { table, default } => reader.enumeration(f.name, table, default),
-                Kind::Bit(d) => reader.bit(f.name, d) as u32,
+                Kind::Int(d) => word(reader.int(f.name, d) as u32),
+                Kind::Float(d) => word(reader.float(f.name, d).to_bits()),
+                Kind::Enum { table, default } => word(reader.enumeration(f.name, table, default)),
+                Kind::Bit(d) => word(reader.bit(f.name, d) as u32),
+                Kind::Vec3(d) => reader.vec3(f.name, d).map(f32::to_bits),
             });
         }
         reader.seek_record();
@@ -119,17 +133,35 @@ impl Loader {
             .record
             .iter()
             .map(|w| match *w {
-                Word::Field(i) => Cell::Set(values[i]),
+                Word::Field(i) => Cell::Set(values[i][0]),
+                Word::Axis(i, axis) => Cell::Set(values[i][axis]),
                 Word::Unwritten => Cell::Unwritten,
                 Word::Bit0Cleared => Cell::ClearBit0,
-                Word::Bit0Of(i) => Cell::Bit0(values[i] & 1 != 0),
+                Word::Bit0Of(i) => Cell::Bit0(values[i][0] & 1 != 0),
             })
             .collect();
         let (container, key) = match self.store {
             Store::Entity { container } => (container, None),
-            Store::Keyed { container, key_field } => (container, Some(values[key_field])),
+            Store::Keyed { container, key_field } => (container, Some(values[key_field][0])),
         };
         Loaded { container, entity, key, record }
+    }
+
+    /// What the loader does once its insert has returned. After `FUN_0064A600`, when the insert added a key
+    /// ([`State::grew`]: the container's count word at `+0x04` changed): one is added to the container's counter at
+    /// `+0x30`, and, when `DAT_00CFB58A` is set, `FUN_00665590(entity, (short) word at container - 0x14)` is called.
+    /// A replaced key, and every `FUN_00649180` loader, does neither. The calls are returned for the caller to make.
+    pub fn after_insert(&self, entity: u32, state: State) -> Vec<Call> {
+        let mut calls = Vec::new();
+        if let Store::Entity { container } = self.store {
+            if state.grew {
+                calls.push(Call::Count { at: container + POOL_COUNTER_AT });
+                if state.notify {
+                    calls.push(Call::Notify { key: entity, id_at: container - POOL_ID_BELOW });
+                }
+            }
+        }
+        calls
     }
 }
 
