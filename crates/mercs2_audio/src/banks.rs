@@ -991,8 +991,12 @@ mod fn_vectors_t_banks {
         }
     }
 
+    /// The port's manager holds what the exe's does, and the exe wrote none of the bytes around byte `+5` (the one
+    /// header byte it writes, with no port item).
     fn check(c: &Case, port: &BankManager) {
-        assert_eq!(state_of(port), state_of(&manager_of(&c.outputs[0])), "case {}", c.index);
+        let (input, out) = (&c.inputs[0], &c.outputs[0]);
+        assert_eq!(state_of(port), state_of(&manager_of(out)), "case {}", c.index);
+        assert_eq!((&input[..5], &input[6..8]), (&out[..5], &out[6..8]), "case {} the manager's header", c.index);
     }
 
     /// A call's callback words as the port's one id: none when both words are 0.
