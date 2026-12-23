@@ -1,6 +1,6 @@
 //! `fn-vectors` of the exe's own bytes for the job `r5_suspect`: the `Suspect` rows.
 
-use mercs2_ai::stimulus::{accuse, run_down_suspects, Deed, SuspectRows};
+use mercs2_ai::stimulus::{accuse, run_down_suspects, Deed, Record, SuspectRows};
 
 mod support {
     use mercs2_formats::fn_vectors::{Case, Vectors};
@@ -104,6 +104,21 @@ impl SuspectRows for Table {
             self.put(k, r);
             j = (j + 1) % n;
         }
+    }
+}
+
+#[test]
+fn fn_00588c20_set_life() {
+    let v = load("00588c20.vec", 0x0058_8C20);
+    for c in &v.cases {
+        let before = words(&c.inputs[arg(&v, "rec")]);
+        let range = c.input_f32(arg(&v, "range"));
+        let mut r = Record { kind: before[0x50 / 4], life: f32::from_bits(before[0x64 / 4]), ..Record::default() };
+        r.set_life(range);
+        let mut want = before;
+        want[0x50 / 4] = r.kind;
+        want[0x64 / 4] = r.life.to_bits();
+        assert_eq!(output_words(&v, c, "this"), want, "case {}: range {range}", c.index);
     }
 }
 
