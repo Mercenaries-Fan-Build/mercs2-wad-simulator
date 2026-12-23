@@ -11,8 +11,8 @@
 #     copies its bytes to a sink.
 # Branches: count 0 (0), wrong magic (1), short header (2), short table (8), short record header (9), a ReadData that
 # meets the end of the file (10: Load still returns true), records with and without data, a table entry whose flags
-# are not the header's (11), a data size under and over the header's length (12, 13). The log keeps its format pointer
-# at [0x019F0808].
+# are not the header's (11), a data size under and over the header's length (12, 13), a block in the file that the
+# header's flags leave unread (14). The log keeps its format pointer at [0x019F0808].
 function: 0x00759350
 convention: thiscall
 fpu_cw: 0x027F
@@ -197,4 +197,9 @@ cases:
   - mgr: {hsize: 0x1c}
     n: 13
     file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w06: 0x30, w08: 0x50, w0a: 16, w0c: 0x0CD5B660, w0e: 0x0CD5C000, w0f: 101, w10: 520, w12: 8, w13: 0x58, w14: 0x00010000, w15: 0x00030002, w16: 0x00050004, w17: 0x00070006}
+    vars: {end: 0x60, d3d: 0x019F4000, vt: 0x019F3040}
+  # 14: a data block in the file (table flags 1) that Load does not read (header flags 3)
+  - mgr: {hsize: 0x1c}
+    n: 14
+    file: {w00: 0x50524543, w01: 2, w02: 1, w03: 0x1c, w04: 0x0CD5B660, w05: 1, w06: 0x30, w08: 0x50, w0a: 16, w0c: 0x0CD5B660, w0d: 3, w0e: 0x0CD5C000, w0f: 101, w10: 520, w12: 16, w13: 0x58, w14: 0x00010000, w15: 0x00030002, w16: 0x00050004, w17: 0x00070006}
     vars: {end: 0x60, d3d: 0x019F4000, vt: 0x019F3040}
