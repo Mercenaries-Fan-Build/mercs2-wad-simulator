@@ -1,0 +1,18 @@
+# 0x42DE80 (eax = the proxy, edi = a 16-float transform): place_phantom_transform. [proxy+0xE0] the step context (+0x40C = 6),
+# [[proxy+0x30]+0x18] the phantom's transform. 0x41F2C0 runs as the exe's code.
+function: 0x0042de80
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: proxy, kind: in, size: 0xF0, reg: eax, fields: [
+      {name: phantom, offset: 0x30, kind: ptr, to: phantom},
+      {name: ctx, offset: 0xE0, kind: ptr, to: ctx}]}
+  - {name: from, kind: in, size: 0x40, reg: edi}
+  - {name: phantom, kind: heap, size: 0x20, fields: [{name: motion, offset: 0x18, kind: ptr, to: xf}]}
+  - {name: xf, kind: heap, size: 0x40}
+  - {name: ctx, kind: heap, size: 0x410}
+capture: ["out:xf", "out:ctx"]
+cases:
+  - {}
+  - {from: "0100807f010080ff0000c07f0000807f000080ff0100000000000080ffff7f7f0100807f0000803f000000400000404000008040000000000000803f0200807f"}
+generate: {seed: 14, count: 40, edges: true}
