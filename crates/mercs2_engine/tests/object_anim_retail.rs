@@ -11,7 +11,7 @@ use mercs2_engine::asset::AssetSource;
 use mercs2_engine::game_world::{clip_event_list, load_clip, StreamingWorld};
 use mercs2_engine::havok::ShownWheels;
 use mercs2_engine::object_anim::ObjectAnimationController;
-use mercs2_engine::pose::{bind_qs, compose, pose_wheels, ShownWheel};
+use mercs2_engine::pose::{bind_qs, compose, pose_wheels, ShownTurret, ShownTurrets, ShownWheel};
 use mercs2_engine::script::{Guid, ScriptHost};
 use mercs2_engine::script_host::GameScriptHost;
 use mercs2_formats::hash::pandemic_hash_m2;
@@ -60,6 +60,7 @@ fn hijack_clips() -> std::collections::BTreeMap<String, String> {
 /// A template's `_CarWheel` records, none for another vehicle.
 struct Records {
     wheels: Vec<mercs2_formats::car_physics::CarWheel>,
+    turret: Option<mercs2_formats::camera_turret::Turret>,
 }
 
 struct Scene {
@@ -84,7 +85,10 @@ impl Scene {
         let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
         let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
         let model = *templates.models.get(&template).expect("the template's ModelName");
-        let records = Records { wheels: templates.cars.get(&template).map(|c| c.wheels.clone()).unwrap_or_default() };
+        let records = Records {
+            wheels: templates.cars.get(&template).map(|c| c.wheels.clone()).unwrap_or_default(),
+            turret: templates.turrets.get(&template).and_then(|t| t.first().cloned()),
+        };
         let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         let guids = mercs2_engine::script::EngineHost::guids(&*host.borrow());
@@ -406,6 +410,63 @@ fn a_held_clip_leaves_the_cars_wheels_to_the_wheel_pose() {
         }
     }
     assert!(moved > 0.05, "no controllers: and the clip poses the rest: {moved}");
+}
+
+/// The roof gun's controller `BoneCtrlPhysicsActor` answers 1 in slot 7 (`0x685EC0`, the record's first word), below
+/// the clips' 8: a LAV3 turret the player has turned comes to what a held clip keys, on each of the passes that pose
+/// a car (its bone controllers with wheels, wheels alone) and on the pass of an entity with neither.
+#[test]
+fn a_held_clip_lies_over_a_turned_turret() {
+    let (scene, model, records) = Scene::of(LAV3);
+    let path = wad_path();
+    let mut w = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let rig = mercs2_engine::game_world::civ_skeleton_of(&mut w, model).unwrap_or_else(|e| panic!("{e}")).rig;
+    let (asset, clip) = load_clip(&mut w, pandemic_hash_m2(LAV3_CLIPS[0])).unwrap_or_else(|e| panic!("{e}"));
+    let turret = records.turret.expect("the LAV3's Turret record");
+    let tracks = &asset.clip.track_bones[..clip.num_tracks];
+    let bones = [turret.bone_yaw, turret.bone_pitch].map(|h| {
+        assert!(tracks.contains(&h), "the clip keys 0x{h:08X}");
+        rig.iter().position(|b| b.name_hash == h).expect("the turret's node")
+    });
+    let turned = ShownTurrets(vec![ShownTurret { yaw_bone: turret.bone_yaw, pitch_bone: turret.bone_pitch, yaw: 0.7, pitch: 0.3 }]);
+    let play = format!(r#"assert(Object.PlayAnimation(uVeh, "{}", false, "hijack", 0.2, true))"#, LAV3_CLIPS[0]);
+    // The palette: every pass writes it, the pass of wheels alone writes no node matrices.
+    let palette = || scene.ecs.borrow().get::<&SkinPalette>(scene.entity).expect("drawn").mats.clone();
+    let held = || {
+        scene.lua(&play);
+        for _ in 0..(clip.duration / DT) as usize + 8 {
+            scene.frame();
+        }
+        let posed = palette();
+        scene.lua("Object.StopAllAnimation(uVeh)");
+        scene.frame();
+        posed
+    };
+    scene.ecs.borrow_mut().insert_one(scene.entity, ShownWheels(Vec::new())).expect("the car");
+    for pass in ["bone controllers and wheels", "wheels", "neither"] {
+        match pass {
+            "wheels" => drop(scene.ecs.borrow_mut().remove_one::<mercs2_engine::prop_runtime::PropRuntime>(scene.entity).expect("the LAV3's doors")),
+            "neither" => drop(scene.ecs.borrow_mut().remove_one::<ShownWheels>(scene.entity).expect("its wheels")),
+            _ => {}
+        }
+        // The last clip of the pass before is gone: no turret, then the turret turned, with no clip.
+        let _ = scene.ecs.borrow_mut().remove_one::<ShownTurrets>(scene.entity);
+        let straight = held();
+        scene.frame();
+        let at_rest = palette();
+        scene.ecs.borrow_mut().insert_one(scene.entity, turned.clone()).expect("the car");
+        // The last pass leaves an entity with no clip alone, so its turret is seen after the clip.
+        let under = held();
+        for b in bones {
+            assert!(apart(&under[b], &straight[b]) < 1e-5, "{pass}: the held clip has node {b}, {:?} for {:?}", under[b], straight[b]);
+        }
+        if pass != "neither" {
+            let after = palette();
+            for b in bones {
+                assert!(apart(&after[b], &at_rest[b]) > 0.05, "{pass}: the control: the turned turret stands on node {b}");
+            }
+        }
+    }
 }
 
 /// `wifbriefingdata.lua`'s one actor that is not a human, the hero's chair: it is awake as `Pg.Spawn` returns, so
