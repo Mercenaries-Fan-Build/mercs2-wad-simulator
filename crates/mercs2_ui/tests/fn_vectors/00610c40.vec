@@ -1,0 +1,45 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00610c40
+# spec_sha256: 3342a36f14950b19503d8fca7bd656df5e87e82834227759d1d6325dc07bcc10
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: kind:int,out:out4
+# captures: out:out,calls
+# cases: 17
+# stub: 0 g0 at=0x00435fd0 args=
+# stub: 1 g1 at=0x00441830 args=
+# stub: 2 g2 at=0x00439280 args=
+# stub: 3 g3 at=0x00439f00 args=
+# stub: 4 g4 at=0x00435400 args=
+# stub_args: 0 g0 unchecked the exe's code at 0x00435fd0 does not settle it: an indirect jump at 0x00435fd1: where it goes is not in the code
+# stub_args: 1 g1 unchecked the exe's code at 0x00441830 does not settle it: an indirect jump at 0x00441831: where it goes is not in the code
+# stub_args: 2 g2 unchecked the exe's code at 0x00439280 does not settle it: an indirect jump at 0x00439281: where it goes is not in the code
+# stub_args: 3 g3 unchecked the exe's code at 0x00439f00 does not settle it: an indirect jump at 0x00439f01: where it goes is not in the code
+# stub_args: 4 g4 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00435400 does not say how many arguments its callers push
+# via: 2,14 | stub g0x1
+# via: 3 | stub g1x1
+# via: 4 | stub g2x1
+# via: 8 | stub g3x1
+# via: 10,15 | stub g4x1
+0	returned	-	00000000,	cdcdcdcd,00000000
+1	returned	-	01000000,	cdcdcdcd,00000000
+2	returned	-	02000000,	00010000,0100000000000000580c6100
+3	returned	-	03000000,	01010000,0100000001000000640c6100
+4	returned	-	04000000,	02010000,0100000002000000700c6100
+5	returned	-	05000000,	cdcdcdcd,00000000
+6	returned	-	06000000,	cdcdcdcd,00000000
+7	returned	-	07000000,	cdcdcdcd,00000000
+8	returned	-	08000000,	03010000,01000000030000007c0c6100
+9	returned	-	09000000,	cdcdcdcd,00000000
+10	returned	-	0a000000,	04010000,0100000004000000880c6100
+11	returned	-	0b000000,	cdcdcdcd,00000000
+12	returned	-	ff000000,	cdcdcdcd,00000000
+13	returned	-	00010000,	cdcdcdcd,00000000
+14	returned	-	02010000,	00010000,0100000000000000580c6100
+15	returned	-	0a563412,	04010000,0100000004000000880c6100
+16	returned	-	ffffffff,	cdcdcdcd,00000000
