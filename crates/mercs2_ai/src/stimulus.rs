@@ -1394,6 +1394,254 @@ pub fn run_down_suspects(rows: &mut dyn SuspectRows, dt: f32) {
     }
 }
 
+// ─── what soldiers notice of a frame ────────────────────────────────────────────────────────────────────────────────────
+
+/// A message of the hit ring as `0x58A800` reads it (`+0x00`, `+0x04`, `+0x24`, `+0x30` of its 0x5C bytes): the noise of a
+/// round that hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Noise {
+    pub round: u32,
+    pub hit: u32,
+    pub at: [f32; 3],
+    pub way: [f32; 3],
+}
+
+/// A message of one of the two sound queues (`0x423AC0`'s of 32 bytes, popped by `0x58C600`, and `0x446340`'s of 28,
+/// popped by `0x58C7C0`): its first two words. Order 0 starts a sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundPost {
+    pub order: u32,
+    pub object: u32,
+}
+
+/// A record of the death queue (`0x4D5140` posts its 12 bytes, `0x4B2230` pops them): who died (`+0x00`) and the word at
+/// `+0x08`, which `0x5234F0` copies from the kill record's blamed guid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeathPost {
+    pub guid: u32,
+    pub blamed: u32,
+}
+
+/// An event of the link queue as `0x58A800` reads it: its kind (`+0x0C`) and guid (`+0x10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkPost {
+    pub kind: u32,
+    pub guid: u32,
+}
+
+/// A message of the weapon event queue (`0x520DB0`'s, popped by `0x4F4050`): the weapon (`+0x00`) and the event
+/// (`+0x04`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeaponPost {
+    pub weapon: u32,
+    pub event: u32,
+}
+
+/// What this frame's readers of `0x58A800` take from their queues, each in its queue's order.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Events<'a> {
+    pub noises: &'a [Noise],
+    pub sounds: &'a [SoundPost],
+    pub engine_sounds: &'a [SoundPost],
+    /// What `0x58A610` takes ([`Store::hear_hits`]).
+    pub damage_waiting: i32,
+    pub damage: &'a [[u8; 64]],
+    pub deaths: &'a [DeathPost],
+    pub links: &'a [LinkPost],
+    pub weapons: &'a [WeaponPost],
+}
+
+/// What `0x58A800`'s arms ask of the world, beside what the record of a hit does.
+pub trait EventWorld: HitWorld {
+    /// `0x5857E0` on `0x17BD7B8`: whether `guid` has a `FactionValue` row.
+    fn has_faction_value(&self, guid: u32) -> bool;
+    /// `0x5857E0` on `0x17BEC08`: the owner (`+0x18`) and the byte `+0x26` of `guid`'s `RuntimeWeapon` row.
+    fn runtime_weapon(&self, guid: u32) -> Option<(u32, u8)>;
+    /// `0x5857E0` on `0x17BC688`: the word `+0x04` of `guid`'s `WeaponEffects` row, whose `Stimulus` row says how far the
+    /// weapon is heard.
+    fn weapon_effects_stimulus(&self, guid: u32) -> Option<u32>;
+    /// `0x442820`: the RuntimePhysicalLink owner of `guid`, 0 for none.
+    fn link_owner(&self, guid: u32) -> u32;
+}
+
+/// `[0xB977D0]`, `[0xB9B980]`: how far the noise of a hit is heard and seen.
+const NOISE_HEARD: f32 = 30.0;
+const NOISE_SEEN: f32 = 20.0;
+/// `[0xB977CC]`: a sound that starts makes its object heard from at least this far.
+const SOUND_HEARD: f32 = 15.0;
+/// `[0xB9B724]`: a death is heard from at least this far, and a weapon with no row of its own is seen from this far.
+const DEATH_HEARD: f32 = 40.0;
+const WEAPON_SEEN: f32 = 40.0;
+/// `[0xB977D0]`: how far a weapon with no row of its own is heard.
+const WEAPON_HEARD: f32 = 30.0;
+/// `[0xB9B700]`: how long the record of a link event of kind 3 lives.
+const LINK_LIFE: f32 = 5.0;
+/// The kind of link event a record is made for (`0x58ACA4`).
+const LINK_NOTICED: u32 = 3;
+/// The two weapon events a record is made for (`0x58AD73`, `0x58AD7A`; the names of the hashes are not read).
+const WEAPON_NOTICED: [u32; 2] = [0x2C49_ADC9, 0x603E_7B14];
+
+impl Store {
+    /// `0x58A800` (a byte on the stack, the caller cleans; `0x58B1B0` and `0x4C9C10` pass `dt == 0` as `drain`): the
+    /// records this frame's events leave. Nothing while the system is not ready or does not run, or on a client. With
+    /// `drain` the queues are emptied and no arm makes anything. The arms in order:
+    ///
+    /// - a round's hit leaves a record of flags `0xB` at the point of the hit, heard from 30 and seen from 20, whose
+    ///   `+0x28` is the round's way, owner the round and source what it hit;
+    /// - a sound that starts, of either queue, on an object with a record: it is heard from at least 15, its `+0x80` is 2;
+    /// - the damage queue ([`Store::hear_hits`], then [`Store::hear_hit`]);
+    /// - a death leaves a record of flags `0x2B` on the dead ([`Store::make`]); one without a `Stimulus` row but with a
+    ///   `FactionValue` row is seen from four times the diagonal of its box, 1 without an object. It is heard from at least
+    ///   40, `+0x38` is who is blamed;
+    /// - a link event of kind 3 leaves a record of flags 7 one metre above the guid, its source the guid's link owner,
+    ///   that lives 5 seconds;
+    /// - a shot event of a gun with an owner, not of `+0x26 & 0xC == 4`: one record of type `0x13` for each weapon, under an
+    ///   id made of the weapon's guid, moved to the weapon with age 0 when it is there, else made at its place; its owner is
+    ///   the weapon's owner.
+    pub fn make_from_events<W: EventWorld>(&mut self, world: &W, client: bool, drain: bool, events: &Events) {
+        if !self.system.ready || client || !self.system.running {
+            return;
+        }
+        if !drain {
+            for n in events.noises {
+                self.notice_noise(client, n);
+            }
+            for s in events.sounds.iter().chain(events.engine_sounds) {
+                self.notice_sound(s);
+            }
+        }
+        self.hear_hits(events.damage_waiting, drain, events.damage, &mut |store, hit| {
+            store.hear_hit(world, client, hit);
+        });
+        if drain {
+            return;
+        }
+        for d in events.deaths {
+            self.notice_death(world, client, d);
+        }
+        for l in events.links {
+            self.notice_link(world, client, l);
+        }
+        for w in events.weapons {
+            self.notice_shot(world, client, w);
+        }
+    }
+
+    /// `0x58A868..0x58A996`
+    fn notice_noise(&mut self, client: bool, n: &Noise) {
+        let Some(id) = self.alloc(client) else { return };
+        self.insert(id, 0xB, 0, 0, 0.0);
+        let Some(r) = self.record_mut(id) else { return };
+        r.heard = NOISE_HEARD;
+        r.seen = NOISE_SEEN;
+        r.at = n.at;
+        r.rot = [0.0, 0.0, 0.0, ONE];
+        // `0x58A8F3..0x58A931`: one above the larger of 1 and what it was
+        r.stamp = r.stamp.max(1).wrapping_add(1);
+        r.sound = n.way;
+        r.owner = n.round;
+        r.source = n.hit;
+    }
+
+    /// `0x58A9E8..0x58AA46`, and `0x58AA80..0x58AAE0` for the second queue.
+    fn notice_sound(&mut self, s: &SoundPost) {
+        if s.order != 0 {
+            return;
+        }
+        let Some(id) = self.find(s.object as i32) else { return };
+        let Some(r) = self.record_mut(id) else { return };
+        // `COMISS 15, heard`; `JBE`: a heard distance that is NaN stays
+        if SOUND_HEARD > r.heard {
+            r.heard = SOUND_HEARD;
+        }
+        r.timers[2] = TWO;
+    }
+
+    /// `0x58AB30..0x58AC4D`
+    fn notice_death(&mut self, world: &dyn EventWorld, client: bool, d: &DeathPost) {
+        let row = world.stimulus_row(d.guid);
+        let mut range = 0.0;
+        if row.is_none() && world.has_faction_value(d.guid) {
+            range = match world.object_box(d.guid) {
+                None => ONE,
+                Some(b) => {
+                    let v = b.max - b.min;
+                    let squared = (v.z * v.z + v.y * v.y) + v.x * v.x;
+                    (f64::from(squared).sqrt() * f64::from(RANGE_PER_SIZE)) as f32
+                }
+            };
+        }
+        let Some(id) = self.make(world, client, Making { guid: d.guid, flags: 0x2B, flags2: 0, range, row }) else { return };
+        let Some(r) = self.record_mut(id) else { return };
+        r.owner = d.guid;
+        r.blamed = d.blamed;
+        if DEATH_HEARD > r.heard {
+            r.heard = DEATH_HEARD;
+        }
+        r.timers[2] = TWO;
+    }
+
+    /// `0x58ACA0..0x58AD12`
+    fn notice_link(&mut self, world: &dyn EventWorld, client: bool, l: &LinkPost) {
+        if l.kind != LINK_NOTICED {
+            return;
+        }
+        let Some(id) = self.make(world, client, Making { guid: l.guid, flags: 7, flags2: 0, range: 0.0, row: None }) else { return };
+        let source = world.link_owner(l.guid);
+        let Some(r) = self.record_mut(id) else { return };
+        r.at[1] += ONE;
+        r.stamp = r.stamp.wrapping_add(1);
+        r.owner = l.guid;
+        r.source = source;
+        r.set_life(LINK_LIFE);
+    }
+
+    /// `0x58AD67..0x58AECC`
+    fn notice_shot(&mut self, world: &dyn EventWorld, client: bool, w: &WeaponPost) {
+        if !WEAPON_NOTICED.contains(&w.event) {
+            return;
+        }
+        let Some((owner, flags)) = world.runtime_weapon(w.weapon) else { return };
+        if flags & 3 != 0 || owner == 0 || flags & 0xC == 4 {
+            return;
+        }
+        let Some(tr) = world.transform(w.weapon) else { return };
+        // `0x58ADCF..0x58ADE3`: the guid through a linear congruence until it is below the pool's ids
+        let mut key = w.weapon;
+        loop {
+            key = key.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+            if (key as i32) < POOL_FIRST_ID {
+                break;
+            }
+        }
+        let id = match self.find(key as i32) {
+            Some(id) => {
+                if let Some(r) = self.record_mut(id) {
+                    // `0x56F160`
+                    r.at = tr.pos.map(fld_fstp);
+                    r.rot = tr.rot;
+                    r.stamp = r.stamp.max(tr.stamp).wrapping_add(1);
+                    r.age = 0.0;
+                }
+                Some(id)
+            }
+            None => {
+                let [seen, heard] = world
+                    .weapon_effects_stimulus(w.weapon)
+                    .and_then(|t| world.stimulus_row(t))
+                    .unwrap_or([WEAPON_SEEN, WEAPON_HEARD]);
+                let at = Transform { pos: tr.pos, stamp: 1, rot: [0.0, 0.0, 0.0, ONE] };
+                // `0x58AE5A..0x58AE95`: the two distances go to the stack through `fld` and `fstp`
+                let want = MakingAt { flags: 0x13, flags2: 0, heard: fld_fstp(heard), seen: fld_fstp(seen), range: 0.0, count: key as i32 };
+                self.make_at(client, &at, want)
+            }
+        };
+        if let Some(r) = id.and_then(|i| self.record_mut(i)) {
+            r.owner = owner;
+        }
+    }
+}
+
 // ─── the record a hit leaves ────────────────────────────────────────────────────────────────────────────────────────────
 
 /// What the maker of a hit's record asks of the world, beside what the blame does.
@@ -2242,5 +2490,217 @@ mod fn_vectors_r5_suspect {
             }
         }
         assert!(made > 40 && none > 5, "{made} {none}");
+    }
+
+    /// The world of spec `0058a800.yaml`: what its stand-ins answer from the case's blocks, and the guid each was last
+    /// asked for.
+    struct SpecWorld<'a> {
+        c: &'a mercs2_formats::fn_vectors::Case,
+        asked: std::cell::Cell<[u32; 4]>,
+        linked: std::cell::Cell<u32>,
+    }
+
+    const ROWS: usize = 34;
+    const ROW_STIM: usize = 35;
+    const ROW_WEAPON: usize = 36;
+    const ROW_EFFECTS: usize = 37;
+    const G_OBJECT: usize = 38;
+    const G_BOX: usize = 39;
+    const G_OWNER: usize = 40;
+    const G_TR: usize = 41;
+
+    impl SpecWorld<'_> {
+        fn w(&self, input: usize, o: usize) -> u32 {
+            word(&self.c.inputs[input], o)
+        }
+
+        fn f(&self, input: usize, o: usize) -> f32 {
+            f32::from_bits(self.w(input, o))
+        }
+
+        /// The row word of the container `i`, and the key it was asked for.
+        fn row(&self, i: usize, key: u32) -> bool {
+            let mut asked = self.asked.get();
+            asked[i] = key;
+            self.asked.set(asked);
+            self.w(ROWS, 4 * i) != 0
+        }
+    }
+
+    impl Places for SpecWorld<'_> {
+        fn transform(&self, _guid: u32) -> Option<Transform> {
+            let v = |o: usize| self.f(G_TR, o);
+            (self.c.inputs[G_TR][0] != 0).then(|| Transform { pos: [v(4), v(8), v(12)], stamp: self.w(G_TR, 16), rot: [v(20), v(24), v(28), v(32)] })
+        }
+        fn stimulus_row(&self, guid: u32) -> Option<[f32; 2]> {
+            self.row(0, guid).then(|| [self.f(ROW_STIM, 0), self.f(ROW_STIM, 4)])
+        }
+    }
+
+    impl BlameWorld for SpecWorld<'_> {
+        fn has_projectile_physics(&self, _guid: u32) -> bool {
+            false
+        }
+        fn damage_key(&self, _guid: u32) -> Option<u32> {
+            None
+        }
+        fn has_label(&self, _guid: u32, _label: u32) -> bool {
+            false
+        }
+        fn suspects(&self) -> Vec<(u32, [f32; 8])> {
+            Vec::new()
+        }
+        fn relation(&self, _of: u32, _toward: u32) -> f32 {
+            0.0
+        }
+        fn velocity(&self, _guid: u32) -> Option<[f32; 3]> {
+            None
+        }
+    }
+
+    impl HitWorld for SpecWorld<'_> {
+        fn object_box(&self, _guid: u32) -> Option<ObjectBox> {
+            let v = |o: usize| self.f(G_BOX, o);
+            (self.w(G_OBJECT, 0) != 0).then(|| {
+                let (min, max) = ([v(0), v(4), v(8)], [v(12), v(16), v(20)]);
+                ObjectBox { pos: Default::default(), quat: Default::default(), min: min.into(), max: max.into() }
+            })
+        }
+    }
+
+    impl EventWorld for SpecWorld<'_> {
+        fn has_faction_value(&self, guid: u32) -> bool {
+            self.row(1, guid)
+        }
+        fn runtime_weapon(&self, guid: u32) -> Option<(u32, u8)> {
+            self.row(2, guid).then(|| (self.w(ROW_WEAPON, 0x18), self.c.inputs[ROW_WEAPON][0x26]))
+        }
+        fn weapon_effects_stimulus(&self, guid: u32) -> Option<u32> {
+            self.row(3, guid).then(|| self.w(ROW_EFFECTS, 4))
+        }
+        fn link_owner(&self, guid: u32) -> u32 {
+            self.linked.set(guid);
+            self.w(G_OWNER, 0)
+        }
+    }
+
+    /// The allocator's blocks are this far apart.
+    const BLOCK: usize = 0xB0;
+    const HELD: u32 = 0x017C_9400;
+
+    /// `0x58A800` with the exe's own queue pops and makers: every record it makes and the held one (the list node apart),
+    /// the counts, the id pool, the keys its stand-ins were asked for, what each queue has left, and the call of
+    /// `0x58A610`.
+    #[test]
+    fn fn_0058a800_make_from_events() {
+        let v = load(include_str!("../tests/fn_vectors/0058a800.vec"), "0x0058a800");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let args = v.header("args").expect("args");
+        let names: Vec<&str> = args.split(',').map(|a| a.split(':').next().unwrap_or(a)).collect();
+        for (i, name) in [(ROWS, "rows"), (ROW_STIM, "row_stim"), (ROW_WEAPON, "row_weapon"), (ROW_EFFECTS, "row_effects"), (G_OBJECT, "g_object"), (G_BOX, "g_box"), (G_OWNER, "g_owner"), (G_TR, "g_tr")] {
+            assert_eq!(names[i], name);
+        }
+        let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("no argument {name}"));
+        let (mut made, mut gated, mut drained) = (0, 0, 0);
+        for c in ok {
+            let input = |name: &str| &c.inputs[at(name)];
+            let w = |name: &str, o: usize| word(input(name), o);
+            let f = |name: &str, o: usize| f32::from_bits(w(name, o));
+            let drain = w("drain", 0) != 0;
+            let (run, ready, client) = (input("g_run")[0] != 0, input("g_ready")[0] != 0, input("g_client")[0] != 0);
+            // how many records each queue holds for the subscriber
+            let waiting = |name: &str| {
+                let n = w(name, 0) as usize;
+                assert!(n <= 2, "case {}: {name} {n}", c.index);
+                n
+            };
+            let noises: Vec<Noise> = (0..waiting("hit_w"))
+                .map(|i| 0x5C * i)
+                .map(|b| Noise { round: w("hit_d", b), hit: w("hit_d", b + 4), at: [0x24, 0x28, 0x2C].map(|o| f("hit_d", b + o)), way: [0x30, 0x34, 0x38].map(|o| f("hit_d", b + o)) })
+                .collect();
+            let posts = |count: &str, data: &str, stride: usize| -> Vec<SoundPost> {
+                (0..waiting(count)).map(|i| SoundPost { order: w(data, stride * i), object: w(data, stride * i + 4) }).collect()
+            };
+            let (sounds, engine_sounds) = (posts("s1_w", "s1_d", 0x20), posts("s2_w", "s2_d", 0x1C));
+            let deaths: Vec<DeathPost> = (0..waiting("d_w")).map(|i| DeathPost { guid: w("d_d", 12 * i), blamed: w("d_d", 12 * i + 8) }).collect();
+            let links: Vec<LinkPost> = (0..waiting("l_w")).map(|i| LinkPost { kind: w("l_d", 0x24 * i + 0x0C), guid: w("l_d", 0x24 * i + 0x10) }).collect();
+            let weapons: Vec<WeaponPost> = (0..waiting("w_w")).map(|i| WeaponPost { weapon: w("w_d", 16 * i), event: w("w_d", 16 * i + 4) }).collect();
+            let events = Events { noises: &noises, sounds: &sounds, engine_sounds: &engine_sounds, damage_waiting: 0, damage: &[], deaths: &deaths, links: &links, weapons: &weapons };
+
+            let mut s = Store::default();
+            s.system.running = run;
+            s.system.ready = ready;
+            s.system.records = w("g_records", 0) as i32;
+            let count = w("g_count", 0) as i32;
+            let (pool, nexts) = (input("pool"), input("pnexts"));
+            s.system.pool = Some(IdPool { next: (0..16).map(|k| u16::from_le_bytes([nexts[2 * k], nexts[2 * k + 1]])).collect(), base: word(pool, 4) as i32, first: word(pool, 8), last: word(pool, 12) });
+            // the held record, under one sound id and, when the case says so, the weapon's id
+            let held = s.alloc(false).expect("a record");
+            let mut record = Record::default();
+            (record.flags, record.stamp, record.heard, record.age, record.timers[2]) = (w("held", 0), w("held", 0x14), f("held", 0x5C), f("held", 0x60), f("held", 0x80));
+            *s.record_mut(held).expect("the record") = record;
+            s.table_insert(w("k_sound", 0), Some(held));
+            if w("k_weapon", 0) != 0 {
+                assert_eq!(w("v_weapon", 0), HELD);
+                s.table_insert(w("k_weapon", 0), Some(held));
+            }
+            s.table_count = count;
+
+            let world = SpecWorld { c, asked: Default::default(), linked: Default::default() };
+            s.make_from_events(&world, client, drain, &events);
+
+            let out = |i: usize| &c.outputs[i];
+            let snan = c.inputs.iter().enumerate().filter(|(i, _)| [at("row_stim"), at("g_tr")].contains(i)).any(|(_, b)| {
+                (0..b.len() / 4).map(|k| f32::from_bits(word(b, 4 * k))).any(|x| x.is_nan() && x.to_bits() & 0x0040_0000 == 0)
+            });
+            let same = |what: &str, got: &Record, exe: &[u8]| {
+                let port = got.to_bytes();
+                for o in (0..Record::SIZE).step_by(4).filter(|o| !(0x88..0x94).contains(o)) {
+                    let loosened = snan && (0x58..=0x5C).contains(&o);
+                    assert_eq!(quieted(word(&port, o), loosened), quieted(word(exe, o), loosened), "case {}: {what} +{o:#x}", c.index);
+                }
+            };
+            // the held record's other bytes are what the case put there
+            let want_held = {
+                let port = s.record(held).expect("held").to_bytes();
+                let exe = out(1);
+                for o in [0x00, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x44, 0x5C, 0x60, 0x80] {
+                    assert_eq!(word(&port, o), word(exe, o), "case {}: the held record +{o:#x}", c.index);
+                }
+                exe
+            };
+            assert_eq!(want_held.len(), Record::SIZE);
+            let new: Vec<Record> = s.slab.iter().skip(1).filter_map(|r| *r).collect();
+            let blocks = out(0);
+            for (k, r) in new.iter().enumerate() {
+                same(&format!("record {k}"), r, &blocks[BLOCK * k..BLOCK * k + Record::SIZE]);
+            }
+            let rest = &blocks[BLOCK * new.len()..];
+            assert!(rest.iter().all(|&b| b == 0), "case {}: the exe made more than {} records", c.index, new.len());
+            made += new.len();
+            assert_eq!(s.table_count as u32, word(out(2), 0), "case {} [0x17B6FF8]", c.index);
+            assert_eq!(s.system.records as u32, word(out(3), 0), "case {} [0x1175E48]", c.index);
+            assert_eq!(u8::from(s.system.ready), out(4)[0], "case {} [0x1175E50]", c.index);
+            let asked = world.asked.get();
+            for (i, key) in asked.iter().enumerate() {
+                assert_eq!(*key, word(out(5), 4 * i), "case {}: the key asked of container {i}", c.index);
+            }
+            assert_eq!(world.linked.get(), word(out(6), 0), "case {}: the guid of 0x442820", c.index);
+            let ids = s.system.pool.as_ref().expect("the pool stays");
+            assert_eq!((ids.first, ids.last, ids.base as u32), (word(out(7), 8), word(out(7), 12), word(out(7), 4)), "case {} the id pool", c.index);
+            let off = !ready || client || !run;
+            for (i, name) in ["hit_w", "s1_w", "s2_w", "d_w", "l_w", "w_w"].iter().enumerate() {
+                let left = if off { w(name, 0) } else { 0 };
+                assert_eq!(word(out(8 + i), 0), left, "case {}: {name} left", c.index);
+            }
+            let calls = v.calls(c.index as usize, 14).expect("the calls decode");
+            let damage: Vec<_> = calls.iter().filter(|k| k.stub == "damage").map(|k| k.args[0].word & 0xFF).collect();
+            let want = if off { Vec::new() } else { vec![u32::from(drain)] };
+            assert_eq!(damage, want, "case {}: the call of 0x58A610", c.index);
+            gated += usize::from(off);
+            drained += usize::from(drain);
+        }
+        assert!(made >= 30 && gated >= 3 && drained >= 5, "{made} {gated} {drained}");
     }
 }
