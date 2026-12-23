@@ -1,0 +1,25 @@
+name: "0x41CCF0 (the body box cast) on a link whose body has no shape: 1.0 in xmm0"
+function: 0x0041ccf0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Stack: link, from, to. 0x41E6A0 (the link's box, run as it is: a SecuROM slot, then 0x41DC50 for the matrix and
+# 0x41D1C0 for the shape) answers 0 for a null shape, and the function returns [0xB9B664] (0x41CD24 -> 0x41CF7C).
+# The link: +0x34 the object whose +0x10 is the shape (null here), +0x38 the body whose +0xE0 is the transform,
+# +0x3C null. Cases: two transforms and segments; the answer depends on neither.
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+slots: auto
+imports: auto
+args:
+  - {name: link, kind: in, size: 0x60, fields: [
+      {name: object, offset: 0x34, kind: ptr, to: object},
+      {name: body, offset: 0x38, kind: ptr, to: body}]}
+  - {name: from, kind: in, size: 16, fields: [{name: fx, offset: 0, kind: f32}, {name: fy, offset: 4, kind: f32}, {name: fz, offset: 8, kind: f32}]}
+  - {name: to, kind: in, size: 16, fields: [{name: tx, offset: 0, kind: f32}, {name: ty, offset: 4, kind: f32}, {name: tz, offset: 8, kind: f32}]}
+  - {name: object, kind: heap, size: 0x40}
+  - {name: body, kind: heap, size: 0x140}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {from: {fx: 1.5, fy: -2.0, fz: 3.0}, to: {tx: 4.0, ty: 5.0, tz: -6.0}}
+  - {from: {fx: -100.0, fy: 0.0, fz: 0.0}, to: {tx: 100.0, ty: 0.0, tz: 0.0}}
