@@ -1,0 +1,51 @@
+# 0x0082D4B0: the stream table's slot +0x30: a free region node set to a range (RegionReads::create).
+#
+# Stack: file record, offset low, offset high, size; `ret 0x10`. ECX (the table) is not read.
+# Reads: [0x01176400] = the allocator (0x834550 pops the ring at +0x7C, under its critical section); then 0x8332F0 as the
+# exe has it (table [0x011763F4] live list).
+# Branches: ring empty or a null slot (JZ at 0x82D4C9) = the cases with head == tail and a null slot; else the node.
+function: 0x0082d4b0
+name: stream region node from the pool
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: rec, kind: inout, size: 8, fill: 0xA5, fields: [{name: refs, offset: 4, kind: u16}]}
+  - {name: lo, kind: int}
+  - {name: hi, kind: int}
+  - {name: size, kind: int}
+  - {name: alloc, kind: heap, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: -4, max: 20, edges: bounded, default: 3},
+      {name: cap, offset: 0x80, kind: int, min: 4, max: 4, edges: bounded},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 3, edges: bounded, default: 0},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 3, edges: bounded, default: 3},
+      {name: data, offset: 0x90, kind: ptr, to: slots}]}
+  - {name: slots, kind: heap, size: 0x10, fields: [
+      {name: s0, offset: 0, kind: ptr, to: n0},
+      {name: s1, offset: 4, kind: ptr, to: n1},
+      {name: s2, offset: 8, kind: ptr, to: n2},
+      {name: s3, offset: 12, kind: ptr, to: n3}]}
+  - {name: n0, kind: heap, size: 0xA0, fill: 0xA5}
+  - {name: n1, kind: heap, size: 0xA0, fill: 0xA5}
+  - {name: n2, kind: heap, size: 0xA0, fill: 0xA5}
+  - {name: n3, kind: heap, size: 0xA0, fill: 0xA5}
+  - {name: table, kind: heap, size: 0x60, fields: [
+      {name: lnext, offset: 0x20, kind: ptr, to: tail, at: 8},
+      {name: lprev, offset: 0x24, kind: ptr, to: tail, at: 8},
+      {name: lcount, offset: 0x2C, kind: int}]}
+  - {name: tail, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: tnext, offset: 8, kind: ptr, to: table, at: 0x20},
+      {name: tprev, offset: 0xC, kind: ptr, to: table, at: 0x20},
+      {name: tnode, offset: 0x10, kind: ptr, to: tail}]}
+  - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: galloc, kind: global, address: 0x01176400, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: alloc}]}
+capture: [eax, "out:alloc", "out:slots", "out:rec", "out:n0", "out:n1", "out:n2", "out:n3", "out:table", "out:tail"]
+cases:
+  - {lo: 0x1262DAF0, hi: 0, size: 65520}
+  - {lo: 5, hi: 0, size: 9, alloc: {head: 3, tail: 3, full: 0}}
+  - {lo: 5, hi: 0, size: 9, alloc: {head: 2, tail: 2, full: 1}}
+  - {lo: 5, hi: 0, size: 9, n0: null}
+  - {lo: 0x801, hi: 1, size: 0x800, rec: null, alloc: {head: 1}}
+generate: {seed: 82404, count: 60}
