@@ -6,9 +6,9 @@
 //! a state machine at `+0x160` (the current state index, then one object per state, the state listener at `+0x404`).
 //!
 //! The pose record is the per-player replicated pose the packers fill: `+0..8` the packed position delta (`0x6D2DD0`),
-//! `+8..` the packed velocity (`0x6D30F0`), `+0xC` flag bits, `+0x11..0x19` the packed zero delta of `0x6D1620`,
-//! `+0x19/+0x1A/+0x1B` three angle bytes, `+0x1C` flag bits (u16). The two packers are not in the port: the functions here
-//! reach them through [`PoseHost`], whose logging implementation prints one `[unported]` line per call.
+//! `+8..+0xC` the packed velocity (`0x6D30F0`), `+0xC` flag bits, `+0x11..0x19` the packed zero delta of `0x6D1620`,
+//! `+0x19/+0x1A/+0x1B` three angle bytes, `+0x1C` flag bits (u16). The functions here reach the two packers
+//! ([`pack_position`], [`pack_velocity`]) through [`PoseHost`], whose [`PosePackers`] implementation runs them.
 
 use mercs2_core::math::floor;
 
@@ -238,31 +238,68 @@ pub struct PoseRecord {
     pub bytes: [u8; POSE_RECORD_LEN],
 }
 
-/// The two packers the pose functions call; neither is in the port.
-pub trait PoseHost {
-    /// `0x6D2DD0` (`eax` = the three floats, `esi` = `dest`, eight bytes written): each float's offset from the lower end
-    /// of its range over the range's width, clamped to `0..1`, scaled and packed. Every range is -500 to 500.
-    fn pack_position(&mut self, delta: [f32; 3], dest: &mut [u8]);
-    /// `0x6D30F0` (`eax` = the three floats, one stacked `dest`): the velocity packer. Its ranges: x -50 to 50, y -100 to
-    /// 50, z -50 to 50.
-    fn pack_velocity(&mut self, v: [f32; 3], dest: &mut [u8]);
-}
-
-/// The host that stands where the packers are: logs one `[unported]` line per call and writes nothing.
-pub struct UnportedPoseHost;
-
-impl PoseHost for UnportedPoseHost {
-    fn pack_position(&mut self, delta: [f32; 3], _dest: &mut [u8]) {
-        println!("[unported] 0x006D2DD0 pose position pack of {:?}: record bytes not written", delta);
-    }
-
-    fn pack_velocity(&mut self, v: [f32; 3], _dest: &mut [u8]) {
-        println!("[unported] 0x006D30F0 pose velocity pack of {:?}: record bytes not written", v);
-    }
+/// The range each axis of a packed value is taken in: what a caller of the packers loads into `xmm1..xmm4` (x),
+/// `xmm5`/`xmm2` (y) and `xmm7`/`xmm3` (z), lower ends in `lo`, upper ends in `hi`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackRange {
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
 }
 
 /// The range edge `0x6D09E0` and `0x6D0B60` test and pack against: -500 (`0xBEAC34`) and 500 (`0xD2D820`).
 pub const POSE_POSITION_LIMIT: f32 = 500.0;
+
+/// The range `0x6D09E0`, `0x6D0B60` and `0x6D1620` give [`pack_position`].
+pub const POSE_POSITION_RANGE: PackRange =
+    PackRange { lo: [-POSE_POSITION_LIMIT; 3], hi: [POSE_POSITION_LIMIT; 3] };
+
+/// The range `0x6D0AD0` and `0x6D0B60` give [`pack_velocity`]: -50 (`0xBEAC30`), -100 (`0xBEAAE8`) and 50 (`0xB984AC`).
+pub const POSE_VELOCITY_RANGE: PackRange = PackRange { lo: [-50.0, -100.0, -50.0], hi: [50.0; 3] };
+
+/// One axis of both packers: the value's place in its range as a fraction clamped to `0..1` (a NaN passes), times
+/// `scale`, floored (`0x407840`) and converted to a 64-bit integer with truncation (a NaN gives the processor's integer
+/// indefinite, `0x8000000000000000`).
+fn pack_axis(value: f32, lo: f32, hi: f32, scale: f32) -> u64 {
+    let fraction = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let floored = floor(f64::from(fraction * scale));
+    if floored.is_nan() {
+        i64::MIN as u64
+    } else {
+        floored as i64 as u64
+    }
+}
+
+/// `0x6D2DD0` (`eax` = the three floats, `esi` = the destination, the range in [`PackRange`]'s registers): each axis
+/// times 65535 (`0xBEA9BC`), packed as `x << 32 | y << 16 | z` in eight bytes (the integers are ORed in as they are, so
+/// a NaN z sets bit 63 and a NaN x or y is shifted out).
+pub fn pack_position(v: [f32; 3], range: PackRange) -> u64 {
+    let axis = |i: usize| pack_axis(v[i], range.lo[i], range.hi[i], 65535.0);
+    (((axis(0) << 16) | axis(1)) << 16) | axis(2)
+}
+
+/// `0x6D30F0` (`eax` = the three floats, one stacked destination, the range in [`PackRange`]'s registers): x and z times
+/// 1023 (`0xB9C36C`), y times 4095 (`0xBEAC20`), the low 32 bits of each packed as `x << 22 | y << 10 | z` in four bytes.
+pub fn pack_velocity(v: [f32; 3], range: PackRange) -> u32 {
+    let axis = |i: usize, scale: f32| pack_axis(v[i], range.lo[i], range.hi[i], scale) as u32;
+    (((axis(0, 1023.0) << 12) | axis(1, 4095.0)) << 10) | axis(2, 1023.0)
+}
+
+/// The two packer calls the pose functions make, with the ranges their call sites load.
+pub trait PoseHost {
+    /// [`pack_position`] over [`POSE_POSITION_RANGE`] into `dest[..8]`.
+    fn pack_position(&mut self, delta: [f32; 3], dest: &mut [u8]) {
+        dest[..8].copy_from_slice(&pack_position(delta, POSE_POSITION_RANGE).to_le_bytes());
+    }
+    /// [`pack_velocity`] over [`POSE_VELOCITY_RANGE`] into `dest[..4]`.
+    fn pack_velocity(&mut self, v: [f32; 3], dest: &mut [u8]) {
+        dest[..4].copy_from_slice(&pack_velocity(v, POSE_VELOCITY_RANGE).to_le_bytes());
+    }
+}
+
+/// The host that runs the packers.
+pub struct PosePackers;
+
+impl PoseHost for PosePackers {}
 
 /// `0x6D09E0` (`eax` = `a`, `ecx` = `b`, `esi` = `dest`): the offset `a - b` per axis; false when any axis lies outside
 /// -500..500 (a NaN passes: the exe tests `-500 > d` and `d > 500` with `comiss`); otherwise packs the offset into `dest`
@@ -449,7 +486,7 @@ pub trait PoseSeatHost: PoseActorHost {
     fn row_flag_423dc0(&mut self, handle: u32) -> Option<bool>;
     /// `0x4E0BD0` (`eax` = the handle).
     fn call_4e0bd0(&mut self, handle: u32) -> u32;
-    /// `0x58FCC0` (`ecx` = the handle).
+    /// `0x58FCC0` (`ecx` = the handle, `edi` = the global `[0x1175E54]`, which the host reads itself).
     fn call_58fcc0(&mut self, handle: u32) -> u32;
     /// `0x649440(second)` (`eax` = `0xDF7D88`, `ecx` = `first`): the words `+0` and `+4` of the row found, `None` without
     /// one.
@@ -458,8 +495,9 @@ pub trait PoseSeatHost: PoseActorHost {
     fn call_42bf80(&mut self, word: u32) -> u32;
     /// `0x527500` (`esi` = the handle).
     fn call_527500(&mut self, handle: u32) -> u32;
-    /// `0x538E40(word)` (`eax` = `0xDF9110`).
-    fn call_538e40(&mut self, word: u32) -> u32;
+    /// `0x538E40(word)` (`eax` = `0xDF9110`, `edi` = `key`): the table's entries are compared with `key`, the word `+0`
+    /// of the [`row_649440`](PoseSeatHost::row_649440) row.
+    fn call_538e40(&mut self, word: u32, key: u32) -> u32;
     /// `0x6D2CF0(second)` (`eax` = `first`, cdecl): an index, -1 for none.
     fn index_6d2cf0(&mut self, first: u32, second: u32) -> i32;
     /// `0x5857E0` on the pool `0x17BEC08`.
@@ -590,7 +628,7 @@ fn pose_seat(host: &mut dyn PoseSeatHost, record: &mut PoseRecord, handle: u32, 
     let object = if hash == 0x05AB_1098 {
         host.call_527500(handle)
     } else if word0 != 0 {
-        host.call_538e40(looked_up)
+        host.call_538e40(looked_up, word0)
     } else {
         0
     };
