@@ -40,7 +40,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use mercs2_luac::rt::{Function, IntoLua, Lua, MultiValue, Result as LuaResult, Table, Value};
+use mercs2_luac::rt::{FromLuaMulti, Function, IntoLua, Lua, MultiValue, Result as LuaResult, Table, Value};
 
 use mercs2_player::{
     callbacks::CallbackSlot, disguise::DisguiseRequest, pda::PdaMapModeRequest,
@@ -192,6 +192,25 @@ fn wm<T>(h: &SharedHost, dflt: T, f: impl FnOnce(&mut PlayerWorld) -> T) -> T {
 /// nil-for-0 rule now lives in [`Guid::into_lua`](crate::Guid) itself (see `crate::guid`).
 fn guid_opt(g: u64) -> Guid {
     Guid(g)
+}
+
+/// One nil (`0x004B2A50`): the answer of a binding whose argument or player lookup fails.
+fn nil_answer() -> MultiValue {
+    MultiValue::from_vec(vec![Value::Nil])
+}
+
+/// The `true` a binding pushes after it has acted.
+fn true_answer() -> MultiValue {
+    MultiValue::from_vec(vec![Value::Boolean(true)])
+}
+
+/// The boolean reader `0x0059F6D0` at argument `index` (from 0): nil reads false; an absent or other value is not read.
+fn read_bool(args: &MultiValue, index: usize) -> Option<bool> {
+    match args.iter().nth(index) {
+        Some(Value::Nil) => Some(false),
+        Some(Value::Boolean(b)) => Some(*b),
+        _ => None,
+    }
 }
 
 /// Resolve a Lua-supplied **player handle** to its slot, so a body can reach the record.
@@ -495,9 +514,22 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("DetachFromCharacter", lua.create_function(move |_, slot: Option<i64>| {
-        wm(&h, (), |w| { mercs2_player::possession::detach_from_character(&mut w.roster, slot.unwrap_or(0).max(0) as u32); });
-        Ok(())
+    // `0x005DE5D0`: argument 1 is read by `0x0059F820` (a number or a numeric string, truncated). Unread, the answer is
+    // one nil and nothing is done (`0x005DE5F6`). Read, `0x006CDAF0` finds the slot's record and `0x006A4060` detaches
+    // it, after `0x004F9E10` when the character's row word `+0x3C` has 0x800 (`0x005DE64A`); the answer is one nil
+    // (`0x005DE678`).
+    b.real("DetachFromCharacter", lua.create_function(move |lua, args: MultiValue| {
+        let Some([n]) = super::number_args::<1>(lua, &args) else { return Ok(nil_answer()) };
+        let slot = n.trunc();
+        if slot >= 0.0 && slot < mercs2_player::ROSTER_CAP as f32 {
+            let slot = slot as u32;
+            if wr(&h, false, |w| w.roster.get(slot).is_some_and(|p| p.character != 0)) {
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| println!("[unported] 0x004F9E10 DetachFromCharacter: the release of what the character carries (row word +0x3C bit 0x800) is not run"));
+            }
+            wm(&h, (), |w| { mercs2_player::possession::detach_from_character(&mut w.roster, slot); });
+        }
+        Ok(nil_answer())
     })?)?;
     let h = host.clone();
     // ⚠ TWO arguments (slot, localId) — the previous body took one.
@@ -573,14 +605,23 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `(handle, value, ...)`, and each is observable by its getter.
     // ---------------------------------------------------------------------------------------
     let h = host.clone();
-    b.real("SetCinematicMode", lua.create_function(move |_, (player, on, _bone, _n, _flag): (Guid, Option<bool>, Option<String>, Option<f32>, Option<bool>)| {
-        // 3–5 args in the corpus: `SetCinematicMode(uPlayer, not bOn, "Bone_Attach_Root", 0, true)`
-        // (`mrxbriefing.lua:2683`) and `SetCinematicMode(uPlayer, true, true)` (`mrxactionhijack.lua:914`).
-        // A COUNTER, not a flag (`+0x1B4`), so nested enters need matching exits.
-        on_player_mut(&h, player, |p| {
-            if on.unwrap_or(true) { p.cinematic_depth += 1 } else { p.cinematic_depth = (p.cinematic_depth - 1).max(0) }
+    // `0x005DBEE0`: `(player, on, ...)`. A handle that is not read or does not resolve answers one nil. `on` is read by
+    // `0x0059F6D0` (nil is false) and stays true when argument 2 is absent or unreadable (`0x005DBF6E`). `0x006A22B0`
+    // (body `0x2475740`) makes the mode at `+0x1B4` only when on and none exists; off, or on while one exists, releases it.
+    // The answer is true (`0x005DC066`). The port counts the calls in `cinematic_depth` instead, so two "on" in a row
+    // leave the mode on where the exe releases it.
+    b.real("SetCinematicMode", lua.create_function(move |_, args: MultiValue| {
+        let Some(player) = args.iter().next().map(Guid::from_value) else { return Ok(nil_answer()) };
+        let on = read_bool(&args, 1).unwrap_or(true);
+        let found = wm(&h, false, |w| {
+            let Some(p) = w.roster.by_guid_mut(player.raw()) else { return false };
+            if on { p.cinematic_depth += 1 } else { p.cinematic_depth = (p.cinematic_depth - 1).max(0) }
+            true
         });
-        Ok(())
+        if !found { return Ok(nil_answer()) }
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| println!("[unported] 0x006A22B0 SetCinematicMode: the cinematic mode object is not made or released"));
+        Ok(true_answer())
     })?)?;
     let h = host.clone();
     b.real("InCinematicMode", lua.create_function(move |_, player: Guid| {
@@ -796,10 +837,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // ---------------------------------------------------------------------------------------
     let h = host.clone();
     // ⚠ NINE arguments to engage, TWO to tear down (`mrxsupportdesignatorsatellite.lua:77,92`).
+    // `0x005DB780`: a handle that is not read, a second argument `0x0059F6D0` does not read, or a player that does not
+    // resolve answers one nil; otherwise `0x006A1EC0` runs and the answer is true (`0x005DB961`).
     #[allow(clippy::type_complexity)]
-    b.real("SetPDAMapMode", lua.create_function(move |_, (owner, on, x, y, z, radius, zlo, zhi, mini): (Guid, Option<bool>, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<bool>)| {
-        on_player_mut(&h, owner, |p| {
-            if on.unwrap_or(true) {
+    b.real("SetPDAMapMode", lua.create_function(move |lua, args: MultiValue| {
+        let Some(owner) = args.iter().next().map(Guid::from_value) else { return Ok(nil_answer()) };
+        let Some(on) = read_bool(&args, 1) else { return Ok(nil_answer()) };
+        let rest: MultiValue = args.into_iter().skip(2).collect();
+        let (x, y, z, radius, zlo, zhi, mini): (Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<bool>) = FromLuaMulti::from_lua_multi(rest, lua)?;
+        let found = wm(&h, false, |w| {
+            let Some(p) = w.roster.by_guid_mut(owner.raw()) else { return false };
+            if on {
                 mercs2_player::pda::engage_map_mode(p, PdaMapModeRequest {
                     centre: [x.unwrap_or(0.0), y.unwrap_or(0.0), z.unwrap_or(0.0)],
                     radius: radius.unwrap_or(0.0),
@@ -810,66 +858,67 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             } else {
                 mercs2_player::pda::disengage_map_mode(p);
             }
+            true
         });
-        Ok(())
+        Ok(if found { true_answer() } else { nil_answer() })
     })?)?;
     let h = host.clone();
     let cbs_pda = cbs.clone();
     // `SetPDAMapModeCallback(owner, true, fn, {ctx})` — 4 args, and the ctx table is retained with the
     // function, which is retail's `{fn, ctx}` pair.
-    // `FUN_005DB1E0`: the bool picks the slot, false `+0x30` (the satellite update) and true `+0x38` (the end).
-    b.real("SetPDAMapModeCallback", lua.create_function(move |_, (owner, on, f, ctx): (Guid, Option<bool>, Option<Function>, Option<Value>)| {
-        // `0x5DB1E0`: no bool argument, no store.
-        if let (Some(f), Some(on)) = (f, on) {
-            let slot = wr(&h, None, |w| slot_of(w, owner.raw()).map(|s| s as u8));
-            if let Some(slot) = slot {
-                let which = if on { CallbackSlot::PdaMapMode(slot) } else { CallbackSlot::PdaMapModeUpdate(slot) };
-                register_callback(&h, &cbs_pda, which, f, super::unpack_ctx(ctx));
-            }
-        }
-        Ok(())
+    // `FUN_005DB1E0`: the bool picks the slot, false `+0x30` (the satellite update) and true `+0x38` (the end). A handle,
+    // boolean or function that is not read (`0x005A0560` takes a function only), or a player that does not resolve,
+    // answers one nil; otherwise the answer is true (`0x005DB318`).
+    b.real("SetPDAMapModeCallback", lua.create_function(move |_, args: MultiValue| {
+        let Some(owner) = args.iter().next().map(Guid::from_value) else { return Ok(nil_answer()) };
+        let (Some(on), Some(Value::Function(f))) = (read_bool(&args, 1), args.iter().nth(2)) else { return Ok(nil_answer()) };
+        let Some(slot) = wr(&h, None, |w| slot_of(w, owner.raw()).map(|s| s as u8)) else { return Ok(nil_answer()) };
+        let which = if on { CallbackSlot::PdaMapMode(slot) } else { CallbackSlot::PdaMapModeUpdate(slot) };
+        register_callback(&h, &cbs_pda, which, f.clone(), super::unpack_ctx(args.iter().nth(3).cloned()));
+        Ok(true_answer())
     })?)?;
     let h = host.clone();
     let cbs_pdac = cbs.clone();
-    b.real("SetPDAMapModeCancelCallback", lua.create_function(move |_, (owner, f, ctx): (Guid, Option<Function>, Option<Value>)| {
-        if let Some(f) = f {
-            let slot = wr(&h, None, |w| slot_of(w, owner.raw()).map(|s| s as u8));
-            if let Some(slot) = slot {
-                register_callback(&h, &cbs_pdac, CallbackSlot::PdaMapModeCancel(slot), f, super::unpack_ctx(ctx));
-            }
-        }
-        Ok(())
+    // `0x005DB340`: `(owner, fn[, ctx])`, answering as `SetPDAMapModeCallback` does.
+    b.real("SetPDAMapModeCancelCallback", lua.create_function(move |_, args: MultiValue| {
+        let Some(owner) = args.iter().next().map(Guid::from_value) else { return Ok(nil_answer()) };
+        let Some(Value::Function(f)) = args.iter().nth(1) else { return Ok(nil_answer()) };
+        let Some(slot) = wr(&h, None, |w| slot_of(w, owner.raw()).map(|s| s as u8)) else { return Ok(nil_answer()) };
+        register_callback(&h, &cbs_pdac, CallbackSlot::PdaMapModeCancel(slot), f.clone(), super::unpack_ctx(args.iter().nth(2).cloned()));
+        Ok(true_answer())
     })?)?;
     let h = host.clone();
     let cbs_exit = cbs.clone();
     // `FUN_005DB470`: the call's `{fn, ctx}` is stored in the end slot (`[[player+0x1A8]+0x38]`) and the exit flag
-    // (`+0x48`) set; without a function it does nothing. The mode's update (`FUN_006A8E00`) fires the end slot.
-    b.real("RequestPDAMapModeExit", lua.create_function(move |_, (owner, f, ctx): (Guid, Option<Function>, Option<Value>)| {
-        let Some(f) = f else { return Ok(()) };
-        let active = wr(&h, false, |w| w.roster.by_guid(owner.raw()).is_some_and(|p| p.pda_map.active));
+    // (`+0x48`) set when the mode exists. A handle or function that is not read, or a player that does not resolve,
+    // answers one nil; otherwise the answer is true (`0x005DB580`). The mode's update (`FUN_006A8E00`) fires the end slot.
+    b.real("RequestPDAMapModeExit", lua.create_function(move |_, args: MultiValue| {
+        let Some(owner) = args.iter().next().map(Guid::from_value) else { return Ok(nil_answer()) };
+        let Some(Value::Function(f)) = args.iter().nth(1) else { return Ok(nil_answer()) };
+        let found = wr(&h, None, |w| w.roster.by_guid(owner.raw()).map(|p| (p.slot, p.pda_map.active)));
+        let Some((slot, active)) = found else { return Ok(nil_answer()) };
         if !active {
-            return Ok(());
+            return Ok(true_answer());
         }
-        let slot = wr(&h, None, |w| slot_of(w, owner.raw()).map(|s| s as u8));
-        if let Some(slot) = slot {
-            register_callback(&h, &cbs_exit, CallbackSlot::PdaMapMode(slot), f, super::unpack_ctx(ctx));
-        }
+        register_callback(&h, &cbs_exit, CallbackSlot::PdaMapMode(slot), f.clone(), super::unpack_ctx(args.iter().nth(2).cloned()));
         wm(&h, (), |w| {
             let mut cb = std::mem::take(&mut w.callbacks);
             if let Some(p) = w.roster.by_guid_mut(owner.raw()) { mercs2_player::pda::request_exit(p, &mut cb); }
             w.callbacks = cb;
         });
-        Ok(())
+        Ok(true_answer())
     })?)?;
     let h = host.clone();
+    // `0x005DB5A0`: a handle that is not read or does not resolve answers one nil, otherwise true (`0x005DB67D`).
     b.real("RequestPDAMapModeCancel", lua.create_function(move |_, owner: Guid| {
         let owner = owner.raw();
-        wm(&h, (), |w| {
+        let found = wm(&h, false, |w| {
             let mut cb = std::mem::take(&mut w.callbacks);
-            if let Some(p) = w.roster.by_guid_mut(owner) { mercs2_player::pda::request_cancel(p, &mut cb); }
+            let found = w.roster.by_guid_mut(owner).map(|p| mercs2_player::pda::request_cancel(p, &mut cb)).is_some();
             w.callbacks = cb;
+            found
         });
-        Ok(())
+        Ok(if found { true_answer() } else { nil_answer() })
     })?)?;
     let h = host.clone();
     b.real("SetSatelliteScanMode", lua.create_function(move |_, (owner, on): (Guid, Option<bool>)| {
