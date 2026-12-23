@@ -1620,13 +1620,15 @@ impl TerrainFade {
 
 /// `0x4A4470` as the table at `0xE90B00` holds it: the half-precision value `h` as a single, a half NaN
 /// keeping its mantissa bits (shifted up 13) with no quiet bit forced, a half denormal normalised. The
-/// loop `0x46A440` fills indices `0 ..= 0xFFFE`; index `0xFFFF` is never written and reads `0.0`.
+/// loop `0x46A440` fills indices `0 ..= 0xFFFE` only. The word of index `0xFFFF`, `0x00ED0AFC`, is the
+/// `DebugInfo` field of the critical section that `0x4C050C` initialises: it reads `0xFFFFFFFF` in the
+/// running game (all five memory dumps), a NaN.
 fn half_table(h: u16) -> f32 {
     let sign = (h as u32 >> 15) << 31;
     let exp = (h as u32 >> 10) & 0x1F;
     let man = h as u32 & 0x3FF;
     if h == 0xFFFF {
-        return 0.0;
+        return f32::from_bits(0xFFFF_FFFF);
     }
     let bits = match exp {
         0 if man == 0 => sign,
@@ -2254,7 +2256,8 @@ mod fn_vectors_render_terrain {
 
     /// `0x004A4470`, the half to float conversion whose results the table `0xE90B00` holds (`half_table`). Every case
     /// returned. Compared, bit for bit: xmm0 for every half `0..=0xFFFE`, the entries `0x46A440` writes. The half `0xFFFF` is
-    /// not written by that loop, so the table holds 0.0 there while the function itself gives a NaN: the test checks both.
+    /// not written by that loop: the table word there, `0x00ED0AFC`, is a critical section's `DebugInfo` and reads
+    /// `0xFFFFFFFF`, which is not the NaN the function itself would give: the test checks both.
     #[test]
     fn fn_004a4470_half_to_float() {
         let v = Vectors::parse(include_str!("../tests/fn_vectors/004a4470.vec")).expect("vectors file parses");
@@ -2268,7 +2271,7 @@ mod fn_vectors_render_terrain {
             let exe = c.output_u32(0);
             if h == 0xFFFF {
                 assert!(f32::from_bits(exe).is_nan(), "the function's own value for 0xFFFF is a NaN");
-                assert_eq!(half_table(h).to_bits(), 0, "the table never gets entry 0xFFFF");
+                assert_eq!(half_table(h).to_bits(), 0xFFFF_FFFF, "the table's word 0x00ED0AFC, not the function's value");
                 continue;
             }
             assert_eq!(half_table(h).to_bits(), exe, "case {}: half {h:#06X}", c.index);
