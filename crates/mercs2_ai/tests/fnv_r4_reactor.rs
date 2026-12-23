@@ -49,6 +49,9 @@ mod support {
     }
 }
 
+use mercs2_ai::behaviours::Bystander;
+use mercs2_ai::mind::Command;
+use mercs2_ai::post::Message;
 use mercs2_ai::reactor::{
     crowd_event, fake_dead_health, forward, position_or_zero, run_actor, Actor, Behaviour, BehaviourCalls, Behaviours, CrowdEvent, CrowdRecord,
     velocity_or_zero, HitRows, Post, Reactor, ReactorQueues, ReactorWorld, Records,
@@ -470,7 +473,7 @@ fn fn_0059ac20_enter() {
         let had = r.pending.contains(&guid);
         let mut rng = Lcg::new(word(&c.inputs[5], 0));
         let mut calls = Entering { health: float(&c.inputs[6], 4), calls: Vec::new() };
-        r.enter(guid, &mut rng, &mut calls);
+        r.enter(guid, &mut rng, |r, who, _| run_actor(&mut r.actors[who], 0.0, &mut calls));
 
         assert_eq!(r.actors.len() as u32, word(&c.outputs[0], 0), "count of case {}", c.index);
         assert_eq!(rng.state, word(&c.outputs[3], 0), "generator of case {}", c.index);
@@ -836,6 +839,34 @@ impl ReactorWorld for Game {
     }
 }
 
+/// The behaviours' questions, which the frame's actors (nodes without a class) never ask.
+impl Bystander for Game {
+    fn position(&self, _: u32) -> Option<[f32; 3]> {
+        None
+    }
+    fn rotation(&self, _: u32) -> Option<[f32; 4]> {
+        None
+    }
+    fn velocity(&self, _: u32) -> Option<[f32; 3]> {
+        None
+    }
+    fn radius(&self, _: u32) -> Option<f32> {
+        None
+    }
+    fn nearby(&self, _: usize) -> Vec<u32> {
+        Vec::new()
+    }
+    fn post_message(&mut self, _: Message) {}
+    fn health(&self, _: u32) -> Option<f32> {
+        None
+    }
+    fn bars_cower(&self, _: u32) -> bool {
+        false
+    }
+    fn delete(&mut self, _: u32) {}
+    fn command(&mut self, _: u32, _: Command) {}
+}
+
 /// `0x59AE40`: `Reactor::frame` does what the exe does, in its order: a client only unsubscribes; otherwise the clocks,
 /// the players' characters, the root (one drain), the dodge pass when the timer runs out, every actor and the two crowd
 /// events.
@@ -872,7 +903,7 @@ fn fn_0059ae40_frame() {
             (record.source, record.wait_until) = (7, f32::NEG_INFINITY);
         }
         let words = Reactor::player_words(&game.players);
-        r.frame(dt, &mut game);
+        r.frame(dt, &mut Lcg::new(1), &mut game);
 
         assert!(same_nan(float(&c.outputs[0], 0), r.elapsed), "[0x1175E70] of case {}", c.index);
         assert!(same_nan(float(&c.outputs[1], 0), r.clock), "clock of case {}", c.index);
