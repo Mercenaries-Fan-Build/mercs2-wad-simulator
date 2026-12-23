@@ -4,12 +4,12 @@
 # image_layout: pe
 # function: 0x00597c00
 # name: fn_00597c00
-# spec_sha256: e4a459d9833c278c13d32f2a32665e226be2811b0db4f6fd0a5d44e4aef81025
+# spec_sha256: 13aca8f6160d8cc68d921750a511ce51348c8f44af44ab2702e6106b62c46c97
 # convention: stdcall
 # pops: 8
 # fpu_cw: 0x027f
 # mxcsr: 0x1f80
-# args: velocity:in12,node:ptr->flee+0x0,threat:in12,flee:inout144,cower:inout144,panic:inout144,rundir:inout144,clock:global4@0x01175e6c,root:heap152,map:global76@0x00df9c90,g_b0:global4@0x00df9cb0,g_b4:global4@0x00df9cb4,g_d00:global4@0x00df9d00,wkeys:heap32,widx:heap32,pages:heap8,recs:heap160
+# args: velocity:in12,node:ptr->flee+0x0,threat:in12,flee:heap144,cower:heap144,panic:heap144,rundir:heap144,clock:global4@0x01175e6c,root:heap152,map:global76@0x00df9c90,g_b0:global4@0x00df9cb0,g_b4:global4@0x00df9cb4,g_d00:global4@0x00df9d00,wkeys:heap32,widx:heap32,pages:heap8,recs:heap160
 # captures: out:flee,out:cower,out:panic,out:rundir
 # cases: 256
 # nan: 19,103 | sse-two-nans@0x00597cfa
