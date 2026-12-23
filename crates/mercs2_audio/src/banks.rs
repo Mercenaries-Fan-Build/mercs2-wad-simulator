@@ -78,6 +78,14 @@ impl BankKind {
         }
     }
 
+    /// The kind the slot of this kind's type is kept under: [`BankKind::Sound`] or [`BankKind::Wave`].
+    pub fn slot_kind(&self) -> BankKind {
+        match self {
+            BankKind::Sound | BankKind::Temp => BankKind::Sound,
+            BankKind::Wave | BankKind::Ambience => BankKind::Wave,
+        }
+    }
+
     /// The kind a wanted entry's type hash names (`0x82364E00` requests a soundbank or a wavebank); `None`
     /// for any other type.
     pub fn from_type_hash(type_hash: u32) -> Option<BankKind> {
@@ -105,9 +113,10 @@ pub enum LoadState {
 /// A callback id the caller registers; fired when a batch completes (`LoadBankWithCallback`).
 pub type CallbackId = u32;
 
-/// A slot's identity: the bank's name hash and its kind. The owner is a field of the slot, not part of the key:
-/// retail finds a slot by name hash and type only (`0x6026F3`, `0x6026F7`), so a script's load and a weapon's
-/// want of the same bank are one slot.
+/// A slot's identity: the bank's name hash and its asset type. The owner is a field of the slot, not part of the
+/// key: retail finds a slot by name hash and type only (`0x6026F3`, `0x6026F7`), so a script's load and a weapon's
+/// want of the same bank are one slot, and so are a wavebank asked for by script and as ambience. The manager
+/// keys and reports a slot by [`BankKind::slot_kind`], whichever kind of the type a caller names.
 pub type SlotKey = (u32, BankKind);
 
 /// One bank slot.
@@ -192,6 +201,7 @@ impl BankManager {
     /// for nothing and its callback fires once the slot is gone. With no slot of the bank and none free, nothing is
     /// asked for (`0x60270E`). Every path queues the callback.
     fn request(&mut self, name: &str, hash: u32, kind: BankKind, callback: Option<CallbackId>, owner: u32) -> bool {
+        let kind = kind.slot_kind();
         let key = (hash, kind);
         let queued = callback.is_some_and(|c| self.queue_callback(hash, kind.type_hash(), c));
         if self.slots.contains_key(&key) {
@@ -365,17 +375,22 @@ impl BankManager {
 
     /// The text name of a slot, for messages.
     pub fn name_of(&self, key: &SlotKey) -> Option<&str> {
-        self.slots.get(key).map(|s| s.name.as_str())
+        self.slot(key).map(|s| s.name.as_str())
+    }
+
+    /// The slot a caller's key names.
+    fn slot(&self, key: &SlotKey) -> Option<&BankSlot> {
+        self.slots.get(&(key.0, key.1.slot_kind()))
     }
 
     /// The owner of a held slot (`+0x20`), `None` when no slot of this hash and kind is held.
     pub fn owner_of(&self, key: &SlotKey) -> Option<u32> {
-        self.slots.get(key).map(|s| s.owner)
+        self.slot(key).map(|s| s.owner)
     }
 
     /// Whether a slot of this hash and kind is held, whatever its owner or state.
     pub fn holds(&self, hash: u32, kind: BankKind) -> bool {
-        self.slots.contains_key(&(hash, kind))
+        self.slot(&(hash, kind)).is_some()
     }
 
     /// The banks asked for whose data has not come in, by name and kind, in name order.
@@ -411,7 +426,7 @@ impl BankManager {
 
     /// Async completion (`FUN_00603110`): a `Loading` or `Requested` slot becomes `Loaded`.
     pub fn complete_load_key(&mut self, key: &SlotKey) {
-        if let Some(s) = self.slots.get_mut(key) {
+        if let Some(s) = self.slots.get_mut(&(key.0, key.1.slot_kind())) {
             if s.state == LoadState::Loading || s.state == LoadState::Requested {
                 s.state = LoadState::Loaded;
             }
@@ -439,6 +454,7 @@ impl BankManager {
     /// its release; one already unloading is left. The callback is queued on every path, slot or not (`0x602E90`).
     /// Returns whether a slot was held.
     pub fn unload_key(&mut self, hash: u32, kind: BankKind, callback: Option<CallbackId>) -> bool {
+        let kind = kind.slot_kind();
         let held = match self.slots.get_mut(&(hash, kind)) {
             Some(s) => {
                 match s.state {
@@ -463,7 +479,7 @@ impl BankManager {
     /// completion `0x6029E0` raises (`0x602A74`) and the request does not; the port keeps no such count. Returns the
     /// slot, `None` when no slot of this hash and kind is held.
     pub fn release_slot(&mut self, hash: u32, kind: BankKind) -> Option<BankSlot> {
-        self.slots.remove(&(hash, kind))
+        self.slots.remove(&(hash, kind.slot_kind()))
     }
 
     /// Release completion for an `Unloading` slot: removes it.
@@ -662,6 +678,20 @@ mod tests {
         }
         assert_eq!(m.slot_count(), 0);
         assert!(!m.wanted_contains(0x5555, SB, OWNER_WEAPON));
+    }
+
+    /// A wavebank asked for by script and as ambience is one slot, and unloading it under either name unloads it
+    /// (`0x6026F3`, `0x6026F7`; the unload `0x602880` searches the same two words).
+    #[test]
+    fn ambience_and_wave_of_one_name_are_one_slot() {
+        let mut m = BankManager::new();
+        assert!(m.load("amb", BankKind::Wave, None));
+        assert!(m.load("amb", BankKind::Ambience, None));
+        assert_eq!(m.slot_count(), 1);
+        m.complete_load("amb", BankKind::Ambience);
+        assert_eq!(m.loaded(), vec![("amb".to_string(), BankKind::Wave)]);
+        assert!(m.unload("amb", BankKind::Ambience, None));
+        assert_eq!(m.unloading_keys(), vec![(pandemic_hash_m2("amb"), BankKind::Wave)]);
     }
 
     /// "Loaded" needs both the soundbank and the wavebank of the hash resident (`0x82364ED8`).
