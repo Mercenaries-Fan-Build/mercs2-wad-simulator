@@ -1,0 +1,64 @@
+# 0x45CEA0 rows_for (post.rs). esi = the asset (rows: number +0x18, array +0x1C), two stack words: the context and the
+# out array of row pointers (ret 8). eax = their number. It weighs each row with 0x45D130, which runs as it is; its
+# pair judge 0x4F1790 is replaced by `movss xmm0,[0x14D0000]; ret`. The rows are at 0x14D1100, 20 bytes each: the first
+# and last have no condition, the second is of another kind, the third judges its first condition with 0x4F1790.
+# Branches: no rows, each number of rows, the third's weight above, at and below 0 and NaN, the message's own speaker.
+name: fn_0045cea0
+function: 0x0045cea0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004F1790, bytes: "F30F100500004D01C3"}
+args:
+  - name: ctx
+    kind: in
+    size: 20
+    fields:
+      - {name: speaker, offset: 0, kind: int, min: 0x11, max: 0x11, default: 0x11, edges: none}
+      - {name: kind, offset: 4, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: a08, offset: 8, kind: int, min: 0x11, max: 0x12, default: 0x12, edges: none}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - name: asset
+    kind: in
+    size: 0x20
+    reg: esi
+    fields:
+      - {name: count, offset: 0x18, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: rows, offset: 0x1C, kind: int, min: 0x014D1100, max: 0x014D1100, default: 0x014D1100, edges: none}
+  - name: w
+    kind: global
+    address: 0x014D0000
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: f32, min: -1, max: 1, default: 0.5, edges: none}
+  - {name: flag, kind: global, address: 0x00D0094A, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: none}]}
+  - name: rows
+    kind: global
+    address: 0x014D1100
+    size: 80
+    fields:
+      - {name: a0, offset: 0, kind: int, min: 0xFFFFFFFF, max: 0xFFFFFFFF, default: 0xFFFFFFFF, edges: none}
+      - {name: a1, offset: 4, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k0, offset: 8, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: b0, offset: 20, kind: int, min: 0xFFFFFFFF, max: 0xFFFFFFFF, default: 0xFFFFFFFF, edges: none}
+      - {name: b1, offset: 24, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k1, offset: 28, kind: int, min: 0x8AE3D3BD, max: 0x8AE3D3BD, default: 0x8AE3D3BD, edges: none}
+      - {name: c0, offset: 40, kind: int, min: 0xFFFF01FF, max: 0xFFFF01FF, default: 0xFFFF01FF, edges: none}
+      - {name: c1, offset: 44, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k2, offset: 48, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: d0, offset: 60, kind: int, min: 0xFFFFFFFF, max: 0xFFFFFFFF, default: 0xFFFFFFFF, edges: none}
+      - {name: d1, offset: 64, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k3, offset: 68, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+capture: [eax, "out:out"]
+cases:
+  - {}
+  - {asset: {count: 0}}
+  - {asset: {count: 1}}
+  - {asset: {count: 3}}
+  - {w: {v: 0.0}}
+  - {w: {v: -1.0}}
+  - {w: {v: "nan"}}
+  - {ctx: {kind: 0x8AE3D3BD}}
+  - {ctx: {kind: 0x12345678}}
+generate: {seed: 74, count: 20, edges: false}
