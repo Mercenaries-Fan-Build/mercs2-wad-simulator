@@ -130,12 +130,12 @@ struct StubCall {
     bytes: Vec<u8>,
 }
 
-/// Decodes the `calls` capture of `004a66f0.vec` (`# stub:` lines there: 0 frustum 4 words, 1 pack one word and 64 bytes,
+/// Decodes the `calls` capture of `004a66f0.vec` (`# stub:` lines there: 0 boxes 4 words, 1 pack one word and 64 bytes,
 /// 2 getdata 4 words): `u32 count`, then per call `u32 stub index, u32 return address` and the arguments.
 fn decode_calls(b: &[u8]) -> Vec<StubCall> {
     let mut at = 4;
     let mut out = Vec::new();
-    // Twelve lights give at most twelve frustum tests, twelve queries and one packet.
+    // Twelve lights give at most twelve box tests, twelve queries and one packet.
     assert!(word(b, 0) <= 25, "call count {} of the capture", word(b, 0));
     for _ in 0..word(b, 0) {
         let stub = word(b, at);
@@ -155,32 +155,32 @@ fn decode_calls(b: &[u8]) -> Vec<StubCall> {
     out
 }
 
-/// `0x004A66F0`: the per-view light choice and the ring row, with `0x4A5DC0` (the frustum test, an answer list), `0x4A6B60`
+/// `0x004A66F0`: one draw's light choice and ring row, with `0x4A5DC0` (the box-against-box test, an answer list), `0x4A6B60`
 /// (recorded, not run) and the query's `GetData` (always not-ready) replaced by stubs. Compared per row: the result (AX), the
-/// ring head after, which lights the frustum test was asked about and in which order, the pointers and counts the packet
+/// ring head after, which lights the box test was asked about and in which order, the pointers and counts the packet
 /// builder was given (placeholder nodes `0x144C840` / `0x144CA80` for unfilled slots), whether it was called at all, the
 /// number of `GetData` calls, and the last-visible-frame word of the first four lights. Not covered, and the row is
 /// `ported-part`: a `GetData` that returns `S_OK` (the stub cannot write the pixel count the exe then tests), the packet's own
-/// words (the builder is stubbed here and tested by `fn_004a6b60_light_view_packet`), the ring row's memory. 22 of 22 rows.
+/// words (the builder is stubbed here and tested by `fn_004a6b60_draw_light_packet`), the ring row's memory. 22 of 22 rows.
 #[test]
-fn fn_004a66f0_view_light_choice_part() {
-    check_view_light_choice(include_str!("fn_vectors/004a66f0.vec"), "0x004a66f0", 22, 0, false);
+fn fn_004a66f0_draw_light_choice_part() {
+    check_draw_light_choice(include_str!("fn_vectors/004a66f0.vec"), "0x004a66f0", 22, 0, false);
 }
 
-/// `0x004A68F0` (its code is the slot body at `0x544248` and `0x4A68FC..0x4A6B50`): the same choice with the reach test, the
-/// eye block (`eax`) put through `D3DXVec3TransformCoord` with the matrix argument (the port's `mercs2_core::d3dx`, `w` is
-/// exactly 1 in every row). Same comparisons and the same parts not covered as `0x004A66F0`; the reach test is
-/// [`view_light_in_range`]. 19 of 19 rows.
+/// `0x004A68F0` (its code is the slot body at `0x544248` and `0x4A68FC..0x4A6B50`): the same choice with the sphere test, the
+/// centre of the drawn object's bounding sphere (`eax`) put through `D3DXVec3TransformCoord` with the object's matrix (the
+/// port's `mercs2_core::d3dx`, `w` is exactly 1 in every row). Same comparisons and the same parts not covered as
+/// `0x004A66F0`; the sphere test is `light_reaches_sphere`. 19 of 19 rows.
 #[test]
-fn fn_004a68f0_view_light_choice_with_reach_part() {
-    check_view_light_choice(include_str!("fn_vectors/004a68f0.vec"), "0x004a68f0", 19, 1, true);
+fn fn_004a68f0_draw_light_choice_with_sphere_part() {
+    check_draw_light_choice(include_str!("fn_vectors/004a68f0.vec"), "0x004a68f0", 19, 1, true);
 }
 
-/// The comparisons of both choice functions. `shift` is 1 where the spec has the eye block before the manager; `ranged` runs
-/// the reach test.
-fn check_view_light_choice(text: &str, function: &str, rows: usize, shift: usize, ranged: bool) {
-    use mercs2_engine::scene::{pick_view_lights, take_view_light_row, view_light_in_range, QueryAnswer, ViewLightCandidate};
-    const FRUSTUM: [u32; 24] = [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1];
+/// The comparisons of both choice functions. `shift` is 1 where the spec has the drawn object's sphere before the manager;
+/// `spheres` runs the sphere test.
+fn check_draw_light_choice(text: &str, function: &str, rows: usize, shift: usize, spheres: bool) {
+    use mercs2_engine::scene::{pick_draw_lights, take_draw_light_row, light_reaches_sphere, DrawLightCandidate, QueryAnswer};
+    const BOXES_MEET: [u32; 24] = [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1];
     let v = load(text, function);
     assert_eq!(v.cases.len(), rows);
     let mut packs = 0;
@@ -190,33 +190,33 @@ fn check_view_light_choice(text: &str, function: &str, rows: usize, shift: usize
         let count = word(mgr, 0x2004) as usize;
         assert!(count <= 12, "the specs hold twelve light nodes, the row says {count}");
         let addr: Vec<u32> = (0..count).map(|i| word(mgr, 0x1000 + 4 * i)).collect();
-        let mut lights: Vec<ViewLightCandidate> = (0..count)
+        let mut lights: Vec<DrawLightCandidate> = (0..count)
             .map(|i| {
                 let n = &c.inputs[12 + shift + i];
                 let q = word(n, 0x1C4 + 4 * u16::from_le_bytes([n[0x1C0], n[0x1C1]]) as usize);
-                ViewLightCandidate { query: (q != 0xFFFF).then_some(q), last_visible_frame: word(n, 0x1D0), kind: word(n, 0x1E0) as i32 }
+                DrawLightCandidate {query: (q != 0xFFFF).then_some(q), last_visible_frame: word(n, 0x1D0), kind: word(n, 0x1E0) as i32 }
             })
             .collect();
         let frame = word(&c.inputs[3 + shift], 0);
         let enabled = word(&c.inputs[4 + shift], 0x5E4) >> 4 & 1 == 1;
-        let eye_view = if ranged {
-            let eye = &c.inputs[0];
+        let sphere = if spheres {
+            let local = &c.inputs[0];
             let m: [f32; 16] = std::array::from_fn(|i| f(&c.inputs[2], i * 4));
-            let out = mercs2_core::d3dx::vec3_transform_coord([f(eye, 0), f(eye, 4), f(eye, 8)], &m, mercs2_core::d3dx::RCPPS_ONE_CAPTURE_CPU)
+            let centre = mercs2_core::d3dx::vec3_transform_coord([f(local, 0), f(local, 4), f(local, 8)], &m, mercs2_core::d3dx::RCPPS_ONE_CAPTURE_CPU)
                 .expect("w is 1");
-            Some((out, f(eye, 12)))
+            Some((centre, f(local, 12)))
         } else {
             None
         };
-        let in_range = |i: usize| match eye_view {
-            Some((out, reach)) => {
+        let reaches = |i: usize| match sphere {
+            Some((centre, radius)) => {
                 let n = &c.inputs[12 + shift + i];
-                view_light_in_range([f(n, 0x70), f(n, 0x74), f(n, 0x78)], f(n, 0x90), out, reach)
+                light_reaches_sphere([f(n, 0x70), f(n, 0x74), f(n, 0x78)], f(n, 0x90), centre, radius)
             }
             None => true,
         };
         let (mut asked, mut tested) = (0usize, Vec::new());
-        let pick = pick_view_lights(
+        let pick = pick_draw_lights(
             &mut lights,
             frame,
             enabled,
@@ -224,24 +224,24 @@ fn check_view_light_choice(text: &str, function: &str, rows: usize, shift: usize
                 asked += 1;
                 QueryAnswer::NotReady
             },
-            in_range,
+            reaches,
             |i| {
-                let r = FRUSTUM[tested.len()] != 0;
+                let r = BOXES_MEET[tested.len()] != 0;
                 tested.push(i);
                 r
             },
         );
         let mut head = u16::from_le_bytes([c.inputs[10 + shift][0], c.inputs[10 + shift][1]]);
-        let (result, built) = take_view_light_row(&pick, &mut head);
+        let (result, built) = take_draw_light_row(&pick, &mut head);
         assert_eq!(c.output_u32(0) & 0xFFFF, result as u32, "case {} result", c.index);
         assert_eq!(u16::from_le_bytes([c.outputs[1][0], c.outputs[1][1]]), head, "case {} head", c.index);
         let calls = decode_calls(&c.outputs[2]);
-        let frustum: Vec<usize> = calls
+        let boxes: Vec<usize> = calls
             .iter()
             .filter(|k| k.stub == 0)
             .map(|k| addr.iter().position(|a| a + 0x94 == k.words[3]).expect("a light's address"))
             .collect();
-        assert_eq!(frustum, tested, "case {} frustum order", c.index);
+        assert_eq!(boxes, tested, "case {} box test order", c.index);
         assert_eq!(calls.iter().filter(|k| k.stub == 2).count(), asked, "case {} GetData calls", c.index);
         let pack: Vec<&StubCall> = calls.iter().filter(|k| k.stub == 1).collect();
         assert_eq!(pack.len(), built as usize, "case {} packet builder called", c.index);
@@ -268,12 +268,12 @@ fn check_view_light_choice(text: &str, function: &str, rows: usize, shift: usize
     assert!(packs >= 8, "rows that reach the packet builder: {packs}");
 }
 
-/// `0x004A6B60`: the per-view light packet. The twelve nodes' bytes are raw random words (no float rule needed: words are
+/// `0x004A6B60`: one draw's light packet. The twelve nodes' bytes are raw random words (no float rule needed: words are
 /// copied); the whole 0x2F0-byte caller block is compared, the packet at +0x40, the zeroed byte at +0x38 and every untouched
 /// word. 15 of 15 rows.
 #[test]
-fn fn_004a6b60_light_view_packet() {
-    use mercs2_engine::scene::LightViewPacket;
+fn fn_004a6b60_draw_light_packet() {
+    use mercs2_engine::scene::DrawLightPacket;
     let v = load(include_str!("fn_vectors/004a6b60.vec"), "0x004a6b60");
     assert_eq!(v.cases.len(), 15);
     for c in &v.cases {
@@ -282,7 +282,7 @@ fn fn_004a6b60_light_view_packet() {
         let points: [[f32; 12]; 8] = std::array::from_fn(|k| std::array::from_fn(|i| f(&c.inputs[k], 0x210 + i * 4)));
         let spots: [[f32; 16]; 4] = std::array::from_fn(|k| std::array::from_fn(|i| f(&c.inputs[8 + k], 0x220 + i * 4)));
         let (np, ns) = (word(blk, 0x30) as i32, word(blk, 0x34) as i32);
-        let p = LightViewPacket::pack(points, spots, np, ns).expect("counts inside the table");
+        let p = DrawLightPacket::pack(points, spots, np, ns).expect("counts inside the table");
         let mut expected = blk.clone();
         let mut at = 0x40;
         for rec in &p.points {
@@ -309,8 +309,8 @@ fn fn_004a6b60_light_view_packet() {
 }
 
 /// `0x004A71B0`: the point light's per-view update, every returned row, the whole 0x240-byte node compared word for word
-/// (the distance and fade arrays, the changed mask, the record). The spec ran at `fpu_cw` 0x027F, the main thread's.
-/// Every row of the file returned.
+/// (the distance and fade arrays, the changed mask, the record). The spec ran at `fpu_cw` 0x007F, the worker thread's,
+/// the only thread that runs it; its rows include the zero-span and non-finite ones. Every row of the file returned.
 #[test]
 fn fn_004a71b0_point_light_view_update() {
     let v = load(include_str!("fn_vectors/004a71b0.vec"), "0x004a71b0");
