@@ -52,8 +52,8 @@ mod support {
 
 use mercs2_ai::post::{
     condition_4f18b0, priority_walk, row_weight, rows_for, urgent_walk, Chatter, ChatterAsset, ChatterEngine,
-    ChatterLine, ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Cue, Durations, LineOut, Message, RemarkContext,
-    Saying, Words, CHATTER_TYPE, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS, PLAYED_HERE, PLAYING_LINES,
+    ChatterLine, ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Cue, Durations, LineOut, LineText, Message,
+    RemarkContext, Saying, Words, CHATTER_TYPE, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS, PLAYED_HERE, PLAYING_LINES,
 };
 use mercs2_formats::fn_vectors::Vectors;
 use std::cell::RefCell;
@@ -108,9 +108,9 @@ impl ConditionWorld for Stubs<'_> {
         self.record(4, &[guid]);
         self.v(0x10) as u8 != 0
     }
-    fn listed_4e1270(&self, guid: u32) -> bool {
+    fn listed_4e1270(&self, guid: u32) -> Option<bool> {
         self.record(5, &[guid]);
-        self.v(0x14) as u8 != 0
+        Some(self.v(0x14) as u8 != 0)
     }
     fn faction_588350(&self, guid: u32) -> u32 {
         self.record(6, &[guid]);
@@ -121,15 +121,15 @@ impl ConditionWorld for Stubs<'_> {
         self.record(7, &[from, to]);
         f32::from_bits(self.v(0x20))
     }
-    fn attitude_588730(&self, speaker: u32, subject: u32) -> f32 {
+    fn attitude_588730(&self, speaker: u32, subject: u32) -> Option<f32> {
         self.record(8, &[speaker, subject]);
-        f32::from_bits(self.v(0x24))
+        Some(f32::from_bits(self.v(0x24)))
     }
-    fn row_17bcc78(&self, guid: u32) -> Option<u32> {
-        self.table(0x017B_CC78, guid).then_some(self.v(0x34))
+    fn row_17bcc78(&self, guid: u32) -> Option<Option<u32>> {
+        Some(self.table(0x017B_CC78, guid).then_some(self.v(0x34)))
     }
-    fn has_row_17bcae8(&self, key: u32) -> bool {
-        self.table(0x017B_CAE8, key)
+    fn has_row_17bcae8(&self, key: u32) -> Option<bool> {
+        Some(self.table(0x017B_CAE8, key))
     }
     fn has_row_17bcb88(&self, guid: u32) -> bool {
         self.table(0x017B_CB88, guid)
@@ -147,11 +147,11 @@ impl ConditionWorld for Stubs<'_> {
     fn row_17bc778(&self, _guid: u32) -> Option<u32> {
         None
     }
-    fn side_6654b0(&self, a: u32) -> u32 {
-        a
+    fn template_of_6654b0(&self, key: u32) -> u32 {
+        key
     }
-    fn vehicle_of_672f60(&self, b: u32) -> u32 {
-        b
+    fn template_named_672f60(&self, name: u32) -> u32 {
+        name
     }
 }
 
@@ -164,7 +164,7 @@ fn fn_004f18b0_judge_a_subject_by_name() {
     for c in &v.cases {
         let input = |i: usize| word(&c.inputs[i], 0);
         let stubs = Stubs { v: &c.inputs[5], speaker: input(2), seen: RefCell::new([0; 44]) };
-        let got = condition_4f18b0(input(0), input(1), input(2), input(3), &stubs);
+        let got = condition_4f18b0(input(0), input(1), input(2), input(3), &stubs).expect("every question is answered");
         assert_eq!(c.output_u32(0), got.to_bits(), "case {} condition {:08x}", c.index, input(0));
         let seen = stubs.seen.borrow();
         for k in 0..11 {
@@ -191,9 +191,9 @@ impl ConditionWorld for Judges<'_> {
         self.log.borrow_mut().push([2, guid, label, 0, 0]);
         self.v[4] != 0
     }
-    fn judge_4f18b0(&self, condition: u32, subject: u32, speaker: u32, position: u32) -> f32 {
+    fn judge_4f18b0(&self, condition: u32, subject: u32, speaker: u32, position: u32) -> Option<f32> {
         self.log.borrow_mut().push([3, condition, subject, speaker, position]);
-        f32::from_bits(word(self.v, 8))
+        Some(f32::from_bits(word(self.v, 8)))
     }
     fn vehicle_class_4f20d0(&self, _guid: u32) -> u32 {
         unreachable!("the judging callees are replaced")
@@ -201,8 +201,8 @@ impl ConditionWorld for Judges<'_> {
     fn object_value_60(&self, _guid: u32) -> Option<f32> {
         None
     }
-    fn listed_4e1270(&self, _guid: u32) -> bool {
-        false
+    fn listed_4e1270(&self, _guid: u32) -> Option<bool> {
+        unreachable!("the judging callees are replaced")
     }
     fn faction_588350(&self, _guid: u32) -> u32 {
         0
@@ -210,14 +210,14 @@ impl ConditionWorld for Judges<'_> {
     fn relation_5880d0(&self, _from: u32, _to: u32) -> f32 {
         0.0
     }
-    fn attitude_588730(&self, _speaker: u32, _subject: u32) -> f32 {
-        0.0
+    fn attitude_588730(&self, _speaker: u32, _subject: u32) -> Option<f32> {
+        unreachable!("the judging callees are replaced")
     }
-    fn row_17bcc78(&self, _guid: u32) -> Option<u32> {
-        None
+    fn row_17bcc78(&self, _guid: u32) -> Option<Option<u32>> {
+        unreachable!("the judging callees are replaced")
     }
-    fn has_row_17bcae8(&self, _key: u32) -> bool {
-        false
+    fn has_row_17bcae8(&self, _key: u32) -> Option<bool> {
+        unreachable!("the judging callees are replaced")
     }
     fn has_row_17bcb88(&self, _guid: u32) -> bool {
         false
@@ -228,11 +228,11 @@ impl ConditionWorld for Judges<'_> {
     fn row_17bc778(&self, _guid: u32) -> Option<u32> {
         None
     }
-    fn side_6654b0(&self, a: u32) -> u32 {
-        a
+    fn template_of_6654b0(&self, key: u32) -> u32 {
+        key
     }
-    fn vehicle_of_672f60(&self, b: u32) -> u32 {
-        b
+    fn template_named_672f60(&self, name: u32) -> u32 {
+        name
     }
 }
 
@@ -424,6 +424,7 @@ fn fn_0045cef0_draw_a_line() {
         };
         let row = ChatterRow { lines: (0..count).map(line).collect(), ..ChatterRow::default() };
         let mut chatter = with_states(&c.inputs[4]);
+        chatter.missions_answered = true;
         chatter.lines = table(&c.inputs[5], &c.inputs[6], &c.inputs[7]);
         let mut seed = word(&c.inputs[1], 0);
         let got = chatter.pick_line(&row, &mut seed, |sound| sound & mask == 0);
@@ -648,10 +649,13 @@ impl ChatterEngine for Sounds {
     }
 }
 
-impl LineOut for Sounds {
-    fn has_sound(&self, line: u32) -> bool {
+impl LineText for Sounds {
+    fn has_string(&self, line: u32) -> bool {
         line & self.mask == 0
     }
+}
+
+impl LineOut for Sounds {
     fn play_line(&mut self, speaker: u32, line: u32, at_1175d12: u8) {
         self.sent.push(Sent::Play(speaker, line, at_1175d12));
     }
@@ -767,6 +771,7 @@ fn fn_004f1230_say_a_row() {
             kinds,
             kind_rows,
             durations,
+            missions_answered: true,
             ..Chatter::default()
         };
         let mut sounds = Sounds {
