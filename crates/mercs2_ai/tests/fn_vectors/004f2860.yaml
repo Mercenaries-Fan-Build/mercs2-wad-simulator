@@ -1,0 +1,46 @@
+# 0x4F2860 Cooldowns::unkey (post.rs), the slot [0x24595D4] = 0x247F8F0 (poked with the dump's value, with
+# [0x246059C] = 0x200, the slot count it hands 0x8242B0). ecx = the key, edi = the key index (table + 0xC1C). al = 1
+# when the key was taken out. The counter at 0x24F4871 is SecuROM's own. The index starts with a run of slots that wraps
+# from 0x1FE to 2 (keys 0x1FE, 0x3FE, 0x5FE with home 0x1FE, 0x1FF with home 0x1FF, 0x202 with home 2) and a lone key 5.
+# Branches: key 0, a key not there, each key of the run, the lone key, an empty index.
+name: fn_004f2860
+function: 0x004f2860
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x024595D4, bytes: "f0f84702"}
+  - {address: 0x0246059C, bytes: "00020000"}
+args:
+  - {name: key, kind: int, reg: ecx, min: 0, max: 0x800, default: 0x1FE, edges: none}
+  - {name: index, kind: int, reg: edi, default: 0x014C927C, edges: none, min: 0x014C927C, max: 0x014C927C}
+  - name: t
+    kind: global
+    address: 0x014C8660
+    size: 0x1824
+    fields:
+      - {name: held, offset: 0xC1C, kind: int, min: 6, max: 6, default: 6, edges: none}
+      - {name: r510, offset: 0x101E, kind: u16, default: 1, edges: none}
+      - {name: r511, offset: 0x1020, kind: u16, default: 2, edges: none}
+      - {name: r0, offset: 0xC22, kind: u16, default: 3, edges: none}
+      - {name: r1, offset: 0xC24, kind: u16, default: 4, edges: none}
+      - {name: r2, offset: 0xC26, kind: u16, default: 0x8005, edges: none}
+      - {name: r5, offset: 0xC2C, kind: u16, default: 6, edges: none}
+      - {name: k510, offset: 0x181C, kind: int, min: 0x1FE, max: 0x1FE, default: 0x1FE, edges: none}
+      - {name: k511, offset: 0x1820, kind: int, min: 0x3FE, max: 0x3FE, default: 0x3FE, edges: none}
+      - {name: k000, offset: 0x1024, kind: int, min: 0x5FE, max: 0x5FE, default: 0x5FE, edges: none}
+      - {name: k001, offset: 0x1028, kind: int, min: 0x1FF, max: 0x1FF, default: 0x1FF, edges: none}
+      - {name: k002, offset: 0x102C, kind: int, min: 0x202, max: 0x202, default: 0x202, edges: none}
+      - {name: k005, offset: 0x1038, kind: int, min: 5, max: 5, default: 5, edges: none}
+capture: [eax, "mem:0x014C8660:0x1824"]
+cases:
+  - {key: 0x1FE}
+  - {key: 0x3FE}
+  - {key: 0x5FE}
+  - {key: 0x1FF}
+  - {key: 0x202}
+  - {key: 5}
+  - {key: 0}
+  - {key: 9}
+  - {key: 0x7FE}
+  - {key: 0x1FE, t: {k511: 0, k000: 0, k001: 0, k002: 0}}
+generate: {seed: 64, count: 14, edges: false}
