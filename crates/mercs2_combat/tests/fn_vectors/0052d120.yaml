@@ -1,0 +1,79 @@
+name: the row of a missile just fired, 0x52D120 (FUN_0052D120, homing::launch_row)
+function: 0x0052d120
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+# Stack: (owner, weapon, round). Runs as the exe's own bytes: 0x52CB50, the slot 0x520ED0, 0x52E8C0.
+# Replaced: 0x5857E0 (0x17BF6A8, eax = weapon; recorded) answers the lock row [0x1100060]; 0x648D80 and 0x5362E0 as in
+# 0052e8c0.yaml (both pools 0xDF9BD4 and 0xDF9154 share the tables); 0x52F0D0 (the event, recorded); 0x64A600 (the
+# insert into 0x17BF710; recorded with the 0x58 row bytes). The pool's count does not change, so no attach report.
+# The row's bytes the exe does not write (+0x38..+0x40 when not wire guided, +0x50, +0x54 but for bit 0x2) are what the
+# emulator's cleared stack holds.
+# Cases: 1 a heat missile with a target; 2 wire guided; 3 the target held back by the timer; 4 no target; 5 a NaN timer;
+# 6 no lock row; 7 the target without a player; 8 the player through the other key; 9 the owner not riding.
+poke:
+  - {address: 0x005857E0, bytes: "E81BA8C70CA160001001C3"}
+  - {address: 0x00648D80, bytes: "FF742404E88772BB0C8B44240483E00F8B048500001001C20400"}
+  - {address: 0x005362E0, bytes: "E83B9DCC0CA140001001C3"}
+  - {address: 0x00DF9BF4, bytes: "00011001"}
+  - {address: 0x00DF9BD4, bytes: "00021001"}
+  - {address: 0x00DF9174, bytes: "00011001"}
+  - {address: 0x00DF9154, bytes: "00021001"}
+  - {address: 0x01100100, bytes: "000000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f000000"}
+stubs:
+  - {name: lock, convention: cdecl, args: [{name: container, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: find, convention: stdcall, args: [{name: key}, {name: table, reg: esi}], returns: 0}
+  - {name: other, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0}
+  - {name: event, at: 0x0052F0D0, convention: cdecl, args: [{name: name}, {name: owner}, {name: vehicle}, {name: weapon}, {name: ammo}, {name: percent}, {name: block}, {name: player, reg: eax}], returns: 0}
+  - {name: insert, at: 0x0064A600, convention: stdcall, args: [{name: key}, {name: row, bytes: 0x58}, {name: pool, reg: edi}], returns: 0}
+args:
+  - {name: owner, kind: int, min: 3, max: 3, edges: none}
+  - {name: weapon, kind: int, min: 0x21, max: 0x21, edges: none}
+  - {name: round, kind: int, min: 0x4001, max: 0x4001, edges: none}
+  - name: lock
+    kind: inout
+    size: 0x54
+    fields:
+      - {name: a, offset: 0x00, kind: ptr, to: cont}
+      - {name: akey, offset: 0x04, kind: int, min: 0x21, max: 0x21, edges: none}
+      - {name: ag, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar, offset: 0x0C, kind: ptr, to: rec}
+      - {name: timer, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: target, offset: 0x24, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+      - {name: x, offset: 0x28, kind: f32, min: -80, max: 80, default: 1.0}
+      - {name: y, offset: 0x2C, kind: f32, min: -80, max: 80, default: 2.0}
+      - {name: z, offset: 0x30, kind: f32, min: -80, max: 80, default: 3.0}
+      - {name: missiles, offset: 0x34, kind: int, min: 0, max: 5, default: 1, edges: none}
+      - {name: turn, offset: 0x3C, kind: f32, min: 0, max: 8, default: 2.0}
+      - {name: radius, offset: 0x40, kind: f32, min: 0, max: 30, default: 5.0}
+      - {name: lose, offset: 0x44, kind: f32, min: 0, max: 4, default: 1.5}
+  - {name: cont, kind: heap, size: 0x4C, fields: [{name: g48, offset: 0x48, kind: int, min: 5, max: 5, edges: none}]}
+  - {name: rec, kind: heap, size: 0x18, fields: [{name: kind, offset: 0, kind: int, min: 1, max: 3, default: 1, edges: bounded}, {name: part, offset: 0x14, kind: int, min: 0, max: 1000, default: 77, edges: none}]}
+  - {name: found, kind: global, address: 0x01100060, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: lock}]}
+  - name: slots
+    kind: global
+    address: 0x01100000
+    size: 0x10
+    fields:
+      - {name: s1, offset: 0x04, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: s2, offset: 0x08, kind: int, min: -1, max: 1, default: 1, edges: none}
+      - {name: s3, offset: 0x0C, kind: int, min: -1, max: 2, default: 2, edges: bounded}
+  - {name: otherg, kind: global, address: 0x01100040, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: values, kind: global, address: 0x01100200, size: 0x10, fields: [{name: v1, offset: 4, kind: int, min: 40, max: 40, edges: none}, {name: v2, offset: 8, kind: int, min: 0, max: 900, default: 800, edges: none}]}
+capture: [calls, "out:lock"]
+cases:
+  - {}
+  - {rec: {kind: 3}}
+  - {lock: {timer: 0.5}}
+  - {lock: {target: 0}}
+  - {rec: {kind: 3}, lock: {target: 0}}
+  - {lock: {timer: "nan"}}
+  - {found: {p: 0}}
+  - {slots: {s1: -1}}
+  - {slots: {s1: -1}, otherg: {v: 2}}
+  - {slots: {s3: -1}}
+  - {values: {v2: 0}}
+  - {rec: {kind: 2}, lock: {timer: -1.0}}
+generate: {seed: 53, count: 80, edges: false}
