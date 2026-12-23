@@ -31,8 +31,6 @@ use mercs2_formats::hash::pandemic_hash_m2;
 pub const BANK_SLOTS: usize = 0x41; // 65
 /// Wanted-bank entry count (`0x82364E00`: `0x14` entries at `+0x728`).
 pub const WANTED_SLOTS: usize = 0x14; // 20
-/// Max in-flight bank requests (`MrxSoundBanks.MAX_SUBMITTED`, luacd §2).
-pub const MAX_SUBMITTED: usize = 64;
 
 /// Seconds a slot may stay loading (`f32 [0xB9B980]` = 20.0): `FUN_00601FB0` adds the update's `dt` to
 /// every loading slot's timer (`+0x1C`) and, once 20.0 ≤ it, `FUN_00602430` releases the slot.
@@ -159,14 +157,14 @@ impl Default for CallbackTable {
     }
 }
 
-/// The bank manager: the 65-slot load state machine, the 20-entry wanted table, the 128-entry callback table and
-/// an outstanding-request counter.
+/// The bank manager: the 65-slot load state machine, the 20-entry wanted table and the 128-entry callback table.
+/// A request is never refused for the number still loading (`0x6026C0` keeps no such count): the 64 in flight
+/// is `MrxSoundBanks`' own limit, in Lua.
 #[derive(Clone, Debug, Default)]
 pub struct BankManager {
     slots: HashMap<SlotKey, BankSlot>,
     /// `+0x728`: a free entry is `None` (the exe's name hash 0).
     wanted: [Option<WantedBank>; WANTED_SLOTS],
-    submitted: usize,
     next_seq: u64,
     /// `+0x8B8`.
     callbacks: CallbackTable,
@@ -181,7 +179,7 @@ impl BankManager {
     }
 
     /// `Sound.LoadSoundBank` / `LoadWaveBank` / `LoadBankWithCallback`: request a bank load for the script
-    /// (owner 4). Honours the 64-in-flight throttle and the 65-slot capacity; a rejected request returns `false`.
+    /// (owner 4). With all 65 slots held a new bank gets no slot, and the call returns `false`.
     pub fn load(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
         self.request(name, pandemic_hash_m2(name), kind, callback, OWNER_SCRIPT)
     }
@@ -195,9 +193,6 @@ impl BankManager {
         if self.slots.len() >= BANK_SLOTS && !self.slots.contains_key(&key) {
             return false; // slot table full
         }
-        if self.submitted >= MAX_SUBMITTED {
-            return false; // throttled — the Lua loader will retry next frame
-        }
         let held = self.slots.get(&key).is_some_and(|s| s.state != LoadState::Unloading);
         if let Some(callback) = callback {
             self.queue_callback(hash, kind.type_hash(), callback);
@@ -205,7 +200,6 @@ impl BankManager {
         if held {
             return true;
         }
-        self.submitted += 1;
         self.next_seq += 1;
         self.slots.insert(
             key,
@@ -294,7 +288,7 @@ impl BankManager {
     }
 
     /// The load pass (`0x82364E00`): each wanted entry with no slot of its hash and type is requested with its
-    /// owner. A request the throttle or the full slot table refuses waits for the next tick.
+    /// owner. A request the full slot table refuses waits for the next tick.
     fn load_pass(&mut self) {
         for entry in self.wanted() {
             let Some(kind) = BankKind::from_type_hash(entry.type_hash) else { continue };
@@ -308,8 +302,8 @@ impl BankManager {
 
     /// The `UpdateLoads` pass (`FUN_00601DD0`) over `dt` seconds: the unload pass, then (only when it
     /// returned 0) the load pass; submitted requests start loading, and every loading slot's timer runs
-    /// (`FUN_00601FB0`). A slot whose timer reaches [`LOAD_TIMEOUT`] is released with its callbacks fired
-    /// and no failure flag (`FUN_00602430`); a released slot of an owner other than script or temp clears
+    /// (`FUN_00601FB0`). A slot whose timer reaches [`LOAD_TIMEOUT`] is released, which lets its callbacks fire
+    /// with no failure flag (`FUN_00602430`); a released slot of an owner other than script or temp clears
     /// its wanted entry (`FUN_823650C8`). Returns the released requests, for the host to report.
     pub fn tick(&mut self, dt: f32) -> Vec<(String, BankKind)> {
         if self.unload_pass() == 0 {
@@ -332,7 +326,6 @@ impl BankManager {
         let mut names = Vec::new();
         for key in &released {
             if let Some(s) = self.slots.remove(key) {
-                self.submitted = self.submitted.saturating_sub(1);
                 if s.owner != OWNER_SCRIPT && s.owner != OWNER_TEMP {
                     self.wanted_clear_matching(s.hash, s.kind.type_hash(), s.owner);
                 }
@@ -423,7 +416,6 @@ impl BankManager {
         if let Some(s) = self.slots.get_mut(key) {
             if s.state == LoadState::Loading || s.state == LoadState::Requested {
                 s.state = LoadState::Loaded;
-                self.submitted = self.submitted.saturating_sub(1);
             }
         }
     }
@@ -456,12 +448,11 @@ impl BankManager {
     }
 
     /// `FUN_00602AC0`: free the slot of this hash and kind, as a slot goes back to the free state (the exe zeroes the
-    /// slot's words, sets its owner to 4 and takes one off the manager's count at `+5`, which wraps from 0; the port's
-    /// count stops at 0). Returns the slot, `None` when no slot of this hash and kind is held.
+    /// slot's words and sets its owner to 4). The exe also takes one off the manager's byte `+5`, a count that the
+    /// completion `0x6029E0` raises (`0x602A74`) and the request does not; the port keeps no such count. Returns the
+    /// slot, `None` when no slot of this hash and kind is held.
     pub fn release_slot(&mut self, hash: u32, kind: BankKind) -> Option<BankSlot> {
-        let slot = self.slots.remove(&(hash, kind))?;
-        self.submitted = self.submitted.saturating_sub(1);
-        Some(slot)
+        self.slots.remove(&(hash, kind))
     }
 
     /// Release completion for an `Unloading` slot: removes it.
@@ -475,9 +466,9 @@ impl BankManager {
         self.slots.iter().any(|((h, _), s)| *h == hash && s.state == LoadState::Loaded)
     }
 
-    /// Outstanding (submitted, not yet complete) request count.
+    /// Banks asked for whose data has not come in.
     pub fn outstanding(&self) -> usize {
-        self.submitted
+        self.pending_keys().len()
     }
 
     /// Number of occupied slots.
@@ -779,9 +770,8 @@ mod fn_vectors_b_chunks {
     }
 
     // OPEN 0x00602AC0: the exe also takes one off the manager's byte `+5`, which the port has no item for, so no row
-    // compares it with the port. `+5` is not the port's `submitted`: the request `0x6026C0` does not write it, the load
-    // `0x6029E0` adds one as it marks a held slot resident (`0x602A74`), and `0x602AC0` (`0x602B2B`) and `0x602880`
-    // (`0x6029B2`) take one off; `submitted` goes up at the request and down at the completion.
+    // compares it with the port. The request `0x6026C0` does not write it, the completion `0x6029E0` adds one as it
+    // marks a held slot resident (`0x602A74`), and `0x602AC0` (`0x602B2B`) and `0x602880` (`0x6029B2`) take one off.
 
     /// `0x602AC0`, the slot it frees: [`BankManager::release_slot`]. The manager's 65 slots (`+8`, 0x1C bytes: hash,
     /// type, +8, +0xC, byte, f32, owner at +0x18) become the port's slots; a slot of type 0 is free. The count byte at
