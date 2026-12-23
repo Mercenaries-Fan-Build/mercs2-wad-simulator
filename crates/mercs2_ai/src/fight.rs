@@ -62,6 +62,30 @@ impl WeaponHint {
     }
 }
 
+/// One viewer as `0x58E3F0` keeps it for the AI (`[0x1175E54]+0x438`, 0x54 bytes each): the camera of one joined player, its
+/// position (`+0x00`) and rotation (`+0x10`, x y z w).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewer {
+    pub pos: Vec3,
+    pub quat: [f32; 4],
+}
+
+/// The cone of a viewer (`0xBEAD40`), radians: its cosine in the sine table is zero, so it is all that lies ahead.
+const VIEWER_CONE: f32 = f32::from_bits(0x3FC9_0624);
+
+/// `0x591A60`: whether any viewer has `point` in its cone ([`crate::search::within_cone`], `0x583E90`), the way it looks
+/// being its rotation applied to +Z, `(x·zs + y·ws, y·zs - x·ws, z·zs + w·ws - 1)` with `s = 2 / |q|²`, `|q|²` summed
+/// x, z, y, w (`0x591AB3`..`0x591AC9`).
+pub fn seen_by_a_viewer(viewers: &[Viewer], point: Vec3) -> bool {
+    viewers.iter().any(|viewer| {
+        let [x, y, z, w] = viewer.quat;
+        let s = 2.0 / (((x * x + z * z) + y * y) + w * w);
+        let (zs, ws) = (z * s, w * s);
+        let way = Vec3::new(x * zs + y * ws, y * zs - x * ws, (z * zs + w * ws) - 1.0);
+        crate::search::within_cone(point, viewer.pos, way, VIEWER_CONE)
+    })
+}
+
 /// The weapon in the agent's hands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeaponFacts {
