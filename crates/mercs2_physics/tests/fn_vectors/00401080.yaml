@@ -1,0 +1,108 @@
+name: "0x401080: how far a kind-7 gate's slider has slid"
+# EAX = {link A, link B, joint record}; XMM0. 0 for a null pointer or a record that is not kind 7 (0x40109E). Each
+# link's body world matrix comes from 0x41DC50 (a slot): link +0x38 the body, its hkTransform at +0xE0; the
+# rest matrices from 0x4177E0 (a slot) over link +0x4C, the node: translation +0x04, rotation +0x10, parent +0x34.
+# The record: pivot +0x0C, axis +0xA0. Link +0x34 is not read when +0x38 is not 0.
+function: 0x00401080
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: pair, kind: heap, size: 0x0C, fields: [{name: a, offset: 0, kind: ptr, to: linka}, {name: b, offset: 4, kind: ptr, to: linkb}, {name: record, offset: 8, kind: ptr, to: record}]}
+  - {name: self, kind: ptr, to: pair, reg: eax}
+  - {name: linka, kind: heap, size: 0x50, fields: [{name: owner, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}, {name: body, offset: 0x38, kind: ptr, to: bodya}, {name: node, offset: 0x4C, kind: ptr, to: nodea}]}
+  - {name: linkb, kind: heap, size: 0x50, fields: [{name: owner, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}, {name: body, offset: 0x38, kind: ptr, to: bodyb}, {name: node, offset: 0x4C, kind: ptr, to: nodeb}]}
+  - name: record
+    kind: heap
+    size: 0x118
+    fields:
+      - {name: kind, offset: 8, kind: int, min: 7, max: 7, edges: none, default: 7}
+      - {name: px, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: py, offset: 0x10, kind: f32, min: -8, max: 8, edges: none}
+      - {name: pz, offset: 0x14, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ax, offset: 0xA0, kind: f32, min: -1, max: 1, edges: none}
+      - {name: ay, offset: 0xA4, kind: f32, min: -1, max: 1, edges: none}
+      - {name: az, offset: 0xA8, kind: f32, min: -1, max: 1, edges: none}
+  - name: bodya
+    kind: heap
+    size: 0x120
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000, edges: none}
+  - name: bodyb
+    kind: heap
+    size: 0x120
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000, edges: none}
+  - name: nodea
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: ptr, to: root}
+  - name: nodeb
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: ptr, to: root}
+  - name: root
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: int, min: 0, max: 0, edges: none, default: 0}
+capture: [xmm0_lo32]
+cases:
+  # A gate at rest and body B 7 up, the live wall gates' reading: -7.
+  - {record: {ax: 0, ay: 1, az: 0}, bodya: {tx: 2539.32, ty: -34, tz: 1490.06}, bodyb: {tx: 2539.32, ty: -27, tz: 1490.06}}
+  - {record: {ax: 0, ay: 1, az: 0}}
+  # An axis of length 2: normalized (0x401145).
+  - {record: {ax: 0, ay: 2, az: 0}, bodyb: {ty: 3}}
+  # Another kind: 0. The port takes values, not the pair's pointers, so its null arms have no case.
+  - {record: {kind: 4, ay: 1}}
+generate: {seed: 401080, count: 150, edges: false}
