@@ -266,6 +266,7 @@ mod retail {
     use mercs2_formats::ucfx::extract_chunk_body;
     use mercs2_physics::hkp::body::{create_physics, InstanceBody, ModelPhysics, SystemGroups, IDENTITY_MATRIX};
     use mercs2_physics::hkp::gate::{GateEvent, GateEventKind, GateRow, PoweredGates};
+    use mercs2_physics::hkp::joint::{Prismatic, PrismaticRecord};
     use mercs2_physics::hkp::shape::{motion_transform, BoxShape, Convex, RootShape};
     use mercs2_physics::hkp::{HavokWorld, Material, Motion, NoListener, RigidBody, DO_NOT_ACTIVATE};
 
@@ -392,10 +393,17 @@ mod retail {
         let m = s.world.entities.motors[motor];
         // `0x1CBEA1F0` +0x0C, +0x14..+0x20.
         assert_eq!([m.min_force, m.tau, m.damping, m.proportional_recovery_velocity, m.constant_recovery_velocity].map(f32::to_bits), [0xC974_2400, 0x3F80_0000, 0x3F80_0000, 0x3F80_0000, 0x3F80_0000]);
-        // The live data `0x1CDCFB00`: the frames of both bodies, the atoms' axes and the limit's two words.
+        // The live data `0x1CDCFB00`: the axes of both frames, pivot A, the atoms' axes and the limit's two words.
         let d = slider(&s.world, s.gates.joints()[0].joint);
         let axes = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
-        assert_eq!((d.frames.axes_a, d.frames.pivot_a, d.frames.axes_b, d.frames.pivot_b), (axes, [0.0; 3], axes, [0.0; 3]));
+        assert_eq!((d.frames.axes_a, d.frames.pivot_a, d.frames.axes_b), (axes, [0.0; 3], axes));
+        // Pivot B is what the float round trip leaves, so it needs the live placement: the transform of the frame
+        // body `0x1E427A00` (`+0xE0`), which the door's body had too when the data was built.
+        let live = [0x3440_0000, 0, 0x3F7F_FFFE, 0, 0, 0x3F80_0000, 0, 0, 0xBF7F_FFFE, 0, 0x3440_0000, 0, 0x451E_B521, 0xC207_FFE3, 0x44BA_41E8, 0].map(f32::from_bits);
+        let j = &s.model.records.joints[0];
+        let record = PrismaticRecord { pivot: j.pivot, travel: j.slider_limits, axis: j.slider_axis, perpendicular_a: j.slider_vectors[0], perpendicular_b: j.slider_vectors[1] };
+        // `0x1CDCFB90`.
+        assert_eq!(Prismatic::from_record(&record, &live, &live).frames.pivot_b.map(f32::to_bits), [0x3807_75EC, 0, 0x38A9_9A3C]);
         assert_eq!((d.motor_atom.axis, d.friction.enabled, d.friction.axis, d.friction.max_force), (0, false, 0, 0.0));
         assert_eq!((d.first_angular_axis, d.num_angular_axes, d.locked_axes, d.limit.axis), (0, 3, [1, 2], 0));
         assert_eq!([d.limit.min.to_bits(), d.limit.max.to_bits()], [0xC0E0_0000, 0x8000_0000]);
