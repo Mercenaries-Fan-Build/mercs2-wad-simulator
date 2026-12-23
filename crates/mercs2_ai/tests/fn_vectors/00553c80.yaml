@@ -1,0 +1,71 @@
+# 0x553C80: the road around the vehicle. Stack: record; `ret 4`; al answers.
+# Reads +0x0C, +0x10, +0x18, +0x5C..+0x78 (the road's transform), +0x80 (the path; its +0x38 is the length),
+# +0xA0..+0xA8, +0x158, +0x174..+0x197. Writes +0x7C, +0xDC..+0x150 and what 0x553AF0 writes. [0xB9C650] = 1.5.
+# Calls 0x461470 (xmm0 = t, edi = &segment; `ret 4`) and 0x41BED0 (eax = segment, esi = &point, edi = &tangent;
+# `ret 4`), replaced for the run: the first stores t as the segment; the second files the segment it is given at
+# 0x17CB080 + 4 n and copies the n-th six words from 0x17CB010 to the point and the tangent, n counting at 0x17CB000.
+# 0x824D90 and 0x553AF0 run as they are (D3DX from the dump's d3dx9_36).
+# Branches: no path (case 1), step past the end (2) and the start (3), negative direction (4), NaN t (5).
+# A field with min = max keeps the buffers' layout.
+function: 0x00553c80
+name: sample_road
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+poke:
+  - {address: 0x00461470, bytes: "F30F1107C20400"}
+  - {address: 0x0041BED0, bytes: "8B0D00B07C0189048D80B07C016BC9188B9110B07C0189168B9114B07C018956048B9118B07C018956088B911CB07C0189178B9120B07C018957048B9124B07C01895708FF0500B07C01C20400"}
+args:
+  - name: rec
+    kind: inout
+    size: 0x348
+    fields:
+      - {name: lane, offset: 0x0C, kind: int, min: -3, max: 3, default: 1, edges: none}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: t, offset: 0x18, kind: f32, min: 0, max: 1, default: 0.5}
+      - {name: rx, offset: 0x5C, kind: f32, min: -3000, max: 3000, default: 100, edges: none}
+      - {name: ry, offset: 0x60, kind: f32, min: -100, max: 300, default: 5, edges: none}
+      - {name: rz, offset: 0x64, kind: f32, min: -3000, max: 3000, default: -200}
+      - {name: qx, offset: 0x6C, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qy, offset: 0x70, kind: f32, min: -1, max: 1, default: 0.6, edges: none}
+      - {name: qz, offset: 0x74, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qw, offset: 0x78, kind: f32, min: -1, max: 1, default: 0.8, edges: none}
+      - {name: path, offset: 0x80, kind: int, min: 0x017CB100, max: 0x017CB100, default: 0x017CB100, edges: none}
+      - {name: px, offset: 0xA0, kind: f32, min: -3000, max: 3000, default: 101}
+      - {name: py, offset: 0xA4, kind: f32, min: -100, max: 300, default: 5, edges: none}
+      - {name: pz, offset: 0xA8, kind: f32, min: -3000, max: 3000, default: -201}
+      - {name: there, offset: 0x174, kind: int, default: 0x01010101, edges: none}
+      - {name: lo1, offset: 0x17C, kind: f32, min: 0, max: 8, default: 3, edges: none}
+      - {name: hi1, offset: 0x18C, kind: f32, min: 0, max: 12, default: 6, edges: none}
+  - name: log
+    kind: global
+    address: 0x017CB000
+    size: 0x90
+    fields:
+      - {name: ax, offset: 0x10, kind: f32, min: -50, max: 50, default: 1}
+      - {name: ay, offset: 0x14, kind: f32, min: -5, max: 5, default: 0, edges: none}
+      - {name: az, offset: 0x18, kind: f32, min: -50, max: 50, default: 2}
+      - {name: atx, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0}
+      - {name: aty, offset: 0x20, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: atz, offset: 0x24, kind: f32, min: -1, max: 1, default: 1, edges: none}
+      - {name: bx, offset: 0x28, kind: f32, min: -50, max: 50, default: -1, edges: none}
+      - {name: by, offset: 0x2C, kind: f32, min: -5, max: 5, default: 0, edges: none}
+      - {name: bz, offset: 0x30, kind: f32, min: -50, max: 50, default: -2, edges: none}
+      - {name: btx, offset: 0x34, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: bty, offset: 0x38, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: btz, offset: 0x3C, kind: f32, min: -1, max: 1, default: -1, edges: none}
+  - name: path
+    kind: global
+    address: 0x017CB100
+    size: 0x40
+    fields: [{name: length, offset: 0x38, kind: f32, min: 1, max: 500, default: 40}]
+capture: [eax, "out:rec", "out:log"]
+cases:
+  - {rec: {path: 0}}
+  - {rec: {t: 0.99}}
+  - {rec: {t: 0.01}}
+  - {rec: {direction: -1}}
+  - {rec: {t: "nan"}}
+  - {path: {length: 0}}
+generate: {seed: 7, count: 60, edges: true}
