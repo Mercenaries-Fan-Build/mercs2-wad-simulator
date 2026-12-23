@@ -1,10 +1,10 @@
 //! Homing / lock-on FSM — the cleanest first-hand recovery in the code map (§4), ported faithfully.
 //!
 //! Pipeline (exe → reimpl):
-//! - **Lock FSM** `FUN_0052dce0` → [`homing_lock_system`]: per homing weapon × candidate target,
-//!   evaluate lock geometry (angle/distance), advance the per-weapon lock timer, and emit
-//!   `HomingLockStart` (acquire, state 2) / `HomingLockUpdate` (hold, state 3) / `HomingLockClear`
-//!   (lost, state 1) — the exact `local_44 ∈ {1,2,3}` selector.
+//! - **Lock FSM** `FUN_0052dce0` → [`run_lock_machine`], on the weapons' [`RuntimeHomingWeapon`] rows: it emits
+//!   `HomingLockStart` (state 2) / `HomingLockUpdate` (state 3) / `HomingLockClear` (state 1) and
+//!   `StingerReticleUpdate`.
+//! - [`homing_lock_system`] is a stand-in of its own over [`WeaponStatsStandIn`], with the same three event names.
 //! - **Launch** from a [`WeaponStatsStandIn`] → [`launch_missile`]: an error. The row the exe adds for the
 //!   spawned round is [`launch_row`]'s.
 //! - **The missile in flight** `FUN_0052cbb0` → [`step_missile`], on a [`RuntimeHomingProjectile`] row
@@ -14,8 +14,10 @@
 //!
 //! - **The exe's lock-on pass** `FUN_0052e730` → [`lock_pass`], over the weapons' [`RuntimeHomingWeapon`] rows
 //!   (`0x017BF6A8`, [`lock_weapons`]) and the missiles in flight, which look for their targets again
-//!   (`FUN_0052e1f0` → [`seek_targets`]). Its weapon state machine `FUN_0052dce0` is [`LockHost::lock_machine`].
+//!   (`FUN_0052e1f0` → [`seek_targets`]). Its weapon state machine is [`run_lock_machine`].
 //! - **The row of a missile just fired** `FUN_0052d120` → [`launch_row`].
+
+use std::sync::Once;
 
 use glam::Vec3;
 use hecs::{Entity, World};
@@ -31,10 +33,10 @@ use crate::components::{
     HOMING_AT_WEAPON_POINT, HOMING_NO_DELAY,
 };
 use mercs2_core::Health;
-use crate::events::{HOMING_LOCK_CLEAR, HOMING_LOCK_START, HOMING_LOCK_UPDATE};
+use crate::events::{HOMING_LAUNCHED, HOMING_LOCK_CLEAR, HOMING_LOCK_START, HOMING_LOCK_UPDATE, STINGER_RETICLE_UPDATE};
 use crate::projectile::{forward, RayJobs, RayRequest, RaySlotExtra};
 use crate::round_spawn::{copy_frame, KillRecord};
-use crate::stats::HomingTarget;
+use crate::stats::{HomingProjectileRecord, HomingTarget};
 
 /// Emit a homing lock event (`Start`/`Update`/`Clear`) carrying the weapon + target handles — the
 /// `FUN_0052f0d0(pcVar6, weaponGuid, targetGuid, …)` emit (code map §4.2).
@@ -412,6 +414,8 @@ pub struct HomingWeaponRecord {
     pub kind: u32,
     /// `+0x04`: the least signature it locks on to.
     pub minimum: f32,
+    /// `+0x08`: the angle of its lock cone, degrees.
+    pub cone: f32,
     /// `+0x0C`: how far it reaches.
     pub range: f32,
     /// `+0x10`: the seconds a new target takes to acquire, before the signature divides it.
@@ -443,6 +447,70 @@ pub struct TargetRow {
     pub heat: f32,
     /// `+0x28`: what a seeker of kind 2 reads (the radar, likewise).
     pub radar: f32,
+    /// `+0x2C`: the `HomingTarget` record's `+0x08` (`Grapple`); the lock-on pass does not read it.
+    pub grapple: f32,
+}
+
+/// What the builders of the lock-on rows read.
+pub trait HomingRowHost {
+    /// `+0x08` of the weapon's `WeaponProjectileBase` record (container `0x017BC778`): the key of its ammo. The exe
+    /// reads it without a null check.
+    fn weapon_ammo(&mut self, weapon: u32) -> Result<u32, String>;
+    /// The `HomingProjectile` record of `ammo` (container `0x017BE668`).
+    fn homing_projectile(&mut self, ammo: u32) -> Result<Option<HomingProjectileRecord>, String>;
+    /// The `HomingTarget` record of `guid` (container `0x017BE6B8`).
+    fn homing_target(&mut self, guid: u32) -> Result<Option<HomingTarget>, String>;
+}
+
+/// `FUN_00669190(weapon)`: the lock row of a weapon whose ammo is guided; `None` for any other. The row is
+/// [`RuntimeHomingWeapon::built`] with the ammo's turn rate and lose angle, in radians, and its detonation radius.
+/// The exe inserts it into pool `0x017BF6C0` under the weapon's guid; the caller does.
+///
+/// For a row new to the pool the exe also adds 1 to the container's count `[0x017BF6F0]` and, with `[0x00CFB58A]`
+/// set, reports the attach to `0x00665590` with the id `[0x017BF6AC]`; both are logged once, not done.
+pub fn add_lock_row<H: HomingRowHost + ?Sized>(weapon: u32, host: &mut H) -> Result<Option<RuntimeHomingWeapon>, String> {
+    let ammo = host.weapon_ammo(weapon)?;
+    let Some(record) = host.homing_projectile(ammo)? else { return Ok(None) };
+    let row = RuntimeHomingWeapon {
+        turn_rate: record.turn_speed * DEGREE,
+        radius: record.detonation_distance,
+        lose_angle: record.max_angle * DEGREE,
+        ..RuntimeHomingWeapon::built(weapon)
+    };
+    static COUNT: Once = Once::new();
+    static REPORT: Once = Once::new();
+    COUNT.call_once(|| println!("[unported] 0x017BF6F0 the RuntimeHomingWeapon count is not kept"));
+    REPORT.call_once(|| println!("[unported] 0x00665590 the RuntimeHomingWeapon attach reports are not made"));
+    Ok(Some(row))
+}
+
+/// `FUN_00669280(guid)`: the target row of a thing with a `HomingTarget` record: `FUN_0052CA40` gives it the handles
+/// of the thing's transform and model (both keyed by its guid) and zero signatures, and the record's heat, radar and
+/// grapple go in, with `NeedsDriver` as bit `0x4` of the flags `+0x20`. Bits `0x1` and `0x2` are clear; the other
+/// five are whatever the exe's stack held, so the caller says what that is. The exe inserts the row into pool
+/// `0x017BF760`; the caller does. A thing without the record is an error, as the exe reads through it.
+///
+/// For a row new to the pool the exe also adds 1 to `[0x017BF790]` and reports the attach to `0x00665590` with the
+/// id `[0x017BF74C]`; both are logged once, not done.
+pub fn add_target_row<H: HomingRowHost + ?Sized>(
+    guid: u32,
+    unwritten_flags: u8,
+    host: &mut H,
+) -> Result<TargetRow, String> {
+    let record = host
+        .homing_target(guid)?
+        .ok_or_else(|| format!("0x006692A8: {guid:#010x} has no HomingTarget record"))?;
+    let flags = (unwritten_flags & 0xF8) | (u8::from(record.needs_driver) << 2);
+    static COUNT: Once = Once::new();
+    static REPORT: Once = Once::new();
+    COUNT.call_once(|| println!("[unported] 0x017BF790 the RuntimeHomingTarget count is not kept"));
+    REPORT.call_once(|| println!("[unported] 0x00665590 the RuntimeHomingTarget attach reports are not made"));
+    Ok(TargetRow {
+        cache: HomingTargetCache { frame_key: guid, model_key: guid, flags },
+        heat: record.heat,
+        radar: record.radar,
+        grapple: record.grapple,
+    })
 }
 
 /// The `0x00DF9C90` record of a target's model: its frame at `+0x00` and the box of its `+0x34` block
@@ -486,19 +554,48 @@ pub struct LockWeapon {
     pub dir: [f32; 3],
     /// `+0x24`: the weapon's lock row, here its index.
     pub row: usize,
+    /// `+0x28`: the state machine has taken this record in an earlier weapon's group. [`lock_weapons`] writes 0
+    /// (`0x0052D9E1`).
+    pub handled: bool,
 }
 
-/// The two events the pass and the launch raise through `FUN_0052F0D0`.
+/// The events the pass and the launch raise through `FUN_0052F0D0`, each a Lua call by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockEventName {
     /// `HomingLockClear` (`0x00BB39C4`).
     Clear,
     /// `HomingLaunched` (`0x00BB39D4`).
     Launched,
+    /// `HomingLockStart` (`0x00BB3A10`): a new target is seen.
+    Start,
+    /// `HomingLockUpdate` (`0x00BB39FC`): the held target is still seen.
+    Update,
+    /// `StingerReticleUpdate` (`0x00BB39E4`): where on screen the target of a weapon aimed through a view object is.
+    Reticle,
 }
 
-/// The words `FUN_0052F0D0` takes, besides the percent `[0x00DFDB5C]` (−1.0) and the block `0x01176710`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl LockEventName {
+    /// The `pandemic_hash_m2` of the event's name.
+    pub fn hash(self) -> u32 {
+        match self {
+            LockEventName::Clear => HOMING_LOCK_CLEAR,
+            LockEventName::Launched => HOMING_LAUNCHED,
+            LockEventName::Start => HOMING_LOCK_START,
+            LockEventName::Update => HOMING_LOCK_UPDATE,
+            LockEventName::Reticle => STINGER_RETICLE_UPDATE,
+        }
+    }
+}
+
+/// `[0x00DFDB5C]`: the percent of an event that has none.
+pub const NO_PERCENT: f32 = -1.0;
+/// The zero block at `0x01176710`: the screen point of an event that has none.
+pub const NO_POINT: [f32; 2] = [0.0; 2];
+
+/// The words `FUN_0052F0D0` takes. It passes each on to Lua under its name (`uPlayerGuid`, `uOwnerGuid`,
+/// `uVehicleGuid`, `uWeaponGuid`, `uAmmoGuid`, `nPercent`, `nX`, `nY`), leaving out a guid that is −1, a percent
+/// that is [`NO_PERCENT`] and a point both of whose words equal [`NO_POINT`]'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LockEvent {
     pub name: LockEventName,
     /// `eax`.
@@ -508,6 +605,17 @@ pub struct LockEvent {
     /// `0xFFFF_FFFF` where the exe passes −1.
     pub weapon: u32,
     pub ammo: u32,
+    pub percent: f32,
+    pub point: [f32; 2],
+}
+
+/// The words of a view object (the pool `0x00DF9B90`, found by `0x00423DC0`) that the state machine reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewObject {
+    /// `+0x30`: the reticle is told only when this is not below 0 as a signed word.
+    pub word_30: u32,
+    /// `+0x58`: the reticle is told only when this is 0.
+    pub byte_58: u8,
 }
 
 /// What the lock-on pass and the launch read and call outside this crate. Each method stands for the exe function
@@ -551,19 +659,194 @@ pub trait LockHost: AimSourceHost {
     /// Byte `+0xCD` of the object at `[0x01176018]` is not 0.
     fn world_byte_cd(&mut self) -> Result<bool, String>;
     fn lock_event(&mut self, event: LockEvent) -> Result<(), String>;
-    /// `FUN_0052DCE0`, the lock state machine over these weapons and targets. This crate does not hold its work. For
-    /// each weapon record it reads and writes the lock row `rows[weapon.row]`: the lock countdown `+0x20`, the target
-    /// `+0x24`, the ray handle `+0x38` and the player told `+0x50`. It reads that ray ([`clear_ray_word`]), casts the
-    /// next one from the record's aim ([`lock_ray`], ignoring the owner's vehicle, else the owner) and raises its
-    /// events through `FUN_0052F0D0`.
+    /// The object `key` names in the pool `0x00DF9B90` (`0x00423DC0`); `None` when the entry is empty.
+    fn view_object(&mut self, key: u32) -> Result<Option<ViewObject>, String>;
+    /// `FUN_0046A730` with viewport 1: where the world point `point` is on that viewport's screen.
+    fn screen_point(&mut self, point: [f32; 3]) -> Result<[f32; 2], String>;
+    /// The state machine as [`lock_pass`] and [`keep_hold`] run it: [`run_lock_machine`]. A test host records the
+    /// call in its place.
     fn lock_machine(
         &mut self,
-        weapons: &[LockWeapon],
+        weapons: &mut [LockWeapon],
         rows: &mut [(u32, RuntimeHomingWeapon)],
         dt: f32,
         targets: &[TargetRecord],
         rays: &mut RayJobs,
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        run_lock_machine(dt, weapons, rows, targets, rays, self)
+    }
+}
+
+/// `[0x00DF57BC]`: radians in a degree.
+const DEGREE: f32 = f32::from_bits(0x3C8E_FA35);
+/// `[0x00D2D898]`: the least lock cone, degrees, of a weapon aimed without a view object.
+const LEAST_HIP_CONE: f32 = 60.0;
+
+/// `FUN_0052DCE0` (`eax` = the weapon records, stack: `dt`, their count, the target records, their count): the lock
+/// state machine. The records of one owner run as one group, and the group raises at most one of
+/// `HomingLockClear`, `HomingLockStart` and `HomingLockUpdate`, the last of these that any of its weapons reached,
+/// for the owner and vehicle of its first record. Each record, on its lock row:
+/// 1. With `dt` not above 0 and no ray cast, nothing.
+/// 2. It reads last tick's ray. Seeing no listed target ends the lock: no target, the timer `FLT_MAX`. A target other
+///    than the held one is taken at once, with the timer the weapon's lock time, and its player is told the lock
+///    started. The held one runs the timer down; the percent is how much of the lock time has passed, 1 once none
+///    is left. With a view object the reticle is told where the target is on screen. The player is the one of the
+///    target held before this ray.
+/// 3. With `dt` not above 0 the ray handle is dropped. Else the next ray is cast ([`lock_ray`], ignoring the owner's
+///    vehicle, else the owner) in a cone of the weapon's angle, at least 60° without a view object. A weapon that had
+///    a ray and finds no candidate ends its lock, and its player is told it cleared.
+pub fn run_lock_machine<H: LockHost + ?Sized>(
+    dt: f32,
+    weapons: &mut [LockWeapon],
+    rows: &mut [(u32, RuntimeHomingWeapon)],
+    targets: &[TargetRecord],
+    rays: &mut RayJobs,
+    host: &mut H,
+) -> Result<(), String> {
+    // `comiss 0, dt; jc`: a NaN `dt` casts as a positive one does.
+    let casts = dt > 0.0 || dt.is_nan();
+    for first in 0..weapons.len() {
+        if weapons[first].handled {
+            continue;
+        }
+        let owner = weapons[first].owner;
+        // The group's event: how far it got (1 cleared, 2 started, 3 held), its percent and the player it is for.
+        let mut state = -1i32;
+        let mut percent = NO_PERCENT;
+        let mut told = 0;
+        // The player of the last target looked up in the group (`[esp+0x14]`).
+        let mut player = 0;
+        for record in &mut weapons[first..] {
+            if record.owner != owner {
+                continue;
+            }
+            record.handled = true;
+            let weapon = *record;
+            let (key, row) = rows
+                .get_mut(weapon.row)
+                .ok_or_else(|| format!("0x0052DD6A: {} is not a lock row", weapon.row))?;
+            let key = *key;
+            if !casts && row.ray == 0 {
+                continue;
+            }
+            let record = host
+                .weapon_record(row.record_key)?
+                .ok_or_else(|| format!("0x0052DDE5: weapon {key} has no HomingWeapon record"))?;
+            let mut cone = record.cone * DEGREE;
+            let view = host.weapon_hold(row.weapon_key)?.map(|h| h.view);
+            if view == Some(0) {
+                let least = DEGREE * LEAST_HIP_CONE;
+                // `comiss; ja`: a NaN cone takes the least one.
+                if cone.partial_cmp(&least) != Some(std::cmp::Ordering::Greater) {
+                    cone = least;
+                }
+            }
+            if row.ray != 0 {
+                let seen = clear_ray_word(rays, row.ray)?;
+                if row.target != seen || seen != 0 {
+                    player = player_of(row.target, host)?;
+                }
+                let listed = if seen as i32 > 0 { targets.iter().position(|t| t.guid == seen) } else { None };
+                match listed {
+                    None => {
+                        row.target = 0;
+                        row.timer = NO_TIME;
+                    }
+                    Some(_) if row.target != seen => {
+                        row.timer = record.lock_time;
+                        if record.minimum > 0.0 {
+                            // `0x0052DF51`: the minimum over the quality the last ray took, which is that minimum.
+                            let quality = record.minimum;
+                            let scaled = (record.minimum / quality) * record.lock_time;
+                            // `comiss; jbe`: a NaN stays.
+                            row.timer = if record.lock_time > scaled { record.lock_time } else { scaled };
+                        }
+                        row.target = seen;
+                        if player != 0 && state < 2 {
+                            state = 2;
+                            told = player;
+                            row.notified = player;
+                        }
+                    }
+                    Some(index) => {
+                        row.timer -= dt;
+                        // `comiss; jnc`: a NaN goes to the division.
+                        let done = 0.0 >= row.timer || 0.0 >= record.lock_time;
+                        let held = if done { 1.0 } else { 1.0 - row.timer / record.lock_time };
+                        let view = view.ok_or_else(|| {
+                            format!("0x0052E012: weapon {key} has no record to hold its owner, the exe reads through it")
+                        })?;
+                        if view != 0 {
+                            if let Some(object) = host.view_object(view)? {
+                                if object.byte_58 == 0 && object.word_30 as i32 >= 0 {
+                                    let point = host.screen_point(targets[index].centre)?;
+                                    host.lock_event(LockEvent {
+                                        name: LockEventName::Reticle,
+                                        player: view,
+                                        owner: u32::MAX,
+                                        vehicle: u32::MAX,
+                                        weapon: u32::MAX,
+                                        ammo: u32::MAX,
+                                        percent: held,
+                                        point,
+                                    })?;
+                                }
+                            }
+                        }
+                        if player != 0 && state < 3 {
+                            told = player;
+                            if held > percent {
+                                percent = held;
+                            }
+                            state = 3;
+                            row.notified = player;
+                        }
+                    }
+                }
+            }
+            if !casts {
+                row.ray = 0;
+                continue;
+            }
+            let ignore = if weapon.vehicle != 0 { weapon.vehicle } else { weapon.owner };
+            let seek = SeekView {
+                pos: weapon.pos,
+                dir: weapon.dir,
+                kind: record.kind,
+                quality: record.minimum,
+                range: record.range,
+                angle: cone,
+            };
+            let old = row.ray;
+            row.ray = lock_ray(&seek, targets, ignore, rays, host)?;
+            if old != 0 && row.ray == 0 {
+                if player != 0 && state < 1 {
+                    state = 1;
+                    told = player;
+                    row.notified = 0;
+                }
+                row.target = 0;
+                row.timer = NO_TIME;
+            }
+        }
+        let name = match state {
+            1 => LockEventName::Clear,
+            2 => LockEventName::Start,
+            3 => LockEventName::Update,
+            _ => continue,
+        };
+        host.lock_event(LockEvent {
+            name,
+            player: told,
+            owner,
+            vehicle: weapons[first].vehicle,
+            weapon: 0,
+            ammo: u32::MAX,
+            percent,
+            point: NO_POINT,
+        })?;
+    }
+    Ok(())
 }
 
 /// `FUN_0052E920`: the frame, box and centre of the record's target; `false` (the record unchanged) without a row,
@@ -889,13 +1172,15 @@ pub fn keep_hold<H: LockHost + ?Sized>(
             vehicle: weapon.vehicle,
             weapon: u32::MAX,
             ammo: u32::MAX,
+            percent: NO_PERCENT,
+            point: NO_POINT,
         })?;
         row.notified = 0;
     }
     let Some(target_row) = target_row else { return Ok(()) };
     let mut record = TargetRecord { guid: held, row: Some(target_row), ..TargetRecord::default() };
     if fill_target(&mut record, host)? {
-        host.lock_machine(std::slice::from_ref(weapon), rows, dt, std::slice::from_ref(&record), rays)?;
+        host.lock_machine(&mut [*weapon], rows, dt, std::slice::from_ref(&record), rays)?;
     }
     Ok(())
 }
@@ -991,6 +1276,7 @@ pub fn lock_weapons<H: LockHost + ?Sized>(
         slot.weapon = key;
         slot.owner = hold.owner;
         slot.row = index;
+        slot.handled = false;
         if same.is_none() {
             slot.vehicle = vehicle;
             (slot.pos, slot.dir) = aim_source(host, hold.view, key)?;
@@ -1033,7 +1319,7 @@ pub fn lock_pass<H: LockHost + ?Sized>(
         return Ok(());
     }
     let mut least = [NO_MINIMUM; 2];
-    let weapons = lock_weapons(dt, pools.weapons, &mut least, rays, host)?;
+    let mut weapons = lock_weapons(dt, pools.weapons, &mut least, rays, host)?;
     let seekers = collect_seekers(pools.missiles, &mut least, host)?;
     if weapons.is_empty() && seekers.is_empty() {
         return Ok(());
@@ -1043,13 +1329,18 @@ pub fn lock_pass<H: LockHost + ?Sized>(
     if count == 0 {
         return Ok(());
     }
-    host.lock_machine(&weapons, pools.weapons, dt, &records[..count], rays)?;
+    host.lock_machine(&mut weapons, pools.weapons, dt, &records[..count], rays)?;
     seek_targets(dt, pools.missiles, &seekers, &records[..count], rays, host)
 }
 
+/// An event of the launch: no percent and no screen point.
+fn launch_event(name: LockEventName, player: u32, owner: u32, vehicle: u32, weapon: u32, ammo: u32) -> LockEvent {
+    LockEvent { name, player, owner, vehicle, weapon, ammo, percent: NO_PERCENT, point: NO_POINT }
+}
+
 /// The words of the new missile row that `FUN_0052D120` inserts without writing: they hold what its stack held, and
-/// the caller says what that is.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// the caller says what that is, every one (there is no default: [`HOMING_NO_DELAY`] would read as clear).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnwrittenRowWords {
     /// `+0x54`: the launch sets or clears bit `0x2` only; the other bits, [`HOMING_NO_DELAY`] among them, are these.
     pub flags: u8,
@@ -1064,6 +1355,11 @@ pub struct UnwrittenRowWords {
 /// is not above 0. The lock row's target is used up, or its count of wire-guided missiles goes up. The target's
 /// player is told the lock cleared and then, with the row, that a missile is launched. `FUN_0052CB50` builds the
 /// row's two handles; the row is inserted under `round`.
+///
+/// The insert's two other effects are logged once each, not done: the container's change stamp
+/// `++[0x017BF740]` (`0x0052D327`), which only makes cached row handles look again, and the port keeps none; and
+/// the attach report `0x00665590(round, [0x017BF6FC])` (`0x0052D340`), whose id is -1 in both captures
+/// ([`crate::round_spawn`]), which that function drops.
 pub fn launch_row<H: LockHost + ?Sized>(
     owner: u32,
     weapon: u32,
@@ -1099,7 +1395,7 @@ pub fn launch_row<H: LockHost + ?Sized>(
             row.part = record.part;
         }
         if player != 0 {
-            host.lock_event(LockEvent { name: LockEventName::Clear, player, owner, vehicle, weapon, ammo: u32::MAX })?;
+            host.lock_event(launch_event(LockEventName::Clear, player, owner, vehicle, weapon, u32::MAX))?;
         }
         lock.target = 0;
         lock.timer = NO_TIME;
@@ -1109,9 +1405,15 @@ pub fn launch_row<H: LockHost + ?Sized>(
         row.flags &= !HOMING_AT_WEAPON_POINT;
     }
     if player != 0 {
-        host.lock_event(LockEvent { name: LockEventName::Launched, player, owner, vehicle, weapon, ammo: round })?;
+        host.lock_event(launch_event(LockEventName::Launched, player, owner, vehicle, weapon, round))?;
     }
     let seek = HomingSeek { record_key: weapon, candidate: 0, timer: 0.0, ray: unwritten.ray };
+    static STAMP: Once = Once::new();
+    static REPORT: Once = Once::new();
+    STAMP.call_once(|| println!("[unported] 0x017BF740 the RuntimeHomingProjectile change stamp is not kept"));
+    REPORT.call_once(|| {
+        println!("[unported] 0x00665590 the RuntimeHomingProjectile attach report (id [0x017BF6FC]) is not made")
+    });
     Ok(Some((row, seek)))
 }
 
