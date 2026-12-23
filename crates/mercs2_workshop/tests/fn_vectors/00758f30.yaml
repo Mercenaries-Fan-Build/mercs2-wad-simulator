@@ -1,0 +1,22 @@
+# 0x00758F30, the base InitResource, thiscall, ret 4: +0xC, +0x14 and +0x10 from header words 0, 2 and 1.
+function: 0x00758f30
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: int, default: 0x019F8100}
+  - {name: h, kind: int, default: 0x019F8400}
+  - name: a
+    kind: global
+    address: 0x019F8100
+    size: 0x1c
+    fields: [{name: id, offset: 0xc, kind: int}, {name: flags, offset: 0x10, kind: int}, {name: obj, offset: 0x14, kind: int}]
+  - name: hdr
+    kind: global
+    address: 0x019F8400
+    size: 0xc
+    fields: [{name: w0, offset: 0, kind: int}, {name: w1, offset: 4, kind: int}, {name: w2, offset: 8, kind: int}]
+capture: ["mem:0x019F8100:0x1c"]
+cases:
+  - {a: {id: 0xffffffff}, hdr: {w0: 0x11, w1: 2, w2: 0x019F5000}}
+  - {a: {id: 7, flags: 3, obj: 0x019F5004}, hdr: {w0: 0, w1: 0, w2: 0}}
+  - {a: {id: 7}, hdr: {w0: 0xffffffff, w1: 0xfffffffd, w2: 0x80000000}}
