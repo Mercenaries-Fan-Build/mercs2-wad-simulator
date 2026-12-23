@@ -1,0 +1,142 @@
+name: "0x6D1070 fills a pose record from a handle's object"
+function: 0x006d1070
+convention: stdcall
+fpu_cw: 0x027F
+# eax = a source object ([+4] byte, [+0x84] word), ecx = handle; stack (ret 8): pose record, player index. No x87.
+# Recording stubs: 0x6D2DD0 (eax = three floats, esi = destination), 0x6D30F0 (eax = three floats, stacked destination).
+# Replaced by `poke` code:
+#   0x5857E0  ecx == 0x17BF9C8: [K1] = eax, answers [R1]; else [K2] = eax, answers [R2]
+#   0x6CD880  [LOGG] = edi, al = [ANS]
+#   0x665AF0  [LOGO] = edi, writes [P0..P2] to esi, al = [OK]
+#   0x423DC0  [LOGN] = eax, answers [R423] (a pointer to the word that holds the row's address)
+# and the actor's vtable (0x017F0C00) points at code written into three unused functions: +0xE0 answers [KIND]; +0x3C (ret 4)
+# writes [A0..A2] to its argument and answers it; +0x4C (ret 4) the same with [V0..V2].
+# Constant: [0xBBC7EC] = 0.25, read by the exe's own code. Index table: two rows of three floats at 0x179C800.
+# The defaults: a record row, an actor of kind 1 that is not flagged, speed above the limit, a name in the table. Reaches: the
+# source's bit 4 with and without 0xA0; no 0x17BF9C8 row, word bit 7 both ways; no 0x17BF888 row, a row with 0, kind not 1;
+# each of the three flag bytes; speed at / below / above / NaN; not a player's character, 0x665AF0 false and true; an offset
+# out of range; no name row; each of the eight names and an unknown one, around each comparison of the switch.
+poke:
+  - {address: 0x005857E0, bytes: "81F9C8F97B01750BA320017F01A124017F01C3A328017F01A12C017F01C3"}
+  - {address: 0x006CD880, bytes: "893D80017F01A084017F01C3"}
+  - {address: 0x00665AF0, bytes: "893D30017F01A134017F018906A138017F01894604A13C017F01894608A040017F01C3"}
+  - {address: 0x00423DC0, bytes: "A388017F01A18C017F01C3"}
+  - {address: 0x006CD200, bytes: "A190017F01C3"}
+  - {address: 0x006CD240, bytes: "8B4424048B15A0017F0189108B15A4017F018950048B15A8017F01895008C20400"}
+  - {address: 0x006CD280, bytes: "8B4424048B15B0017F0189108B15B4017F018950048B15B8017F01895008C20400"}
+  - {address: 0x017F0CE0, bytes: "00D26C00"}
+  - {address: 0x017F0C3C, bytes: "40D26C00"}
+  - {address: 0x017F0C4C, bytes: "80D26C00"}
+# This variant runs both packers as the exe has them (needs --dump) and captures the record's packed bytes.
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - name: src
+    kind: in
+    reg: eax
+    size: 0x88
+    fields: [{name: b4, offset: 4, kind: u8, default: 0}, {name: w84, offset: 0x84, kind: int, default: 0}]
+  - {name: handle, kind: int, reg: ecx, default: 0x40000010}
+  - name: rec
+    kind: inout
+    size: 0x1E
+    fields:
+      - {name: p0, offset: 0, kind: int, default: 0x11111111}
+      - {name: p1, offset: 4, kind: int, default: 0x22222222}
+      - {name: fc, offset: 0xC, kind: u8, default: 0x80}
+      - {name: tail, offset: 0x1C, kind: u16, default: 0xBEEF}
+  - {name: index, kind: int, default: 0}
+  - {name: g_r1, kind: global, address: 0x017F0124, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F0240}]}
+  - {name: g_r2, kind: global, address: 0x017F012C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F0250}]}
+  - {name: row1, kind: global, address: 0x017F0240, size: 0x40, fields: [{name: w3c, offset: 0x3C, kind: int, default: 0x80}]}
+  - {name: row2, kind: global, address: 0x017F0250, size: 4, fields: [{name: actor, offset: 0, kind: int, default: 0x017F0800}]}
+  - name: actor
+    kind: global
+    address: 0x017F0800
+    size: 0x300
+    fields:
+      - {name: vt, offset: 0, kind: int, default: 0x017F0C00}
+      - {name: speed, offset: 0x17C, kind: f32, default: 1.0}
+      - {name: w1e0, offset: 0x1E0, kind: int, default: 0}
+      - {name: b224, offset: 0x224, kind: u8, default: 0}
+      - {name: b2f4, offset: 0x2F4, kind: u8, default: 0}
+  - {name: g_kind, kind: global, address: 0x017F0190, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_ans, kind: global, address: 0x017F0184, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_ok, kind: global, address: 0x017F0140, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_p0, kind: global, address: 0x017F0134, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x41200000}]}
+  - {name: g_p1, kind: global, address: 0x017F0138, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x41A00000}]}
+  - {name: g_p2, kind: global, address: 0x017F013C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x41F00000}]}
+  - {name: g_a0, kind: global, address: 0x017F01A0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x42C80000}]}
+  - {name: g_a1, kind: global, address: 0x017F01A4, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x43480000}]}
+  - {name: g_a2, kind: global, address: 0x017F01A8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0xC2480000}]}
+  - {name: g_v0, kind: global, address: 0x017F01B0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x3F800000}]}
+  - {name: g_v1, kind: global, address: 0x017F01B4, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x40000000}]}
+  - {name: g_v2, kind: global, address: 0x017F01B8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x40400000}]}
+  - name: table
+    kind: global
+    address: 0x0179C800
+    size: 24
+    fields:
+      - {name: x0, offset: 0, kind: f32, default: 1.5}
+      - {name: y0, offset: 4, kind: f32, default: -2.5}
+      - {name: z0, offset: 8, kind: f32, default: 3.5}
+      - {name: x1, offset: 12, kind: f32, default: -100.0}
+      - {name: y1, offset: 16, kind: f32, default: -200.0}
+      - {name: z1, offset: 20, kind: f32, default: -300.0}
+  - {name: g_r423, kind: global, address: 0x017F018C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F0260}]}
+  - {name: holder, kind: global, address: 0x017F0260, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017F0270}]}
+  - {name: named, kind: global, address: 0x017F0270, size: 8, fields: [{name: hash, offset: 4, kind: int, default: 0x35365D24}]}
+capture: [eax, "out:rec", "mem:0x017F0120:4", "mem:0x017F0128:4", "mem:0x017F0180:4", "mem:0x017F0130:4", "mem:0x017F0188:4"]
+cases:
+  - {}
+  - {index: 1}
+  # the source's gate
+  - {src: {w84: 0x10, b4: 0x20}}
+  - {src: {w84: 0x10, b4: 0x80}}
+  - {src: {w84: 0x10, b4: 0x5F}}
+  - {src: {w84: 0xFFFFFFEF, b4: 0xA0}}
+  # the 0x17BF9C8 row
+  - {g_r1: {v: 0}}
+  - {row1: {w3c: 0}}
+  - {row1: {w3c: 0xFF7F}, rec: {fc: 0xFF}}
+  - {row1: {w3c: 0x0180}, rec: {fc: 0}}
+  # no actor: the player's character path
+  - {g_r2: {v: 0}}
+  - {row2: {actor: 0}}
+  - {g_kind: {v: 0}}
+  - {g_kind: {v: 2}, g_ans: {v: 0}}
+  - {g_r2: {v: 0}, g_ans: {v: 0}}
+  - {g_r2: {v: 0}, g_ok: {v: 0}}
+  - {g_r2: {v: 0}, rec: {fc: 0xFF}}
+  # the actor's three flags
+  - {actor: {w1e0: 1}}
+  - {actor: {b224: 1}}
+  - {actor: {b2f4: 0x80}}
+  - {actor: {w1e0: 0x100}, rec: {fc: 0x7F}}
+  # speed against 0.25
+  - {actor: {speed: 0.25}}
+  - {actor: {speed: "0x3E800001"}}
+  - {actor: {speed: -5}}
+  - {actor: {speed: "nan"}}
+  - {actor: {speed: "inf"}, rec: {fc: 0xFE}}
+  # offsets out of range
+  - {g_a0: {v: "0x447A0000"}}
+  - {g_r2: {v: 0}, g_p1: {v: "0xC47A0000"}}
+  # positions and velocities of odd bits
+  - {g_a0: {v: "0x7FA00001"}, g_v0: {v: "0x80000000"}, g_v1: {v: "0x7F800001"}}
+  # the name row
+  - {holder: {p: 0}}
+  - {named: {hash: 0}}
+  - {named: {hash: 0x1E5B33F7}, rec: {fc: 0xFF}}
+  - {named: {hash: 0x35365D24}, rec: {fc: 0xFF}}
+  - {named: {hash: 0x403991E8}, rec: {fc: 0xFF}}
+  - {named: {hash: 0x42C96259}}
+  - {named: {hash: 0x67EAAA1B}, rec: {fc: 0xFF}}
+  - {named: {hash: 0xB9832CE2}, rec: {fc: 0xFF}}
+  - {named: {hash: 0xC8886020}, rec: {fc: 0xFF}}
+  - {named: {hash: 0xFC8D859D}, rec: {fc: 0xFF}}
+  - {named: {hash: 0x403991E9}}
+  - {named: {hash: 0x67EAAA1C}}
+  - {named: {hash: 0xFFFFFFFF}}
+  - {named: {hash: 0x42C9625A}}
