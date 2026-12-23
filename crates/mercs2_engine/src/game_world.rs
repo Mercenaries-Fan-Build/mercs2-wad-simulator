@@ -2112,6 +2112,8 @@ pub fn pool_17bdc18_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32
 pub mod begin_pool {
     /// SpawnOnDeath (listener row 1: `0x66AF60`, `0x66B1B0`).
     pub const SPAWN_ON_DEATH: u32 = 0x00DF_7888;
+    /// DebrisEffect (listener row 70: `0x66DF00`, `0x66E150`; the name at `0xBC53D8`).
+    pub const DEBRIS_EFFECT: u32 = 0x00DF_8910;
     /// ScrubObject (`0x66C7F0`).
     pub const SCRUB_OBJECT: u32 = 0x017B_EA28;
     /// TerrainObject (`0x66D250`).
@@ -2148,6 +2150,8 @@ pub trait ListenerAssets: ListenerPools {
     fn model_name(&self, key: u32) -> Result<Option<u32>, String>;
     /// `0x6654B0`: the parent of `key`, 0 for none.
     fn parent(&self, key: u32) -> Result<u32, String>;
+    /// Whether ModelName's rows are inherited: bit 3 of the container's flags `[0xDF6C10]` clear.
+    fn model_names_inherit(&self) -> Result<bool, String>;
     /// `[0xDF6C84]`: the name of ModelName's default record.
     fn default_model_name(&self) -> Result<u32, String>;
     /// `0x873F20`: one more request of the asset at `priority`; the record's `+0x14` word, `None` for no record.
@@ -2177,13 +2181,14 @@ fn request_or_latch<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, name: u3
     Ok(())
 }
 
-/// The model of a spawn's template as `0x66AF60` reads it inline: its own ModelName row; else, for a template whose top
-/// bit is clear and that has a parent, the parent chain's; else the default record's.
+/// The model of a template as `0x66AF60` reads it inline: its own ModelName row; else, for a template whose top bit is
+/// clear, while ModelName is inherited (`0x66B02A`) and the template has a parent, the parent chain's; else the default
+/// record's.
 fn spawn_model<H: ListenerAssets + ?Sized>(host: &H, template: u32) -> Result<u32, String> {
     if let Some(name) = host.own_model_name(template)? {
         return Ok(name);
     }
-    if (template as i32) >= 0 {
+    if (template as i32) >= 0 && host.model_names_inherit()? {
         let parent = host.parent(template)?;
         if parent != 0 {
             if let Some(name) = host.model_name(parent)? {
@@ -2197,7 +2202,28 @@ fn spawn_model<H: ListenerAssets + ?Sized>(host: &H, template: u32) -> Result<u3
 /// `0x66AF60`, begin slot of listener row 1 (vtable `0xBCCA84`, SpawnOnDeath): the model of every template the key's rows
 /// spawn (`+4`) is requested.
 pub fn spawn_on_death_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
-    for template in host.row_fields(begin_pool::SPAWN_ON_DEATH, key, 4)? {
+    spawn_rows_begin(host, begin_pool::SPAWN_ON_DEATH, 4, key, latch)
+}
+
+/// `0x66B1B0`, deactivate slot of listener row 1: those models that have a record are released.
+pub fn spawn_on_death_deactivate<H: ListenerAssets + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    spawn_rows_deactivate(host, begin_pool::SPAWN_ON_DEATH, 4, key)
+}
+
+/// `0x66DF00`, begin slot of listener row 70 (vtable `0xBCCFDC`, DebrisEffect): the model of every template the key's rows
+/// name (`+0xC`) is requested.
+pub fn debris_effect_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    spawn_rows_begin(host, begin_pool::DEBRIS_EFFECT, 0xC, key, latch)
+}
+
+/// `0x66E150`, deactivate slot of listener row 70: those models that have a record are released.
+pub fn debris_effect_deactivate<H: ListenerAssets + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    spawn_rows_deactivate(host, begin_pool::DEBRIS_EFFECT, 0xC, key)
+}
+
+/// The walk `0x66AF60` and `0x66DF00` share: every row's template's model is requested.
+fn spawn_rows_begin<H: ListenerAssets + ?Sized>(host: &mut H, pool: u32, at: u32, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    for template in host.row_fields(pool, key, at)? {
         let name = spawn_model(host, template)?;
         if name != 0 {
             request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_MODEL, latch)?;
@@ -2206,9 +2232,9 @@ pub fn spawn_on_death_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, 
     Ok(())
 }
 
-/// `0x66B1B0`, deactivate slot of listener row 1: those models that have a record are released.
-pub fn spawn_on_death_deactivate<H: ListenerAssets + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
-    for template in host.row_fields(begin_pool::SPAWN_ON_DEATH, key, 4)? {
+/// The walk `0x66B1B0` and `0x66E150` share: every row's template's model that has a record is released.
+fn spawn_rows_deactivate<H: ListenerAssets + ?Sized>(host: &mut H, pool: u32, at: u32, key: u32) -> Result<(), String> {
+    for template in host.row_fields(pool, key, at)? {
         let name = spawn_model(host, template)?;
         if name != 0 && host.has_record(name, mercs2_formats::types::TYPE_HASH_MODEL)? {
             host.release(name, mercs2_formats::types::TYPE_HASH_MODEL, LISTENER_PRIORITY)?;
@@ -8352,7 +8378,7 @@ impl StreamingWorld {
         let ditch = self.seat_flags(seat).map_or(5.0, |f| f.min_ditch_speed());
         let fast = flags & 0x26 == 0 && speed_squared > ditch * ditch;
         if fast {
-            self.unported_once("53b600-ditch", || "0x0053B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer (launch velocity, not read), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
+            self.unported_once("53b600-ditch", || "0x0053B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer (launch velocity, not read), the chatter manager's post 0x004F10D0 (0x53B77C), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
             self.set_rider_row(seat, rider, [w[0], rider_state::EXIT_BEGUN, entrance]);
             self.seat_changes.push(SeatChange { rider, from: None, to: None, ring: Vec::new(), posts: vec![left] });
             self.exit_seat_with(rider, seat, false, Some(crate::riding::EVENT_EXIT_VEHICLE_DITCH))?;
@@ -14235,6 +14261,19 @@ mod terrain_texture_tests {
             let mut host = Activator { sw: &mut sw, present: None, dequeue: Vec::new() };
             let begun = mercs2_core::activation::ActivationHost::begin(&mut host, child).unwrap_or_else(|e| panic!("{e}"));
             assert!(begun, "the latch names the owner, not the child that was activated");
+            mercs2_core::activation::ActivationHost::deactivate(&mut host, child);
+
+            // The child does not wait for ever: ModelName's poll `0x669A50` passes no record that is not loaded
+            // (`0x665F50`), and the pump's stall breaker drops and deactivates the head blocker (`0x4F8D2E`).
+            let mut queue = mercs2_core::activation::ActivationQueue::default();
+            let done = queue.activate(&mut Activator { sw: &mut sw, present: None, dequeue: Vec::new() }, child, false, true, true).unwrap_or_else(|e| panic!("{e}"));
+            assert!(!done && !queue.is_empty(), "it waits");
+            assert_eq!(sw.state(child), 1);
+            for _ in 0..mercs2_core::activation::STALL_DEACTIVATE {
+                queue.pump(&mut Activator { sw: &mut sw, present: None, dequeue: Vec::new() }).unwrap_or_else(|e| panic!("{e}"));
+            }
+            assert!(queue.is_empty());
+            assert_eq!(sw.state(child), 0);
         }
 
         /// The two pixel shaders ground cover blends with read `COLOR0.a` into their output alpha, where
