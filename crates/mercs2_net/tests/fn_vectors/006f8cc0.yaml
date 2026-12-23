@@ -1,0 +1,18 @@
+name: faction block reset, 0x6F8CC0 (FactionSync::reset)
+function: 0x006f8cc0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# memset writes into the image's globals, so it runs as the C runtime's own code (--dump on the command line).
+# Reads nothing. Writes: 0x244 bytes at 0xF77C98 and at 0xF77A48, 0x12C at 0xF77EE8, the bytes 0xEDAD25..27 and
+# 0xED27FF. The bytes around them are captured too, to show they are left.
+args:
+  - {name: records, kind: global, address: 0x00F77C98, size: 0x250, fill: 0xAB}
+  - {name: second, kind: global, address: 0x00F77A48, size: 0x250, fill: 0xCD}
+  - {name: relations, kind: global, address: 0x00F77EE8, size: 0x130, fill: 0xEF}
+  - {name: masks, kind: global, address: 0x00EDAD24, size: 5, fill: 0x5A}
+  - {name: mask_ff, kind: global, address: 0x00ED27FF, size: 1, fill: 0x77}
+capture: ["mem:0x00F77C98:0x250", "mem:0x00F77A48:0x250", "mem:0x00F77EE8:0x130", "mem:0x00EDAD24:5", "mem:0x00ED27FF:1"]
+cases:
+  - {}
