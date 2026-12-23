@@ -2413,7 +2413,7 @@ mod world_listeners_scenes {
             a.release(&mut w);
         }
         for &(i, e) in &blocks {
-            assert!(block(&w, e).map_or(true, |b| b.iter().all(|l| !ids.contains(l))), "block {i} after release");
+            assert!(block(&w, e).is_none_or(|b| b.iter().all(|l| !ids.contains(l))), "block {i} after release");
         }
     }
 }
