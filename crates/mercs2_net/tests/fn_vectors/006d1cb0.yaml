@@ -1,0 +1,188 @@
+name: "0x6D1CB0 fills a player's pose record"
+function: 0x006d1cb0
+convention: stdcall
+fpu_cw: 0x027F
+# Stack (ret 0x10): pose record, player index, handle, source object. Runs 0x6D1620, 0x6D1070, 0x6D09E0 and 0x6D3800 as they are,
+# with _CIsqrt's x87 root (0x401740), floor and __libm_sse2_atan2 (0xA74B6C) from msvcr80 (needs --dump).
+# Recording stubs: 0x6D2DD0, 0x6D30F0.
+# Replaced by `poke` code, arguments logged to the block at 0x017F0D00, answers read from the globals (no two globals overlap):
+#   0x5857E0 (three pools: 0x17BF9C8, 0x17BF888, any other = 0x17BEC08), 0x6CD880, 0x665AF0, 0x423DC0, 0x4E0BD0, 0x58FCC0,
+#   0x649440 (ret 4), 0x42BF80, 0x527500, 0x538E40 (ret 4), 0x6D2CF0, 0x6886A0 (writes the translation row edi+0x30), 0x6D26E0
+#   (ret 4); and the actor's vtable slots +0xE0, +0x3C, +0x4C as in 006d1070.yaml.
+# The pops: 0x649440, 0x538E40 and 0x6D26E0 from the caller's stack use (no esp adjustment after the call), 0x6D2CF0 and
+# 0x6886A0 are followed by `add esp, 4`.
+# Branches: the server byte; 0x6D1070 false; flag bit 0 clear (rows, heading zero or not, the row flag, lengths around 0.001)
+# and set (each zero exit, the two hashes, word 0, index -1, 0x17BEC08 row missing, 0x6D26E0 false); the seat row (bit 4,
+# matrix refused, zero and non-zero offsets). The direction's zero case after a length above 0.001 cannot be reached.
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+poke:
+  - {address: 0x005857E0, bytes: "81F9C8F97B01750BA3000D7F01A124017F01C381F988F87B01750BA3040D7F01A12C017F01C3A3080D7F01A1240E7F01C3"}
+  - {address: 0x006CD880, bytes: "893D0C0D7F01A084017F01C3"}
+  - {address: 0x00665AF0, bytes: "893D100D7F01A134017F018906A138017F01894604A13C017F01894608A040017F01C3"}
+  - {address: 0x00423DC0, bytes: "A3140D7F01A18C017F01C3"}
+  - {address: 0x004E0BD0, bytes: "A3180D7F01A1000E7F01C3"}
+  - {address: 0x0058FCC0, bytes: "890D1C0D7F01A1040E7F01C3"}
+  - {address: 0x00649440, bytes: "890D200D7F018B5424048915240D7F01A1080E7F01C20400"}
+  - {address: 0x0042BF80, bytes: "A3280D7F01A10C0E7F01C3"}
+  - {address: 0x00527500, bytes: "89352C0D7F01A1100E7F01C3"}
+  - {address: 0x00538E40, bytes: "8B442404A3300D7F01A1140E7F01C20400"}
+  - {address: 0x006D2CF0, bytes: "A3340D7F018B442404A3380D7F01A1180E7F01C3"}
+  - {address: 0x006886A0, bytes: "A33C0D7F018B15280E7F018957308B152C0E7F018957348B15300E7F018957388B442404A3400D7F01A11C0E7F01C3"}
+  - {address: 0x006D26E0, bytes: "A3440D7F01A1200E7F01C20400"}
+  - {address: 0x006CD200, bytes: "A190017F01C3"}
+  - {address: 0x006CD240, bytes: "8B4424048B15A0017F0189108B15A4017F018950048B15A8017F01895008C20400"}
+  - {address: 0x006CD280, bytes: "8B4424048B15B0017F0189108B15B4017F018950048B15B8017F01895008C20400"}
+  - {address: 0x017F0CE0, bytes: "00D26C00"}
+  - {address: 0x017F0C3C, bytes: "40D26C00"}
+  - {address: 0x017F0C4C, bytes: "80D26C00"}
+stubs:
+  - {name: pos, convention: cdecl, args: [{name: v, reg: eax, bytes: 12}, {name: dest, reg: esi, bytes: 8}], returns: 0, at: 0x006D2DD0}
+  - {name: vel, convention: stdcall, args: [{name: v, reg: eax, bytes: 12}, {name: dest, bytes: 8}], returns: 0, at: 0x006D30F0}
+args:
+  - name: rec
+    kind: inout
+    size: 0x1E
+    fields:
+      - {name: p0, offset: 0, kind: int, default: 0x11111111}
+      - {name: p1, offset: 4, kind: int, default: 0x22222222}
+      - {name: fc, offset: 0xC, kind: u8, default: 0x80}
+      - {name: tail, offset: 0x1C, kind: u16, default: 0xBEEF}
+  - {name: index, kind: int, default: 0}
+  - {name: handle, kind: int, default: 0x40000010}
+  - name: src
+    kind: in
+    size: 0x88
+    fields: [{name: b4, offset: 4, kind: u8, default: 0}, {name: w84, offset: 0x84, kind: int, default: 0}]
+  - {name: g_srv, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_r1, kind: global, address: 0x017F0124, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F02C0}]}
+  - {name: g_r2, kind: global, address: 0x017F012C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F0250}]}
+  - {name: row1, kind: global, address: 0x017F02C0, size: 0x40, fields: [{name: w3c, offset: 0x3C, kind: int, default: 0x82}]}
+  - {name: row2, kind: global, address: 0x017F0250, size: 4, fields: [{name: actor, offset: 0, kind: int, default: 0x017F0800}]}
+  - name: actor
+    kind: global
+    address: 0x017F0800
+    size: 0x300
+    fields:
+      - {name: vt, offset: 0, kind: int, default: 0x017F0C00}
+      - {name: f140, offset: 0x140, kind: f32, default: 0.3}
+      - {name: f148, offset: 0x148, kind: f32, default: -0.4}
+      - {name: f14c, offset: 0x14C, kind: f32, default: -1.0}
+      - {name: f154, offset: 0x154, kind: f32, default: 2.0}
+      - {name: speed, offset: 0x17C, kind: f32, default: 1.0}
+      - {name: w1e0, offset: 0x1E0, kind: int, default: 0}
+  - {name: g_kind, kind: global, address: 0x017F0190, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_ans, kind: global, address: 0x017F0184, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_ok, kind: global, address: 0x017F0140, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_p0, kind: global, address: 0x017F0134, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x41200000}]}
+  - {name: g_p1, kind: global, address: 0x017F0138, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x41A00000}]}
+  - {name: g_p2, kind: global, address: 0x017F013C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x41F00000}]}
+  - {name: g_a0, kind: global, address: 0x017F01A0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x42C80000}]}
+  - {name: g_a1, kind: global, address: 0x017F01A4, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x43480000}]}
+  - {name: g_a2, kind: global, address: 0x017F01A8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0xC2480000}]}
+  - {name: g_v0, kind: global, address: 0x017F01B0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x3F800000}]}
+  - {name: g_v1, kind: global, address: 0x017F01B4, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x40000000}]}
+  - {name: g_v2, kind: global, address: 0x017F01B8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x40400000}]}
+  - name: table
+    kind: global
+    address: 0x0179C800
+    size: 24
+    fields:
+      - {name: x0, offset: 0, kind: f32, default: 1.5}
+      - {name: y0, offset: 4, kind: f32, default: -2.5}
+      - {name: z0, offset: 8, kind: f32, default: 3.5}
+      - {name: x1, offset: 12, kind: f32, default: -100.0}
+      - {name: y1, offset: 16, kind: f32, default: -200.0}
+      - {name: z1, offset: 20, kind: f32, default: -300.0}
+  - {name: g_r423, kind: global, address: 0x017F018C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F0260}]}
+  - {name: holder, kind: global, address: 0x017F0260, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017F0270}]}
+  - name: named
+    kind: global
+    address: 0x017F0270
+    size: 0x20
+    fields: [{name: hash, offset: 4, kind: int, default: 0x35365D24}, {name: q, offset: 0x1C, kind: int, default: 0x017F0290}]
+  - {name: seatobj, kind: global, address: 0x017F0290, size: 0x20, fields: [{name: b, offset: 0x1C, kind: u8, default: 1}]}
+  - {name: g_x, kind: global, address: 0x017F0E00, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x50000001}]}
+  - {name: g_y, kind: global, address: 0x017F0E04, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x50000002}]}
+  - {name: g_r649, kind: global, address: 0x017F0E08, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F0F00}]}
+  - {name: g_z, kind: global, address: 0x017F0E0C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x50000003}]}
+  - {name: g_v527, kind: global, address: 0x017F0E10, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x50000004}]}
+  - {name: g_v538, kind: global, address: 0x017F0E14, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x50000005}]}
+  - {name: g_idx, kind: global, address: 0x017F0E18, size: 4, fields: [{name: v, offset: 0, kind: int, default: 2}]}
+  - {name: g_r688, kind: global, address: 0x017F0E1C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_r26, kind: global, address: 0x017F0E20, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_r3, kind: global, address: 0x017F0E24, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x017F0F40}]}
+  - {name: g_m0, kind: global, address: 0x017F0E28, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x3F800000}]}
+  - {name: g_m1, kind: global, address: 0x017F0E2C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x40000000}]}
+  - {name: g_m2, kind: global, address: 0x017F0E30, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x40400000}]}
+  - name: row649
+    kind: global
+    address: 0x017F0F00
+    size: 8
+    fields: [{name: w0, offset: 0, kind: int, default: 1}, {name: hash, offset: 4, kind: int, default: 0x1234}]
+  - name: row3
+    kind: global
+    address: 0x017F0F40
+    size: 0x28
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 4.0}
+      - {name: y, offset: 4, kind: f32, default: 7.0}
+      - {name: z, offset: 8, kind: f32, default: -1.0}
+      - {name: b26, offset: 0x26, kind: u8, default: 0x10}
+capture: [eax, "out:rec", calls, "mem:0x017F0D00:72"]
+cases:
+  - {}
+  - {index: 1}
+  - {g_srv: {v: 1}}
+  - {g_srv: {v: 255}, g_r2: {v: 0}, g_ok: {v: 0}}
+  - {g_r2: {v: 0}, g_ok: {v: 0}}
+  # flag bit 0 clear
+  - {g_r1: {v: 0}}
+  - {row1: {w3c: 0xFF83}, rec: {tail: 0xFFFF}}
+  - {actor: {f14c: 0, f154: 0}}
+  - {actor: {f14c: 0, f154: -3.0}}
+  - {actor: {f14c: "-0", f154: "-0"}}
+  - {actor: {f14c: "nan", f154: 1.0}}
+  - {actor: {f14c: 1.0, f154: "0x7FA00001"}}
+  - {actor: {f140: 0, f148: 0}}
+  - {actor: {f140: 0.0005, f148: 0.0005}}
+  - {actor: {f140: 0.001, f148: 0}}
+  - {actor: {f140: 0, f148: 0.002}}
+  - {actor: {f140: -5.0, f148: 0}}
+  - {actor: {f140: "nan", f148: 0.5}}
+  - {seatobj: {b: 0}}
+  - {named: {q: 0}}
+  - {holder: {p: 0}}
+  - {g_v527: {v: 0}}
+  - {g_r3: {v: 0}}
+  - {row3: {b26: 0xEF}, rec: {tail: 0xFFFF}}
+  - {g_r688: {v: 0}}
+  - {row3: {x: 1.0, y: 2.0, z: 3.0}}
+  - {row3: {x: 1.0, y: 9.0, z: 3.0}}
+  - {row3: {x: 1.0, y: -9.0, z: 3.0}}
+  - {row3: {x: -6.0, y: 2.0, z: 3.0}}
+  - {row3: {x: 1.0, y: 2.0, z: 8.0}}
+  - {row3: {x: "nan", y: 2.0, z: 3.0}}
+  # flag bit 0 set: a flagged actor
+  - {actor: {w1e0: 1}}
+  - {actor: {w1e0: 1}, g_x: {v: 0}}
+  - {actor: {w1e0: 1}, g_y: {v: 0}}
+  - {actor: {w1e0: 1}, g_r649: {v: 0}}
+  - {actor: {w1e0: 1}, row649: {hash: 0x05AB1098}}
+  - {actor: {w1e0: 1}, row649: {w0: 0}}
+  - {actor: {w1e0: 1}, g_v538: {v: 0}}
+  - {actor: {w1e0: 1}, g_idx: {v: "0xFFFFFFFF"}}
+  - {actor: {w1e0: 1}, g_idx: {v: 0}, rec: {tail: 0xFFFF}}
+  - {actor: {w1e0: 1}, g_idx: {v: 7}, rec: {tail: 0}}
+  - {actor: {w1e0: 1}, g_idx: {v: 9}}
+  - {actor: {w1e0: 1}, g_r3: {v: 0}}
+  - {actor: {w1e0: 1}, row3: {b26: 0}, rec: {tail: 0xFFFF}}
+  - {actor: {w1e0: 1}, row3: {x: 2000.0}}
+  - {actor: {w1e0: 1}, g_r26: {v: 0}}
+  - {actor: {w1e0: 1}, g_x: {v: 0}, g_r26: {v: 0}}
+  # no actor: a character (bit 0 clear) and no character (bit 0 set)
+  - {g_kind: {v: 0}}
+  - {g_r2: {v: 0}}
+  - {row2: {actor: 0}}
+  - {g_r2: {v: 0}, g_ans: {v: 0}}
