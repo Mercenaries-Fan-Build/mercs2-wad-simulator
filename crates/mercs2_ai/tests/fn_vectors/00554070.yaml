@@ -1,0 +1,38 @@
+# 0x554070: the t the membership is filed with. Stack: record; `ret 4`; al = 1.
+# Reads +0x80, +0xE0, +0xE4, +0x118..+0x138. Writes +0x154. [0xB9B664] = 1.
+# Then calls 0x461470 (`ret 4`), 0x463C50 (`ret`) and 0x824D90 (`ret 4`) to read the path there, into stack words that
+# are dropped: all three are replaced for the run by their returns.
+# Branches: inside (case 1), past 1 (2), below 0 (3), both vectors on one point: 0/0 (4).
+function: 0x00554070
+name: place_between
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00461470, bytes: "C20400"}
+  - {address: 0x00463C50, bytes: "C3"}
+  - {address: 0x00824D90, bytes: "C20400"}
+args:
+  - name: rec
+    kind: inout
+    size: 0x180
+    fill: 0
+    fields:
+      - {name: ahead, offset: 0xE0, kind: f32, min: 0, max: 1, default: 0.6}
+      - {name: behind, offset: 0xE4, kind: f32, min: 0, max: 1, default: 0.4}
+      - {name: sx, offset: 0x118, kind: f32, min: -5, max: 5, default: 3}
+      - {name: sy, offset: 0x11C, kind: f32, min: -1, max: 1, default: 0}
+      - {name: sz, offset: 0x120, kind: f32, min: -5, max: 5, default: 0}
+      - {name: ax, offset: 0x124, kind: f32, min: -5, max: 5, default: 1.5}
+      - {name: ay, offset: 0x128, kind: f32, min: -1, max: 1, default: 0}
+      - {name: az, offset: 0x12C, kind: f32, min: -5, max: 5, default: 1}
+      - {name: bx, offset: 0x130, kind: f32, min: -5, max: 5, default: -1.5}
+      - {name: by, offset: 0x134, kind: f32, min: -1, max: 1, default: 0}
+      - {name: bz, offset: 0x138, kind: f32, min: -5, max: 5, default: 1}
+      - {name: t, offset: 0x154, kind: f32, default: 77, edges: none}
+capture: [eax, "out:rec"]
+cases:
+  - {}
+  - {rec: {ax: -1, bx: -4}}
+  - {rec: {ax: 4, bx: 1}}
+  - {rec: {ax: 0, bx: 0, az: 0, bz: 0}}
+generate: {seed: 7, count: 100, edges: true}
