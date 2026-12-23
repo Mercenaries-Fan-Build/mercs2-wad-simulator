@@ -1,0 +1,49 @@
+# 0x56E340 mind::Known::counts: stack: the entry, ret 4; al. 0x591950 runs as the exe has it on the manager [0x1175E54],
+#   whose first player record has guid 0x201 and +0x50 as the case says.
+# Cases: not a player (+4 bit 6 clear); a player flagged, not flagged, unknown; bit 0 of the flags; flags & 0x1E equal to 2 or
+#   not; +0x48 zero or not; +0xAC below, at and above 0.99 and 0.01 and NaN; bit 0 of +0xE8.
+name: fn_0056e340_counts
+function: 0x0056e340
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - name: k
+    kind: in
+    size: 0xF0
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 2}
+      - {name: flags2, offset: 0x04, kind: int, default: 0x40}
+      - {name: id, offset: 0x40, kind: int, default: 0x201, edges: none}
+      - {name: source, offset: 0x48, kind: int, default: 0x301}
+      - {name: ac, offset: 0xAC, kind: f32, default: 0}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: mgr
+    kind: heap
+    size: 0x4C0
+    fields:
+      - {name: a0, offset: 0x414, kind: int, default: 0x201, edges: none}
+      - {name: af, offset: 0x464, kind: int, default: 0, edges: none}
+      - {name: n, offset: 0x4BC, kind: int, default: 1, min: 0, max: 1, edges: none}
+  - {name: slot, kind: global, address: 0x01175E54, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+capture: [eax]
+cases:
+  - {}
+  - {k: {flags: 0x22}}
+  - {k: {flags: 3}}
+  - {k: {flags: 4}}
+  - {k: {source: 0}}
+  - {k: {flags2: 0}}
+  - {mgr: {af: 1}}
+  - {k: {id: 0x999}}
+  - {mgr: {af: 1}, k: {ac: 0.99}}
+  - {mgr: {af: 1}, k: {ac: 0.98999}}
+  - {mgr: {af: 1}, k: {ac: 1}}
+  - {mgr: {af: 1}, k: {ac: "nan"}}
+  - {mgr: {af: 1}, k: {ac: 0.01, e8: 1}}
+  - {mgr: {af: 1}, k: {ac: 0.0099, e8: 1}}
+  - {mgr: {af: 1}, k: {ac: 0.01, e8: 0xFFFFFFFE}}
+  - {mgr: {af: 1}, k: {ac: "nan", e8: 1}}
+  - {k: {flags2: 0, ac: 0.99}}
+  - {k: {source: 0, ac: 0.5, e8: 1}}
+  - {k: {flags: 3, ac: 0.5}}
+generate: {seed: 11, count: 60, edges: true}
