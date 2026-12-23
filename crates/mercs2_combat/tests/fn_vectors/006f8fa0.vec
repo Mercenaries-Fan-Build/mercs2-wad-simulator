@@ -1,0 +1,74 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f8fa0
+# name: fn_006f8fa0
+# spec_sha256: 097b234415a7f7cf4f71a732679cfdcad41bdd4d1d610374e2428367a8b0a2bf
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: key:int
+# captures: eax
+# cases: 60
+0	returned	-	f2520080	01000000
+1	returned	-	e7630080	01000000
+2	returned	-	f3520080	01000000
+3	returned	-	ce7c0080	01000000
+4	returned	-	cc7c0080	01000000
+5	returned	-	f1520080	00000000
+6	returned	-	f4520080	00000000
+7	returned	-	e6630080	00000000
+8	returned	-	e8630080	00000000
+9	returned	-	cb7c0080	00000000
+10	returned	-	cd7c0080	00000000
+11	returned	-	cf7c0080	00000000
+12	returned	-	f2520000	00000000
+13	returned	-	e7630040	00000000
+14	returned	-	ce7c0000	00000000
+15	returned	-	00000000	00000000
+16	returned	-	01000000	00000000
+17	returned	-	ffffffff	00000000
+18	returned	-	00000080	00000000
+19	returned	-	ffffff7f	00000000
+20	returned	-	3636956f	00000000
+21	returned	-	01787dc7	00000000
+22	returned	-	017ee695	00000000
+23	returned	-	b4bddd8d	00000000
+24	returned	-	ca4487e3	00000000
+25	returned	-	10c08ad6	00000000
+26	returned	-	2bd6b56d	00000000
+27	returned	-	9a206748	00000000
+28	returned	-	03b80bff	00000000
+29	returned	-	6c780f72	00000000
+30	returned	-	73afde8e	00000000
+31	returned	-	64bfd928	00000000
+32	returned	-	2d876e21	00000000
+33	returned	-	663a0e68	00000000
+34	returned	-	e6bf98e8	00000000
+35	returned	-	14dce4b9	00000000
+36	returned	-	0df3c4ad	00000000
+37	returned	-	555679db	00000000
+38	returned	-	e8890ac0	00000000
+39	returned	-	03a0d3e6	00000000
+40	returned	-	e493e329	00000000
+41	returned	-	43591e58	00000000
+42	returned	-	09c24277	00000000
+43	returned	-	f441a59c	00000000
+44	returned	-	e529e217	00000000
+45	returned	-	8284c066	00000000
+46	returned	-	08c91859	00000000
+47	returned	-	cd8f3631	00000000
+48	returned	-	91d3217b	00000000
+49	returned	-	676f5428	00000000
+50	returned	-	5ff3875a	00000000
+51	returned	-	a93d04df	00000000
+52	returned	-	4b5b7cf0	00000000
+53	returned	-	bc228315	00000000
+54	returned	-	4f5b16ba	00000000
+55	returned	-	18a978ee	00000000
+56	returned	-	e939923a	00000000
+57	returned	-	c45b604f	00000000
+58	returned	-	47c82e62	00000000
+59	returned	-	703a2137	00000000
