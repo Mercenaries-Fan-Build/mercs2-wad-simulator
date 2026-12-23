@@ -5,8 +5,8 @@
 //!   evaluate lock geometry (angle/distance), advance the per-weapon lock timer, and emit
 //!   `HomingLockStart` (acquire, state 2) / `HomingLockUpdate` (hold, state 3) / `HomingLockClear`
 //!   (lost, state 1) — the exact `local_44 ∈ {1,2,3}` selector.
-//! - **Launch** `FUN_0052d120` → [`launch_missile`]: an error. The exe adds the spawned round's homing row
-//!   there (see the function).
+//! - **Launch** from a [`WeaponStatsStandIn`] → [`launch_missile`]: an error. The row the exe adds for the
+//!   spawned round is [`launch_row`]'s.
 //! - **The missile in flight** `FUN_0052cbb0` → [`step_missile`], on a [`RuntimeHomingProjectile`] row
 //!   (`0x017BF6F8`): it turns the round's own frame toward the aim point ([`aim_point`], `FUN_0052eab0`).
 //!   The round's flight is the projectile pass's; the step has no velocity operand.
@@ -143,7 +143,8 @@ pub fn homing_lock_system(world: &mut World, dt: f32, bus: &mut EventBus) {
 /// Launch a guided missile from a homing [`WeaponStatsStandIn`] that is `Locked`: an error. In the exe the fire
 /// path `FUN_0051E550` spawns an ordinary round and then calls `FUN_0052D120(owner, weapon, round)`
 /// (`0x0051EA0E`), which builds the round's [`RuntimeHomingProjectile`] row: `FUN_0052CB50` default-builds it
-/// (it only sets the two handles), `FUN_0052D120` fills it and inserts it into pool `0x017BF710`. Called from
+/// (it only sets the two handles), `FUN_0052D120` fills it and inserts it into pool `0x017BF710` ([`launch_row`],
+/// which needs the weapon's [`RuntimeHomingWeapon`] row; this weapon has none). Called from
 /// [`crate::firing::weapon_firing_system`].
 pub fn launch_missile(_world: &mut World, _bus: &mut EventBus, weapon: Entity) -> Result<(), String> {
     Err(format!(
@@ -720,10 +721,10 @@ pub fn best_target_record(view: &SeekView, records: &[TargetRecord], ignore: u32
         let reached = std::array::from_fn(|i| view.pos[i] + view.dir[i] * depth);
         let turned = rotate_by(record.into_target.quat, reached);
         let mut outside = 0.0f32;
-        for i in 0..3 {
-            let beyond = (record.into_target.pos[i] + turned[i]).abs() - record.half[i];
+        for ((at, turn), half) in record.into_target.pos.iter().zip(turned).zip(record.half) {
+            let beyond = (at + turn).abs() - half;
             if beyond > 0.0 {
-                outside = beyond * beyond + outside;
+                outside += beyond * beyond;
             }
         }
         if outside > radius * radius {
