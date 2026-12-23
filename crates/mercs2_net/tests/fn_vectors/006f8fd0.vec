@@ -1,0 +1,16 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f8fd0
+# name: the words of an update from its source, the callee 0x6F8FD0 of 0x6C6D90 (test input of send_update's fill)
+# spec_sha256: 864a981a34283e10c3949c984a9a64e05eb105c9500ac47c2b8a83c25d7d5159
+# convention: stdcall
+# pops: 12
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: w1:int,w2:int,w0:int,w3:int,w4:int,out:out28
+# captures: out:out
+# cases: 2
+0	returned	-	a1000000,a2000000,a0000000,a3000000,00000000,	cdcdcdcd00cdcdcda0000000a1000000a2000000a300000000000000
+1	returned	-	b1000040,00000000,ffffffff,05000080,00000000,	cdcdcdcd00cdcdcdffffffbfb1000080000000c00500008000000000
