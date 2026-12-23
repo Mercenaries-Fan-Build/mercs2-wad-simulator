@@ -1,0 +1,25 @@
+# 0x570420 mind::pushes_aside: eax = outer; eax = 1 when +0x7BC is from 0 to 0.0001 and bit 1 of +0x7C4 is clear.
+# Cases: below, at and above both limits, NaN, the bit among others.
+name: fn_00570420_pushes_aside
+function: 0x00570420
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: agent
+    kind: in
+    size: 0x800
+    reg: eax
+    fields:
+      - {name: t, offset: 0x7BC, kind: f32, default: 0}
+      - {name: bits, offset: 0x7C4, kind: u8, default: 0}
+capture: [eax]
+cases:
+  - {}
+  - {agent: {t: "-0"}}
+  - {agent: {t: -0.00001}}
+  - {agent: {t: 0.0001}}
+  - {agent: {t: 0.00010001}}
+  - {agent: {t: "nan"}}
+  - {agent: {bits: 2}}
+  - {agent: {bits: 0xFD}}
+generate: {seed: 22, count: 40, edges: true}
