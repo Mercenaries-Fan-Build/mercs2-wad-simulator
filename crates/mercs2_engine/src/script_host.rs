@@ -8541,18 +8541,13 @@ mod tests {
         let cine: bool = sh.eval("return Player.InCinematicMode(Player.GetLocalPlayer())").unwrap();
         assert!(cine, "InCinematicMode must observe SetCinematicMode");
 
-        // Cinematic mode is a COUNTER (`+0x1B4`), so one exit does not cancel two entries.
-        sh.exec(
-            "local p = Player.GetLocalPlayer() \
-             Player.SetCinematicMode(p, true) Player.SetCinematicMode(p, false)",
-            "@pl",
-        )
-        .unwrap();
-        let cine: bool = sh.eval("return Player.InCinematicMode(Player.GetLocalPlayer())").unwrap();
-        assert!(cine, "the outer cinematic entry is still active");
-        sh.exec("Player.SetCinematicMode(Player.GetLocalPlayer(), false)", "@pl").unwrap();
-        let cine: bool = sh.eval("return Player.InCinematicMode(Player.GetLocalPlayer())").unwrap();
-        assert!(!cine, "matched exits clear it");
+        // `0x006A22B0` (body `0x2475740`): "on" makes the mode only where there is none; "on" while it exists releases
+        // it, and "off" with none does nothing. The mode exists at this point.
+        for (on, exists) in [(true, false), (true, true), (false, false), (false, false)] {
+            sh.exec(&format!("Player.SetCinematicMode(Player.GetLocalPlayer(), {on})"), "@pl").unwrap();
+            let cine: bool = sh.eval("return Player.InCinematicMode(Player.GetLocalPlayer())").unwrap();
+            assert_eq!(cine, exists, "after SetCinematicMode(p, {on})");
+        }
     }
 
     /// `SetAimMode`/`SetHealthClamp` must tolerate a **nil** handle: `hero.lua:42,109,424` calls
