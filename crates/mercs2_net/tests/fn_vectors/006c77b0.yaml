@@ -1,0 +1,47 @@
+name: net state table message to a slot, 0x6C77B0 (NetStateTable::receive)
+function: 0x006c77b0
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+# Reads: eax = the table (the static 0x14F9F48), one stack argument (the message: id at +4, flags at +6); [0xDFBD77] client,
+#   [0xDFBD78] server; table +0x5550..2; the slot's vtable word and its +0x14. 0x6C75B0 (slot body 0x538E50) runs as it is,
+#   with 0x6CDAF0 and 0x6C7620 stubbed. Also stubbed: 0x59DD70 (eax = the local holding [[0x1175F30]+0x18]), 0x4B29C0, 0x5A0CC0.
+# The slots used: 0, 5, 0x383, 0x384, 0x385, each with the vtable at 0x014A3100 whose +0x14 is the stub `take`.
+stubs:
+  - {name: take, convention: thiscall, args: [{name: slot}, {name: message, bytes: 8}], returns: 0}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A3000, 0x014A3000], at: 0x006CDAF0}
+  - {name: revive, convention: cdecl, args: [{name: character, reg: eax}], returns: 0, at: 0x006C7620}
+  - {name: open, convention: cdecl, args: [{name: local, reg: eax, bytes: 4}], returns: 0, at: 0x0059DD70}
+  - {name: push_value, convention: stdcall, args: [{name: value}], returns: 0, at: 0x004B29C0}
+  - {name: core, convention: stdcall, args: [{name: hash, reg: eax}, {name: name, reg: ecx}, {name: event}, {name: n}, {name: a}, {name: b}], returns: 0, at: 0x005A0CC0}
+args:
+  - {name: msg, kind: ptr, to: body}
+  - {name: body, kind: heap, size: 8, fields: [{name: id, offset: 4, kind: u16, default: 5}, {name: flags, offset: 6, kind: u16, default: 1}]}
+  - {name: table, kind: int, reg: eax, default: 0x014F9F48, edges: none}
+  - {name: s0, kind: global, address: 0x014F9F68, size: 0x18, fields: [{name: vt, offset: 0, kind: int, default: 0x014A3100}, {name: f12, offset: 0x12, kind: u16, default: 0xFFFF}]}
+  - {name: s5, kind: global, address: 0x014F9FE0, size: 0x18, fields: [{name: vt, offset: 0, kind: int, default: 0x014A3100}, {name: f12, offset: 0x12, kind: u16, default: 0xFFFF}]}
+  - {name: s383, kind: global, address: 0x014FF3B0, size: 0x48, fields: [{name: v3, offset: 0, kind: int, default: 0x014A3100}, {name: f3, offset: 0x12, kind: u16, default: 0x0020}, {name: v4, offset: 0x18, kind: int, default: 0x014A3100}, {name: f4, offset: 0x2A, kind: u16, default: 0x0031}, {name: v5, offset: 0x30, kind: int, default: 0x014A3100}, {name: f5, offset: 0x42, kind: u16, default: 0xABCD}]}
+  - {name: tail, kind: global, address: 0x014FF498, size: 8, fields: [{name: a, offset: 0, kind: u8, default: 0}, {name: b, offset: 1, kind: u8, default: 0}, {name: c, offset: 2, kind: u8, default: 7}]}
+  - {name: vt, kind: global, address: 0x014A3100, size: 0x18, fields: [{name: take, offset: 0x14, kind: stub, to: take}]}
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: on, offset: 0, kind: u8, default: 1}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: on, offset: 0, kind: u8, default: 0}]}
+  - {name: count, kind: global, address: 0x017C0DD0, size: 4, fields: [{name: n, offset: 0, kind: int, default: 1, edges: none}]}
+  - {name: pa, kind: global, address: 0x014A3000, size: 0x34, fields: [{name: ch, offset: 0x20, kind: int, default: 0xA1}, {name: w30, offset: 0x30, kind: int, default: 0}]}
+  - {name: game, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014A3200}]}
+  - {name: gobj, kind: global, address: 0x014A3200, size: 0x1C, fields: [{name: w18, offset: 0x18, kind: int, default: 0x6A6E}]}
+capture: ["mem:0x014F9F68:0x18", "mem:0x014F9FE0:0x18", "mem:0x014FF3B0:0x48", "mem:0x014FF498:8", calls]
+cases:
+  - {}
+  - {body: {id: 0, flags: 2}}
+  - {body: {id: 0x383, flags: 0}}
+  - {body: {id: 0x384, flags: 1}}
+  - {body: {id: 5, flags: 3}}
+  - {body: {id: 0x383, flags: 3}}
+  - {body: {id: 0x384, flags: 3}}
+  - {body: {id: 0x385, flags: 0xB}}
+  - {body: {id: 0x385, flags: 6}}
+  - {body: {id: 5, flags: 0x46}}
+  - {body: {id: 5, flags: 0x46}, server: {on: 1}}
+  - {body: {id: 5, flags: 0x46}, tail: {b: 1}}
+  - {body: {id: 5, flags: 0x46}, client: {on: 0}}
+  - {body: {id: 5, flags: 6}, client: {on: 0}, tail: {b: 1}}
