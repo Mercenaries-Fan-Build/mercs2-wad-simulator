@@ -2211,6 +2211,7 @@ cases: [{}]
             (spec(int, "cases: [{}]\nwin32: {tick: 5}\n"), 7, "GetTickCount"),
             (spec(int, "cases: [{}]\nimports: []\nthread: {fls: {1: 2}}\n"), 8, "FlsGetValue"),
             (spec(int, "cases: [{}]\ndump: nothing.dmp\n"), 7, "nothing in the spec reads a dump"),
+            (spec(int, "cases: [{}]\nthread: {tls_slots: {3: 1}, teb: {0xE1C: 2}}\n"), 7, "is TLS slot 3"),
             (spec(int, "cases: [{}]\nallocator: {kind: bump, entries: [{at: 0x00401300, op: free, ptr: eax, size: eax}]}\n"), 7, "reads no size"),
         ];
         for (text, line, needle) in bad {
