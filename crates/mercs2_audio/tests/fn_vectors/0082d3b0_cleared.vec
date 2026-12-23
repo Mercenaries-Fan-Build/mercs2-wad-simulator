@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x0082d3b0
 # name: stream table pump
-# spec_sha256: aea5c11154bb36517af6971fc35c685787a6bfaa1b24f6389b1ad8ac3c1e49b5
+# spec_sha256: ae8217b75da4258cf955688511a0998ffe8d6a530b9ad604f3637d367d85ae30
 # convention: thiscall
 # pops: 0
 # fpu_cw: 0x027f
