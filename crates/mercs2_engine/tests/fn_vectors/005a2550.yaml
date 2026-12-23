@@ -1,0 +1,66 @@
+# 0x5A2550, the registration of one Pg asset callback: thiscall on the script manager (ecx), seven stack words,
+# `ret 0x1C`: the name's reference, the type's, the callback struct's two words, the op, the name hash, the type hash.
+# It reads +0x14 (the lua state), +0xC28 (the count) and +0xC2C (the records, 0x28 bytes each; see 005a28f0.yaml).
+# The new record's references are kept below 1 here, so a cancelled one pushes only its success boolean.
+# Callees stubbed: lua_checkstack 0x85D5D0, lua_rawgeti 0x8697E0, luaL_unref 0x59DBE0, the callback call 0x5A06B0,
+# the asset request 0x873F20 and release 0x873F80 and lookup 0x874150 (each answering the object at 0x01170000), and
+# the record array's grow 0x5A22E0, which answers failure (the harness models no realloc): the function then returns
+# al = 0 after asking for one record more.
+function: 0x005A2550
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+max_steps: 20000
+stubs:
+  - {name: checkstack, convention: cdecl, args: [{name: state, reg: ecx}, {name: n, reg: eax}], returns: 1, at: 0x0085D5D0}
+  - {name: unref, convention: cdecl, args: [{name: state, reg: eax}, {name: ref, reg: esi}], returns: 0, at: 0x0059DBE0}
+  - {name: call, convention: stdcall, args: [{name: state}, {name: cb, bytes: 4}, {name: unref}, {name: zero}], returns: 1, at: 0x005A06B0}
+  - {name: request, convention: stdcall, args: [{name: key, bytes: 8}, {name: priority}], returns: 0x01170000, at: 0x00873F20}
+  - {name: lookup, convention: stdcall, args: [{name: key, bytes: 8}], returns: 0x01170000, at: 0x00874150}
+  - {name: release, convention: stdcall, args: [{name: mgr}, {name: priority, reg: ecx}], returns: 0x01170000, at: 0x00873F80}
+  - {name: grow, convention: stdcall, args: [{name: count}], returns: 0, at: 0x005A22E0}
+args:
+  - {name: mgr, kind: this, size: 0xC30, fields: [
+      {name: lua, offset: 0x14, kind: ptr, to: state},
+      {name: count, offset: 0xC28, kind: int, min: 0, max: 3, edges: none},
+      {name: records, offset: 0xC2C, kind: ptr, to: records}]}
+  - {name: name_ref, kind: int, min: -2, max: 0, edges: none}
+  - {name: type_ref, kind: int, min: -2, max: 0, edges: none}
+  - {name: cb_lo, kind: int, min: 200, max: 200, edges: none}
+  - {name: cb_hi, kind: int, min: 0, max: 0, edges: none}
+  - {name: op, kind: int, min: 0, max: 1, edges: none}
+  - {name: name_hash, kind: int, min: 7, max: 7, edges: none}
+  - {name: type_hash, kind: int, min: 9, max: 9, edges: none}
+  - {name: state, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: stack}]}
+  - {name: stack, kind: heap, size: 0x80}
+  - {name: records, kind: heap, size: 0x78, fields: [
+      {name: asset0, offset: 0x00, kind: int}, {name: name0, offset: 0x04, kind: int}, {name: type0, offset: 0x08, kind: int},
+      {name: cb0, offset: 0x18, kind: int}, {name: op0, offset: 0x20, kind: u8},
+      {name: asset1, offset: 0x28, kind: int}, {name: name1, offset: 0x2C, kind: int}, {name: type1, offset: 0x30, kind: int},
+      {name: cb1, offset: 0x40, kind: int}, {name: op1, offset: 0x48, kind: u8},
+      {name: asset2, offset: 0x50, kind: int}, {name: name2, offset: 0x54, kind: int}, {name: type2, offset: 0x58, kind: int},
+      {name: cb2, offset: 0x68, kind: int}, {name: op2, offset: 0x70, kind: u8}]}
+  - {name: record, kind: global, address: 0x01170000, size: 0x20}
+  - {name: tvalue, kind: global, address: 0x01170200, size: 8}
+capture: [eax, calls, "out:stack", "out:records"]
+cases:
+  # a table with no record: one more is asked for
+  - {op: 0, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 0}}
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 0}}
+  # a free slot is reused; the first of two is kept
+  - {op: 0, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 2}, records: {asset0: 0, asset1: 0x01170000, name1: 1, type1: 2, cb1: 101}}
+  - {op: 0, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 3}, records: {asset0: 0x01170000, name0: 1, cb0: 100, asset1: 0, asset2: 0}}
+  # the same name, type and op: both stay
+  - {op: 0, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 1}, records: {asset0: 0x01170000, name0: 7, type0: 9, cb0: 100, op0: 0}}
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 2}, records: {asset0: 0x01170000, name0: 7, type0: 9, cb0: 100, op0: 1, asset1: 0}}
+  # the other op: the waiting one is called with false and its slot reused, over an earlier free one
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 1}, records: {asset0: 0x01170000, name0: 7, type0: 9, cb0: 100, op0: 0}}
+  - {op: 0, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 1}, records: {asset0: 0x01170000, name0: 7, type0: 9, cb0: 100, op0: 1}}
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 2}, records: {asset0: 0, asset1: 0x01170000, name1: 7, type1: 9, cb1: 101, op1: 0}}
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 2}, records: {asset0: 0x01170000, name0: 7, type0: 9, cb0: 100, op0: 0, asset1: 0}}
+  # two waiting ones of the other op: both cancelled, the later one's slot is taken
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 3}, records: {asset0: 0x01170000, name0: 7, type0: 9, cb0: 100, op0: 0, asset1: 0x01170000, name1: 1, type1: 9, cb1: 101, asset2: 0x01170000, name2: 7, type2: 9, cb2: 102, op2: 0}}
+  # another name, or another type: no cancel
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 2}, records: {asset0: 0x01170000, name0: 8, type0: 9, cb0: 100, op0: 0, asset1: 0x01170000, name1: 7, type1: 8, cb1: 101, op1: 0}}
+  # a free slot's stale words match: it is only free
+  - {op: 1, name_hash: 7, type_hash: 9, cb_lo: 200, mgr: {count: 1}, records: {asset0: 0, name0: 7, type0: 9, cb0: 100, op0: 0}}
