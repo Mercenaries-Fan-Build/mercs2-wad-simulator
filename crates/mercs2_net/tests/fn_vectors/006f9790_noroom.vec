@@ -1,0 +1,33 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f9790
+# name: layer added, 0x6F9790, no stack room, layer not found
+# spec_sha256: c3c357e53ec87f5074f8404a9d637cc7bc923094dd082d790259cee26f8e70cf
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: value:int,flag:int,manager:global4@0x01175f30,mgr:heap32,script:heap16,stack:heap32,refs:global4@0x014a5000,entry:global32@0x014a5100
+# captures: eax,out:stack,mem:0x014A5118:1,calls
+# cases: 1
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 begin at=0x0059dd70 args=
+# stub: 1 room at=0x0085d5d0 args=state:word,n:word
+# stub: 2 string at=0x0085d9f0 args=text:6
+# stub: 3 call at=0x005a2550 args=this:word,object:word,module:word,a:word,b:word,mode:word,value:word,name:word
+# stub: 4 find at=0x00874150 args=key:8
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 begin unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0059dd70 does not say how many arguments its callers push
+# stub_args: 1 room unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0085d5d0 does not say how many arguments its callers push
+# stub_args: 2 string unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0085d9f0 does not say how many arguments its callers push
+# stub_args: 3 call checked ret=28 at=0x005a2550
+# stub_args: 4 find checked ret=4 at=0x00874150
+# via: 0 | EnterCriticalSectionx1
+# via: 0 | LeaveCriticalSectionx1
+# via: 0 | stub beginx1
+# via: 0 | stub callx1
+# via: 0 | stub findx1
+# via: 0 | stub roomx2
+0	returned	-	42420000,01000000,0001000e,0000000000000000000000000000000000000000000000002002000e00000000,00000000000000003003000e00000000,eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,00000000,000000000000000000000000000000000000000000000000fe00000000000000	01000000,eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,fe,0500000000000000b4976f0001000000c0976f002002000e0100000001000000fa976f002002000e010000000300000051986f000001000e000100000002000000000000000000000000000042420000541ab8e60400000072986f00f0ff0e0f42420000541ab8e6
