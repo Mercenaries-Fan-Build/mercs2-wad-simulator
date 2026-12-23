@@ -422,8 +422,7 @@ pub const NEVER_STARTED_CUE: u32 = 0xBA71_C11C;
 /// The request `0x005FD760` hands the sound player (`0x00607510`) for one command.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CueRequest {
-    /// The player's operation (`0x00607610`'s cases): 0 start, 1 stop the cue, 2 hold or resume the cue, 3 the case
-    /// `0x00603480`, 4 stop the cues that loop for ever.
+    /// The player's operation ([`player_case`]).
     pub op: u32,
     pub key: u32,
     pub cue: u32,
@@ -432,6 +431,28 @@ pub struct CueRequest {
     pub flag: u8,
     pub param: u32,
     pub value: f32,
+}
+
+/// What the sound player does with a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerCase {
+    /// Start the cue on the object (`0x006033C0`).
+    Start,
+    /// Stop the object's first cue of that hash (`0x00603440`).
+    Stop,
+    /// `0x00603480` with the object's key.
+    Case603480,
+    /// Stop the object's cues that loop for ever (`0x00603D20(0, 0, 1)`).
+    StopEndless,
+    /// Hold the object's cues of that hash, or resume the held ones (`0x00603E30`).
+    HoldResume,
+}
+
+/// `0x00607610`'s cases by the request's operation (the jump table `0x006076EC`); an operation above 4 does nothing.
+pub fn player_case(op: u32) -> Option<PlayerCase> {
+    [PlayerCase::Start, PlayerCase::Stop, PlayerCase::Case603480, PlayerCase::StopEndless, PlayerCase::HoldResume]
+        .get(op as usize)
+        .copied()
 }
 
 /// `0x005FD760` up to its call of `0x00607510`. Kind 0 starts, unless the cue is [`NEVER_STARTED_CUE`] or the gate
