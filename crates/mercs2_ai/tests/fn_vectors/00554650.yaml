@@ -1,0 +1,25 @@
+# 0x554650: a new road driver record. ecx = record; plain `ret`; answers eax = record.
+# Writes +0x80, +0x84, +0x1B8 (keeps bits 3 and 6), +0x1BA, +0x1BC, +0x1C0, +0x2F0, +0x2F4, +0x32C, +0x330, +0x334
+# (one of the five floats at 0xD17BE4), +0x338; [0xDFCBAC] steps six times (three draws). No branch.
+function: 0x00554650
+name: reset
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: rec
+    kind: this
+    size: 0x348
+    fill: 0xCD
+    fields:
+      - {name: flags, offset: 0x1B8, kind: u8, default: 0xFF}
+  - name: seed
+    kind: global
+    address: 0x00DFCBAC
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, default: 0x12345678}]
+capture: [this, "mem:0x00DFCBAC:4"]
+cases:
+  - {rec: {flags: 0}}
+  - {rec: {flags: 0xFF}}
+  - {rec: {flags: 0x48}}
+generate: {seed: 7, count: 100, edges: true}
