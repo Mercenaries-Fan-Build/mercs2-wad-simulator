@@ -419,7 +419,7 @@ mod fn_vectors_agent2 {
                 }
             }
             if sign_rows.contains(&c.index) {
-                assert!([1, 2, 3, 4].iter().any(|&k| c.inputs[k].chunks_exact(4).any(|w| signalling(word(w, 0)))), "case {} has no signalling NaN", c.index);
+                assert!([1, 2, 3, 4].iter().any(|&k| c.inputs[k].as_chunks::<4>().0.iter().any(|w| signalling(u32::from_le_bytes(*w)))), "case {} has no signalling NaN", c.index);
             }
             added += usize::from(add_calls == 1);
             removed += usize::from(remove_calls == 1);
