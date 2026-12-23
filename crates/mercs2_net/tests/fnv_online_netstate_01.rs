@@ -75,7 +75,7 @@ mod support {
 use mercs2_net::net_state::{
     ChannelHost, ChannelSlot, NetStateTable, CHANNELS,
     sort_by_priority, IndexPool, PoolRecord, TransformCache, TransformHost, INDEX_SLOTS, POOL_RECORDS,
-    send_priority, send_update, DrainHost, PriorityHost, UpdateHost,
+    send_priority, send_update, DrainHost, PriorityHost, UpdateHost, PlayerWords, SlotMessage,
 };
 use mercs2_net::event_queue::{
     EventEntry, EventQueue, Post0, Post1, QueueHost, ENTRIES, ENTRIES_AT, ENTRY_BYTES, PAYLOAD_BYTES,
@@ -570,7 +570,7 @@ fn table_from(b: &[u8], shift: usize) -> NetStateTable {
         slots: (0..CHANNELS)
             .map(|k| {
                 let o = 0x20 + 0x18 * k;
-                ChannelSlot { key: w(o + 4), id: h(o + 8), flags: h(o + 0xA), flags_14: b[at(o + 0x14)] }
+                ChannelSlot { key: w(o + 4), id: h(o + 8), flags: h(o + 0xA), flags_12: h(o + 0x12), flags_14: b[at(o + 0x14)] }
             })
             .collect(),
         block: b[at(0x54B0)..at(0x54B0) + 0x80].to_vec(),
@@ -591,6 +591,7 @@ fn assert_table(case: u32, t: &NetStateTable, out: &[u8], shift: usize) {
         assert_eq!(s.key, word(out, at(o + 4)), "case {case} slot {k} key");
         assert_eq!(s.id, u16::from_le_bytes([out[at(o + 8)], out[at(o + 9)]]), "case {case} slot {k} id");
         assert_eq!(s.flags, u16::from_le_bytes([out[at(o + 0xA)], out[at(o + 0xB)]]), "case {case} slot {k} flags");
+        assert_eq!(s.flags_12, u16::from_le_bytes([out[at(o + 0x12)], out[at(o + 0x13)]]), "case {case} slot {k} +0x12");
         assert_eq!(s.flags_14, out[at(o + 0x14)], "case {case} slot {k} +0x14");
     }
     assert_eq!(t.block, out[at(0x54B0)..at(0x54B0) + 0x80], "case {case} +0x54B0 block");
@@ -647,6 +648,198 @@ impl ChannelHost for TableHost {
     fn call_700650(&mut self, arg: u32) {
         self.events.push((1, arg));
     }
+    fn player(&mut self, _i: i32) -> Option<PlayerWords> {
+        panic!("the init, shutdown and resend functions ask for no player")
+    }
+    fn revive(&mut self, _character: u32) {
+        panic!("the init, shutdown and resend functions revive nothing")
+    }
+    fn slot_receive(&mut self, _index: u32, _message: &mut SlotMessage) {
+        panic!("the init, shutdown and resend functions take no message")
+    }
+    fn post_event(&mut self, _hash: u32, _value: u32) {
+        panic!("the init, shutdown and resend functions post no event")
+    }
+}
+
+/// The restart's and the message's callees: `0x6CDAF0` answers `players` one call after another, as the spec's list does.
+struct RestartRec {
+    players: Vec<Option<PlayerWords>>,
+    asked: usize,
+    events: Vec<(&'static str, Vec<u32>)>,
+}
+
+impl RestartRec {
+    /// The players of a spec's list `A, A, B, B, none, C, C, D, D` over the objects at `inputs[first..]`.
+    fn new(inputs: &[Vec<u8>], first: usize, list: &[Option<usize>]) -> RestartRec {
+        let players = list
+            .iter()
+            .map(|p| p.map(|k| PlayerWords { character: word(&inputs[first + k], 0x20), word_30: word(&inputs[first + k], 0x30) }))
+            .collect();
+        RestartRec { players, asked: 0, events: Vec::new() }
+    }
+}
+
+impl ChannelHost for RestartRec {
+    fn slot_init(&mut self, _index: u32) {}
+    fn slot_shutdown(&mut self, _index: u32) {}
+    fn release_id(&mut self, _id: i32) {}
+    fn call_700650(&mut self, _arg: u32) {}
+    fn player(&mut self, i: i32) -> Option<PlayerWords> {
+        let answer = self.players[self.asked];
+        self.asked += 1;
+        self.events.push(("player", vec![i as u32]));
+        answer
+    }
+    fn revive(&mut self, character: u32) {
+        self.events.push(("revive", vec![character]));
+    }
+    fn slot_receive(&mut self, index: u32, message: &mut SlotMessage) {
+        self.events.push(("take", vec![index, u32::from(message.id), u32::from(message.flags)]));
+    }
+    fn post_event(&mut self, hash: u32, value: u32) {
+        self.events.push(("post", vec![hash, value]));
+    }
+}
+
+/// `0x6C75B0`: the flag byte by the server flag, the revive of every player that has a character, `+0x5552` = 0.
+#[test]
+fn fn_006c75b0_set_restart() {
+    let v = load(include_str!("fn_vectors/006c75b0.vec"), "0x006c75b0");
+    let (mut revived, mut skipped, mut off) = (0, 0, 0);
+    for c in returned(&v) {
+        let tail = &c.inputs[2];
+        let players = word(&c.inputs[4], 0) as i32;
+        assert!(players <= 4, "case {} players {players}: the spec has four", c.index);
+        let mut t = NetStateTable { flag_5550: tail[0], flag_5551: tail[1], flag_5552: tail[2], flag_5553: tail[3], ..NetStateTable::default() };
+        let list = [Some(0), Some(0), Some(1), Some(1), None, Some(2), Some(2), Some(3), Some(3)];
+        let mut host = RestartRec::new(&c.inputs, 5, &list);
+        t.set_restart(c.input_u32(0) as u8, c.inputs[3][0] != 0, players, &mut host);
+        let out = &c.outputs[0];
+        assert_eq!([t.flag_5550, t.flag_5551, t.flag_5552, t.flag_5553], out[0..4], "case {} +0x5550..3", c.index);
+        assert_eq!(out[4..], tail[4..], "case {} the rest", c.index);
+        let exe: Vec<(&str, Vec<u32>)> = calls(&c.outputs[1], &[&[0], &[0]])
+            .iter()
+            .map(|s| (if s.stub == 0 { "player" } else { "revive" }, vec![s.words[0]]))
+            .collect();
+        assert_eq!(host.events, exe, "case {} calls", c.index);
+        let n = host.events.iter().filter(|e| e.0 == "revive").count();
+        revived += n;
+        skipped += usize::from(players > 0 && n < players as usize);
+        off += usize::from(host.events.is_empty());
+    }
+    assert!(revived > 0 && skipped > 0 && off > 0, "revived {revived}, skipped {skipped}, off {off}");
+}
+
+/// `0x6C77B0`: the restart flags of a kind-6 message and which ids reach their slot's method.
+#[test]
+fn fn_006c77b0_receive() {
+    let v = load(include_str!("fn_vectors/006c77b0.vec"), "0x006c77b0");
+    let (mut taken, mut refused, mut restarted) = (0, 0, 0);
+    for c in returned(&v) {
+        let body = &c.inputs[1];
+        let mut message = SlotMessage { id: u16::from_le_bytes([body[4], body[5]]), flags: u16::from_le_bytes([body[6], body[7]]) };
+        let tail = &c.inputs[6];
+        let mut t = NetStateTable { flag_5550: tail[0], flag_5551: tail[1], flag_5552: tail[2], flag_5553: tail[3], ..NetStateTable::default() };
+        // the slots the spec maps: index, the captured output they are in and their offset there
+        let mapped: [(usize, usize, usize); 5] = [(0, 0, 0), (5, 1, 0), (0x383, 2, 0), (0x384, 2, 0x18), (0x385, 2, 0x30)];
+        for (index, out, at) in mapped {
+            let input = &c.inputs[3 + out];
+            t.slots[index].flags_12 = u16::from_le_bytes([input[at + 0x12], input[at + 0x13]]);
+        }
+        let list = [Some(0), Some(0)];
+        let mut host = RestartRec::new(&c.inputs, 11, &list);
+        t.receive(&mut message, c.inputs[8][0] != 0, c.inputs[9][0] != 0, word(&c.inputs[10], 0) as i32, &mut host);
+        for (index, out, at) in mapped {
+            let mut want = c.inputs[3 + out][at..at + 0x18].to_vec();
+            want[0x12..0x14].copy_from_slice(&t.slots[index].flags_12.to_le_bytes());
+            assert_eq!(want, c.outputs[out][at..at + 0x18], "case {} slot {index}", c.index);
+        }
+        assert_eq!([t.flag_5550, t.flag_5551, t.flag_5552, t.flag_5553], c.outputs[3][0..4], "case {} +0x5550..3", c.index);
+        let layout: [&[usize]; 6] = [&[0, 8], &[0], &[0], &[4], &[0], &[0, 0, 0, 0, 0, 0]];
+        let mut exe: Vec<(&str, Vec<u32>)> = Vec::new();
+        let mut value = None;
+        for s in calls(&c.outputs[4], &layout) {
+            match s.stub {
+                0 => {
+                    let m = &s.bytes[1];
+                    let index = (s.words[0] - 0x014F_9F68) / 0x18;
+                    let id = u32::from(u16::from_le_bytes([m[4], m[5]]));
+                    exe.push(("take", vec![index, id, u32::from(u16::from_le_bytes([m[6], m[7]]))]));
+                }
+                1 => exe.push(("player", vec![s.words[0]])),
+                2 => exe.push(("revive", vec![s.words[0]])),
+                3 => assert_eq!(word(&s.bytes[0], 0), word(&c.inputs[13], 0x18), "case {} the event's object", c.index),
+                4 => value = Some(s.words[0]),
+                _ => exe.push(("post", vec![s.words[0], value.take().expect("0x4B29C0 before the core")])),
+            }
+        }
+        assert_eq!(host.events, exe, "case {} calls", c.index);
+        taken += usize::from(host.events.iter().any(|e| e.0 == "take"));
+        refused += usize::from(!host.events.iter().any(|e| e.0 == "take"));
+        restarted += usize::from(host.events.iter().any(|e| e.0 == "post"));
+    }
+    assert!(taken > 0 && refused > 0 && restarted > 0, "taken {taken}, refused {refused}, restarted {restarted}");
+}
+
+/// `0x6C7390`: run with the stack residue 0 (the harness's stack), every byte of the captured slots equal; with all ones,
+/// the flag bits the exe defines (`0x009F`) equal and the others the residue's.
+#[test]
+fn fn_006c7390_claim_slot() {
+    let v = load(include_str!("fn_vectors/006c7390.vec"), "0x006c7390");
+    let (mut filled, mut kept, mut client) = (0, 0, 0);
+    for c in returned(&v) {
+        for residue in [0u16, 0xFFFF] {
+            let mut t = NetStateTable { word_1c: word(&c.inputs[4], 0), ..NetStateTable::default() };
+            let mapped = [(0usize, 5usize), (1, 6), (2, 7), (5, 8)];
+            for (index, input) in mapped {
+                let b = &c.inputs[input];
+                t.slots[index] = ChannelSlot {
+                    key: word(b, 4),
+                    id: u16::from_le_bytes([b[8], b[9]]),
+                    flags: u16::from_le_bytes([b[0xA], b[0xB]]),
+                    flags_12: u16::from_le_bytes([b[0x12], b[0x13]]),
+                    flags_14: b[0x14],
+                };
+            }
+            let before = t.slots.clone();
+            let mut cursor = u16::from_le_bytes([c.inputs[9][0], c.inputs[9][1]]);
+            let server = c.inputs[10][0] != 0;
+            t.claim_slot(c.input_u32(3), c.input_u32(0) as u8, c.input_u32(1) as u8, server, residue, &mut cursor);
+            assert_eq!(t.word_1c, word(&c.outputs[0], 0), "case {} +0x1C", c.index);
+            assert_eq!(cursor, u16::from_le_bytes([c.outputs[5][0], c.outputs[5][1]]), "case {} cursor", c.index);
+            for (out, (index, input)) in mapped.iter().enumerate() {
+                let slot = &t.slots[*index];
+                let exe = &c.outputs[1 + out];
+                let written = *slot != before[*index];
+                let mut want = c.inputs[*input].clone();
+                want[4..8].copy_from_slice(&slot.key.to_le_bytes());
+                want[8..10].copy_from_slice(&slot.id.to_le_bytes());
+                let defined = if written { 0x009F } else { 0xFFFF };
+                let flags = (u16::from_le_bytes([exe[0xA], exe[0xB]]) & defined) | (slot.flags & !defined);
+                assert_eq!(slot.flags & defined, flags & defined, "case {} residue {residue:#x} slot {index} flags", c.index);
+                if written {
+                    assert_eq!(slot.flags & !defined, residue & !defined, "case {} slot {index} residue bits", c.index);
+                }
+                want[0xA..0xC].copy_from_slice(&flags.to_le_bytes());
+                want[0x14] = slot.flags_14;
+                // the exe's residue bits are the harness's zeros
+                let mut got = exe.clone();
+                if written && residue != 0 {
+                    got[0xA..0xC].copy_from_slice(&flags.to_le_bytes());
+                }
+                assert_eq!(want, got, "case {} residue {residue:#x} slot {index}", c.index);
+            }
+            assert_eq!(t.slots.iter().zip(before.iter()).enumerate().filter(|(i, (a, b))| a != b && ![0, 1, 2, 5].contains(i)).count(), 0);
+            let changed = t.slots != before;
+            if residue == 0 {
+                filled += usize::from(changed);
+                kept += usize::from(server && !changed);
+                client += usize::from(!server);
+            }
+        }
+    }
+    assert!(filled > 0 && kept > 0 && client > 0, "filled {filled}, kept {kept}, client {client}");
 }
 
 /// `0x6C71D0`: every slot's init, the id from the mask, the flag bytes, the cleared tail.
