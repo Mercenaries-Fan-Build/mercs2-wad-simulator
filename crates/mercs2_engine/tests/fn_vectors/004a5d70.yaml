@@ -1,0 +1,29 @@
+# 0x004A5D70: the light manager's swap-remove of one node (ecx). Slot 0 of the three light vtables' tables (data
+# references 0xBACA08, 0xBACA68, 0xBACAB0). The manager is [[0x00E7ADFC] + 0x104] + 0x430 (both pointers poked: the
+# manager stands at 0x019F4000): nodes at +0x0, count at +0x2000; each node's own slot is +0x1F4.
+# When the slot is >= 0: the last entry is written into it, that entry's node gets the slot, ecx's slot becomes -1 and the
+# count falls. A negative slot changes nothing. Integer only.
+# Not run: a slot >= 0 with a count of 0 (the exe reads the word before the list).
+function: 0x004a5d70
+name: fn_004a5d70
+convention: thiscall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00e7adfc, bytes: "00709f01"}
+  - {address: 0x019f7104, bytes: "d03b9f01"}
+args:
+  - {name: this, kind: this, size: 0x1f8, fields: &node [{name: slot, offset: 0x1f4, kind: int, default: -1, min: -1, max: 3, edges: bounded}]}
+  - {name: n0, kind: heap, size: 0x1f8, fields: *node}
+  - {name: n1, kind: heap, size: 0x1f8, fields: *node}
+  - {name: n2, kind: heap, size: 0x1f8, fields: *node}
+  - {name: entries, kind: global, address: 0x019F4000, size: 16, fields: [{name: e0, offset: 0, kind: ptr, to: n0}, {name: e1, offset: 4, kind: ptr, to: n1}, {name: e2, offset: 8, kind: ptr, to: n2}, {name: e3, offset: 12, kind: ptr, to: this}]}
+  - {name: count, kind: global, address: 0x019F6000, size: 4, fields: [{name: c, offset: 0, kind: int, min: 1, max: 4, edges: bounded}]}
+capture: ["mem:0x019F4000:16", "mem:0x019F6000:4", "out:this", "out:n0", "out:n1", "out:n2"]
+cases:
+  - {this: {slot: -1}, count: {c: 4}}
+  - {this: {slot: -5}, count: {c: 0}}
+  - {this: {slot: 3}, count: {c: 4}}
+  - {this: {slot: 0}, n0: {slot: 1}, n1: {slot: 2}, n2: {slot: 3}, count: {c: 3}}
+  - {this: {slot: 1}, count: {c: 4}}
+  - {this: {slot: 0}, count: {c: 1}}
+generate: {seed: 15, count: 16, edges: false}
