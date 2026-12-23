@@ -191,7 +191,8 @@ pub struct JointRecord {
     pub hinge: [f32; 2],
     pub hinge_axis: [f32; 3],
     /// `+0x98`, `+0x9C` the slider's two limits (kind 7): the builder `0x419DA0` gives the data the range
-    /// `-rec[0x9C]` to `-rec[0x98]`, and `0x4100F0` a gate the same two values as its open and closed targets.
+    /// `-rec[0x9C]` to `-rec[0x98]`; `0x4100F0` gives a gate the open target `-rec[0x9C]` and the closed target
+    /// `+rec[0x98]`, not negated (`0x410143`).
     pub slider_limits: [f32; 2],
     /// `+0xA0` the slider's axis (kind 7), read by `0x419DA0` and the position reader `0x401080`.
     pub slider_axis: [f32; 3],
