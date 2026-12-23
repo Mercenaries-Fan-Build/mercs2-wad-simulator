@@ -3011,6 +3011,86 @@ mod fn_vectors_settype_a {
         assert!(unchanged > 5 && swapped > 5 && to_fixed > 5 && from_fixed > 3, "{unchanged} unchanged, {swapped} swapped, {to_fixed} to fixed, {from_fixed} from fixed");
     }
 
+    /// `0x6B15E0` for a fixed body made dynamic, with its swap and its constraint take-off run as the exe's code: the
+    /// constraints are added again (`0x6B17B0`) and the island merges asked for are the exe's (`0x6B1819`), in its order.
+    /// Inputs: [0] the entity, [9] its collision entries, [10], [11] the partners.
+    #[test]
+    fn fn_006b15e0_joins_and_constraints() {
+        let v = load(include_str!("../../tests/fn_vectors/006b15e0_joins.vec"), "0x006b15e0");
+        let (mut joins, mut both_constraints, mut kept_apart) = (0, 0, 0);
+        for c in &v.cases {
+            let (entity, entries, partners) = (&c.inputs[0], &c.inputs[9], [&c.inputs[10], &c.inputs[11]]);
+            let (n, nm, ns) = (word(entity, 0x60) as usize, usize::from(half(entity, 0x9C)), usize::from(half(entity, 0xA4)));
+            assert!(n <= 2 && nm <= 1 && ns <= 1, "case {}", c.index);
+            let mut w = HavokWorld::default();
+            // Each body stands 100 m from the last, so that the broadphase makes no pair of its own.
+            let mut placed = 0.0f32;
+            let mut body = |w: &mut HavokWorld, motion_type: u8| {
+                placed += 100.0;
+                let at = [placed, 0.0, 0.0, 0.0];
+                let motion = match motion_type {
+                    MOTION_FIXED => Motion::new_fixed(at, [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1),
+                    6 => Motion::new_keyframed(at, [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1),
+                    _ => Motion::new(at, [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2),
+                };
+                // The collision quality by motion type: fixed 1, keyframed 2, a moving one 3.
+                let quality = match motion_type {
+                    MOTION_FIXED => 1,
+                    6 => 2,
+                    _ => 3,
+                };
+                let e = w.create_entity(a_body(motion), a_list(), 0, quality);
+                assert!(w.add_entity(e, DO_NOT_ACTIVATE, &mut NoListener));
+                e
+            };
+            // The constraints are added while the body moves (a constraint between two fixed bodies is left out), and
+            // the body made fixed by hand afterwards: the record on its master list is one where it is body A.
+            let e = body(&mut w, 4);
+            for (count, is_master) in [(nm, true), (ns, false)] {
+                for _ in 0..count {
+                    let other = body(&mut w, 4);
+                    let (a, b) = if is_master { (e, other) } else { (other, e) };
+                    let joint = w.entities.create_joint(a, b, JointData::RagdollLimits(RagdollLimits::new()), 1);
+                    assert!(w.add_joint(joint, &mut NoListener));
+                }
+            }
+            let mut named = Vec::new();
+            for (k, p) in partners.iter().take(n).enumerate() {
+                let other = body(&mut w, p[0xD8]);
+                // As a fixed body's agents are held: on the moving partner's island.
+                let island = if p[0xD8] == MOTION_FIXED { w.island_of(e) } else { w.island_of(other) };
+                let HavokWorld { narrowphase, entities, islands, .. } = &mut w;
+                narrowphase.create_entry(entities, &mut islands[island].track, e, other);
+                named.push((other, word(entries, 8 * k + 4) - 0x10));
+            }
+            w.entities.bodies[e].motion = Motion::new_fixed([100.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1);
+            w.entities.bodies[e].saved_motion = Some(Box::new(Motion::new([100.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2)));
+            w.entities.bodies[e].saved_quality = 3;
+            w.narrowphase.body_mut(e).quality_type = 1;
+            assert_eq!((w.entities.bodies[e].constraints_master.len(), w.entities.bodies[e].constraints_slave.len()), (nm, ns), "case {}", c.index);
+            w.lock_count = 1;
+            w.cross_fixed(e, c.input_u32(1) as u8, c.input_u32(2), c.input_u32(3) == 0, &mut NoListener);
+            let calls = v.calls(c.index as usize, 2).expect("calls decode");
+            let added = calls.iter().filter(|x| x.stub == "add").count();
+            assert_eq!(added, nm + ns, "case {}: 0x8E1030", c.index);
+            assert_eq!(w.entities.bodies[e].constraints_master.len() + w.entities.bodies[e].constraints_slave.len(), added, "case {}: the constraints are back", c.index);
+            let exe: Vec<u32> = calls.iter().filter(|x| x.stub == "join").map(|x| x.args[2].word).collect();
+            let port: Vec<u32> = w
+                .operations
+                .iter()
+                .filter_map(|op| match op {
+                    Operation::MergeIslands { a, b } if *a == e => named.iter().find(|(h, _)| h == b).map(|(_, address)| *address),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(port, exe, "case {}: the merges", c.index);
+            joins += exe.len();
+            both_constraints += usize::from(nm == 1 && ns == 1);
+            kept_apart += n - exe.len();
+        }
+        assert!(joins > 10 && both_constraints > 1 && kept_apart > 1, "{joins} joins, {both_constraints} with both constraints, {kept_apart} fixed partners");
+    }
+
     /// `0x6AFD40`: the entity out of the world, and its island deleted exactly when the exe called `0x6B0140` and the
     /// island's destructor. Inputs: [0] the world, [2] the island.
     #[test]
