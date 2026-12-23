@@ -173,8 +173,9 @@ pub struct Behaviour {
     pub answer: bool,
 }
 
-/// What "PathFollower" walks: the record at its `+0x78` (`0x344` bytes, `0x595AD0` copies one into it) and the three
-/// words after it that the port's behaviours read or write.
+/// What "PathFollower" walks: the record at its `+0x78` (`0x348` bytes, the `0xD2` words `0x594170` copies:
+/// `points`, `flags`, `count` and `cursor`; `0x595AD0` copies one into it) and the node's words after it that the
+/// port's behaviours read or write.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Path {
     /// `+0x78`: the points.
@@ -191,11 +192,34 @@ pub struct Path {
     pub push: [f32; 3],
     /// `+0x4DC`: the share of the speed (`0x594A60` sets 1).
     pub share: f32,
+    /// `+0x3C4`: the entities around the point ahead of him (`0x595940`); [`Path::near_count`] of them count.
+    pub near: [u32; 32],
+    /// `+0x448`: the radius of each of [`Path::near`].
+    pub near_radius: [f32; 32],
+    /// `+0x444`: how many of [`Path::near`] count (`0x594920` sets 0).
+    pub near_count: i32,
+    /// `+0x4C8`: his own radius (`0x595940`).
+    pub radius: f32,
+    /// `+0x4CC`: the clock of the next look around (`0x594920` sets 0).
+    pub next_look: f32,
 }
 
 impl Default for Path {
     fn default() -> Path {
-        Path { points: [[0.0; 3]; 64], flags: [0; 64], count: 0, cursor: 0, at_3c0: 0, push: [0.0; 3], share: 0.0 }
+        Path {
+            points: [[0.0; 3]; 64],
+            flags: [0; 64],
+            count: 0,
+            cursor: 0,
+            at_3c0: 0,
+            push: [0.0; 3],
+            share: 0.0,
+            near: [0; 32],
+            near_radius: [0.0; 32],
+            near_count: 0,
+            radius: 0.0,
+            next_look: 0.0,
+        }
     }
 }
 
@@ -423,12 +447,13 @@ pub fn set_up_actor(actor: &mut Actor, mut set_up: impl FnMut(&mut Actor, usize)
 /// The behaviours as far as they are ported: "FakeDead"'s setup (`0x597E60`); the schedulers and the frame bodies are
 /// logged, each once.
 struct Unported<'a> {
-    logged: &'a mut BTreeSet<u32>,
+    logged: &'a mut BTreeSet<(u32, String)>,
     health: &'a dyn Fn(u32) -> Option<f32>,
 }
 
-pub(crate) fn log_once(logged: &mut BTreeSet<u32>, address: u32, what: &str) {
-    if logged.insert(address) {
+/// Prints the `[unported]` line for `address` once per site: two sites of one address say different things.
+pub(crate) fn log_once(logged: &mut BTreeSet<(u32, String)>, address: u32, what: &str) {
+    if logged.insert((address, what.to_string())) {
         println!("[unported] 0x{address:08X} {what}");
     }
 }
@@ -663,8 +688,8 @@ pub struct Reactor {
     pub crowd: [CrowdRecord; 2],
     /// `[0xDFBD77]`: nonzero on a client; the frame only unsubscribes then, and the root does nothing.
     pub client: bool,
-    /// The `[unported]` addresses already logged: each logs once.
-    pub logged: BTreeSet<u32>,
+    /// The `[unported]` sites already logged, by address and text: each logs once.
+    pub logged: BTreeSet<(u32, String)>,
 }
 
 impl Default for Reactor {
