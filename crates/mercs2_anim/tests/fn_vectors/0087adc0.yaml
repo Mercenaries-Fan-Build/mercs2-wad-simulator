@@ -54,4 +54,13 @@ capture: ["out:out"]
 cases:
   - {count: -1}
   - {count: 3, parents: {p1: 65535, p2: 0}, local: {at0: 1, aq3: 1, as0: 1, as1: 1, as2: 1, bt1: 2, bq3: 1, ct2: 3, cq3: 1}}
+  # edge values, one kind per case (the generated cases keep to the fields' ranges)
+  - {local: {at0: "inf", aq3: 1, as0: 1, bt0: "-inf", bq3: 1, cq3: 1}}
+  - {local: {aq0: "inf", aq3: 1, bt1: 2, bq3: 1, ct2: 3, cq3: 1}}
+  - {local: {at1: "nan", aq3: 1, bq2: "nan", bq3: 1, cq3: 1}}
+  - {local: {aq3: "0x7f800001", at0: 1, bt1: 2, bq3: 1, cq3: 1}}
+  - {local: {aq0: "0x00000001", aq3: "0x007fffff", as2: "0x00800000", bt1: "0x007fffff", bq3: 1}}
+  - {local: {at2: "-0", aq1: "-0", aq3: "-0", bt1: "-0", bq3: 1}}
+  - {local: {at0: "0x7f7fffff", aq3: "0x7f7fffff", as1: "0x7f7fffff", bt1: 2, bq3: "0x7f7fffff"}}
+  - {local: {aq3: 1, as0: "inf", bt0: 1, bq3: 1, bs0: "-inf", bs3: "nan"}}
 generate: {seed: 88, count: 100, edges: false}
