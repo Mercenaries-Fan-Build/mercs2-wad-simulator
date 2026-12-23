@@ -1,0 +1,27 @@
+name: "0x407D60, no spoke strikes: no centre cast, the probe stays failed"
+function: 0x00407d60
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+# As 00407d60.yaml. The count at 0x407FFA is 0, so 0x408000 jumps to the end: eight casts, +0x190 = 1.
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+stubs:
+  - name: cast
+    at: 0x00432c70
+    convention: stdcall
+    args: [{name: object, reg: edi}, {name: from, bytes: 12}, {name: to, bytes: 12}, {name: record}, {name: flag}]
+    returns: [0, 0, 0, 0, 0, 0, 0, 0]
+args:
+  - {name: object, kind: int, reg: eax, default: 0x1234}
+  - {name: probe, kind: inout, size: 0x194, fill: 0xCD, reg: esi}
+  - {name: point, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1.0}]}
+  - {name: spoke, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: radius, kind: f32, min: 0, max: 2, default: 0.3}
+  - {name: axis, kind: in, size: 12, fields: [{name: y, offset: 4, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: depth, kind: f32, min: 0, max: 2, default: 0.5}
+capture: ["out:probe", calls]
+cases:
+  - {}
+generate: {seed: 409, count: 10, edges: false}
