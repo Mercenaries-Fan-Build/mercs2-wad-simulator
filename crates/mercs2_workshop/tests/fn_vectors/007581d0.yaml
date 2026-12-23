@@ -1,0 +1,57 @@
+# 0x007581D0 surface manager AddResource(header): 00757100.yaml's layout and cases, records of vtable 0x00BD6F28.
+function: 0x007581d0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x019F0140, bytes: "A120089F018B4C240483C10F83E1F0010D20089F01C3"}
+  - {address: 0x019F0820, bytes: "00909F01"}
+  - {address: 0x0084AC20, bytes: "E91B551A01"}
+  - {address: 0x0084ACD0, bytes: "C3"}
+  - {address: 0x019F5000, bytes: "00519F0100519F0100519F0100519F01"}
+  - {address: 0x019F5104, bytes: "00609F0110609F01"}
+  - {address: 0x019F7108, bytes: "D08F7500"}
+stubs:
+  - {name: addref, at: 0x019F6000, convention: stdcall, args: [{name: obj}], returns: 1}
+  - {name: release, at: 0x019F6010, convention: stdcall, args: [{name: obj}], returns: 0}
+args:
+  - {name: self, kind: int, default: 0x019F8000}
+  - {name: h, kind: int, default: 0x019F8400}
+  - {name: mgr, kind: global, address: 0x019F8000, size: 0x1c, fields: [{name: vt, offset: 0, kind: int, default: 0x019F7100}, {name: count, offset: 0x10, kind: int}, {name: head, offset: 0x18, kind: int}]}
+  - name: a
+    kind: global
+    address: 0x019F8100
+    size: 0x4c
+    fields: &res
+      [{name: vt, offset: 0, kind: int, default: 0x00BD6F28}, {name: next, offset: 4, kind: int}, {name: id, offset: 0xc, kind: int},
+       {name: flags, offset: 0x10, kind: int}, {name: obj, offset: 0x14, kind: int, default: 0x019F5000},
+       {name: h0, offset: 0x18, kind: int}, {name: h1, offset: 0x1c, kind: int}, {name: h2, offset: 0x20, kind: int, default: 0x019F5000},
+       {name: h3, offset: 0x24, kind: int, default: 0x203}, {name: h4, offset: 0x28, kind: int, default: 0x204},
+       {name: h5, offset: 0x2c, kind: int, default: 0x205}, {name: h6, offset: 0x30, kind: int, default: 0x206},
+       {name: h7, offset: 0x34, kind: int, default: 0x207}, {name: h8, offset: 0x38, kind: int, default: 0x208},
+       {name: h9, offset: 0x3c, kind: int, default: 0x209}, {name: h10, offset: 0x40, kind: int, default: 0x20a},
+       {name: h11, offset: 0x44, kind: int, default: 0x20b}, {name: h12, offset: 0x48, kind: int, default: 0x20c}]
+  - {name: b, kind: global, address: 0x019F8200, size: 0x4c, fields: *res}
+  - name: hdr
+    kind: global
+    address: 0x019F8400
+    size: 0x34
+    fields:
+      [{name: w0, offset: 0, kind: int}, {name: w1, offset: 4, kind: int}, {name: w2, offset: 8, kind: int, default: 0x019F5004},
+       {name: w3, offset: 0xc, kind: int, default: 0x103}, {name: w4, offset: 0x10, kind: int, default: 0x104},
+       {name: w5, offset: 0x14, kind: int, default: 0x105}, {name: w6, offset: 0x18, kind: int, default: 0x106},
+       {name: w7, offset: 0x1c, kind: int, default: 0x107}, {name: w8, offset: 0x20, kind: int, default: 0x108},
+       {name: w9, offset: 0x24, kind: int, default: 0x109}, {name: w10, offset: 0x28, kind: int, default: 0x10a},
+       {name: w11, offset: 0x2c, kind: int, default: 0x10b}, {name: w12, offset: 0x30, kind: int, default: 0x10c}]
+  - {name: new, kind: global, address: 0x019F9000, size: 0x50, fields: [{name: z, offset: 0, kind: int}]}
+capture: [eax, "mem:0x019F8000:0x1c", "mem:0x019F8100:0x4c", "mem:0x019F8200:0x4c", "mem:0x019F9000:0x50", calls]
+cases:
+  - {mgr: {count: 0, head: 0}, hdr: {w0: 0x11}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x22, h0: 0x22}, hdr: {w0: 0x11}}
+  - {mgr: {count: 2, head: 0x019F8100}, a: {next: 0x019F8200, id: 0x22, h0: 0x22}, b: {id: 0x33, h0: 0x33}, hdr: {w0: 0x11, w1: 1}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, flags: 0}, hdr: {w0: 0x11, w1: 2}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, flags: 1, h1: 1}, hdr: {w0: 0x11}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, flags: 2, h1: 2}, hdr: {w0: 0x11}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, flags: 3, h1: 1}, hdr: {w0: 0x11}}
+  - {mgr: {count: 2, head: 0x019F8100}, a: {next: 0x019F8200, id: 0x22, h0: 0x22}, b: {id: 0x11, h0: 0x11}, hdr: {w0: 0x11, w1: 3}}
+  - {mgr: {count: 2, head: 0x019F8100}, a: {next: 0x019F8200, id: 0x11, h0: 0x11, flags: 2, h1: 2}, b: {id: 0x11, h0: 0x11}, hdr: {w0: 0x11}}
