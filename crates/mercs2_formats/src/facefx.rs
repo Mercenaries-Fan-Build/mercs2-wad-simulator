@@ -536,23 +536,44 @@ fn read_curve(r: &mut Reader) -> Result<Curve, String> {
     Ok(Curve { name, interpolation, keys })
 }
 
-/// Reads an anim (FxAnim serializer `0x72aff0`). Its curve array (anim `+0xC`) is the array serializer
-/// `0x72bd10` (u16, u32 count, each 0x24-byte curve's vtable `+0xc` serialize: `read_curve`); its key
-/// block is the word read `0x72bca0` (count * 4 words, `Key` per four); its bone-weight array
-/// (anim `+0x28`) is `0x72bea0` (u16, u32 count, each 8-byte element by `0x72acd0`: u16, FxName, f32).
+/// An anim's curve array (anim `+0xC`), the array serializer `0x72bd10`: u16 array version, u32 count,
+/// then each 0x24-byte curve's vtable `+0xc` serialize (`read_curve`).
+fn read_curves(r: &mut Reader) -> Result<Vec<Curve>, String> {
+    r.u16()?;
+    let n = r.count(16, "curve")?;
+    (0..n).map(|_| read_curve(r)).collect()
+}
+
+/// An anim's key block, the word read `0x72bca0`: `total * 4` words, a `Key` per four.
+fn read_key_block(r: &mut Reader, total: usize) -> Result<Vec<Key>, String> {
+    (0..total).map(|_| Ok(Key(r.f32s()?))).collect()
+}
+
+/// An anim's bone-weight array (anim `+0x28`), the array serializer `0x72bea0`: u16 array version, u32
+/// count, then each 8-byte element by `0x72acd0`: u16, FxName, f32.
+fn read_bone_weights(r: &mut Reader) -> Result<Vec<(String, f32)>, String> {
+    r.u16()?;
+    let n = r.count(12, "bone weight")?;
+    (0..n)
+        .map(|_| {
+            r.u16()?;
+            Ok((r.name()?, r.f32()?))
+        })
+        .collect()
+}
+
+/// Reads an anim (FxAnim serializer `0x72aff0`).
 fn read_anim(r: &mut Reader) -> Result<Anim, String> {
     let name = r.named()?;
     let version = r.u16()?;
     if version < 4 {
         r.i32()?;
     }
-    r.u16()?;
-    let n = r.count(16, "curve")?;
-    let mut curves = (0..n).map(|_| read_curve(r)).collect::<Result<Vec<_>, _>>()?;
+    let mut curves = read_curves(r)?;
     if version > 5 {
         let total = r.count(16, "anim key")?;
         if total != 0 {
-            let keys = (0..total).map(|_| Ok(Key(r.f32s()?))).collect::<Result<Vec<_>, String>>()?;
+            let keys = read_key_block(r, total)?;
             r.u16()?;
             let m = r.count(4, "keys-per-curve")?;
             let per: Vec<usize> = (0..m).map(|_| r.u32().map(|v| v as usize)).collect::<Result<_, _>>()?;
@@ -563,9 +584,13 @@ fn read_anim(r: &mut Reader) -> Result<Anim, String> {
                     curves.len()
                 ));
             }
+            // `0x734100` hands each curve its share: a share of one key or more replaces the curve's
+            // keys, an empty one leaves them.
             let mut it = keys.into_iter();
             for (c, k) in curves.iter_mut().zip(per) {
-                c.keys.extend(it.by_ref().take(k));
+                if k != 0 {
+                    c.keys = it.by_ref().take(k).collect();
+                }
             }
         }
     }
@@ -574,15 +599,7 @@ fn read_anim(r: &mut Reader) -> Result<Anim, String> {
         r.u32()?;
     }
     let (f20, f24) = (r.f32()?, r.f32()?);
-    let mut bone_weights = Vec::new();
-    if version > 1 {
-        r.u16()?;
-        let n = r.count(12, "bone weight")?;
-        for _ in 0..n {
-            r.u16()?;
-            bone_weights.push((r.name()?, r.f32()?));
-        }
-    }
+    let bone_weights = if version > 1 { read_bone_weights(r)? } else { Vec::new() };
     let (mut s38, mut s44, mut u50) = (String::new(), String::new(), None);
     if version != 0 {
         s38 = r.string()?;
@@ -594,14 +611,19 @@ fn read_anim(r: &mut Reader) -> Result<Anim, String> {
     Ok(Anim { name, curves, f20, f24, bone_weights, s38, s44, u50 })
 }
 
-/// Reads an anim group (FxAnimGroup serializer `0x72b990`). Its anim array (group `+8`) is the array
-/// serializer `0x72c040` (u16, u32 count, each 0x58-byte anim's vtable `+0xc` serialize: `read_anim`).
+/// An anim group's anim array (group `+8`), the array serializer `0x72c040`: u16 array version, u32
+/// count, then each 0x58-byte anim's vtable `+0xc` serialize (`read_anim`).
+fn read_anims(r: &mut Reader) -> Result<Vec<Anim>, String> {
+    r.u16()?;
+    let n = r.count(16, "anim")?;
+    (0..n).map(|_| read_anim(r)).collect()
+}
+
+/// Reads an anim group (FxAnimGroup serializer `0x72b990`).
 fn read_anim_group(r: &mut Reader) -> Result<AnimGroup, String> {
     let name = r.named()?;
     r.u16()?;
-    r.u16()?;
-    let n = r.count(16, "anim")?;
-    let anims = (0..n).map(|_| read_anim(r)).collect::<Result<_, _>>()?;
+    let anims = read_anims(r)?;
     Ok(AnimGroup { name, anims })
 }
 
@@ -718,5 +740,196 @@ mod tests {
         w.u32(0).name(1).u32(92);
         w.named(2).u16(2).f32(0.0).f32(1.0).u32(0).u16(0).u32(0).u16(0).u32(0).u32(0);
         assert!(parse_archive(&w.0, read_actor).unwrap_err().contains("FxMysteryNode, which is not read"));
+    }
+}
+
+/// The exe's array serializers run on archive bytes (`mercs2_probe fn-vectors`, the specs in
+/// `tests/fn_vectors/`), compared field by field with what the port reads from the same bytes.
+#[cfg(test)]
+mod fn_vectors_i2_formats_01 {
+    use super::*;
+    use crate::fn_vectors::{Case, End, Vectors};
+
+    /// The image the vectors were recorded from (`game-files/canonical/dumps/mercs2_unpacked.exe`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The specs' archive bytes, name cells (four, one per table entry) and the allocator's first block.
+    const SRC: u32 = 0x019F_1000;
+    const CELLS: u32 = 0x019F_2100;
+    const HEAP: u32 = 0x0C00_0000;
+    /// Where the harness puts the stream: the second argument buffer, after the 12-byte array.
+    const STREAM: u32 = 0x0E00_0210;
+    /// No case holds more than this many elements in one array, or bytes in one string.
+    const MOST: u32 = 16;
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors parse");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: {}", c.index, c.detail);
+        }
+        v
+    }
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    /// The allocator's blocks as the exe left them, read by address.
+    struct Heap<'a>(&'a [u8]);
+    impl Heap<'_> {
+        fn word(&self, at: u32) -> u32 {
+            word(self.0, (at - HEAP) as usize)
+        }
+        fn name(&self, at: u32) -> String {
+            let k = self.word(at).wrapping_sub(CELLS) / 4;
+            assert!(k < 4, "name word 0x{:08X} at 0x{at:08X} is no table cell", self.word(at));
+            format!("n{k}")
+        }
+        /// An `{elements, capacity, count}` header: the elements' address and the count. The exe
+        /// sizes the block to the count.
+        fn array(&self, header: [u32; 3]) -> (u32, u32) {
+            let [elements, capacity, count] = header;
+            assert!(count <= MOST, "array of {count} elements");
+            assert_eq!(capacity, count);
+            (elements, count)
+        }
+        fn array_at(&self, at: u32) -> (u32, u32) {
+            self.array([self.word(at), self.word(at + 4), self.word(at + 8)])
+        }
+    }
+
+    /// The port's cursor over the case's archive bytes, with the specs' four names.
+    fn reader(src: &[u8]) -> Reader<'_> {
+        let names = (0..4).map(|k| format!("n{k}")).collect();
+        Reader { b: src, pos: 0, version: SDK_VERSION, names, seen: HashSet::new() }
+    }
+
+    /// Runs `check` on every case of an array serializer's vectors (inputs `arr, strm, old, under,
+    /// src`; captures `eax, this, out:under, mem`): the port reads as many bytes as the exe did, the
+    /// exe returns its stream, and `check` gets the array header the exe wrote.
+    fn each_array_case(v: &Vectors, check: impl Fn(&Case, &mut Reader, &Heap, (u32, u32))) {
+        for c in &v.cases {
+            let heap = Heap(&c.outputs[3]);
+            let this = &c.outputs[1];
+            let array = heap.array([word(this, 0), word(this, 4), word(this, 8)]);
+            let mut r = reader(&c.inputs[4]);
+            check(c, &mut r, &heap, array);
+            assert_eq!(c.output_u32(0), STREAM, "case {}: returned stream", c.index);
+            assert_eq!(r.pos, (word(&c.outputs[2], 4) - SRC) as usize, "case {}: bytes read", c.index);
+        }
+    }
+
+    /// Curves against 0x24-byte exe curves. Without a counterpart in the port: `+0` vtable, `+8`,
+    /// `+0x18`, `+0x20`, the array capacities and each key's fifth word.
+    fn same_curves(heap: &Heap, (at, count): (u32, u32), curves: &[Curve], case: u32) {
+        assert_eq!(curves.len() as u32, count, "case {case}: curves");
+        for (i, c) in curves.iter().enumerate() {
+            let e = at + 0x24 * i as u32;
+            assert_eq!(heap.word(e), 0x00BD_2B70, "case {case} curve {i}: vtable");
+            assert_eq!(heap.name(e + 4), c.name, "case {case} curve {i}: name");
+            assert_eq!(heap.word(e + 8), 0);
+            assert_eq!(heap.word(e + 0x18), 0xFFFF_FFFF);
+            assert_eq!(heap.word(e + 0x1C), c.interpolation as u32, "case {case} curve {i}: interpolation");
+            assert_eq!(heap.word(e + 0x20), 0);
+            let (keys, n) = heap.array_at(e + 0xC);
+            assert_eq!(c.keys.len() as u32, n, "case {case} curve {i}: keys");
+            for (k, key) in c.keys.iter().enumerate() {
+                let at = keys + 0x14 * k as u32;
+                let exe = [0, 4, 8, 12].map(|o| heap.word(at + o));
+                assert_eq!(key.0.map(f32::to_bits), exe, "case {case} curve {i} key {k}");
+                assert_eq!(heap.word(at + 0x10), 0);
+            }
+        }
+    }
+
+    /// Bone weights against 8-byte exe elements `{name, weight}`.
+    fn same_weights(heap: &Heap, (at, count): (u32, u32), weights: &[(String, f32)], case: u32) {
+        assert_eq!(weights.len() as u32, count, "case {case}: bone weights");
+        for (i, (name, weight)) in weights.iter().enumerate() {
+            let e = at + 8 * i as u32;
+            assert_eq!(heap.name(e), *name, "case {case} weight {i}: name");
+            assert_eq!(heap.word(e + 4), weight.to_bits(), "case {case} weight {i}");
+        }
+    }
+
+    /// An exe string `{bytes, capacity, length}`; one the exe did not read is all zero.
+    fn same_string(heap: &Heap, at: u32, port: &str, case: u32) {
+        let (bytes, capacity, length) = (heap.word(at), heap.word(at + 4), heap.word(at + 8));
+        assert!(length <= MOST, "case {case}: string of {length} bytes");
+        assert_eq!(port.len() as u32, length, "case {case}: string length");
+        assert!(capacity == length + 1 || (capacity == 0 && length == 0), "case {case}: capacity {capacity}");
+        if length != 0 {
+            let from = (bytes - HEAP) as usize;
+            assert_eq!(port.as_bytes(), &heap.0[from..from + length as usize], "case {case}: string");
+        }
+    }
+
+    #[test]
+    fn fn_0072bca0_key_block_words() {
+        let v = load(include_str!("../tests/fn_vectors/0072bca0.vec"), "0x0072bca0");
+        // Inputs `strm, words, buf, under, src`; captures `out:buf, out:under`.
+        for c in &v.cases {
+            let words = c.input_u32(1);
+            assert!(words <= MOST && words % 4 == 0, "case {}: {words} words", c.index);
+            let mut r = reader(&c.inputs[4]);
+            let keys = read_key_block(&mut r, words as usize / 4).expect("keys");
+            let mut exe = vec![0xCD; c.outputs[0].len()];
+            for (i, v) in keys.iter().flat_map(|k| k.0).enumerate() {
+                exe[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            assert_eq!(c.outputs[0], exe, "case {}: buffer", c.index);
+            assert_eq!(r.pos, (word(&c.outputs[1], 4) - SRC) as usize, "case {}: bytes read", c.index);
+        }
+    }
+
+    #[test]
+    fn fn_0072bea0_bone_weight_array() {
+        let v = load(include_str!("../tests/fn_vectors/0072bea0.vec"), "0x0072bea0");
+        each_array_case(&v, |c, r, heap, array| {
+            let weights = read_bone_weights(r).expect("weights");
+            same_weights(heap, array, &weights, c.index);
+        });
+    }
+
+    #[test]
+    fn fn_0072bd10_curve_array() {
+        let v = load(include_str!("../tests/fn_vectors/0072bd10.vec"), "0x0072bd10");
+        each_array_case(&v, |c, r, heap, array| {
+            let curves = read_curves(r).expect("curves");
+            same_curves(heap, array, &curves, c.index);
+        });
+    }
+
+    /// Without a counterpart in the port, besides those of `same_curves`: the anim's `+0` vtable, `+8`,
+    /// byte `+0x34` and `+0x54`.
+    #[test]
+    fn fn_0072c040_anim_array() {
+        let v = load(include_str!("../tests/fn_vectors/0072c040.vec"), "0x0072c040");
+        each_array_case(&v, |c, r, heap, (at, count)| {
+            let anims = read_anims(r).expect("anims");
+            let case = c.index;
+            assert_eq!(anims.len() as u32, count, "case {case}: anims");
+            for (i, a) in anims.iter().enumerate() {
+                let e = at + 0x58 * i as u32;
+                assert_eq!(heap.word(e), 0x00BD_24FC, "case {case} anim {i}: vtable");
+                assert_eq!(heap.name(e + 4), a.name, "case {case} anim {i}: name");
+                assert_eq!(heap.word(e + 8), 0);
+                same_curves(heap, heap.array_at(e + 0xC), &a.curves, case);
+                let (start, end) = a.bounds();
+                assert_eq!(start.to_bits(), heap.word(e + 0x18), "case {case} anim {i}: start");
+                assert_eq!(end.to_bits(), heap.word(e + 0x1C), "case {case} anim {i}: end");
+                assert_eq!(a.f20.to_bits(), heap.word(e + 0x20), "case {case} anim {i}: f20");
+                assert_eq!(a.f24.to_bits(), heap.word(e + 0x24), "case {case} anim {i}: f24");
+                same_weights(heap, heap.array_at(e + 0x28), &a.bone_weights, case);
+                assert_eq!(heap.word(e + 0x34) & 0xFF, 0);
+                same_string(heap, e + 0x38, &a.s38, case);
+                same_string(heap, e + 0x44, &a.s44, case);
+                // The constructor `0x72ad90` leaves -1 where the version holds no value.
+                assert_eq!(a.u50.unwrap_or(0xFFFF_FFFF), heap.word(e + 0x50), "case {case} anim {i}: u50");
+                assert_eq!(heap.word(e + 0x54), 0);
+            }
+        });
     }
 }
