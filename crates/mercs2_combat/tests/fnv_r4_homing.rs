@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use mercs2_combat::components::{HomingSeek, RuntimeHomingProjectile, RuntimeHomingWeapon, WeaponFrame};
 use mercs2_combat::homing::{
-    best_target_record, clear_ray_word, collect_seekers, collect_targets, fill_target, lock_ray, player_of, wire_aim,
-    AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockHost, LockWeapon, MissileRow, PlacedBox,
+    best_target_record, clear_ray_word, collect_seekers, collect_targets, fill_target, keep_hold, lock_ray,
+    lock_weapons, player_of, wire_aim, AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockEventName, LockHost, LockWeapon, MissileRow, PlacedBox,
     SeekView, TargetRecord, TargetRow, WeaponHold,
 };
 use mercs2_combat::projectile::{NoPhysicsActorRows, RayJobs, RayRequest, RaySlotExtra};
@@ -123,17 +123,33 @@ struct Fake {
     aim: ([f32; 3], [f32; 3]),
     events: Vec<LockEvent>,
     machine: Vec<(Vec<LockWeapon>, f32, Vec<TargetRecord>)>,
+    /// The aim's position carries the weapon's key in `x`, as the stand-in of `0x0052ED00` writes it.
+    keyed_aim: bool,
+}
+
+impl Fake {
+    fn aim_of(&self, key: u32) -> ([f32; 3], [f32; 3]) {
+        let (mut pos, dir) = self.aim;
+        if self.keyed_aim {
+            pos[0] = f32::from_bits(key);
+        }
+        (pos, dir)
+    }
 }
 
 impl AimSourceHost for Fake {
-    fn view(&mut self, _: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
-        Ok(Some(self.aim))
+    fn view(&mut self, key: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
+        Ok(Some(self.aim_of(key)))
     }
     fn weapon_handle(&mut self, weapon: u32) -> Result<(u32, u32), String> {
-        Ok((weapon, 0))
+        Ok((weapon, 1))
     }
-    fn node_matrix(&mut self, _: u32, _: u32) -> Result<Option<[f32; 16]>, String> {
-        Ok(None)
+    fn node_matrix(&mut self, key: u32, _: u32) -> Result<Option<[f32; 16]>, String> {
+        let (pos, dir) = self.aim_of(key);
+        let mut m = [0.0; 16];
+        m[8..11].copy_from_slice(&dir);
+        m[12..15].copy_from_slice(&pos);
+        Ok(Some(m))
     }
     fn transform(&mut self, _: u32) -> Result<Option<([f32; 3], [f32; 4])>, String> {
         Ok(None)
@@ -568,6 +584,173 @@ fn fn_0052e580_wire_aim() {
         met += u32::from(handle == 1 && guid != 0);
     }
     assert!(met > 0);
+}
+
+/// The exe's event call against the port's: the name's address, then the words.
+fn assert_event(call: &RecordedCall, event: &LockEvent, what: &str) {
+    let name = match event.name {
+        LockEventName::Clear => 0x00BB_39C4,
+        LockEventName::Launched => 0x00BB_39D4,
+    };
+    let exe: Vec<u32> = [0, 1, 2, 3, 4, 7].iter().map(|&i| call.args[i].word).collect();
+    assert_eq!(exe, [name, event.owner, event.vehicle, event.weapon, event.ammo, event.player], "{what}: event");
+    assert_eq!(call.args[5].word, (-1.0f32).to_bits(), "{what}: percent");
+}
+
+#[test]
+fn fn_0052e4b0_keep_hold() {
+    let v = load(include_str!("fn_vectors/0052e4b0.vec"), "0x0052e4b0");
+    let (mut ran, mut told) = (0, 0);
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let rec = input(&v, c, "rec");
+        let lock = input(&v, c, "lock");
+        let weapon = LockWeapon { owner: u32_at(rec, 4), vehicle: u32_at(rec, 8), ..LockWeapon::default() };
+        let mut row = RuntimeHomingWeapon {
+            hold_target: u32_at(lock, 0x48),
+            hold_time: f32_at(lock, 0x4C),
+            notified: u32_at(lock, 0x50),
+            ..RuntimeHomingWeapon::default()
+        };
+        let mut host = Fake::default();
+        let held = row.hold_target;
+        if u32_at(input(&v, c, "found"), 0) != 0 {
+            host.target_rows.insert(held, ROW);
+        }
+        if !input(&v, c, "trow").is_empty() {
+            if let Some(p) = model_record(input(&v, c, "model"), input(&v, c, "box")) {
+                host.placed.insert(0x6002, p);
+            }
+        }
+        host.player_links.insert(held, pool_value(input(&v, c, "slots"), input(&v, c, "values"), held));
+        keep_hold(f32_at(input(&v, c, "dt"), 0), &weapon, &mut row, &mut host).expect("the port runs");
+        assert_eq!(row.hold_target, u32_at(&c.outputs[1], 0x48), "{what}: the held target");
+        assert_words(&c.outputs[1][0x4C..0x50], &row.hold_time.to_le_bytes(), &format!("{what}: the time"));
+        assert_eq!(row.notified, u32_at(&c.outputs[1], 0x50), "{what}: told");
+        let calls = calls(&v, c, 0);
+        let events: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "event").collect();
+        assert_eq!(events.len(), host.events.len(), "{what}: events");
+        for (k, e) in events.iter().zip(&host.events) {
+            assert_event(k, e, &what);
+            told += 1;
+        }
+        let machine: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "machine").collect();
+        assert_eq!(machine.len(), host.machine.len(), "{what}: the state machine");
+        for (k, (weapons, dt, targets)) in machine.iter().zip(&host.machine) {
+            assert_eq!((weapons.len(), targets.len()), (1, 1), "{what}");
+            assert_eq!((k.args[1].word, k.args[3].word), (1, 1), "{what}: counts");
+            assert_eq!(dt.to_bits(), k.args[0].word, "{what}: dt");
+            assert_eq!((weapons[0].owner, weapons[0].vehicle), (weapon.owner, weapon.vehicle), "{what}");
+            let exe = &k.args[2].bytes;
+            let mut start = exe.clone();
+            start[0x10..0x14].fill(0);
+            let port = record_bytes(&start, &targets[0]);
+            assert_words(&exe[..0x48], &port[..0x48], &format!("{what}: the target record"));
+            ran += 1;
+        }
+    }
+    assert!(ran > 3 && told > 0, "{ran} ran, {told} told");
+}
+
+/// A `0x2C` weapon record the port listed against the exe's bytes; `+0x24`, the row's address, is not compared.
+fn assert_weapon(exe: &[u8], w: &LockWeapon, what: &str) {
+    let mut port = exe.to_vec();
+    port[0..4].copy_from_slice(&w.weapon.to_le_bytes());
+    port[4..8].copy_from_slice(&w.owner.to_le_bytes());
+    port[8..12].copy_from_slice(&w.vehicle.to_le_bytes());
+    put(&mut port, 0x0C, &w.pos);
+    put(&mut port, 0x18, &w.dir);
+    assert_words(&exe[..0x24], &port[..0x24], what);
+    assert_eq!(exe[0x28], 0, "{what}: +0x28");
+}
+
+#[test]
+fn fn_0052d7f0_lock_weapons() {
+    let v = load(include_str!("fn_vectors/0052d7f0.vec"), "0x0052d7f0");
+    let (mut most, mut wired, mut held, mut shared) = (0, 0, 0, 0);
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let rows_bytes = input(&v, c, "rows");
+        let aim = input(&v, c, "aimg");
+        let mut pos = [0.0; 3];
+        pos[1] = f32_at(aim, 4);
+        pos[2] = f32_at(aim, 8);
+        let dir = [f32_at(aim, 0x0C), 0.0, f32_at(aim, 0x14)];
+        let mut host = Fake { aim: (pos, dir), keyed_aim: true, ..Fake::default() };
+        host.answers_520ef0 = u32_at(input(&v, c, "answersg"), 0) != 0;
+        host.vehicle = u32_at(input(&v, c, "vehicleg"), 0);
+        host.vehicle_locks = u32_at(input(&v, c, "vlocksg"), 0) != 0;
+        host.foot_locks = u32_at(input(&v, c, "flocksg"), 0) != 0;
+        let (bx, ba, bb) = (input(&v, c, "bx"), input(&v, c, "ba"), input(&v, c, "bb"));
+        host.blocked = !bx.is_empty() && u32_at(bx, 0) != 0 && !ba.is_empty() && u32_at(ba, 0x1C) != 0 && bb[0x20] != 0;
+        host.target_rows.insert(1, ROW);
+        let model = PlacedBox {
+            frame: WeaponFrame { quat: [0.0, 0.0, 0.0, 1.0], ..WeaponFrame::default() },
+            bounds: Some([[-1.0; 3], [1.0; 3]]),
+        };
+        host.placed.insert(0x6002, model);
+        let health_row = input(&v, c, "hrow");
+        let mut rows = Vec::new();
+        for (slot, key, wrec, rec) in
+            [(0usize, 0x11u32, "w0", "rec1"), (2, 0x33, "w2", "rec2"), (3, 0x44, "w3", "rec3")]
+        {
+            let at = slot * 0x60;
+            let row = RuntimeHomingWeapon {
+                record_key: key,
+                weapon_key: key,
+                missiles: u32_at(rows_bytes, at + 0x34),
+                hold_target: u32_at(rows_bytes, at + 0x48),
+                hold_time: f32_at(rows_bytes, at + 0x4C),
+                ..RuntimeHomingWeapon::default()
+            };
+            rows.push((key, row));
+            let r = input(&v, c, rec);
+            if !r.is_empty() {
+                let record = HomingWeaponRecord { kind: u32_at(r, 0), minimum: f32_at(r, 4), ..Default::default() };
+                host.weapons.insert(key, record);
+            }
+            let w = input(&v, c, wrec);
+            if u32_at(rows_bytes, at + 0x1C) != 0 && !w.is_empty() {
+                let hold = WeaponHold {
+                    owner: u32_at(w, 0x18),
+                    view: u32_at(w, 0x1C),
+                    flags: w[0x26],
+                    word_28: u32_at(w, 0x28),
+                    word_30: u16::from_le_bytes([w[0x30], w[0x31]]),
+                };
+                host.holds.insert(key, hold);
+                if u32_at(input(&v, c, "healthg"), 0) != 0 {
+                    host.health.insert(hold.owner, f32_at(health_row, 4));
+                }
+            }
+        }
+        let before = rows.clone();
+        let mut least = [0.0; 2];
+        let mut rays = RayJobs::default();
+        let dt = f32_at(input(&v, c, "dt"), 0);
+        let listed = lock_weapons(dt, &mut rows, &mut least, &mut rays, &mut host).expect("the port runs");
+        assert_eq!(listed.len() as u32, c.output_u32(1), "{what}: count");
+        for (i, w) in listed.iter().enumerate() {
+            assert_weapon(&c.outputs[0][i * 0x2C..(i + 1) * 0x2C], w, &format!("{what}: weapon {i}"));
+        }
+        assert_eq!(least[0].to_bits(), c.output_u32(2), "{what}: the heat minimum");
+        assert_eq!(least[1].to_bits(), c.output_u32(3), "{what}: the radar minimum");
+        let calls = calls(&v, c, 4);
+        let wires = calls.iter().filter(|k| k.stub == "wire").count();
+        assert_eq!(rays.submitted().count(), wires, "{what}: wire-guided aims");
+        let holds: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "hold").collect();
+        let ran: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].1.hold_time != before[i].1.hold_time).collect();
+        assert_eq!(holds.len(), ran.len(), "{what}: held weapons");
+        assert_eq!(holds.len(), host.machine.len(), "{what}: held weapons");
+        for (k, (weapons, _, _)) in holds.iter().zip(&host.machine) {
+            assert_weapon(&k.args[1].bytes, &weapons[0], &format!("{what}: a held weapon"));
+        }
+        most = most.max(listed.len());
+        wired += wires;
+        held += holds.len();
+        shared += usize::from(listed.len() > 1 && listed.iter().all(|w| w.pos == listed[0].pos));
+    }
+    assert!(most == 3 && wired > 0 && held > 0 && shared > 0, "{most} {wired} {held} {shared}");
 }
 
 #[test]
