@@ -1,0 +1,16 @@
+name: network manager reset, 0x6C8A20, the byte +0xF139 and the memsets of +0xD9C8 and +0xF149 (Session::reset)
+function: 0x006c8a20
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# eax = the manager 0x14CF228. Byte +0xF139 (0x14DE361) is zeroed (0x6C8B3C); memset (a recording stub) clears +0xD9C8 (0x98)
+# and +0xF149 (0x40). 006c8a20.yaml covers the other fields.
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+args:
+  - {name: mgr, kind: int, reg: eax, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
+  - {name: g_f139, kind: global, address: 0x014DE361, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: ["mem:0x014DE361:1", calls]
+cases:
+  - {g_f139: {v: 1}}
+  - {g_f139: {v: 255}}
