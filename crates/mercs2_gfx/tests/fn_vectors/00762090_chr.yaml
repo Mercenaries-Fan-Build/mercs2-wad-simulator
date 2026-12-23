@@ -1,0 +1,31 @@
+# ToPrimitive, 0x762090, of a character (type 6): a handle made for the case (+4 the character, +0xC its path's string
+# node), in the running game's environment 0x1EADC6A0 (see 00762090_live.yaml). The character's object interface is at
+# +0x64 (0x7620D8), its vtable as in 00762090_fall.yaml. 0x1EAC1A70 ("toString") stands for the path node.
+# Branches reached: valueOf not found: the answer is the handle's path (0x762162..0x76217A), GetTextValue not called;
+# valueOf found: the call's result (undefined).
+function: 0x00762090
+name: fn_00762090_chr
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+libraries: [msvcr80.dll]
+thread: {fls: {6: block}}
+stubs:
+  - {name: gm_no, convention: thiscall, args: [{name: sc}, {name: name}, {name: out}], returns: 0}
+  - {name: gm_yes, convention: thiscall, args: [{name: sc}, {name: name}, {name: out}], returns: 1}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: member, offset: 0x2C, kind: int, default: 0x0D200000, edges: none}]}
+  - {name: chr, kind: heap, size: 0x100, fields: [{name: vt, offset: 0x64, kind: ptr, to: vt}]}
+  - {name: handle, kind: heap, size: 0x20, fields: [{name: c, offset: 4, kind: ptr, to: chr}, {name: path, offset: 0xC, kind: int, default: 0x1EAC1A70, edges: none}]}
+  - {name: v, kind: heap, size: 0x10, fields: [{name: t, offset: 0, kind: u8, default: 6, min: 6, max: 6, edges: none}, {name: h, offset: 4, kind: ptr, to: handle}]}
+  - {name: pv, kind: ptr, to: v, reg: eax}
+  - {name: result, kind: out, size: 0x10, fill: 0xCD}
+  - {name: env, kind: int, default: 0x1EADC6A0, edges: none}
+capture: ["out:result", calls]
+cases:
+  - {}
+  - {handle: {path: 0x1EAC1A40}}
+  - {vt: {member: 0x0D200010}}
