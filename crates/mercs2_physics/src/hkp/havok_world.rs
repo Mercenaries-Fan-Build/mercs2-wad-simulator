@@ -1703,7 +1703,8 @@ impl HavokWorld {
     /// [`RigidBody::remove_entity_listener`], the exe's listener the proxy's `+8`); a phantom: its `+0x8C` array
     /// (`0x42CDF0` / `0x42CE30`, [`CachingShapePhantom::add_phantom_listener`] /
     /// [`CachingShapePhantom::remove_phantom_listener`], the listener the proxy's `+0xC`). Handle `owner` naming an
-    /// AABB phantom is a caller's error: it has no shape, so no contact names it.
+    /// AABB phantom is a caller's error: it has no shape, so a caching phantom never takes it up (`0x8E7BE0`,
+    /// `WorldPhantom::add_overlapping_collidable`), and no contact of a proxy names it.
     pub fn register_proxy(&mut self, owner: BroadphaseHandle, listener: u32, add: bool) {
         match owner {
             BroadphaseHandle::Entity(e) if add => self.entities.bodies[e].add_entity_listener(listener),
