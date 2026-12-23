@@ -31,7 +31,7 @@ args:
   - name: self
     kind: inout
     size: 0xCC0
-    fill: 0x00
+    fill: 0xCD
     fields:
       - {name: normal, offset: 0xA44, kind: int, default: 0x0A440A44, edges: none, min: 0x0A440A44, max: 0x0A440A44}
       - {name: foam, offset: 0xA50, kind: int, default: 0x0A500A50, edges: none, min: 0x0A500A50, max: 0x0A500A50}
