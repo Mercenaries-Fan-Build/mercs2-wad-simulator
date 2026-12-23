@@ -1,0 +1,29 @@
+# 0x7438C0 (slot 1 of 0xBD32E0, stack = flags; ret 4): releases (0x6895D0) the sampler (+0x34) and the Result node (+0x28),
+# clears bits 0..1 of its own word +0x08 and, with flags bit 0, frees itself (0x84ACD0, stub). Each released node's slot 1 is
+# a recording stub. The two children are at fixed addresses. Cases: counts 1 (deleted), 2, kept (bit 2), none set.
+function: 0x007438c0
+name: fn_007438c0_emote_destruct
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: delete, convention: thiscall, args: [{name: self, reg: ecx}, {name: flag}], returns: 0}
+  - {name: free, at: 0x0084ACD0, convention: cdecl, args: [{name: p, reg: esi}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x38, fields: [
+      {name: word, offset: 8, kind: u16, default: 0x000B},
+      {name: result, offset: 0x28, kind: int, default: 27197440, min: 27197440, max: 27197440, edges: none},
+      {name: child, offset: 0x34, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}]}
+  - {name: flags, kind: int, default: 0, min: 0, max: 3, edges: bounded}
+  - {name: result, kind: global, address: 0x019F0000, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: word, offset: 8, kind: u16, default: 0x000B}]}
+  - {name: sampler, kind: global, address: 0x019F0100, size: 0x0C, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: word, offset: 8, kind: u16, default: 0x0013}]}
+  - {name: vt, kind: heap, size: 8, fields: [{name: d, offset: 4, kind: stub, to: delete}]}
+capture: ["out:node", "out:result", "out:sampler", calls]
+cases:
+  - {}
+  - {flags: 1}
+  - {sampler: {word: "0x000B"}}
+  - {result: {word: "0x000F"}}
+  - {result: {word: "0x0013"}, sampler: {word: "0x001B"}}
+  - {node: {child: 0, result: 0}}
+  - {node: {word: "0xFFFF"}}
+generate: {seed: 74380, count: 30, edges: false}
