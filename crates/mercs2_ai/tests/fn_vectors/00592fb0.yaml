@@ -1,0 +1,37 @@
+# 0x592FB0: `behaviours::choose_again`, the +0x3C of most nodes with children. ECX = the node, stack (child, out*); `ret 8`; AL = 1.
+# Calls +0xC(0); when true *out = +0x10(0), else *out = 1.
+# +0xC and +0x10 are functions poked into unused image memory that log (2, this), (3, arg) and (4, this), (3, arg) at 0x011A5000 and
+# answer [ecx+0x94] and [ecx+0x98].
+function: 0x00592FB0
+name: fn_00592fb0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+poke:
+  - {address: 0x011A4C80, bytes: "8b1500501a01c704d504501a0102000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b8194000000c20400"}
+  - {address: 0x011A4D00, bytes: "8b1500501a01c704d504501a0104000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b8198000000c20400"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: child, kind: int, edges: none, min: 0, max: 0, default: 0}
+  - {name: out, kind: ptr, to: o}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: choose, offset: 0x0C, kind: int, edges: none, min: 0x011A4C80, max: 0x011A4C80, default: 0x011A4C80}
+      - {name: update, offset: 0x10, kind: int, edges: none, min: 0x011A4D00, max: 0x011A4D00, default: 0x011A4D00}
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: may, offset: 0x94, kind: int, edges: none, min: 0, max: 1, default: 1}
+      - {name: upd, offset: 0x98, kind: int, default: 0}
+  - {name: o, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x44, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: [eax, "out:o", "mem:0x011A5000:0x44"]
+cases:
+  - {p: {may: 0, upd: 5}}
+  - {p: {may: 1, upd: 0}}
+  - {p: {may: 1, upd: 1}}
+generate: {seed: 46, count: 12, edges: true}
