@@ -1,0 +1,20 @@
+name: network manager previous leaderboard page, 0x6CA6F0, no shell movie (Session::request_leaderboard_previous)
+function: 0x006ca6f0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# As 006ca6f0.yaml with the guard holding and 0x609940 answering 0: nothing more happens.
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: arg0, kind: int, default: 5}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, default: 1}, {name: kind, offset: 0x170, kind: int, default: 0}, {name: first, offset: 0x174, kind: int, default: 100}, {name: last, offset: 0x1B8, kind: int, default: 200}, {name: busy, offset: 0x1BC, kind: u8, default: 0}]}
+capture: ["out:mgr", calls]
+cases:
+  - {}
