@@ -405,7 +405,8 @@ pub trait ContactMgr {
     /// point left, calls its slot `+0x10` with the manager's constraint instance (`0x8D4237`..`0x8D4246`). The port has
     /// no argument for it: [`super::entities::Entities::remove_contact_point`] records that call
     /// ([`super::entities::OwnerCall::Remove`]) and the world, which is the owner, makes it
-    /// ([`super::havok_world::HavokWorld`]).
+    /// ([`super::havok_world::HavokWorld`]). `0x8D4070` also takes the point's solver-buffer sizes off the owner
+    /// (`0x8D410C`), which only size the exe's buffers and are not kept ([`super::contact`]).
     fn remove_contact_point(&mut self, id: u16);
 }
 
