@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x005c7c70
 # name: fn_005c7c70
-# spec_sha256: 22c1b95dc740920164a13df71a98328ee1f2edcef768abcb5ac7e8f226f98893
+# spec_sha256: 018cc1398216ec9cca9c78f4012952d9567cde56d2960a7b7409bae1fe82ce05
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
