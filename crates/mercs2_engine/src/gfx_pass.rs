@@ -267,6 +267,8 @@ struct Build<'a> {
     place: [f32; 4],
     /// `[cos, sin]` of the turn of the stage about its centre (`0x61B420` builds the exe's matrix from it).
     turn: [f32; 2],
+    /// What a stroke's vertices move by, in stage pixels, on both axes: [`stroke_shift`].
+    stroke_shift: f32,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     batches: Vec<Batch>,
@@ -279,6 +281,23 @@ struct Build<'a> {
 fn turn_about_centre(stage: [f32; 2], turn: [f32; 2], [px, py]: [f32; 2]) -> [f32; 2] {
     let (dx, dy) = (px - stage[0] * 0.5, py - stage[1] * 0.5);
     [stage[0] * 0.5 + dx * turn[0] + dy * turn[1], stage[1] * 0.5 - dx * turn[1] + dy * turn[0]]
+}
+
+/// The twips `0x809080` adds to the x and the y translation of the matrix it draws a shape's lines through, after its
+/// fills: `5.0` (`0xB9B700`) over the viewport pixels per movie pixel (`0x80916D`..`0x809175`; `0x8092C6`, `0x8092DA`).
+fn stroke_offset_twips(pixels_per_movie_pixel: f32) -> f32 {
+    5.0 / pixels_per_movie_pixel
+}
+
+/// [`stroke_offset_twips`] in stage pixels (20 twips each) for a stage laid over `place` of a `target` of pixels. The
+/// scale is the larger axis's, as `0x7C921B` takes it, so the offset is a quarter of a target pixel there. It is in the
+/// stage's space, ahead of the turn: the exe puts it in the shape's matrix (`SetMatrix`), inside the user matrix the
+/// Minimap widget gives the renderer (`0x61B5B6`, composed with the viewport's at `0x4AEFE0`).
+fn stroke_shift(target: [u32; 2], place: [f32; 4], stage: [f32; 2]) -> f32 {
+    let [l, t, r, b] = place;
+    let sx = target[0] as f32 * (r - l) / stage[0];
+    let sy = target[1] as f32 * (b - t) / stage[1];
+    stroke_offset_twips(sx.abs().max(sy.abs())) / 20.0
 }
 
 /// A movie that fills the whole target.
@@ -540,7 +559,8 @@ impl GfxPass {
         self.frames.clear();
     }
 
-    /// Add a movie's frame on top of the ones prepared since [`Self::begin`]; its stage fills the target.
+    /// Add a movie's frame on top of the ones prepared since [`Self::begin`]; its stage fills the target, of
+    /// `target` pixels.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -548,8 +568,9 @@ impl GfxPass {
         def: &MovieDef,
         items: &[Item],
         images: &mut dyn GfxImages,
+        target: [u32; 2],
     ) -> Result<(), String> {
-        self.prepare_placed(device, queue, def, items, images, FULL_TARGET, 0.0)
+        self.prepare_placed(device, queue, def, items, images, FULL_TARGET, 0.0, target)
     }
 
     /// [`Self::prepare`] with the stage laid over `place` (`[left, top, right, bottom]`, fractions of the
@@ -564,10 +585,12 @@ impl GfxPass {
         images: &mut dyn GfxImages,
         place: [f32; 4],
         angle: f32,
+        target: [u32; 2],
     ) -> Result<(), String> {
         let stage = [(def.stage[1] - def.stage[0]) as f32 / 20.0, (def.stage[3] - def.stage[2]) as f32 / 20.0];
         let turn = [angle.cos(), angle.sin()];
-        let mut build = Build { device, queue, def, images, stage, place, turn, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
+        let stroke_shift = stroke_shift(target, place, stage);
+        let mut build = Build { device, queue, def, images, stage, place, turn, stroke_shift, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
         let mut level = 0u32;
         let mut raising = false;
         for item in items {
@@ -651,8 +674,9 @@ impl GfxPass {
             };
             let base = build.vertices.len() as u32;
             let mul: [f32; 4] = std::array::from_fn(|k| color[k] * draw.cxform.mul[k]);
+            let shift = if part.stroke { build.stroke_shift } else { 0.0 };
             for (i, [x, y]) in part.vertices.iter().enumerate() {
-                let [px, py] = turn_about_centre(build.stage, build.turn, draw.matrix.apply(*x, *y));
+                let [px, py] = turn_about_centre(build.stage, build.turn, draw.matrix.apply(*x, *y).map(|v| v + shift));
                 build.vertices.push(Vertex {
                     position: {
                         let [l, t, r, b] = build.place;
@@ -750,7 +774,7 @@ pub fn render_to_rgba(
     let mut gfx = GfxPass::new(&device, &queue, format);
     gfx.begin();
     for draw in draws {
-        gfx.prepare_placed(&device, &queue, &draw.def, &draw.items, images, draw.place, draw.angle)?;
+        gfx.prepare_placed(&device, &queue, &draw.def, &draw.items, images, draw.place, draw.angle, size)?;
     }
     let mut movie_pass = crate::movie_pass::MoviePass::new(&device, format, DEPTH_STENCIL);
     movie_pass.prepare(&device, &queue, movies, size);
@@ -851,5 +875,133 @@ mod tests {
                 assert!((q[0] - p[0]).abs() < 0.05 && (q[1] - p[1]).abs() < 0.05, "rotation {rotation} ({x}, {z}): map {q:?}, objective {p:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_flash_strokes {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// One recorded stub call: the stub's name, the address it returns to and the bytes recorded behind its pointer
+    /// argument (the matrix of a `SetMatrix`; empty for a stub that records words only).
+    struct Call {
+        name: String,
+        ret: u32,
+        bytes: Vec<u8>,
+    }
+
+    fn vectors(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        v
+    }
+
+    /// The `calls` output of a case, laid out as the header's `# stub:` lines declare it.
+    fn calls(v: &Vectors, case: &Case) -> Vec<Call> {
+        let stubs: Vec<(String, Vec<String>)> = v
+            .header
+            .iter()
+            .filter(|(k, _)| k == "stub")
+            .map(|(_, line)| {
+                let name = line.split(' ').nth(1).expect("a stub's name").to_string();
+                let args = line.split_once("args=").expect("a stub's arguments").1;
+                (name, args.split(',').filter_map(|a| a.split_once(':')).map(|(_, kind)| kind.to_string()).collect())
+            })
+            .collect();
+        let bytes = &case.outputs[0];
+        let mut at = 0;
+        let mut word = |at: &mut usize| {
+            *at += 4;
+            u32::from_le_bytes(bytes[*at - 4..*at].try_into().expect("a word"))
+        };
+        let count = word(&mut at);
+        assert!(count <= 1000, "case {}: {count} calls", case.index);
+        let mut out = Vec::new();
+        for _ in 0..count {
+            let (name, args) = &stubs[word(&mut at) as usize];
+            let ret = word(&mut at);
+            let mut behind = Vec::new();
+            for kind in args {
+                word(&mut at);
+                if kind != "word" {
+                    let len: usize = kind.parse().expect("a byte count");
+                    behind = bytes[at..at + len].to_vec();
+                    at += len;
+                }
+            }
+            out.push(Call { name: name.clone(), ret, bytes: behind });
+        }
+        assert_eq!(at, bytes.len(), "case {}: the calls do not fill the capture", case.index);
+        out
+    }
+
+    /// A recorded 2x3 matrix: `a b tx c d ty`.
+    fn matrix(bytes: &[u8]) -> [f32; 6] {
+        assert_eq!(bytes.len(), 24);
+        std::array::from_fn(|i| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("a float")))
+    }
+
+    /// The matrix `0x809080` hands the renderer for the lines is the fills' with [`stroke_offset_twips`] added to both
+    /// translations and nothing else changed.
+    fn assert_offset(fill: [f32; 6], line: [f32; 6], scale: f32, what: &str) {
+        let off = stroke_offset_twips(scale);
+        let want = [fill[0], fill[1], fill[2] + off, fill[3], fill[4], fill[5] + off];
+        assert_eq!(line.map(f32::to_bits), want.map(f32::to_bits), "{what}: scale {scale}, exe {line:?}, port {want:?}");
+    }
+
+    #[test]
+    fn fn_00809080_the_stroke_offset_of_the_line_matrix() {
+        let v = vectors(include_str!("../tests/fn_vectors/00809080.vec"), "0x00809080");
+        let (mut with_lines, mut without) = (0, 0);
+        for case in &v.cases {
+            assert_eq!(case.end, End::Returned, "case {}: {}", case.index, case.detail);
+            let context = &case.inputs[0];
+            let scale = f32::from_le_bytes(context[0x20..0x24].try_into().expect("the scale"));
+            let line_count = u32::from_le_bytes(case.inputs[9][4..8].try_into().expect("the line count"));
+            let set: Vec<[f32; 6]> = calls(&v, case).iter().filter(|c| c.name == "set_matrix").map(|c| matrix(&c.bytes)).collect();
+            if line_count == 0 {
+                assert_eq!(set.len(), 1, "case {}: no lines, one matrix", case.index);
+                without += 1;
+            } else {
+                assert_eq!(set.len(), 2, "case {}: the fills' matrix and the lines'", case.index);
+                assert_offset(set[0], set[1], scale, &format!("case {}", case.index));
+                with_lines += 1;
+            }
+        }
+        assert!(with_lines > 0 && without > 0, "{with_lines} with lines, {without} without");
+    }
+
+    /// The minimap's own frame in the mid-mission capture: every line matrix its `Display` sets is the fills' shifted
+    /// by the port's offset for a 256-pixel stage on a 187-pixel viewport.
+    #[test]
+    fn fn_00809080_the_captured_minimap_display_has_the_ports_offset() {
+        let v = vectors(include_str!("../tests/fn_vectors/007cad70.vec"), "0x007cad70");
+        let case = &v.cases[0];
+        assert_eq!(case.end, End::Returned, "{}", case.detail);
+        let (target, stage) = ([187, 187], [256.0, 256.0]);
+        let scale = 187.0 / 256.0;
+        assert_eq!(stroke_shift(target, FULL_TARGET, stage).to_bits(), (stroke_offset_twips(scale) / 20.0).to_bits());
+        let (mut fill, mut lines) = (None, 0);
+        for call in calls(&v, case).iter().filter(|c| c.name == "r1c") {
+            match call.ret {
+                0x0080_91F5 => fill = Some(matrix(&call.bytes)),
+                0x0080_92E9 => {
+                    assert_offset(fill.expect("a fill matrix before the lines'"), matrix(&call.bytes), scale, "minimap");
+                    lines += 1;
+                }
+                other => panic!("SetMatrix from 0x{other:08X}"),
+            }
+        }
+        assert!(lines > 0, "no line matrix in the capture");
+    }
+
+    /// The offset is a quarter of a target pixel on the larger-scale axis: the same stage distance on both axes.
+    #[test]
+    fn a_stroke_moves_a_quarter_pixel_on_the_larger_scale_axis() {
+        assert_eq!(stroke_shift([1280, 720], FULL_TARGET, [640.0, 480.0]), 0.125);
+        assert_eq!(stroke_shift([640, 960], FULL_TARGET, [640.0, 480.0]), 0.125);
+        assert_eq!(stroke_shift([1280, 720], [0.0, 0.0, 0.25, 0.25], [640.0, 480.0]), 0.5);
     }
 }
