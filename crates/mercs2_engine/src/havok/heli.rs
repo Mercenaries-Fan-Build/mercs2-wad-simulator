@@ -278,7 +278,8 @@ impl HavokGame {
         let mut buoyancy0 = None;
         for (k, built) in bodies.into_iter().enumerate() {
             let WorldBody { mut body, shape, collision_filter_info, quality_type } =
-                built.into_world_body().map_err(|e| format!("helicopter 0x{guid:08X} link {k}: {e}"))?.ok_or_else(|| format!("helicopter 0x{guid:08X} link {k}: its body has no shape"))?;
+                built.into_world_body().map_err(|e| format!("helicopter 0x{guid:08X} link {k}: {e}"))?;
+            let shape = shape.ok_or_else(|| format!("helicopter 0x{guid:08X} link {k}: its body has no shape"))?;
             if k == 0 {
                 // The listener ctor `0x450C80`: entity and contact listener added, the body's `+0x96` 0.
                 body.process_contact_callback_delay = 0;
