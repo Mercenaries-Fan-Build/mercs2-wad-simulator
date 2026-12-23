@@ -378,13 +378,13 @@ pub enum MarkKind {
     /// the same significand and opposite signs. The manual does not say which a processor keeps and no hardware run
     /// has established it, so the emulator's choice is not evidence.
     X87NanTie,
-    /// `addss`, `mulps` and the other SSE add, subtract, multiply and divide forms with two NaN operands of the same
-    /// significand, the first negative and the second positive: a processor returns the first operand, the emulator
-    /// the second. (With the signs the other way round the two agree, and nothing is marked.)
+    /// An SSE add, subtract, multiply, divide, `min` or `max` of two NaNs with the same significand and opposite signs,
+    /// where the emulator did not return the operand a processor returns (the first; the second for `min` and `max`).
     SseNanTie,
-    /// `fpatan`, `fscale`, `fyl2x`, `fyl2xp1`, `fprem` or `fprem1` of two quiet NaNs where the emulator's result has the
-    /// other sign than the NaN with the larger significand, which the x87 rule keeps.
-    X87NanSign,
+    /// `fpatan`, `fscale`, `fyl2x`, `fyl2xp1`, `fprem` or `fprem1` of two quiet NaNs, where the emulator did not leave
+    /// the NaN with the larger significand (sign and payload), which the x87 rule keeps. The emulator computes most of
+    /// these in the host's floating point, so which cases earn this mark differs between hosts.
+    X87NanPick,
 }
 
 impl MarkKind {
@@ -394,7 +394,7 @@ impl MarkKind {
             MarkKind::SseTwoNans => "sse-two-nans",
             MarkKind::X87NanTie => "x87-nan-tie",
             MarkKind::SseNanTie => "sse-nan-tie",
-            MarkKind::X87NanSign => "x87-nan-sign",
+            MarkKind::X87NanPick => "x87-nan-pick",
         }
     }
 
@@ -404,7 +404,7 @@ impl MarkKind {
             "sse-two-nans" => MarkKind::SseTwoNans,
             "x87-nan-tie" => MarkKind::X87NanTie,
             "sse-nan-tie" => MarkKind::SseNanTie,
-            "x87-nan-sign" => MarkKind::X87NanSign,
+            "x87-nan-pick" => MarkKind::X87NanPick,
             _ => return None,
         })
     }
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn every_mark_kind_reads_back_by_its_name() {
         use MarkKind::*;
-        for k in [X87SignallingLoad, SseTwoNans, X87NanTie, SseNanTie, X87NanSign] {
+        for k in [X87SignallingLoad, SseTwoNans, X87NanTie, SseNanTie, X87NanPick] {
             assert_eq!(MarkKind::parse(k.name()), Some(k), "{}", k.name());
         }
     }
