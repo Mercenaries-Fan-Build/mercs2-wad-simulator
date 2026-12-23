@@ -5,38 +5,22 @@ fpu_cw: 0x027F
 # Entry (cdecl, plain ret): [esp+4] = owner key, [esp+8] = stream object, [esp+0xC] = the keyed first word the loader already read (the attached key).
 # Body: ECX = stream; EAX = [[ecx]+0x14]; thiscall read(this = stream, buf = S+4, size = 0xC, 0), callee pops 12 (0x63CCDE..0x63CCEA).
 #       EDX = buf word 2 (0x63CCEC: [esp+0xC] with buf at esp+4); calls 0x649180(0xDF8C10, owner, attached, buf word 2, &buf) cdecl (0x63CCF3..0x63CD03),
-#       then eax = 1. The record argument is the stack buffer the read filled (12 bytes).
-# The recording stub for the read writes nothing, so the buffer holds whatever the harness's stack held: only the container, the owner and attached
-# pass-through, the read's size and the add's argument layout are compared; the buffer's words are not the row's inputs.
+#       then eax = 1.
+# Stand-ins: poke 0x019F0000 is the stream's read slot (vtable+0x14): thiscall read(buf,size,flag), ret 0xC, copies size bytes from [stream+0x18] to buf,
+#   and stores size at 0x019F0100 (the harness's stubs cannot fill a buffer; the exe's stream class is not run).
+poke: [{address: 0x019F0000, bytes: "56578B71188B7C240C8B4C2410890D00019F018A06880746474975F75F5EB001C20C00"}]
 stubs:
-  - name: read
-    convention: thiscall
-    args:
-      - {name: stream}
-      - {name: buf}
-      - {name: size}
-      - {name: flags}
-    returns: 0
-  - name: add
-    at: 0x00649180
-    convention: stdcall
-    args:
-      - {name: container}
-      - {name: owner}
-      - {name: attached}
-      - {name: sub_key}
-      - {name: record, bytes: 12}
-    returns: 0
+  - {name: add, at: 0x00649180, convention: stdcall, args: [{name: container}, {name: owner}, {name: attached}, {name: sub_key}, {name: record, bytes: 12}], returns: 0}
 args:
   - {name: owner, kind: int}
-  - {name: stream, kind: ptr, to: streamobj}
+  - {name: stream, kind: this, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: base, offset: 0x18, kind: ptr, to: src}]}
   - {name: attached, kind: int}
-  - {name: streamobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
-  - {name: vt, kind: heap, size: 0x20, fields: [{name: read, offset: 0x14, kind: stub, to: read}]}
-capture: [eax, calls]
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: read, offset: 0x14, kind: int, min: 0x019F0000, max: 0x019F0000, edges: bounded}]}
+  - {name: src, kind: heap, size: 12}
+capture: [eax, calls, "mem:0x019F0100:4"]
 cases:
-  - {}
-  - {owner: 0, attached: 0}
-  - {owner: "0xFFFFFFFF", attached: "0x80000001"}
-  - {owner: "0x8000ABCD", attached: "0x54704554"}
-generate: {seed: 5, count: 24, edges: false}
+  # the three words differ from each other, from the owner and from the attached key: the sub-key can only be word 2
+  - {owner: "0x8000CCD0", attached: "0x54704554", src: "000ccd5a010ccd5a020ccd5a"}
+  - {owner: 0, attached: 0, src: "010000000200000003000000"}
+  - {owner: "0xFFFFFFFF", attached: "0x80000001", src: "fffffffffefffffffdffffff"}
+generate: {seed: 5, count: 24, edges: true}
