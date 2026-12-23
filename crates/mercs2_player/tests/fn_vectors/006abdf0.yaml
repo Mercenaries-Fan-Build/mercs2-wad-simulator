@@ -1,0 +1,21 @@
+# FUN_006ABDF0 (pc-v10, 0x6ABDF0..0x6ABE5B): remember what is sent of a disguise state and send it. `eax` = the sent state
+# (level, rate, flag byte), the flag, level and rate on the stack, `ret 0xC`. memset is the thunk 0x9EE8D8 (model).
+# The message: dword 0x26, level * [0xB97EEC] (0.01), rate, the flag byte, zeros to 0x3C bytes; 0x6B9F90 sends it (a stub
+# that records it; it pops its pointer). The port's item is `mercs2_player::disguise::sync_send`. No branch.
+function: 0x006abdf0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}], returns: 0, at: 0x006b9f90}
+args:
+  - {name: sent, kind: inout, reg: eax, size: 0x0C, fields: [{name: level, offset: 0, kind: int}, {name: rate, offset: 4, kind: int}, {name: on, offset: 8, kind: u8}]}
+  - {name: "on", kind: int, min: 0, max: 1, edges: bounded}
+  - {name: level, kind: f32}
+  - {name: rate, kind: f32}
+capture: ["out:sent", calls]
+cases:
+  - {on: 1, level: 55.0, rate: 10.0}
+  - {on: 0, level: 0.0, rate: -2.5}
+generate: {seed: 24, count: 20, edges: false}
