@@ -1,0 +1,44 @@
+# FUN_005AFEE0 (pc-v10, 0x5AFEE0..0x5B0051), `Camera.SetShot`: handle, shot name 0x59FB00, base actor and target actor
+# 0x5A0100 (all required, else one nil), a flag that is not used; the camera looked up and its class asked, then 0x720BB0
+# (eax = camera, ecx = name hash, base, target; stubbed and recorded). Camera block as in 005af5e0.yaml, name block as in
+# 005af5e0_obj.yaml (the text is "bone_chest").
+# Branches: stored (cases 1, 2), name (3), base (4), target (5) not read, camera not userdata (6); NULL: 005afee0_null.yaml.
+function: 0x005afee0
+name: fn_005afee0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - {name: kind, convention: thiscall, args: [{name: cam}], returns: 13}
+  - {name: shot, convention: thiscall, args: [{name: name}, {name: base}, {name: target}, {name: cam, reg: eax}], returns: 0, at: 0x00720bb0}
+args:
+  - {name: L, kind: inout, size: 0x30, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x68}, {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}, {name: ci, offset: 20, kind: ptr, to: ci}, {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}]}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0x40, kind: ptr, to: mgr, at: 0x20}
+      - {name: t0, offset: 0x44, kind: int, default: 2, edges: none}
+      - {name: v1, offset: 0x48, kind: ptr, to: sa}
+      - {name: t1, offset: 0x4c, kind: int, default: 4, edges: none}
+      - {name: v2, offset: 0x50, kind: int, default: 0x40001111, edges: none}
+      - {name: t2, offset: 0x54, kind: int, default: 2, edges: none}
+      - {name: v3, offset: 0x58, kind: int, default: 0x40002222, edges: none}
+      - {name: t3, offset: 0x5c, kind: int, default: 2, edges: none}
+      - {name: v4, offset: 0x60, kind: int, default: 1, edges: none}
+      - {name: t4, offset: 0x64, kind: int, default: 1, edges: none}
+  - {name: sa, kind: heap, size: 0x20, fields: [{name: len, offset: 0xc, kind: int, default: 10, edges: none}, {name: w0, offset: 0x10, kind: int, default: 0x656e6f62, edges: none}, {name: w1, offset: 0x14, kind: int, default: 0x6568635f, edges: none}, {name: w2, offset: 0x18, kind: int, default: 0x7473, edges: none}]}
+  - {name: mgrp, kind: global, address: 0x011761b0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x220, fields: [{name: cam, offset: 0x200, kind: ptr, to: cam}]}
+  - {name: cam, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: kind, offset: 0x2c, kind: stub, to: kind}]}
+capture: [eax, "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v2: 0x40003333, v3: 0x40004444}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 0}}
+  - {stk: {t3: 0}}
+  - {stk: {t0: 0}}
