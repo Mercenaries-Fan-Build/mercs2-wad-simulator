@@ -17,7 +17,7 @@
 use glam::Vec3;
 use hecs::{Entity, World};
 
-use mercs2_core::d3dx::{matrix_rotation_quaternion, matrix_to_quaternion, quaternion_normalize, vec3_transform_normal};
+use mercs2_core::d3dx::{matrix_to_quaternion, rotate_by};
 use mercs2_core::event::{Event, EventArg, EventBus};
 use mercs2_core::Transform;
 
@@ -190,16 +190,6 @@ pub trait HomingHost {
     fn release(&mut self, round: u32) -> Result<(), String>;
 }
 
-/// `v` turned by `q` (`0x008234C0`, and the rotation of `0x00824D90`): `D3DXQuaternionNormalize`,
-/// `D3DXMatrixRotationQuaternion`, `D3DXVec3TransformNormal`.
-fn turned(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let m = matrix_rotation_quaternion(quaternion_normalize(q));
-    vec3_transform_normal(
-        v,
-        &[m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 1.0],
-    )
-}
-
 /// `FUN_008248B0`: the up axis of a frame of rotation `q` (`s = 2 / |q|²`).
 fn up_axis(q: [f32; 4]) -> [f32; 3] {
     let [x, y, z, w] = q;
@@ -238,7 +228,7 @@ pub fn aim_point<H: HomingHost + ?Sized>(
     Ok(Some(match bounds {
         Some([min, max]) => {
             let centre = std::array::from_fn(|i| (max[i] + min[i]) * HALF);
-            let r = turned(frame.quat, centre);
+            let r = rotate_by(frame.quat, centre);
             std::array::from_fn(|i| frame.pos[i] + r[i])
         }
         None => std::array::from_fn(|i| frame.pos[i] + ABOVE[i]),
@@ -321,7 +311,7 @@ pub fn step_missile<H: HomingHost + ?Sized>(
             nose
         } else {
             let inverse = 1.0 / length as f32;
-            turned(mercs2_core::sine::axis_angle(axis.map(|x| x * inverse), turn), nose)
+            rotate_by(mercs2_core::sine::axis_angle(axis.map(|x| x * inverse), turn), nose)
         }
     };
     let record = host.round_frame(row.round)?;
