@@ -249,9 +249,9 @@ pub fn toggle_object_held(links: &mut [ObjectCue], hash: u32, mut pause: impl Fn
 /// seconds: a multi-track cue (`+0x15E` bit 2) comes here with the track at `+0x11C`; a single-track cue writes its
 /// instance (`+0x10`) when it has one and `+0x14` otherwise. Here the track's `+0xBC` takes `seconds`; a track holding
 /// an instance (its count at `+0xB4` is non-zero) also writes them to the first instance's `+0x7C` (`instance`) and,
-/// when that instance has a wave (`+0x30`), calls the wave's vtable slot `+0x88` with them (`wave_set`), which moves
-/// the wave's read position. The value reaches that call through the x87 stack, so a signalling NaN arrives quiet.
-/// Returns `true`.
+/// when that instance has a wave (`+0x30`), calls the wave's vtable slot `+0x88` with them (`wave_set`). That slot
+/// (`0x0083AC40`) sets the wave's `+0x58`, which its position getter `0x0083AC00` adds. The value reaches that call
+/// through the x87 stack, so a signalling NaN arrives quiet. Returns `true`.
 ///
 /// The game reaches `0x008359C0` only from the music decks (`0x0082EB40`). A deck seeks a cue it made held, which
 /// holds no instance, and [`MusicCues::seek`] stores the value for that case. The first transition of a run seeks its
