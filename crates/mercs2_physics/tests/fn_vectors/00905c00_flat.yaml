@@ -4,6 +4,11 @@
 # The hull of such points has two back-to-back faces, so 0x93C0B0 (called from 0x943290 at 0x94339F) sets the planar flag and
 # 0x943290 takes 0x942EF0 (0x9433CC) in place of 0x942FE0. Branch cases: a square of four points (case 0), five points with an
 # interior one (case 1), six points (generated), and counts 4 to 6 of random (x, y) (generated).
+# Where 0x943290 refuses the hull, 0x93F7C0 retries with block byte 1 set, which runs 0x9389C0. Its frame's `sub esp` is the
+# jump 0x9389C6 -> [0x2455390], whose body no dump holds (the slot census has its stub only); the code from 0x9389CC on is in
+# the file. The poke replaces the six bytes of the jump with `sub esp, 0x94`: the deepest local is the dword at [esp+0x9C]
+# after three pushes (0x938AF5), so N + 0xC >= 0xA0 with N + 0xC a multiple of 16 (the twin 0x938BE0: 0x74).
+poke: [{address: 0x009389C6, bytes: "81EC94000000"}]
 function: 0x00905c00
 name: fn_00905c00
 convention: cdecl
