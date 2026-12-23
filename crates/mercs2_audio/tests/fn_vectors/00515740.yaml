@@ -1,0 +1,27 @@
+name: the VO manager's unsubscribe (FUN_00515740, vtable 0x00BB049C slot 4)
+function: 0x00515740
+convention: thiscall
+fpu_cw: 0x027F
+# Entry: ecx = the manager. 0x4B23A0(&+0x10), 0x4B6E70(&+0x14), 0x4F2490(edi = &+0x18). Then byte +0x528 != 0:
+# +0x528 = 0, 0x4CE980(edi = &+0x1C), +0x1C = 0. The callees are recording stubs (they record the word behind the
+# pointer and write nothing).
+stubs:
+  - {name: leave_speakers, convention: stdcall, args: [{name: head, bytes: 4}], returns: 0, at: 0x004B23A0}
+  - {name: leave_speakers2, convention: stdcall, args: [{name: head, bytes: 4}], returns: 0, at: 0x004B6E70}
+  - {name: leave_reports, convention: cdecl, args: [{name: head, reg: edi, bytes: 4}], returns: 0, at: 0x004F2490}
+  - {name: release, convention: cdecl, args: [{name: handle, reg: edi, bytes: 4}], returns: 0, at: 0x004CE980}
+args:
+  - {name: mgr, kind: this, size: 0x52C, fields: [
+      {name: h0, offset: 0x10, kind: int},
+      {name: h1, offset: 0x14, kind: int},
+      {name: h2, offset: 0x18, kind: int},
+      {name: duck, offset: 0x1C, kind: int},
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 2, edges: bounded},
+      {name: ns, offset: 0x524, kind: int, min: 0, max: 2, edges: bounded},
+      {name: cin, offset: 0x528, kind: u8}]}
+capture: [calls, "out:mgr"]
+cases:
+  - [{h0: 1, h1: 2, h2: 3, duck: 4, cin: 0}]
+  - [{h0: 1, h1: 2, h2: 3, duck: 4, cin: 1, nl: 1, ns: 1}]
+  - [{h0: 5, h1: 6, h2: 7, duck: 0, cin: 0x80}]
+generate: {seed: 37, count: 12, edges: false}
