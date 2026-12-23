@@ -43,6 +43,7 @@
 pub mod actions;
 pub mod agent;
 pub mod avoidance;
+pub mod behaviours;
 pub mod bus;
 pub mod components;
 pub mod cover;
