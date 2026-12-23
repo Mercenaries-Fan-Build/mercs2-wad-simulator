@@ -1,0 +1,45 @@
+# 0x00840CA0: NodeQueue::read_bytes. Stack: the stream, where the bytes go, the length; ret 0xC. A position above 0 becomes 32
+# with the word 0; then copy what the node holds (memcpy 0x009EE832) and, while the rest remains: the node's pos = 0, its next
+# (cursor and error byte cleared); with no next, +0xC = 0 and +0x18 = 0.
+# World as in 00840af0.yaml.
+# Branches: no current node; a started word and none; all from one node; over two and three; past the last; length 0.
+# A cursor above the capacity, which no function of the class leaves, makes the exe step back over `dst`; the cases keep the
+# first node's cursor at or below its capacity.
+function: 0x00840CA0
+name: fn_00840ca0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: thisp, kind: ptr, to: st}
+  - {name: dst, kind: out, size: 24}
+  - {name: len, kind: int, min: 0, max: 24, edges: bounded, default: 4}
+  - {name: st, kind: heap, size: 0x1C, fields: [
+      {name: cur, offset: 0xC, kind: ptr, to: nodes}, {name: pos, offset: 0x10, kind: int, min: 0, max: 32, edges: bounded, default: 0},
+      {name: word, offset: 0x14, kind: int, default: -1513908495}, {name: flag, offset: 0x18, kind: u8, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: nodes, kind: heap, size: 0x6C, fields: [
+      {name: n0next, offset: 0x00, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: n0pos, offset: 0x08, kind: u16, min: 0, max: 3, edges: bounded, default: 0},
+      {name: n0cap, offset: 0x0A, kind: u16, min: 3, max: 8, edges: bounded, default: 8}, {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: n1pos, offset: 0x2C, kind: u16, min: 5, max: 5, edges: none, default: 5},
+      {name: n1cap, offset: 0x2E, kind: u16, min: 0, max: 8, edges: bounded, default: 8}, {name: n1err, offset: 0x44, kind: u8, min: 1, max: 1, edges: none, default: 1},
+      {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, min: -1, max: -1, edges: none, default: -1},
+      {name: n2cap, offset: 0x52, kind: u16, min: 0, max: 8, edges: bounded, default: 6}, {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16}]}
+  - {name: blk, kind: heap, size: 24}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+capture: ["out:dst", "out:st", "out:nodes"]
+cases:
+  - {blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 0, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 8, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 9, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 20, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 22, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 24, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {st: {pos: 5}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  # No current node: 00840ca0_nocur.yaml.
+  - {st: {flag: 0}, len: 12, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 12, nodes: {n0pos: 8, n0next: -1}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+  - {len: 12, nodes: {n0cap: 0, n1cap: 0, n2cap: 0}, blk: "112233445566778899aabbccddeeff0123456789abcdef10"}
+generate: {seed: 10, count: 120}
