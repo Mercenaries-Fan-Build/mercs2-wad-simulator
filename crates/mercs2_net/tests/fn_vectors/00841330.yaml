@@ -1,0 +1,25 @@
+# 0x841330: close the session. esi = the object. Nothing when the byte inner +8 is clear. Else, when the state word
+# inner +0x24 is 1 or 2, the object 0x96DAD0 answers (`[0x00E74EFC]`) gets its virtual +0x54 with two words, 5 and the
+# address 0x00BA8B09 of an empty string. The second is pushed by the splice hop `jmp 0x004F15E6` (it computes
+# [0x0245AD98] + [0x00400160] and leaves it on the stack), which then returns to the tail at 0x841352. Then +0x1C = 1. The
+# row 0x841352 of the list is that tail, not a function of its own.
+# Branches: up clear; state 0, 1, 2, 3.
+function: 0x00841330
+name: fn_00841330
+convention: cdecl
+fpu_cw: 0x027F
+stubs: [{name: close, convention: thiscall, args: [{name: self}, {name: reason}, {name: text, bytes: 1}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, reg: esi}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: phase, offset: 0x1C, kind: int, default: 4}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 1}]}
+  - {name: sdk, kind: global, address: 0x00E74EFC, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D0C00}]}
+  - {name: sobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x54, kind: stub, to: close}]}
+capture: ["out:obj", calls]
+cases:
+  - {}
+  - {inner: {state: 0}}
+  - {inner: {state: 2}}
+  - {inner: {state: 3}}
+  - {inner: {up: 0}}
