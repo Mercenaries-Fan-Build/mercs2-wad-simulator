@@ -137,7 +137,7 @@ cases:
   - {dt: 0.0, row0: {ray: 1}}
   - {dt: -1.0}
   - {w0: null}
-  - {sigg: {p: 0}}
+  - {sig: null}
   - {dt: "nan", row0: {ray: 1, cand: 1}}
   - {row0: {ray: 1, cand: 1, timer: "nan"}}
   - {row0: {ray: 0x00050001}}
