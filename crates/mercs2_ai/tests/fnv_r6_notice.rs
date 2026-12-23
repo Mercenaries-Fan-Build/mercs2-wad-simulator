@@ -312,6 +312,7 @@ struct Callees {
     asked: Vec<u32>,
     felt: Vec<u32>,
     places: Vec<[u32; 3]>,
+    killers: Vec<Option<u32>>,
     events: Vec<MindEvent>,
     sides: Vec<[u32; 4]>,
     men: Vec<(String, u32)>,
@@ -341,8 +342,9 @@ impl Reacts for Callees {
         self.felt.push(of.guid);
         self.feeling
     }
-    fn suspect(&mut self, at: Vec3) {
+    fn suspect(&mut self, at: Vec3, killer: Option<u32>) {
         self.places.push(at.to_array().map(f32::to_bits));
+        self.killers.push(killer);
     }
     fn shooter_shows(&mut self, owner: u32) -> bool {
         self.man("shooter", owner)
@@ -361,11 +363,6 @@ impl Reacts for Callees {
     }
 }
 
-// OPEN 0x005773B0: the call of 0x573940 has a second argument that `Reacts::suspect` does not take. In the death case
-// the exe calls it with `eax` = the entry it has for the one blamed (`0x57776A` zeroes it, `0x57777A` looks him up with
-// `0x56EDE0`; 0 when nobody is blamed or he is not known), and `0x573940` writes that entry (`0x573969`: `+0xD4`,
-// `+0xC4`, `+0xE8`). Failing case: the death cases of `005773b0_b.vec` with the blamed one known: the exe's `eax` is his
-// entry, the port hands on the place alone. The test below compares the place and not the entry.
 #[test]
 fn fn_005773b0_react() {
     let mut rows = 0;
@@ -392,7 +389,7 @@ fn fn_005773b0_react() {
             let mut k = known_of(kb);
             react(&mut me, &mut world, &mut k);
 
-            let log = output(&v, c, "mem:0x017CB000:0xB8");
+            let log = output(&v, c, "mem:0x017CB000:0xBC");
             let at = |o: usize| word(log, o);
             let case = format!("{name} case {}", c.index);
             assert_eq!(world.way.len() as u32, at(0x24), "{case}: 0x5548B0");
@@ -413,6 +410,11 @@ fn fn_005773b0_react() {
             assert_eq!(world.places.len() as u32, at(0x9C), "{case}: 0x573940");
             if let Some(&p) = world.places.first() {
                 assert_eq!(p, [at(0x90), at(0x94), at(0x98)], "{case}: place");
+            }
+            // the entry `eax` points at, or 0: `who` has each entry's address before its guid
+            if let Some(&killer) = world.killers.first() {
+                let entry_of = |g: u32| [0x00, 0x08].into_iter().find(|&o| word(who, o + 4) == g).map(|o| word(who, o));
+                assert_eq!(killer.map_or(Some(0), entry_of), Some(at(0xB8)), "{case}: the killer's entry");
             }
             assert_eq!(world.sides.len() as u32, at(0xB0), "{case}: 0x5770A0");
             if let Some(&s) = world.sides.first() {
