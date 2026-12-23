@@ -1,0 +1,9 @@
+name: set the word at +0x48, 0x974E00 (wave slot +0x13C; a body other classes share)
+function: 0x00974e00
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x120, fill: 0xCD}
+  - {name: v, kind: int}
+capture: ["out:obj"]
+generate: {seed: 9741, count: 30, edges: true}
