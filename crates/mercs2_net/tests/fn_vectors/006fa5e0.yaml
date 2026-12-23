@@ -1,0 +1,88 @@
+name: 64-byte record apply, 0x6FA5E0 (Replica64::apply), everything answers yes
+function: 0x006fa5e0
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the record: +4..+0x44 outgoing, +0x44..+0x84 incoming, +0x84 pending. Reads [0xDFBD78], [0x1176140] (through
+# 0x6B4FA0, which runs itself), [0x1176630]. Stubbed: 0x6FB3E0 (edi = outgoing +4, ecx = incoming +4), 0x6FAF60 (edi =
+# outgoing), 0x665AF0 (edi = the object), 0x8732D0 (the two words), 0x441810, 0x6FA8A0 (the incoming half).
+stubs:
+  - {name: list, convention: stdcall, args: [{name: incoming}, {name: current, reg: edi}], returns: 1, at: 0x006FB3E0}
+  - {name: remove, convention: cdecl, args: [{name: current, reg: edi}], returns: 0, at: 0x006FAF60}
+  - {name: transform, convention: cdecl, args: [{name: object, reg: edi}], returns: 1, at: 0x00665AF0}
+  - {name: known, convention: stdcall, args: [{name: name, bytes: 8}], returns: 1, at: 0x008732D0}
+  - {name: ready, convention: cdecl, args: [], returns: 1, at: 0x00441810}
+  - {name: build, convention: stdcall, args: [{name: incoming, bytes: 64}], returns: 0, at: 0x006FA8A0}
+args:
+  - {name: rec, kind: this, size: 0x88, fields: [
+      {name: w04, offset: 0x04, kind: int, default: 0, edges: none}, {name: w44, offset: 0x44, kind: int, default: 0, edges: none},
+      {name: w0c, offset: 0x0C, kind: int, default: 0, edges: none}, {name: w4c, offset: 0x4C, kind: int, default: 0, edges: none},
+      {name: w10, offset: 0x10, kind: int, default: 0, edges: none}, {name: w50, offset: 0x50, kind: int, default: 0, edges: none},
+      {name: w14, offset: 0x14, kind: int, default: 0, edges: none}, {name: w54, offset: 0x54, kind: int, default: 0, edges: none},
+      {name: w1c, offset: 0x1C, kind: int, default: 0, edges: none}, {name: w5c, offset: 0x5C, kind: int, default: 0, edges: none},
+      {name: w20, offset: 0x20, kind: int, default: 0, edges: none}, {name: w60, offset: 0x60, kind: int, default: 0, edges: none},
+      {name: w24, offset: 0x24, kind: int, default: 0, edges: none}, {name: w64, offset: 0x64, kind: int, default: 0, edges: none},
+      {name: w28, offset: 0x28, kind: int, default: 0, edges: none}, {name: w68, offset: 0x68, kind: int, default: 0, edges: none},
+      {name: w30, offset: 0x30, kind: int, default: 0, edges: none}, {name: w70, offset: 0x70, kind: int, default: 0, edges: none},
+      {name: w34, offset: 0x34, kind: int, default: 0, edges: none}, {name: w74, offset: 0x74, kind: int, default: 0, edges: none},
+      {name: w38, offset: 0x38, kind: int, default: 0, edges: none}, {name: w78, offset: 0x78, kind: int, default: 0, edges: none},
+      {name: w3c, offset: 0x3C, kind: int, default: 0, edges: none}, {name: w7c, offset: 0x7C, kind: int, default: 0, edges: none},
+      {name: w40, offset: 0x40, kind: int, default: 0, edges: none}, {name: w80, offset: 0x80, kind: int, default: 0, edges: none},
+      {name: pend, offset: 0x84, kind: u8, default: 0xFF, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: refs, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: reftable}]}
+  - {name: reftable, kind: heap, size: 0x24, fields: [{name: arr, offset: 0x20, kind: ptr, to: refarr}]}
+  - {name: refarr, kind: heap, size: 0x808, fields: [{name: e3, offset: 16, kind: int, default: 0x5555, edges: none}]}
+capture: [this, calls]
+cases:
+  - {server: {v: 1}}
+  - {}
+  - {rec: {w40: 1, w80: 1}}
+  - {rec: {w04: 1}}
+  - {rec: {w34: 1}}
+  - {rec: {w34: 0x80000000}}
+  - {rec: {w34: 0x40000000}}
+  - {rec: {w3c: 1}}
+  - {rec: {w3c: 4}}
+  - {rec: {w04: 1, w38: 0x10000}}
+  - {rec: {w04: 1, w80: 1}}
+  - {rec: {w04: 1, w80: 1, w38: 0x10000}}
+  - {rec: {w80: 1, w38: 0x10000, w14: 1}}
+  - {rec: {w80: 1, w38: 0x10000, w3c: 1}}
+  - {rec: {w04: 1, w44: 1, w80: 1, w38: 0x10000, w14: 1}}
+  - {rec: {w04: 1, w80: 1, w74: 7, w7c: 2}}
+  - {rec: {w80: 1, w74: 0x40000003, w3c: 3, w7c: 3, w38: 0x10000}}
+  - {rec: {w80: 1, w74: 0x40000200, w3c: 1}}
+  - {rec: {w28: 0x100}}
+  - {rec: {w20: 1}}
+  - {rec: {w14: 0x1}}
+  - {rec: {w14: 0x100}}
+  - {rec: {w14: 0x10000}}
+  - {rec: {w28: 0x1}}
+  - {rec: {w28: 0x2}}
+  - {rec: {w28: 0x4}}
+  - {rec: {w28: 0x1000000}}
+  - {rec: {w3c: 1, w7c: 1, w0c: 1}}
+  - {rec: {w3c: 1, w7c: 1, w0c: 0x100}}
+  - {rec: {w3c: 1, w7c: 1, w0c: 0x10000}}
+  - {rec: {w3c: 1, w7c: 1, w0c: 0x1000000}}
+  - {rec: {w3c: 1, w7c: 1, w10: 1}}
+  - {rec: {w3c: 1, w7c: 1, w10: 0x100}}
+  - {rec: {w3c: 1, w7c: 1, w1c: 1}}
+  - {rec: {w3c: 1, w7c: 1, w1c: 2}}
+  - {rec: {w3c: 1, w7c: 1, w20: 0x80000000}}
+  - {rec: {w3c: 1, w7c: 1, w20: 0x7FC00000, w60: 0x7FC00000}}
+  - {rec: {w3c: 1, w7c: 1, w20: 0x3F800000}}
+  - {rec: {w3c: 1, w7c: 1, w24: 0x3F800000}}
+  - {rec: {w3c: 1, w7c: 1, w24: 0x3F800000, w64: 0x3F800000, w28: 1}}
+  - {rec: {w3c: 1, w7c: 1, w28: 1}}
+  - {rec: {w3c: 2, w7c: 2}}
+  - {rec: {w3c: 2, w7c: 2, w30: 0x100}}
+  - {rec: {w3c: 2, w7c: 2, w30: 0x10000}}
+  - {rec: {w3c: 2, w7c: 2, w30: 0x80000}}
+  - {rec: {w3c: 2, w7c: 2, w04: 9}}
+  - {rec: {w3c: 2, w7c: 2, w34: 4}}
+  - {rec: {w3c: 3, w7c: 3}}
+  - {rec: {w3c: 3, w7c: 3, w04: 9}}
+  - {rec: {w3c: 3, w7c: 3, w34: 9, w38: 0x10000}}
+  - {rec: {w3c: 3, w7c: 3, w34: 9, w80: 1, w38: 0x10000}}
+  - {rec: {pend: 0}}
