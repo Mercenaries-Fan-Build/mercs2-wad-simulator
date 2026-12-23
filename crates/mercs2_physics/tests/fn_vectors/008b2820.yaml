@@ -1,0 +1,25 @@
+# FUN_008B2820, the create of agent2 #33 `hkpSphereCapsuleAgent` (record +0x00), cdecl (cdBodyA, cdBodyB, input, contactManager).
+# Takes a 0x10-byte block from the thread's memory (0x88CB70, thiscall, `ret 8`), writes +4 = 0x10, +6 = 1, +8 = the manager,
+# +0 = the vtable 0xB57544, +0xC u16 = 0xFFFF, and returns it. The port's item is `Agent2Instance::create` (agent2.rs).
+function: 0x008B2820
+name: fn_008b2820
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_slots: {22: 0x0E000100}
+poke:
+  - {address: 0x00DFE750, bytes: "16000000"}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+args:
+  - {name: cd_a, kind: int}
+  - {name: cd_b, kind: int}
+  - {name: input, kind: int}
+  - {name: mgr, kind: int}
+capture: [eax, "mem:0x0C000000:16"]
+cases:
+  - [0, 0, 0, 0x0E000200]
+generate: {seed: 33, count: 24, edges: true}
