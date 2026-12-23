@@ -106,6 +106,8 @@ pub struct Asks<'a> {
     pub players: BTreeMap<u32, u8>,
     /// [`crate::ai::AiWorld::drop_zones`], which `HeliLand` asks while the agents think.
     pub drop_zones: std::rc::Rc<RefCell<crate::ai::drop_zone::DropZoneQueue>>,
+    /// The joined players' cameras ([`crate::script_host::GameScriptHost::viewers`]).
+    pub viewers: Vec<crate::ai::fight::Viewer>,
 }
 
 /// The layers that stop a step aside (`0x560A64`), and the box swept for it.
@@ -523,10 +525,12 @@ pub fn think(
         agent.sits(seated.map_or(0, |s| s.0), seated.map_or(KIND_ON_FOOT, |s| s.1.kind()));
         // A gunner's weapon is the seat's gun (`TurretAttack`, `0x5511C0`), which `join_soldier_guns` puts in his
         // RuntimeInventory `equipped_vehicle` while he sits in it; his rifle is not his weapon there.
+        // `0x587CBE`: asked about his own position
+        let unseen = !crate::ai::fight::seen_by_a_viewer(&asks.viewers, me.pos);
         let weapon = if seated.is_some_and(|s| seat_has_gun(s.1.kind())) {
-            gun_of(world, guids, stream, me.entity)
+            gun_of(world, guids, stream, me.entity, unseen)
         } else {
-            weapon_of(world, guids, stream, me.entity)
+            weapon_of(world, guids, stream, me.entity, unseen)
         };
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
         let heli = (agent.kind() == crate::ai::heli::PILOT_KIND).then(|| heli_facts(world, guids, asks, me.pos, agent.vehicle)).flatten();
@@ -785,22 +789,22 @@ fn walk<'a>(agent: &mut Agent, kneels: bool, path: &dyn Fn(u32) -> Option<(&'a [
 }
 
 /// The primary weapon in someone's hands, with the AI's hint for it; none without a hint (the AI does not use it).
-fn weapon_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity) -> Option<WeaponFacts> {
+fn weapon_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity, unseen: bool) -> Option<WeaponFacts> {
     let weapon = world.get::<&RuntimeInventory>(owner).ok()?.equipped_primary?;
-    weapon_facts(world, guids, stream, weapon)
+    weapon_facts(world, guids, stream, weapon, unseen)
 }
 
 /// The seat's gun of a gunner (`equipped_vehicle`, the slot `seated_gun_step` fills for the hero), with its hint.
-fn gun_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity) -> Option<WeaponFacts> {
+fn gun_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity, unseen: bool) -> Option<WeaponFacts> {
     let gun = world.get::<&RuntimeInventory>(owner).ok()?.equipped_vehicle?;
-    weapon_facts(world, guids, stream, gun)
+    weapon_facts(world, guids, stream, gun, unseen)
 }
 
-fn weapon_facts(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, weapon: Entity) -> Option<WeaponFacts> {
+fn weapon_facts(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, weapon: Entity, unseen: bool) -> Option<WeaponFacts> {
     let (held, clip) = world.get::<&RuntimeWeapon>(weapon).map(|r| (r.flags & 0x10 != 0, r.clip)).ok()?;
     let guid = guids.borrow().key_of(weapon)?;
     let low = stream.clip_size(guid).is_some_and(|full| f32::from(clip) < f32::from(full) * LOW_MAGAZINE);
-    Some(WeaponFacts { guid, hint: stream.weapon_hint(guid)?, held, empty: clip == 0, low })
+    Some(WeaponFacts { guid, hint: stream.weapon_hint(guid)?, held, empty: clip == 0, low, unseen })
 }
 
 /// The thrown weapon in the person's other slot, and what `0x51E190` says about it. Its count does not matter to one with
