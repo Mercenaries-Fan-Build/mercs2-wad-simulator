@@ -103,13 +103,82 @@ pub struct PlayerProfile {
     pub pending_save: i32,
     /// `+0xA880` — the save slot the profile holds, `-1` none.
     pub current_save: i32,
-    /// `+0x37D8 + 0x90 * i` — the save-game list: one record per save file, filled by
-    /// [`read_save_games`](Self::read_save_games) (`0x006363B0`).
-    pub records: [SaveRecord; RECORD_COUNT],
 }
 
 /// The number of records in the save-game list at `profile+0x37D8`: `0xC8` records of stride `0x90`.
 pub const RECORD_COUNT: usize = 200;
+
+/// The save-game list at `profile+0x37D8`: one record per save file, filled by
+/// [`PlayerProfile::read_save_games`] (`0x006363B0`). It is part of the profile singleton, held apart from
+/// [`PlayerProfile`] for its size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveList {
+    pub records: Box<[SaveRecord; RECORD_COUNT]>,
+}
+
+impl Default for SaveList {
+    fn default() -> Self {
+        SaveList { records: Box::new([SaveRecord::default(); RECORD_COUNT]) }
+    }
+}
+
+impl SaveList {
+    /// `FUN_00634645` (`eax` = `profile+0x37E0`, from `0x00634640`, which adds `[0x0245D860]` = `0x37E0` to the profile):
+    /// the record constructor's body over all 200 entries.
+    pub fn clear_records(&mut self) {
+        for r in self.records.iter_mut() {
+            r.clear();
+        }
+    }
+
+    /// `FUN_006346B0` (`ecx` = the profile): the number of save-game entries whose byte `+0x48` is non-zero.
+    pub fn flagged_record_count(&self) -> i32 {
+        self.records.iter().filter(|r| r.present != 0).count() as i32
+    }
+}
+
+/// The broken-down local time `_localtime64` answers, the fields `0x00636B60` formats: seconds, minutes, hours, the
+/// day of the month, the month from 0 and the years since 1900.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalTime {
+    pub second: i32,
+    pub minute: i32,
+    pub hour: i32,
+    pub day: i32,
+    pub month: i32,
+    pub year: i32,
+}
+
+/// `FUN_00636B60` (the 64-bit save time, the text out; the body at `0x00636B7C`), a save's date as text: the two-digit
+/// fields of `strftime`'s `%y %m %d %H %M %S` in the order of the language `[[0x01176018]]`. 1 is `d/m/y` and 4 `d.m.y`,
+/// both without the leading zero of the day and the month; 2 and 8 are `d.m.y`, 3 is `d/m/y`, any other `m/d/y`. The
+/// text is written with its NUL and the byte `+0x7F` is cleared; the bytes between are left.
+///
+/// `time` is what `_localtime64` answers for the save time; the conversion is the caller's.
+pub fn save_date_text(time: &LocalTime, language: u32, out: &mut [u8; 0x80]) {
+    let two = |v: i32| format!("{v:02}");
+    let (mut day, mut month) = (two(time.day), two(time.month + 1));
+    if matches!(language, 1 | 4) {
+        for field in [&mut day, &mut month] {
+            if field.starts_with('0') {
+                field.remove(0);
+            }
+        }
+    }
+    let year = two(time.year % 100);
+    let clock = format!("{}:{}:{}", two(time.hour), two(time.minute), two(time.second));
+    // `0x00636D08`, the switch's table: `0x00BBD170` puts dots between the date's fields, `0x00BBD184` strokes.
+    let date = match language {
+        1 | 3 => format!("{day}/{month}/{year}"),
+        2 | 4 | 8 => format!("{day}.{month}.{year}"),
+        _ => format!("{month}/{day}/{year}"),
+    };
+    let text = format!("{date} {clock}");
+    for (slot, byte) in out[..0x7F].iter_mut().zip(text.bytes().chain([0])) {
+        *slot = byte;
+    }
+    out[0x7F] = 0;
+}
 
 /// The bytes of one save buffer: eight state bytes, then the `0x3458`-byte profile block (`0x006363B0`, `0x00634280`).
 pub const SAVE_BUFFER_LEN: usize = 0x3460;
@@ -303,16 +372,15 @@ fn c_atoi(s: &[u8]) -> i32 {
     if i < s.len() && matches!(s[i], b'-' | b'+') {
         i += 1;
     }
+    // MSVCR80's `atoi` is `strtol`: a number past 32 bits stays at `LONG_MAX` or `LONG_MIN`.
     let mut total = 0i32;
     while i < s.len() && s[i].is_ascii_digit() {
-        total = total.wrapping_mul(10).wrapping_add(i32::from(s[i] - b'0'));
+        let digit = i32::from(s[i] - b'0');
+        total = total.saturating_mul(10);
+        total = if negative { total.saturating_sub(digit) } else { total.saturating_add(digit) };
         i += 1;
     }
-    if negative {
-        total.wrapping_neg()
-    } else {
-        total
-    }
+    total
 }
 
 /// The text of a NUL-terminated record field.
@@ -361,7 +429,6 @@ impl Default for PlayerProfile {
             flag_a869: 0,
             pending_save: -1,
             current_save: -1,
-            records: [SaveRecord::default(); RECORD_COUNT],
         }
     }
 }
@@ -450,26 +517,12 @@ impl PlayerProfile {
     /// cleared (`0x00633EC0` over 200 records), the flag bytes of [`reset_flags`](Self::reset_flags), `+0xA866` set,
     /// no save held or picked, `+0xA867`/`+0xA869` and the save name zero. The manager's state words (`+0xA858` on)
     /// are not held.
-    pub fn constructed() -> Self {
+    pub fn constructed() -> (Self, SaveList) {
         let mut p = PlayerProfile::default();
         p.reset_flags();
-        for r in &mut p.records {
-            r.clear();
-        }
-        p
-    }
-
-    /// `FUN_00634645` (`eax` = `profile+0x37E0`, from `0x00634640`, which adds `[0x0245D860]` = `0x37E0` to the profile):
-    /// the record constructor's body over all 200 entries.
-    pub fn clear_records(&mut self) {
-        for r in &mut self.records {
-            r.clear();
-        }
-    }
-
-    /// `FUN_006346B0` (`ecx` = the profile): the number of save-game entries whose byte `+0x48` is non-zero.
-    pub fn flagged_record_count(&self) -> i32 {
-        self.records.iter().filter(|r| r.present != 0).count() as i32
+        let mut saves = SaveList::default();
+        saves.clear_records();
+        (p, saves)
     }
 
     /// `FUN_006357A0` (the profile): the save name `auto_` + `_time64` as eight hex digits (`0x00BBD0CC`, `0x00BBD0D4`),
@@ -485,8 +538,8 @@ impl PlayerProfile {
     /// `FUN_00635720` (`eax` = the profile), the profile reset: zeroes the save header (`+0x28`..`+0x6F` but `+0x34` and
     /// the character `+0x61`), names the save ([`set_default_save_name`](Self::set_default_save_name)), zeroes `+0x25E`
     /// and `+0x25F`, sets `+0x30C` to 300, runs `0x006366C0` (not ported), then clears `+0xA867` when
-    /// [`flagged_record_count`](Self::flagged_record_count) is above 0. `time` is `_time64`'s low word.
-    pub fn reset(&mut self, time: u32) {
+    /// [`flagged_record_count`](SaveList::flagged_record_count) is above 0. `time` is `_time64`'s low word.
+    pub fn reset(&mut self, saves: &SaveList, time: u32) {
         self.play_time = 0;
         self.cash = 0;
         self.fuel = 0;
@@ -502,13 +555,14 @@ impl PlayerProfile {
         self.autosave_enabled = false;
         self.fuel_capacity = 300;
         println!("[unported] 0x006366C0 profile reset helper, run by the profile reset 0x00635720");
-        if self.flagged_record_count() > 0 {
+        if saves.flagged_record_count() > 0 {
             self.flag_a867 = 0;
         }
     }
 
     /// `FUN_006363B0` (the profile manager), the end of the save-file read: builds the save-game list from the 200 file
-    /// buffers (`[manager+8]`), which writes each entry of [`records`](Self::records).
+    /// buffers (`[manager+8]`), which writes each entry of [`saves`](SaveList). With no buffer table (`buffers` none,
+    /// `0x006363CC`) it returns at once.
     ///
     /// Per slot: no buffer leaves the entry without a save. A buffer whose header is not `4`, `0x3458` is rewritten as a
     /// new profile's; one of another Lua save version (`save_version`, `[0x0117604C]`) is bad. A bad slot with a file name
@@ -517,11 +571,18 @@ impl PlayerProfile {
     /// list is then sorted ([`SaveRecord::order`]), [`current_save`](Self::current_save) is 0 when it holds a save and
     /// -1 when not, a profile with no save name gets one, and `0x006366C0` runs (not ported). Answers whether a damaged
     /// entry was found, for which the exe queues message 3 once (`0x00EDB118`).
-    pub fn read_save_games(&mut self, buffers: &mut [Option<&mut SaveBuffer>], save_version: u32, time: u32) -> bool {
+    pub fn read_save_games(
+        &mut self,
+        saves: &mut SaveList,
+        buffers: Option<&mut [Option<&mut SaveBuffer>]>,
+        save_version: u32,
+        time: u32,
+    ) -> bool {
+        let Some(buffers) = buffers else { return false };
         let mut damaged = false;
         let mut newest: (i32, u32) = (0, 0);
         for i in 0..RECORD_COUNT {
-            self.records[i].present = 0;
+            saves.records[i].present = 0;
             let Some(Some(buf)) = buffers.get_mut(i) else { continue };
             if le32(&buf[..], 8) != 4 || le32(&buf[..], 0xC) != 0x3458 {
                 write_default_block(&mut buf[8..], save_version);
@@ -535,7 +596,7 @@ impl PlayerProfile {
             } else if le32(&buf[..], 0x10) != save_version {
                 buf[5] = 0;
             }
-            let r = &mut self.records[i];
+            let r = &mut saves.records[i];
             if buf[5] == 0 {
                 if r.name[0] != 0 {
                     r.present = 1;
@@ -559,8 +620,8 @@ impl PlayerProfile {
                 }
             }
         }
-        crt_qsort(&mut self.records, SaveRecord::order);
-        self.current_save = if self.records[0].present != 0 { 0 } else { -1 };
+        crt_qsort(&mut saves.records[..], SaveRecord::order);
+        self.current_save = if saves.records[0].present != 0 { 0 } else { -1 };
         if self.save_name[0] == 0 {
             self.set_default_save_name(time);
         }
@@ -575,7 +636,7 @@ impl PlayerProfile {
     /// is loaded from its buffer at once when it is the one held and `may_load`; otherwise it becomes
     /// [`pending_save`](Self::pending_save) and the manager goes to state 3 (`0x00634FA0`, not ported). Either way
     /// `0x006366C0` runs (not ported).
-    pub fn select_save(&mut self, slot: i32, buffers: &[Option<&SaveBuffer>], may_load: bool) -> SaveSelect {
+    pub fn select_save(&mut self, saves: &SaveList, slot: i32, buffers: &[Option<&SaveBuffer>], may_load: bool) -> SaveSelect {
         if slot == -1 {
             if may_load {
                 println!("[unported] 0x00634170 profile name to the movie, run by the save pick 0x00634280");
@@ -583,7 +644,7 @@ impl PlayerProfile {
             }
             return SaveSelect::Nothing;
         }
-        let Some(record) = usize::try_from(slot).ok().and_then(|i| self.records.get(i)) else {
+        let Some(record) = usize::try_from(slot).ok().and_then(|i| saves.records.get(i)) else {
             return SaveSelect::Nothing;
         };
         if record.present == 0 {
@@ -612,8 +673,8 @@ impl PlayerProfile {
     /// string of `0x00634810`) cut to 22 characters plus `_` and `_time64` as eight hex digits. Characters outside
     /// printable ASCII and `* | / : < > " ?` become `_`. The description the exe then writes (localised text and the
     /// save's date) is not ported. Answers false, writing nothing, when no entry is picked.
-    pub fn save_file_name(&self, out: &mut [u16; 32], profile_name: &[u16], time: u32) -> bool {
-        let Some(record) = usize::try_from(self.pending_save).ok().and_then(|i| self.records.get(i)) else {
+    pub fn save_file_name(&self, saves: &SaveList, out: &mut [u16; 32], profile_name: &[u16], time: u32) -> bool {
+        let Some(record) = usize::try_from(self.pending_save).ok().and_then(|i| saves.records.get(i)) else {
             return false;
         };
         // `0x0082BFF0`: up to 32 characters, a NUL, and the last word cleared.
@@ -654,7 +715,7 @@ impl PlayerProfile {
             }
         }
         out[31] = 0;
-        println!("[unported] 0x006358D0 save description (0x00464230 strings, 0x00636B60 date)");
+        println!("[unported] 0x006358D0 save description (0x00464230 strings, the date 0x00636B60 writes)");
         true
     }
 
