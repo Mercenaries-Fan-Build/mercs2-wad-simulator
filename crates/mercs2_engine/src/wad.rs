@@ -4,6 +4,7 @@
 //! (`type_id == 19`, primary), decompress the owning block, and slice out the model container
 //! (`type_hash == "model"`) — which is the UCFX container `mesh::build_from_container` consumes.
 
+use crate::asset::{mount_blocks_match, mount_carrier, MountCatalog};
 use mercs2_formats::ffcs::{load_ffcs_archive, FfcsArchive};
 use mercs2_formats::sges::{decompress_block, decompress_block_head};
 use mercs2_formats::types::TYPE_ID_ANIMATION;
@@ -94,20 +95,159 @@ fn type_table(file: &mut File, archive: &FfcsArchive) -> Result<Vec<u32>, String
     Ok((0..count).map(|i| archive.endian.u32(words, 4 * i)).collect())
 }
 
-/// The archive a hash lookup reads: the last mounted over `wad` that `holds` the asset, else `wad` itself.
-fn owner(wad: &mut Wad, holds: impl Fn(&Wad) -> bool) -> &mut Wad {
-    match wad.over.iter().rposition(holds) {
-        Some(i) => &mut wad.over[i],
-        None => wad,
+/// The priority of the port's load of an asset: 3, the first the asset manager walks (`0x874027`), whose block is
+/// the row's `_P000`.
+pub const LOAD_PRIORITY: usize = 3;
+
+/// A mounted archive as the mount stack's walks read it; its id is its place in the stack (retail's is the
+/// reader's file handle, `[reader+0x59C]`).
+struct Mounted<'a> {
+    wad: &'a Wad,
+    id: u32,
+}
+
+impl MountCatalog for Mounted<'_> {
+    fn reader_id(&mut self) -> u32 {
+        self.id
+    }
+    fn carries(&mut self, key: [u32; 2]) -> i32 {
+        key_lookup(self.wad, key)
+    }
+    fn names_block(&mut self, key: [u32; 2], block: u32, priority: u32) -> u32 {
+        u32::from(key_row(self.wad, key).is_some_and(|row| u32::from(row_block(row, priority as usize)) == block))
     }
 }
 
-impl Wad {
-    /// Whether this archive alone has an ASET row of `name_hash` as a `type_id` asset.
-    fn has_row(&self, name_hash: u32, type_id: u32) -> bool {
-        self.archive.aset.iter().any(|e| e.asset_hash == name_hash && e.type_id == type_id)
-    }
+fn mounted<'a>(stack: &[&'a Wad]) -> Vec<Mounted<'a>> {
+    stack.iter().enumerate().map(|(i, &wad)| Mounted { wad, id: i as u32 }).collect()
+}
 
+/// Which copy of an asset counts, for every reader: of the archives of `stack` (in mount order), the last mounted
+/// that carries `[name_hash, type_hash]` ([`mount_carrier`], the walk of the by-name requests `0x874A80` and
+/// `0x874990`), and the block its row names at priority 3, as `(place in stack, block)`. `None` when no archive
+/// carries the key, or the first that does names no `_P000` block for it.
+pub fn stack_winner(stack: &[&Wad], key: [u32; 2]) -> Option<(usize, u16)> {
+    let mut readers = mounted(stack);
+    let at = mount_carrier(&mut readers.iter_mut().collect::<Vec<_>>(), key)?;
+    key_row(stack[at], key).map(|row| (at, row_block(row, LOAD_PRIORITY)))
+}
+
+/// [`stack_winner`] for a list kept in lookup order, the last mounted first (`WadImages`, [`crate::asset::play_stack_paths`]):
+/// `(place in the list, block)`.
+pub fn lookup_winner(wads: &[Wad], key: [u32; 2]) -> Option<(usize, u16)> {
+    let stack: Vec<&Wad> = wads.iter().rev().collect();
+    stack_winner(&stack, key).map(|(at, block)| (wads.len() - 1 - at, block))
+}
+
+/// Whether the mounted `stack` creates the asset `[name_hash, type_hash]` from an entry of `block` of the archive
+/// at `src` ([`mount_blocks_match`], `0x874C70`, as `0x875D80` asks it of every entry of a block it has read).
+pub fn stack_creates(stack: &[&Wad], src: usize, block: u16, key: [u32; 2]) -> bool {
+    let mut readers = mounted(stack);
+    let mut readers: Vec<&mut Mounted> = readers.iter_mut().collect();
+    mount_blocks_match(&mut readers, 0, key, src as u32, u32::from(block), LOAD_PRIORITY as u32) & 0xFF != 0
+}
+
+/// `wad` and the archives over it, in mount order.
+fn stack_of(wad: &Wad) -> Vec<&Wad> {
+    std::iter::once(wad).chain(&wad.over).collect()
+}
+
+/// The archive at place `at` of [`stack_of`].
+fn stack_at(wad: &mut Wad, at: usize) -> &mut Wad {
+    match at {
+        0 => wad,
+        _ => &mut wad.over[at - 1],
+    }
+}
+
+/// Where the chunk of `type_hash` and, when `name` is given, of that name lies in a decompressed block.
+fn chunk_span(dec: &[u8], type_hash: u32, name: Option<u32>) -> Option<std::ops::Range<usize>> {
+    let (count, entries) = parse_block_entry_table(dec);
+    let mut offset = 4 + count as usize * 16;
+    for e in &entries {
+        let end = offset + e.chunk_size as usize;
+        if e.type_hash == type_hash && name.is_none_or(|n| e.name_hash == n) && end <= dec.len() {
+            return Some(offset..end);
+        }
+        offset = end;
+    }
+    None
+}
+
+/// The winning copy of `[name_hash, type_hash]` in `wad` and the archives over it: its block's bytes and the chunk's
+/// span in them. A block that holds no such chunk is an error, never a reason to read a lower archive.
+fn winning_chunk(
+    wad: &mut Wad,
+    name_hash: u32,
+    type_hash: u32,
+) -> Result<(std::sync::Arc<Vec<u8>>, std::ops::Range<usize>), String> {
+    let (at, block) = stack_winner(&stack_of(wad), [name_hash, type_hash])
+        .ok_or_else(|| format!("no ASET for 0x{name_hash:08X} of type 0x{type_hash:08X}"))?;
+    let owner = stack_at(wad, at);
+    let dec = cached_block(owner, block).map_err(|e| format!("block {block} of {}: {e}", owner.path))?;
+    let span = chunk_span(&dec, type_hash, Some(name_hash)).ok_or_else(|| {
+        format!("chunk type 0x{type_hash:08X} name 0x{name_hash:08X} not found in block {block} of {}", owner.path)
+    })?;
+    Ok((dec, span))
+}
+
+/// The blocks that hold the winning copies of every asset of `type_hash` that `wad` and the archives over it carry,
+/// as `(place of the archive, block)` for [`stack_block`]: what a scan of one asset class reads instead of one
+/// archive's blocks.
+pub fn stack_blocks_of_type(wad: &Wad, type_hash: u32) -> Vec<(usize, u16)> {
+    let stack = stack_of(wad);
+    let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash);
+    let names: std::collections::HashSet<u32> = stack
+        .iter()
+        .flat_map(|w| w.archive.aset.iter().filter(|e| Some(e.type_id) == type_id).map(|e| e.asset_hash))
+        .collect();
+    let mut blocks: Vec<(usize, u16)> = names.into_iter().filter_map(|n| stack_winner(&stack, [n, type_hash])).collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    blocks
+}
+
+/// Block `block` of the archive at place `at` (0 is `wad`, the rest the archives over it in mount order) with each
+/// entry's chunk taken from the copy that counts: an asset another archive of the stack wins gives that archive's
+/// chunk ([`stack_winner`]), and an entry whose key no row answers is left out (the exe creates nothing from it).
+/// For a reader of a whole `_P000` block by its index or path. An asset the block does not list is not added: ask
+/// for it by name.
+pub fn stack_block(wad: &mut Wad, at: usize, block: u16) -> Result<Vec<u8>, String> {
+    if at > wad.over.len() {
+        return Err(format!("no archive {at} over {}", wad.path));
+    }
+    let owner = stack_at(wad, at);
+    let dec = cached_block(owner, block)?;
+    let spans = mercs2_formats::ucfx::block_chunk_spans(&dec).map_err(|e| format!("block {block} of {}: {e}", owner.path))?;
+    let mut table = Vec::new();
+    let mut chunks = Vec::new();
+    let mut count = 0u32;
+    for (e, span) in &spans {
+        let Some((winner, from)) = stack_winner(&stack_of(wad), [e.name_hash, e.type_hash]) else { continue };
+        let held;
+        let bytes = if winner == at {
+            &dec[span.clone()]
+        } else {
+            let owner = stack_at(wad, winner);
+            held = cached_block(owner, from).map_err(|m| format!("block {from} of {}: {m}", owner.path))?;
+            let span = chunk_span(&held, e.type_hash, Some(e.name_hash)).ok_or_else(|| {
+                format!("chunk type 0x{:08X} name 0x{:08X} not found in block {from} of {}", e.type_hash, e.name_hash, owner.path)
+            })?;
+            &held[span]
+        };
+        for word in [e.name_hash, e.type_hash, e.field_c, bytes.len() as u32] {
+            table.extend_from_slice(&word.to_le_bytes());
+        }
+        chunks.extend_from_slice(bytes);
+        count += 1;
+    }
+    let mut out = count.to_le_bytes().to_vec();
+    out.extend(table);
+    out.extend(chunks);
+    Ok(out)
+}
+
+impl Wad {
     /// How many blocks the archive holds.
     pub fn block_count(&self) -> u16 {
         self.archive.paths.len() as u16
@@ -214,9 +354,11 @@ pub fn stack_paths(wad: &Wad) -> Vec<String> {
     std::iter::once(wad).chain(&wad.over).map(|w| w.path.clone()).collect()
 }
 
-/// Whether the archive, or one mounted over it, has an ASET row of `name_hash` as a `type_id` asset.
+/// Whether a request for `name_hash` as a `type_id` asset (an index of the archives' type table) finds a copy in
+/// the archive or one mounted over it ([`stack_winner`]).
 pub fn has_asset(wad: &Wad, name_hash: u32, type_id: u32) -> bool {
-    std::iter::once(wad).chain(&wad.over).any(|w| w.has_row(name_hash, type_id))
+    mercs2_formats::types::type_hash_for_type_id(type_id)
+        .is_some_and(|type_hash| stack_winner(&stack_of(wad), [name_hash, type_hash]).is_some())
 }
 
 /// The archive's identity (the path it was opened from) — the key for any per-archive cache.
@@ -254,22 +396,28 @@ pub fn aset_blocks_for_type_id(wad: &Wad, type_id: u32) -> Vec<u16> {
     v
 }
 
-/// The chunk of a singleton class, found as [`aset_blocks_for_type_id`] says the engine finds one. `None`
-/// when no block of this archive, nor of one mounted over it, carries the class, as a level with no trees
-/// has no `foliage`.
+/// The chunk of a singleton class: of the blocks [`aset_blocks_for_type_id`] names, the archives walked last
+/// mounted first, the first chunk of the class the stack creates ([`stack_creates`]). `None` when no archive of
+/// the stack carries the class, as a level with no trees has no `foliage`. Two assets of one class under different
+/// names are both created by the exe; the class alone cannot choose between them, so a caller that knows which it
+/// wants asks by name ([`extract_container_typed`]).
 pub fn singleton_chunk(wad: &mut Wad, type_hash: u32) -> Result<Option<Vec<u8>>, String> {
-    for over in wad.over.iter_mut().rev() {
-        if let Some(chunk) = singleton_chunk(over, type_hash)? {
-            return Ok(Some(chunk));
-        }
-    }
     let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash)
         .ok_or_else(|| format!("0x{type_hash:08X} is not an asset class"))?;
-    for block in aset_blocks_for_type_id(wad, type_id) {
-        let dec = cached_block(wad, block)?;
-        let spans = mercs2_formats::ucfx::block_chunk_spans(&dec).map_err(|e| format!("block {block}: {e}"))?;
-        if let Some((_, range)) = spans.iter().find(|(e, _)| e.type_hash == type_hash) {
-            return Ok(Some(dec[range.clone()].to_vec()));
+    for at in (0..=wad.over.len()).rev() {
+        for block in aset_blocks_for_type_id(stack_at(wad, at), type_id) {
+            if block == 0xFFFF {
+                continue;
+            }
+            let dec = cached_block(stack_at(wad, at), block)?;
+            let spans = mercs2_formats::ucfx::block_chunk_spans(&dec).map_err(|e| format!("block {block}: {e}"))?;
+            let stack = stack_of(wad);
+            let created = |e: &mercs2_formats::ucfx::BlockTableEntry| {
+                e.type_hash == type_hash && stack_creates(&stack, at, block, [e.name_hash, type_hash])
+            };
+            if let Some((_, range)) = spans.iter().find(|(e, _)| created(e)) {
+                return Ok(Some(dec[range.clone()].to_vec()));
+            }
         }
     }
     Ok(None)
@@ -374,23 +522,12 @@ pub fn model_span_in(decompressed: &[u8], name_hash: u32) -> Option<Vec<u8>> {
 }
 
 fn find_model_span(decompressed: &[u8], want: Option<u32>) -> Option<(usize, usize)> {
-    let (count, entries) = parse_block_entry_table(decompressed);
-    let mut offset = 4 + count as usize * 16;
-    for e in &entries {
-        let end = offset + e.chunk_size as usize;
-        if e.type_hash == MODEL_TYPE_HASH
-            && want.map_or(true, |w| e.name_hash == w)
-            && end <= decompressed.len()
-        {
-            return Some((offset, end));
-        }
-        offset = end;
-    }
-    None
+    chunk_span(decompressed, MODEL_TYPE_HASH, want).map(|s| (s.start, s.end))
 }
 
-/// Extract + decode the texture chunk `name_hash` from ONE specific block (not the ASET-resolved
-/// primary). For auditing texture streaming: the same texture hash appears in several blocks (a
+/// Extract + decode the texture chunk `name_hash` from ONE specific block of `wad` itself: the caller names the
+/// block, so nothing is chosen between archives. A caller that wants the copy the game shows asks
+/// [`extract_texture`]. For auditing texture streaming: the same texture hash appears in several blocks (a
 /// resident low-res tail in the model's block + finer mips in the c3 subtree's deeper blocks).
 ///
 /// The runtime registry keeps the FIRST block to register a hash, not the last: `FUN_004cc130` probes
@@ -418,58 +555,36 @@ pub fn tex_from_block(
     None
 }
 
-/// Cell prefix of a block path (`…\c33286_P000_Q3.block` → `c33286`), or None for non-cell blocks.
-/// c3 streaming blocks name their cell subtree before the `_P<level>` LOD suffix.
-fn block_cell_prefix(paths: &[String], blk: u16) -> Option<String> {
-    let p = paths.get(blk as usize)?;
-    let fname = p.rsplit(['\\', '/']).next()?;
-    let idx = fname.find("_P")?;
-    Some(fname[..idx].to_string())
+/// The blocks the winning row of `[name_hash, type_hash]` names, in block order, with its archive's place: `_P000`
+/// and the finer rungs `_P001` to `_P003` in use. The exe asks the same key at each priority from 3 down
+/// (`0x873FF0`), and each position answers [`row_block`].
+fn rung_blocks(wad: &Wad, name_hash: u32, type_hash: u32) -> Option<(usize, Vec<u16>)> {
+    let stack = stack_of(wad);
+    let (at, _) = stack_winner(&stack, [name_hash, type_hash])?;
+    let row = key_row(stack[at], [name_hash, type_hash])?;
+    let mut blocks: Vec<u16> = (0..=LOAD_PRIORITY).map(|priority| row_block(row, priority)).collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    Some((at, blocks))
 }
 
-/// Full-resolution texture extraction: the resident ASET block ships only a coarse mip tail; the
-/// higher mips stream from FINER LOD blocks in the SAME c3 cell subtree (`c33286_P000_Q3` resident →
-/// `c33286-…_P00N_Q(3-N)` finer, each a lone BODY chunk = one finer mip). Gather every BODY the hash
-/// carries across its subtree and assemble the full linear chain. Falls back to the resident (low-res)
-/// texture for non-cell/global textures that don't stream. See memory `world-streaming-spec` §6.
+/// Full-resolution texture extraction: the `_P000` block ships only a coarse mip tail; the higher mips stream from
+/// the finer blocks the asset's row names (`_P001` to `_P003`, each a lone BODY chunk = one finer mip). Gather
+/// every BODY and assemble the full linear chain; a texture with one rung is the `_P000` copy.
 pub fn extract_texture_hires(
     wad: &mut Wad,
     name_hash: u32,
 ) -> Result<mercs2_formats::texture::TextureData, String> {
-    let wad = owner(wad, |w| w.has_row(name_hash, mercs2_formats::types::TYPE_ID_TEXTURE));
     let resident = extract_texture(wad, name_hash)?;
-    // Resident block (primary texture ASET row, else any) → its cell subtree prefix.
-    let rblk = wad.archive.aset.iter()
-        .find(|e| e.asset_hash == name_hash && e.type_id == mercs2_formats::types::TYPE_ID_TEXTURE && e.is_primary())
-        .or_else(|| wad.archive.aset.iter().find(|e| e.asset_hash == name_hash && e.type_id == mercs2_formats::types::TYPE_ID_TEXTURE))
-        .map(|e| e.block_index());
-    let Some(rblk) = rblk else { return Ok(resident) };
-    let Some(prefix) = block_cell_prefix(&wad.archive.paths, rblk) else { return Ok(resident) };
-    let dash_prefix = format!("{prefix}-");
-
-    // Blocks in this cell subtree (the cell itself + finer descendants that append child cell ids).
-    let subtree: Vec<u16> = (0..wad.archive.paths.len() as u16)
-        .filter(|&b| match block_cell_prefix(&wad.archive.paths, b) {
-            Some(cp) => cp == prefix || cp.starts_with(&dash_prefix),
-            None => false,
-        })
-        .collect();
+    let ty = mercs2_formats::types::TYPE_HASH_TEXTURE;
+    let Some((at, blocks)) = rung_blocks(wad, name_hash, ty) else { return Ok(resident) };
+    let wad = stack_at(wad, at);
 
     let mut bodies: Vec<Vec<u8>> = Vec::new();
-    for b in subtree {
-        if let Some(dec) = decompress_block_index(wad, b).ok() {
-            let (count, entries) = parse_block_entry_table(&dec);
-            let mut off = 4 + count as usize * 16;
-            for e in &entries {
-                let end = off + e.chunk_size as usize;
-                if e.type_hash == mercs2_formats::types::TYPE_HASH_TEXTURE && e.name_hash == name_hash && end <= dec.len() {
-                    if let Some(body) = mercs2_formats::texture::texture_body(&dec[off..end]) {
-                        bodies.push(body);
-                    }
-                    break;
-                }
-                off = end;
-            }
+    for b in blocks {
+        let dec = cached_block(wad, b).map_err(|e| format!("texture 0x{name_hash:08X}: block {b} of {}: {e}", wad.path))?;
+        if let Some(body) = chunk_span(&dec, ty, Some(name_hash)).and_then(|s| mercs2_formats::texture::texture_body(&dec[s])) {
+            bodies.push(body);
         }
     }
     if bodies.len() <= 1 {
@@ -478,20 +593,21 @@ pub fn extract_texture_hires(
     Ok(mercs2_formats::texture::assemble_hires(resident.width, resident.height, resident.format, bodies))
 }
 
-/// Extract + decode a texture asset (DXT/BC bytes + dims) by its hash.
+/// Extract + decode a texture asset (DXT/BC bytes + dims) by its hash: the `_P000` copy of the archive that wins
+/// it ([`stack_winner`]).
 pub fn extract_texture(
     wad: &mut Wad,
     name_hash: u32,
 ) -> Result<mercs2_formats::texture::TextureData, String> {
-    let wad = owner(wad, |w| w.has_row(name_hash, mercs2_formats::types::TYPE_ID_TEXTURE));
-    mercs2_formats::texture::extract_texture(&mut wad.file, &wad.archive, name_hash)
+    let dec = winning_chunk(wad, name_hash, mercs2_formats::types::TYPE_HASH_TEXTURE)?;
+    mercs2_formats::texture::parse_texture_container(&dec.0[dec.1]).map_err(|e| format!("texture 0x{name_hash:08X}: {e}"))
 }
 
 /// The real loading-screen background from `shell.wad` (sibling of the given `vz.wad`):
 /// the `lti_precache1` plate (2048x1024 DXT1, hash 0x7329D083), cropped to its content.
 pub fn shell_loading_plate(vz_wadpath: &str) -> Result<mercs2_formats::texture::TextureData, String> {
     let shell = std::path::Path::new(vz_wadpath).with_file_name("shell.wad");
-    let mut wad = open(&shell.to_string_lossy())?;
+    let mut wad = crate::asset::open_level_stack(&shell.to_string_lossy())?;
     let hash = mercs2_formats::hash::pandemic_hash_m2("lti_precache1");
     let td = extract_texture(&mut wad, hash)?;
     Ok(crop_loading_plate(td))
@@ -648,29 +764,14 @@ pub fn has_scrub(wad: &Wad, name_hash: u32) -> bool {
     has_asset(wad, name_hash, SCRUB_ASET_TYPE_ID)
 }
 
-/// Extract the UCFX model container for `name_hash` via its ASET block. Prefers the PRIMARY model
-/// entry, but falls back to a SUB-ENTRY (`is_primary == false`) — the instanced world content
-/// (trees/rocks/bushes/lamps like `jungle_env_plantlarge04`) is a shared model carried as a sub-entry
-/// in another block, not a primary asset; those were previously unresolvable.
+/// The UCFX model container for `name_hash`: the `_P000` copy of the archive that wins it ([`stack_winner`]).
+/// The instanced world content (trees, rocks, lamps such as `jungle_env_plantlarge04`) is a shared model carried
+/// in another asset's block; its row names that block like any other.
 pub fn extract_container(wad: &mut Wad, name_hash: u32) -> Result<Vec<u8>, String> {
-    let wad = owner(wad, |w| w.has_row(name_hash, MODEL_ASET_TYPE_ID));
-    let block = wad
-        .archive
-        .aset
-        .iter()
-        .find(|e| e.asset_hash == name_hash && e.type_id == MODEL_ASET_TYPE_ID && e.is_primary())
-        .or_else(|| {
-            wad.archive
-                .aset
-                .iter()
-                .find(|e| e.asset_hash == name_hash && e.type_id == MODEL_ASET_TYPE_ID)
-        })
-        .map(|e| e.block_index())
-        .ok_or_else(|| format!("no model ASET for 0x{name_hash:08X}"))?;
-    let dec = cached_block(wad, block)?;
-    let (s, e) = find_model_span(&dec, Some(name_hash))
-        .ok_or_else(|| format!("model 0x{name_hash:08X} not found in block {block}"))?;
-    Ok(dec[s..e].to_vec())
+    if stack_winner(&stack_of(wad), [name_hash, MODEL_TYPE_HASH]).is_none() {
+        return Err(format!("no model ASET for 0x{name_hash:08X}"));
+    }
+    extract_container_typed(wad, name_hash, MODEL_TYPE_HASH)
 }
 
 /// One rung of a model's on-disk LOD chain: the block it lives in and its container bytes.
@@ -681,49 +782,20 @@ pub struct ModelLod {
     pub container: Vec<u8>,
 }
 
-/// A model's FULL LOD chain, coarsest first. `extract_container` returns only the primary ASET
-/// block, which for every vehicle is the COARSEST rung — a low-poly proxy skinned `*_lod_dm`. The
-/// finer rungs stream from sibling blocks named `<model>_P00N_Q(3-N)`, the same c3 LOD-block scheme
-/// that carries a texture's higher mips (see [`extract_texture_hires`]). A tank's resident block
-/// holds 4,435 triangles; its `_P002_Q1` block holds 28,620. Characters ship a single block and have
-/// no chain. Coarse rungs carry per-mesh LOD masks; the streamed rungs do not — their rung IS the
-/// block.
+/// A model's FULL LOD chain, coarsest first. `extract_container` returns only the `_P000` block's, which for
+/// every vehicle is the COARSEST rung — a low-poly proxy skinned `*_lod_dm`. The finer rungs are in the blocks the
+/// asset's row names (`_P001` to `_P003`), as a texture's higher mips are (see [`extract_texture_hires`]). A
+/// tank's resident block holds 4,435 triangles; its `_P002_Q1` block holds 28,620. Characters ship a single block
+/// and have no chain. Coarse rungs carry per-mesh LOD masks; the streamed rungs do not — their rung IS the block.
 pub fn extract_model_lods(wad: &mut Wad, name_hash: u32) -> Result<Vec<ModelLod>, String> {
-    let wad = owner(wad, |w| w.has_row(name_hash, MODEL_ASET_TYPE_ID));
-    let resident = wad
-        .archive
-        .aset
-        .iter()
-        .find(|e| e.asset_hash == name_hash && e.type_id == MODEL_ASET_TYPE_ID && e.is_primary())
-        .or_else(|| {
-            wad.archive
-                .aset
-                .iter()
-                .find(|e| e.asset_hash == name_hash && e.type_id == MODEL_ASET_TYPE_ID)
-        })
-        .map(|e| e.block_index())
-        .ok_or_else(|| format!("no model ASET for 0x{name_hash:08X}"))?;
-
-    // The chain is the resident block's cell subtree: the cell itself plus finer descendants, which
-    // append child cell ids (`c31664` -> `c31664-c20959`). Model-named blocks share the bare stem.
-    let stem = block_lod_stem(&wad.archive.paths, resident);
-    let candidates: Vec<u16> = match &stem {
-        None => vec![resident],
-        Some(s) => {
-            let dashed = format!("{s}-");
-            (0..wad.archive.paths.len() as u16)
-                .filter(|&b| match block_lod_stem(&wad.archive.paths, b) {
-                    Some(c) => c == *s || c.starts_with(&dashed),
-                    None => false,
-                })
-                .collect()
-        }
-    };
+    let (at, blocks) =
+        rung_blocks(wad, name_hash, MODEL_TYPE_HASH).ok_or_else(|| format!("no model ASET for 0x{name_hash:08X}"))?;
+    let wad = stack_at(wad, at);
 
     let mut lods: Vec<ModelLod> = Vec::new();
-    for b in candidates {
+    for b in blocks {
         let level = block_lod_level(&wad.archive.paths, b).unwrap_or(0);
-        let Ok(dec) = decompress_block_index(wad, b) else { continue };
+        let dec = cached_block(wad, b).map_err(|e| format!("model 0x{name_hash:08X}: block {b} of {}: {e}", wad.path))?;
         if let Some(container) = model_span_in(&dec, name_hash) {
             lods.push(ModelLod { block: b, level, container });
         }
@@ -735,13 +807,6 @@ pub fn extract_model_lods(wad: &mut Wad, name_hash: u32) -> Result<Vec<ModelLod>
     Ok(lods)
 }
 
-/// Stem of a LOD block path: `ch_veh_tank_ztz98_P002_Q1.block` -> `ch_veh_tank_ztz98`, and
-/// `c31664-c20959_P001_Q2.block` -> `c31664-c20959`. None if the block isn't `_P<level>_Q<n>`-named.
-fn block_lod_stem(paths: &[String], blk: u16) -> Option<String> {
-    let f = paths.get(blk as usize)?.rsplit(['\\', '/']).next()?;
-    Some(f[..f.find("_P")?].to_string())
-}
-
 /// The `N` in a `_P00N_` block name — the LOD rung, 0 = coarsest/resident.
 fn block_lod_level(paths: &[String], blk: u16) -> Option<u8> {
     let f = paths.get(blk as usize)?.rsplit(['\\', '/']).next()?;
@@ -750,95 +815,118 @@ fn block_lod_level(paths: &[String], blk: u16) -> Option<u8> {
     digits.parse().ok()
 }
 
-/// Extract a container chunk of a given CHDR class `chunk_type` (e.g. the `0x7C569307` terrainmesh)
-/// by its asset hash: every ASET row for the hash names a block, primary rows first; the first of
-/// those blocks whose entry table holds a chunk with `type_hash == chunk_type` and the name gives it.
+/// The asset `[name_hash, chunk_type]` (e.g. a `0x7C569307` terrainmesh): its chunk in the `_P000` block of the
+/// archive that wins it ([`stack_winner`]).
 ///
-/// One name can be several assets of different types — `italian` in `Italian.wad` is a music state
-/// map and a script in block 24 and the string table in block 29 — so the first primary row is not
-/// necessarily this type's. Not every asset carries a PRIMARY row (the `vo_stream.english` wavebank
-/// is only reachable through a plain row), so plain rows are tried too.
+/// The type is part of the name: `italian` in `Italian.wad` is a music state map and a script in block 24 and the
+/// string table in block 29, each found by its own row.
 pub fn extract_container_typed(
     wad: &mut Wad,
     name_hash: u32,
     chunk_type: u32,
 ) -> Result<Vec<u8>, String> {
-    if let Some(type_id) = mercs2_formats::types::type_id_for_type_hash(chunk_type) {
-        if let Some(over) = wad.over.iter_mut().rev().find(|w| w.has_row(name_hash, type_id)) {
-            return extract_container_typed(over, name_hash, chunk_type);
-        }
-    }
-    let mut blocks: Vec<u16> = Vec::new();
-    for primary in [true, false] {
-        for e in wad.archive.aset.iter().filter(|e| e.asset_hash == name_hash && e.is_primary() == primary) {
-            if !blocks.contains(&e.block_index()) {
-                blocks.push(e.block_index());
-            }
-        }
-    }
-    if blocks.is_empty() {
-        return Err(format!("no ASET for 0x{name_hash:08X}"));
-    }
-    for &block in &blocks {
-        let dec = cached_block(wad, block)?;
-        let (count, entries) = mercs2_formats::ucfx::parse_block_entry_table(&dec);
-        let mut pos = 4 + count as usize * 16;
-        for e in &entries {
-            let end = pos + e.chunk_size as usize;
-            if e.type_hash == chunk_type && e.name_hash == name_hash && end <= dec.len() {
-                return Ok(dec[pos..end].to_vec());
-            }
-            pos = end;
-        }
-    }
-    Err(format!("chunk type 0x{chunk_type:08X} name 0x{name_hash:08X} not found in blocks {blocks:?}"))
+    winning_chunk(wad, name_hash, chunk_type).map(|(dec, span)| dec[span].to_vec())
 }
 
-/// [`extract_container_typed`] for every name of `names` at once: one pass over the ASET rows and each block
-/// decompressed once. A name the archive does not carry, or whose blocks hold no chunk of that type, is absent from
-/// the answer.
+/// [`extract_container_typed`] for every name of `names` at once, each block decompressed once. A name no archive
+/// carries, or whose winning block holds no chunk of that type, is absent from the answer.
 pub fn extract_containers_typed(
     wad: &mut Wad,
     names: &std::collections::HashSet<u32>,
     chunk_type: u32,
 ) -> Result<std::collections::HashMap<u32, Vec<u8>>, String> {
-    use std::collections::HashMap;
-    let mut order: HashMap<u32, Vec<u16>> = HashMap::new();
-    for primary in [true, false] {
-        for e in wad.archive.aset.iter().filter(|e| e.is_primary() == primary && names.contains(&e.asset_hash)) {
-            let blocks = order.entry(e.asset_hash).or_default();
-            if !blocks.contains(&e.block_index()) {
-                blocks.push(e.block_index());
+    let mut wanted: std::collections::BTreeMap<(usize, u16), Vec<u32>> = std::collections::BTreeMap::new();
+    let stack = stack_of(wad);
+    for &name in names {
+        if let Some(at) = stack_winner(&stack, [name, chunk_type]) {
+            wanted.entry(at).or_default().push(name);
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for ((at, block), names) in wanted {
+        let dec = cached_block(stack_at(wad, at), block)?;
+        for name in names {
+            if let Some(span) = chunk_span(&dec, chunk_type, Some(name)) {
+                out.insert(name, dec[span].to_vec());
             }
         }
-    }
-    let mut blocks: Vec<u16> = order.values().flatten().copied().collect();
-    blocks.sort_unstable();
-    blocks.dedup();
-    let mut chunks: HashMap<(u16, u32), Vec<u8>> = HashMap::new();
-    for block in blocks {
-        let dec = cached_block(wad, block)?;
-        let (count, entries) = mercs2_formats::ucfx::parse_block_entry_table(&dec);
-        let mut pos = 4 + count as usize * 16;
-        for e in &entries {
-            let end = pos + e.chunk_size as usize;
-            if e.type_hash == chunk_type && names.contains(&e.name_hash) && end <= dec.len() {
-                chunks.entry((block, e.name_hash)).or_insert_with(|| dec[pos..end].to_vec());
-            }
-            pos = end;
-        }
-    }
-    let mut out = HashMap::new();
-    for (name, blocks) in order {
-        if let Some(c) = blocks.iter().find_map(|&b| chunks.remove(&(b, name))) {
-            out.insert(name, c);
-        }
-    }
-    // Mount order: the last mounted archive's copy is the one that stays.
-    for over in &mut wad.over {
-        out.extend(extract_containers_typed(over, names, chunk_type)?);
     }
     Ok(out)
+}
+
+/// Every reader of one asset answers the same copy ([`stack_winner`]), over archives built in memory.
+#[cfg(test)]
+mod stack_tests {
+    use super::*;
+    use crate::registry::tests::{archive, archive_edited, block, row, TestBlock};
+    use mercs2_formats::types::{TYPE_HASH_MODEL as MODEL, TYPE_HASH_TEXTURE as TEX, TYPE_HASH_WATERMAP as WATER};
+
+    fn held() -> TestBlock {
+        (
+            block(&[(0xAA, MODEL, b"base"), (0xBB, MODEL, b"only base"), (0xCC, TEX, b"no row"), (0x11, WATER, b"base water")]),
+            vec![row(0xAA, MODEL, 0xFFFF), row(0xBB, MODEL, 0xFFFF), row(0x11, WATER, 0xFFFF)],
+        )
+    }
+
+    fn patched() -> TestBlock {
+        (
+            block(&[(0x11, WATER, b"patch water"), (0xAA, MODEL, b"patch"), (0xDD, MODEL, b"new")]),
+            vec![row(0x11, WATER, 0xFFFF), row(0xAA, MODEL, 0xFFFF), row(0xDD, MODEL, 0xFFFF)],
+        )
+    }
+
+    fn stack(tag: &str, over: Wad) -> Wad {
+        let mut w = archive(tag, &[held()]);
+        w.over = vec![over];
+        w
+    }
+
+    #[test]
+    fn each_reader_gives_the_copy_of_the_last_archive_that_carries_the_asset() {
+        let mut w = stack("stack_base", archive("stack_patch", &[patched()]));
+        assert_eq!(extract_container(&mut w, 0xAA).unwrap(), b"patch");
+        assert_eq!(extract_container(&mut w, 0xBB).unwrap(), b"only base");
+        let lods: Vec<_> = extract_model_lods(&mut w, 0xAA).unwrap().into_iter().map(|l| l.container).collect();
+        assert_eq!(lods, [b"patch".to_vec()]);
+        let many = extract_containers_typed(&mut w, &[0xAA, 0xBB, 0xDD, 0xEE].into(), MODEL).unwrap();
+        assert_eq!(many.len(), 3);
+        assert_eq!(many[&0xAA], b"patch");
+        assert_eq!(singleton_chunk(&mut w, WATER).unwrap().unwrap(), b"patch water");
+        assert!(has_model(&w, 0xDD) && !has_model(&w, 0xEE));
+        assert_eq!(stack_blocks_of_type(&w, MODEL), [(0, 0), (1, 0)]);
+        // The block with its entries replaced: the entry no row names is left out, the patch's new model not added.
+        let want = block(&[(0xAA, MODEL, b"patch"), (0xBB, MODEL, b"only base"), (0x11, WATER, b"patch water")]);
+        assert_eq!(stack_block(&mut w, 0, 0).unwrap(), *want);
+        assert_eq!(stack_block(&mut w, 1, 0).unwrap(), *patched().0);
+        assert!(stack_block(&mut w, 2, 0).is_err());
+    }
+
+    #[test]
+    fn a_list_in_lookup_order_gives_the_same_winner() {
+        let wads = [archive("lookup_patch", &[patched()]), archive("lookup_base", &[held()])];
+        assert_eq!(lookup_winner(&wads, [0xAA, MODEL]), Some((0, 0)));
+        assert_eq!(lookup_winner(&wads, [0xBB, MODEL]), Some((1, 0)));
+        assert_eq!(lookup_winner(&wads, [0xEE, MODEL]), None);
+    }
+
+    /// A row naming no `_P000` block ends the walk, and a winning block without the chunk is an error: neither falls
+    /// to a lower archive.
+    #[test]
+    fn a_winner_that_cannot_give_the_chunk_is_not_replaced_by_a_lower_archive() {
+        let no_p000 = |bytes: &mut [u8]| {
+            let aset = u32::from_le_bytes(bytes[0x34..0x38].try_into().unwrap()) as usize;
+            bytes[aset + 0xA..aset + 0xC].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        };
+        let over = || [(block(&[(0xAA, MODEL, b"patch")]), vec![row(0xAA, MODEL, 0xFFFF)])];
+        let mut w = stack("hole_base2", archive_edited("hole_over", &over(), no_p000));
+        assert!(!has_model(&w, 0xAA));
+        assert!(extract_container(&mut w, 0xAA).is_err());
+
+        let empty = (block(&[(0x99, TEX, b"x")]), vec![row(0xAA, MODEL, 0xFFFF)]);
+        let mut w = stack("empty_base", archive("empty_over", &[empty]));
+        let e = extract_container(&mut w, 0xAA).unwrap_err();
+        assert!(e.contains("not found in block 0"), "{e}");
+    }
 }
 
 #[cfg(all(test, feature = "retail"))]
