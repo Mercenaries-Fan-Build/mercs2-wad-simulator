@@ -8,6 +8,7 @@ use mercs2_core::d3dx;
 use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
 use mercs2_formats::spawner_record::SpawnerRecord;
+use mercs2_physics::hkp::sse::{add, mul, sub};
 
 use crate::adjust::{SpawnerAdjust, ADJUST_GROUPS};
 
@@ -107,8 +108,69 @@ pub struct EffectTransform {
     pub rotation: [f32; 4],
 }
 
+/// A transform with its `+0x0C` word: every write of a transform stamps it (`0x824790`: `max_u(dst, src) + 1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StampedTransform {
+    pub at: EffectTransform,
+    pub serial: u32,
+}
+
+impl StampedTransform {
+    /// `0x824790` (`eax` = the destination, `ecx` = `self`): the destination after the copy, when its `+0x0C` was `serial`.
+    fn copied_over(self, serial: u32) -> StampedTransform {
+        StampedTransform { at: self.at, serial: serial.max(self.serial).wrapping_add(1) }
+    }
+}
+
+/// What `0x4E3CD0` asks of the owner: each method is one callee of the exe function.
+pub trait SpawnOwner {
+    /// `0x665AF0` (`edi` = the owner, `esi` = the transform): the owner's transform, `None` when it has none.
+    fn owner_frame(&mut self, owner: u32) -> Option<StampedTransform>;
+    /// `0x6886A0` (`eax` = the owner, `edi` = the matrix, `[esp]` = the hash): the world matrix of the owner's hardpoint
+    /// `hash`, `None` when the exe answers 0.
+    fn hardpoint_matrix(&mut self, owner: u32, hash: u32) -> Option<[f32; 16]>;
+}
+
+/// How `0x4E3CD0` ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpawnTransform {
+    /// `al` = 0, nothing written: the owner has no transform.
+    NoOwner,
+    /// `al` = 0, the transform written is the owner's: the owner has no hardpoint of the spawner's name.
+    NoHardPoint(StampedTransform),
+    /// `al` = 1.
+    Built(StampedTransform),
+}
+
+/// `0x824EF0` / the middle of `0x824C00`: `v` rotated by the normalised quaternion, through
+/// `D3DXQuaternionNormalize`, `D3DXMatrixRotationQuaternion` and `D3DXVec3TransformNormal`.
+fn rotated(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let m = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(q));
+    let matrix = [m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 1.0];
+    d3dx::vec3_transform_normal(v, &matrix)
+}
+
+/// `0x824C00` (`edi` = the frame, `[esp+4]` = the local transform): puts the local position and rotation on the frame.
+/// The position moves by the local position rotated by the frame's rotation; the rotation becomes the quaternion
+/// product in the exe's order of terms (`0x824C88..0x824D68`).
+fn compose(frame: &mut EffectTransform, position: [f32; 3], rotation: [f32; 4]) {
+    let moved = rotated(frame.rotation, position);
+    for (p, m) in frame.position.iter_mut().zip(moved) {
+        *p = add(*p, m);
+    }
+    let [ax, ay, az, aw] = rotation;
+    let [bx, by, bz, bw] = frame.rotation;
+    // the first operand of each operation is the instruction's destination, whose NaN it keeps
+    frame.rotation = [
+        add(sub(add(mul(ax, bw), mul(bx, aw)), mul(bz, ay)), mul(az, by)),
+        sub(add(add(mul(bz, ax), mul(ay, bw)), mul(by, aw)), mul(az, bx)),
+        add(add(sub(mul(bz, aw), mul(by, ax)), mul(ay, bx)), mul(az, bw)),
+        sub(sub(sub(mul(bw, aw), mul(bx, ax)), mul(by, ay)), mul(bz, az)),
+    ];
+}
+
 /// What `0x4E0CA0` asks of the world outside the spawner.
-pub trait WakeupEffects {
+pub trait WakeupEffects: SpawnOwner {
     /// `0x649440` (`eax` = `0xDF8108`, `ecx` = `0x9FA60C2C`, `[esp]` = the owner): whether the pool holds a row for the owner.
     fn window_marker(&mut self, owner: u32) -> bool;
     /// `0x497180` (stdcall: a zero word's address, the position, the normal, [`WINDOW_HIT_EFFECT`], the owner, 0, 0): the hit
@@ -120,11 +182,6 @@ pub trait WakeupEffects {
     /// Unported: the default logs it.
     fn spawn_effect(&mut self, _effect: u32, _at: &EffectTransform) {
         eprintln!("[unported] 0x006746D0");
-    }
-    /// `0x4E3CD0` (cdecl: the transform block, the spawner): the owner's transform when no transform is given. Unported: the
-    /// default logs it.
-    fn owner_transform(&mut self, _spawner: u32) {
-        eprintln!("[unported] 0x004E3CD0");
     }
 }
 
@@ -489,33 +546,67 @@ impl RuntimeSpawner {
         respawn.items.push(id);
     }
 
-    /// `FUN_004E0CA0` (`eax` = the spawner, `ecx` = `transform`, `id` the spawner's identity): plays the spawner's effects at
-    /// `transform`. Nothing happens for a spawner that is neither a [`flags::WINDOW`] one nor has a
-    /// [`Self::wakeup_effect`]. With no transform the owner's (`0x4E3CD0`, unported: reported through
-    /// [`WakeupEffects::owner_transform`] and the rest, which needs it, is left out). A window spawner whose owner has no
-    /// marker row ([`WakeupEffects::window_marker`]) plays the hit effect [`WINDOW_HIT_EFFECT`] at the transform's position
+    /// `FUN_004E3CD0` (cdecl `out`, the spawner): where the spawner spawns. `serial` is `out`'s `+0x0C` word on entry. A
+    /// [`flags::PATH`] spawner takes the owner's transform; an [`flags::IGNORE_MODEL`] one puts its own local transform
+    /// on the owner's; any other puts it on the owner's hardpoint [`Self::hard_point`] (`0x8244D0` of its matrix), and
+    /// takes the owner's transform, answering 0, when the owner has no such hardpoint. The composed transform starts as
+    /// the identity of `0x42C1E0` with the anchor's rotation, takes the local transform (`0x824C00`), then the anchor's
+    /// position is added. The exe's null spawner answers 0; here the spawner is always there.
+    pub fn spawn_transform(&self, serial: u32, world: &mut impl SpawnOwner) -> SpawnTransform {
+        let Some(owner) = world.owner_frame(self.owner) else { return SpawnTransform::NoOwner };
+        if self.flags & flags::PATH != 0 {
+            return SpawnTransform::Built(owner.copied_over(serial));
+        }
+        let anchor = if self.flags & flags::IGNORE_MODEL != 0 {
+            owner.at
+        } else {
+            let Some(m) = world.hardpoint_matrix(self.owner, self.hard_point) else {
+                return SpawnTransform::NoHardPoint(owner.copied_over(serial));
+            };
+            EffectTransform { position: [m[12], m[13], m[14]], rotation: d3dx::matrix_to_quaternion(&m) }
+        };
+        let mut at = EffectTransform { position: [0.0; 3], rotation: anchor.rotation };
+        compose(&mut at, self.position, self.rotation);
+        for (p, a) in at.position.iter_mut().zip(anchor.position) {
+            *p = add(*p, a);
+        }
+        // `0x42C1E0` and `0x4E3D71` stamp the word once each.
+        SpawnTransform::Built(StampedTransform { at, serial: serial.wrapping_add(2) })
+    }
+
+    /// `FUN_004E0CA0` (`eax` = the spawner, `ecx` = `transform`): plays the spawner's effects at `transform`. Nothing
+    /// happens for a spawner that is neither a [`flags::WINDOW`] one nor has a [`Self::wakeup_effect`]. With no transform
+    /// it takes [`Self::spawn_transform`]'s, whether or not that answered 0; for an owner with no transform the exe goes
+    /// on with the unwritten stack block, and here nothing plays. A window spawner whose owner has no marker row ([`WakeupEffects::window_marker`]) plays the hit effect [`WINDOW_HIT_EFFECT`] at the transform's position
     /// moved by `(0.25, 1.4, 0)` rotated by the normalised rotation (`0x824EF0`: `D3DXQuaternionNormalize`,
     /// `D3DXMatrixRotationQuaternion`, `D3DXVec3TransformNormal`), with the forward axis of the raw rotation as its normal
     /// (`2 / |q|²` times `(qy qw + qx qz, qy qz - qx qw, qw² + qz²) - (0, 0, 1)`); then the wakeup effect plays at the
     /// transform when there is one.
-    pub fn play_wakeup_effect(&self, id: u32, transform: Option<&EffectTransform>, world: &mut impl WakeupEffects) {
+    pub fn play_wakeup_effect(&self, transform: Option<&EffectTransform>, world: &mut impl WakeupEffects) {
         let window = self.flags & flags::WINDOW != 0;
         if !window && self.wakeup_effect == 0 {
             return;
         }
-        let Some(at) = transform else {
-            world.owner_transform(id);
-            return;
+        let built;
+        let at = match transform {
+            Some(at) => at,
+            // the block is unwritten stack before the call, so its word starts from no known value
+            None => match self.spawn_transform(0, world) {
+                SpawnTransform::NoOwner => return,
+                SpawnTransform::NoHardPoint(t) | SpawnTransform::Built(t) => {
+                    built = t.at;
+                    &built
+                }
+            },
         };
         if window && !world.window_marker(self.owner) {
             let [qx, qy, qz, qw] = at.rotation;
-            let m = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(at.rotation));
-            let matrix = [m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 1.0];
-            let offset = d3dx::vec3_transform_normal(WINDOW_OFFSET, &matrix);
+            let offset = rotated(at.rotation, WINDOW_OFFSET);
             let scale = TWO / (qx * qx + qy * qy + qz * qz + qw * qw);
             let (a, b) = (qw * scale, qz * scale);
             let normal = [qy * a + qx * b, qy * b - qx * a, (qw * a + qz * b) - ONE];
-            let position = [at.position[0] + offset[0], at.position[1] + offset[1], at.position[2] + offset[2]];
+            // `0x4E0DDC`, `0x4E0DEE`, `0x4E0E14`: the offset is the destination of each sum
+            let position = [add(offset[0], at.position[0]), add(offset[1], at.position[1]), add(offset[2], at.position[2])];
             world.hit_effect(position, normal, self.owner);
         }
         if self.wakeup_effect != 0 {
