@@ -81,6 +81,7 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::{Case, Vectors};
+use mercs2_net::event_queue::{EventQueue, Post0, Post1, QueueHost, ENTRIES_AT, ENTRY_BYTES, PAYLOAD_BYTES};
 use mercs2_net::net_state::{ChannelSlot, NetStateTable, PumpFlags, PumpHost, PumpMessage};
 use support::{arg, calls, load, returned, word};
 
@@ -92,6 +93,115 @@ fn callee_word(queued: u32, local: u32) -> u32 {
         .find(|c| c.input_u32(0) == queued && word(&c.inputs[1], 0) == local)
         .map(|c| word(&c.outputs[0], 0))
         .unwrap_or_else(|| panic!("006d3a10.vec has no case for word 0x{queued:08X}, local 0x{local:08X}"))
+}
+
+/// A post's one callee, `0x6D3A10`; a post calls no other method.
+struct Poster;
+
+impl QueueHost for Poster {
+    fn entry_init(&mut self, index: u32) {
+        panic!("a post initialised entry {index}");
+    }
+    fn entry_shutdown(&mut self, index: u32) {
+        panic!("a post shut entry {index} down");
+    }
+    fn release_id(&mut self, id: i32) {
+        panic!("a post released id {id}");
+    }
+    fn player_count(&mut self) -> i32 {
+        panic!("a post counted the players");
+    }
+    fn entry_serve(&mut self, index: u32) {
+        panic!("a post served entry {index}");
+    }
+    fn entry_receive(&mut self, index: u32) {
+        panic!("a post received entry {index}");
+    }
+    fn object_word(&mut self, arg: u32, local: &mut u32) -> u32 {
+        *local = callee_word(arg, *local);
+        *local
+    }
+}
+
+/// One post on an empty queue, the record and the local below it started as the stack word, against the exe's entry 5 (the
+/// cursor's) byte for byte. Returns the word each case stored at record `+0x30`.
+fn check_post(text: &str, post: &dyn Fn(&mut EventQueue, &[u32], &mut [u8; PAYLOAD_BYTES], u32, &mut u16) -> u16) -> Vec<u32> {
+    let v = load(text, "0x006c7190");
+    let mut stored = Vec::new();
+    for c in returned(&v) {
+        let residue = word(arg(&v, c, "residue"), 0);
+        let inputs: Vec<u32> = (0..).map_while(|i| (c.inputs[i].len() == 4).then(|| c.input_u32(i))).collect();
+        let mut local = [0u8; PAYLOAD_BYTES];
+        for chunk in local.chunks_mut(4) {
+            chunk.copy_from_slice(&residue.to_le_bytes());
+        }
+        let mut q = EventQueue::default();
+        let mut cursor = 5u16;
+        let index = post(&mut q, &inputs, &mut local, residue, &mut cursor);
+        // the exe returns the claimed entry's address
+        let entry_at = 0x014F_F4A0 + (ENTRIES_AT + ENTRY_BYTES * usize::from(index)) as u32;
+        assert_eq!(c.output_u32(1), entry_at, "case {}: the claimed entry", c.index);
+        assert_eq!(index, 5, "case {}: the captured entry", c.index);
+        let exe = &c.outputs[0];
+        let entry = &q.entries[5];
+        assert_eq!(exe.len(), ENTRY_BYTES, "case {}: one entry captured", c.index);
+        assert_eq!(entry.payload[..], exe[4..4 + PAYLOAD_BYTES], "case {}: the record", c.index);
+        assert_eq!(entry.flags_84, exe[0x84], "case {}: +0x84", c.index);
+        stored.push(word(&entry.payload, 0x30));
+    }
+    stored
+}
+
+/// `0x6C83D0` with the stack word chosen: a plain `a.a24` is stored with that word's bit 31, a tagged one as it is, 0 as
+/// 0; with `has` 0 the word stays the stack's.
+#[test]
+fn fn_006c83d0_residue_post_kind0() {
+    let stored = check_post(include_str!("fn_vectors/006c83d0_residue.vec"), &|q, w, local, residue, cursor| {
+        // eax, ecx, the queue, then the fields of `Post0`
+        let a = &w[3..];
+        let p = Post0 {
+            a0c: a[0],
+            a10: a[1],
+            a14: a[2],
+            a18: a[3] as u8,
+            a1c: a[4] as u8,
+            a20: a[5] as u8,
+            a24: a[6],
+            a28: a[7],
+            a2c: a[8],
+            a30: a[9] as u8,
+            a34: a[10] as u8,
+            a38: a[11] as u8,
+            a3c: a[12],
+            a40: a[13] as u8,
+        };
+        q.post_kind0(w[1], w[0] as u8, &p, local, residue, cursor, &mut Poster)
+    });
+    assert_eq!(stored, [0x9111_1111, 0x7777_7777, 0x8000_0005, 0, 0x1111_1111, 0x8000_0000]);
+}
+
+/// `0x6C85C0`, the same for `a.a0c`.
+#[test]
+fn fn_006c85c0_residue_post_kind1() {
+    let stored = check_post(include_str!("fn_vectors/006c85c0_residue.vec"), &|q, w, local, residue, cursor| {
+        let a = &w[3..];
+        let p = Post1 {
+            a0c: a[0],
+            a10: a[1] as u8,
+            a14: a[2] as u8,
+            a18: a[3] as u8,
+            a1c: a[4] as u8,
+            a20: a[5] as u8,
+            a24: a[6],
+            a28: a[7],
+            a2c: a[8] as u8,
+            a30: a[9],
+            a34: a[10],
+            a38: a[11],
+        };
+        q.post_kind1(w[1], w[0] as u8, &p, local, residue, cursor, &mut Poster)
+    });
+    assert_eq!(stored, [0x9111_1111, 0x7777_7777, 0x8000_0005, 0, 0x1111_1111, 0x8000_0000]);
 }
 
 /// The pump's callees as `006c78e0_residue.yaml` stubs them: two players, both joined, every send and transmit taken, the
