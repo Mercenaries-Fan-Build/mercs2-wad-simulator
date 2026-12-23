@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x0082f770
 # name: reset the category slots, 0x82F770 (FUN_0082f770, categories::CategoryTable::reset_slots), 0x835DA0 answers AL = 0
-# spec_sha256: 95a6ebc6d342380bc73081c47a417c465579da002549d28df251cdf8c337f5f8
+# spec_sha256: ca42a56078e2aeaadd6834500a1f122a063d65e98616d6210bc11e4aa1e8fab0
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
