@@ -1,0 +1,28 @@
+# 0x588C20 Record::set_life (stimulus.rs). Read before writing: ecx = the record, xmm0 = the range (f32). Reads [0xB9B690] (0),
+#   [0xDF5B1C] (86401), [0xB9B688] (0.3), [0xB9B68C] (86400): constants of the image. Writes +0x50 (0, 2 or 1) and +0x64. Plain ret, calls
+#   nothing. Cases: the four constants and their neighbours, the edges, both NaNs.
+name: fn_00588c20_set_life
+function: 0x00588c20
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: rec, kind: this, size: 0x98}
+  - {name: range, kind: f32, reg: xmm0, min: -10, max: 100000, default: 5.0}
+capture: [this]
+cases:
+  - {range: 0.0}
+  - {range: "-0"}
+  - {range: 0.3}
+  - {range: "0x3E999999"}
+  - {range: "0x3E99999B"}
+  - {range: 86400.0}
+  - {range: "0x47A8C001"}
+  - {range: "0x47A8BFFF"}
+  - {range: 86401.0}
+  - {range: "0x47A8C081"}
+  - {range: -86401.0}
+  - {range: "nan"}
+  - {range: "0x7F800001"}
+  - {range: "inf"}
+  - {range: "-inf"}
+generate: {seed: 63, count: 40, edges: true}
