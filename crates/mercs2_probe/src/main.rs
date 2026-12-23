@@ -106,6 +106,7 @@ mod fn_slots;
 mod fn_spec;
 mod fn_trace;
 mod fn_vectors;
+mod opcode_census;
 mod stockpile_restore;
 mod vehicle_tuning;
 mod we_tables;
@@ -151,6 +152,7 @@ fn usage() -> ! {
          \x20 bink-video <movie.bik> <frames> <reference.yuv>   (decode the first frames; compare with a yuv420p decode)\n\
          \x20 fn-spec <va> --image <exe or image.bin> [--functions <functions.jsonl>] [--services <keys.yaml>] [--dump <memory dump>] [--out <spec.yaml>]   (draft the fn-vectors spec of one exe function by running it: inputs, blocks, convention, outputs, cases that reach new code; with --list <file> --out-dir <dir>, one spec per address and fn_spec.tsv)\n\
          \x20 fn-vectors <spec.yaml> --image <exe or image.bin> [--dump <memory dump>] [--out <vectors.tsv>]   (run one exe function in an emulator on the spec's input cases and write what it returned, wrote and ended as: the vectors a port test compares against)\n\
+         \x20 opcode-census <exe> <image.reach.tsv> <out.tsv>   (which functions of the exe contain the x87 instructions fn-vectors computes in host maths, and rcpss/rsqrtss: decoded from the image's bytes over the reach table's function list)\n\
          \x20 splice-emulate <image.bin> <start VA> [--reg name=value]... [--arg value]... [--byte address=value]... [--dword address=value]... [--steps N]   (run a SecuROM splice through a decrypted dump with sentinel registers; report what it read, wrote, called and returned)\n\
          \x20 bink-frame <movie.bik> <frame> <out.png>   (one frame as the game's movie widget draws it, with decode and colour-conversion times)\n\
          \x20 gfx-run <movies_dir> <frames>                 (play every movie; report script failures and gaps)\n\
@@ -1298,6 +1300,13 @@ fn main() {
     if cmd == "fn-vectors" {
         if let Err(e) = fn_vectors::run(&args) {
             eprintln!("fn-vectors failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "opcode-census" {
+        if let Err(e) = opcode_census::run(&args) {
+            eprintln!("opcode-census failed: {e}");
             std::process::exit(1);
         }
         return;
