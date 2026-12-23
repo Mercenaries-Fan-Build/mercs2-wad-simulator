@@ -9,9 +9,8 @@ thread:
 # Calls 0x004F2320(ecx = 1, eax = [block+0x84], &record): the engine's event drain for listener bit 1, under a critical section
 #   (import, modelled). With [block+0x84] = 0xFFFFFFFF the listener index (eax NOT) is 0 and the drain reads the count word
 #   [0x0122DDC8] (0 in the image: no event queued), so it returns 0 and the function returns at once: nothing is written.
-# When an event is queued the loop compares the record's key with [block+0x528], the cue with [block+0x52C] and the status with 1 or 0,
-#   and then clears [block+0x52C], byte [block+0x530], float [block+0x534]; that path needs the engine's event queue, which the port does
-#   not have (the port logs [unported] 0x004F2320 and clears nothing), so it is not run here.
+# When a report is queued the loop compares the record's key with [block+0x528], the cue with [block+0x52C] and the status with 1 or 0,
+#   and then clears [block+0x52C], byte [block+0x530], float [block+0x534]; 00600a80_queue.yaml runs that path.
 # The block is at 0x0118D350; the window [block+0x524, +0x20) and the word [block+0x84] are globals.
 args:
   - {name: block, kind: int, reg: esi, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none}
