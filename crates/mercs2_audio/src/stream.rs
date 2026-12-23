@@ -41,18 +41,25 @@
 //! off the worker's queue. The worker's other callers (`FUN_00874FB0`, `FUN_00875B00`) go to it
 //! directly.
 //!
-//! [`StreamWorker`] holds only the wave reads, so it serves them in the order they were queued. The
-//! exe's worker runs beside the 45 ms mixer; here [`StreamWorker::run`] serves every queued request
-//! when the engine ticks, and a source that needs bytes not yet read runs the queue itself, head
-//! first, until they arrive: a mix never finds an unread block, which retail's miss path
-//! (`FUN_0083AA10`: no samples, clock advances) leaves to timing.
+//! **The sound update** (`FUN_0082EE60`, on the main thread, once per frame: the master tick
+//! `FUN_004C9740` calls `FUN_006073C0` at `0x004C9C0A`) first polls the table (slot `+0x18`,
+//! `FUN_00606DC0`), then walks the cues, which opens new waves (`0x00839620`), then steps every live wave
+//! (engine `FUN_00836400` → `FUN_00838380` → `FUN_00838670`, wave slot `+0x54` `0x0083E140`). The poll
+//! tests the one request in flight and has no loop, so **at most one wave read finishes per update**.
+//! [`StreamWorker::run`] is that update's stream work: [`StreamWorker::step_waves`], then
+//! [`StreamWorker::poll`]. The engine calls it once per update, before its cue walk, so it opens the waves
+//! the walk before made, steps the older ones, then polls: the exe's order, read from the middle of one
+//! update to the middle of the next, which puts a wave's state one update behind the exe's. The read itself
+//! is done at the poll (the exe's worker thread has had a frame for it).
 //!
 //! **The wave's reads** (`FUN_0083E060`, `FUN_0083AB00`): `min(size − position, 0x10000)` bytes rounded
 //! down to whole IMA blocks, 65,520 bytes for mono (36-byte blocks) and stereo (72-byte blocks); the
-//! wave holds three requests (`+0x20/+0x24/+0x28`): in the capture the clip's head and the two chunks
-//! around the play position (clip offsets 0, 982,800 and 1,048,320: chunks 0, 15, 16). [`StreamedPcm`]
-//! keeps chunk 0, the chunk in play and the next, which is INFERRED for the chunks before the first
-//! wrap. Decoding is per block with [`mercs2_formats::ima`].
+//! wave holds three buffers (`+0x20/+0x24/+0x28`): the one in play, the next and, for a looping wave, the
+//! loop head. Each is one of the pool's 25 region nodes. With no node free nothing is queued: a new wave
+//! whose first read is refused fails (state 5) and stays silent, a playing one asks again each update and
+//! is cut off if it runs out. A wave is mixed only in states 3 and 4 (`0x00838EC0`); while it waits for
+//! its first read its clock does not move. Where the block in play is not read yet the clock moves and
+//! nothing sounds (`0x0083AA10`). Decoding is per block with [`mercs2_formats::ima`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -63,7 +70,8 @@ use std::sync::{Arc, Mutex};
 use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_formats::ima;
 
-use crate::voice::InstanceAllocator;
+use crate::mixer::{ChunkHeader, StreamRecord, WaveBase, WaveHost};
+use crate::voice::{InstanceAllocator, Ring};
 
 /// Entries of the stream file table (`0x035F0000`: the scan stops at 6).
 pub const TABLE_ENTRIES: usize = 6;
@@ -193,73 +201,360 @@ impl StreamFile {
     }
 }
 
-/// The bytes of one request, once the worker has read them (or what went wrong).
-type Slot = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
+/// Where the port places the pool's one block (`[0x00CF1320]` gives the exe an address): the node's buffer
+/// word is this plus its slice's offset in [`StreamIo::block`], so that it is never 0.
+const POOL_BASE: u32 = REGION_SLICE;
 
-/// A queued read: `len` bytes of `file` from `offset`.
-struct Request {
+/// The file object a wave's data word points at: the open file and its holder word (`+0x04`, the count above
+/// the two low bits), which each region node of the file holds one of.
+#[derive(Debug)]
+struct FileRecord {
     file: Arc<StreamFile>,
-    offset: u64,
-    len: usize,
-    out: Slot,
+    refs: u16,
+    /// The wave that used it is gone: the record goes with its last node.
+    orphaned: bool,
 }
 
-/// The one read worker (`FUN_008271C0`).
-#[derive(Default)]
+/// What the region nodes read through: the worker's request queue, the pool's block and the file records.
+#[derive(Debug, Default)]
+struct StreamIo {
+    queue: VecDeque<ReadNode>,
+    block: Vec<u8>,
+    records: BTreeMap<u32, FileRecord>,
+    nodes_made: u32,
+    /// The failed read has been logged.
+    failure_logged: bool,
+}
+
+impl StreamIo {
+    /// The worker (`FUN_008271C0`) on its head request: read the sectors [`read_plan`] names and keep the
+    /// bytes asked for in the request's buffer. A read that fails or comes up short stays at the head of
+    /// the queue and is tried again, as the exe's worker retries for ever; it is logged once. True when the
+    /// head was read.
+    fn serve_head(&mut self) -> bool {
+        let Some(req) = self.queue.front() else { return false };
+        let (offset, size) = (req.offset(), req.size() as usize);
+        let at = req.buffer().wrapping_sub(POOL_BASE) as usize;
+        let (start, len) = read_plan(offset, size as u64);
+        let from = (offset - start) as usize;
+        let read = match self.records.get(&req.handle()) {
+            None => Err("its file record is gone".to_string()),
+            Some(record) => match record.file.read(start, len as usize) {
+                Err(e) => Err(format!("{}: {e}", record.file.path.display())),
+                Ok(bytes) if bytes.len() < from + size => Err(format!(
+                    "{} returned {} bytes; {} are needed",
+                    record.file.path.display(),
+                    bytes.len(),
+                    from + size
+                )),
+                Ok(bytes) => Ok(bytes),
+            },
+        };
+        match (read, self.block.get_mut(at..at + size)) {
+            (Ok(bytes), Some(buffer)) => {
+                buffer.copy_from_slice(&bytes[from..from + size]);
+                self.queue.pop_front();
+                true
+            }
+            (read, _) => {
+                if !std::mem::replace(&mut self.failure_logged, true) {
+                    let why = read.err().unwrap_or_else(|| "its buffer is outside the pool".to_string());
+                    println!("[audio] stream read of {len} bytes at {start} failed, tried again every sound update: {why}");
+                }
+                false
+            }
+        }
+    }
+}
+
+impl RegionIo for StreamIo {
+    /// The table's read (`FUN_00606D70`): the node's range goes to the worker's queue. The handle is the
+    /// node's file record, and the buffer is the node's own, so the worker allocates nothing.
+    fn read(&mut self, _id: u32, node: &RegionNode, _in_flight: &mut u32) {
+        node.descriptor(node.parent()).request(&mut self.queue, |_| 0);
+    }
+
+    fn release_parent(&mut self, parent: u32) {
+        let Some(record) = self.records.get_mut(&parent) else { return };
+        record.refs = record.refs.wrapping_sub(4);
+        if record.orphaned && record.refs >> 2 == 0 {
+            self.records.remove(&parent);
+        }
+    }
+
+    fn destroy(&mut self, _id: u32, _node: RegionNode) {}
+
+    fn alloc_block(&mut self, bytes: u32) -> u32 {
+        self.block = vec![0; bytes as usize];
+        POOL_BASE
+    }
+
+    fn alloc_node(&mut self, _bytes: u32) -> Option<(u32, RegionNode)> {
+        self.nodes_made += 1;
+        Some((self.nodes_made, RegionNode([0; REGION_NODE_SIZE])))
+    }
+
+    fn free_block(&mut self, _block: u32) {
+        self.block = Vec::new();
+    }
+
+    fn pool_destroyed(&mut self, _done: u32, _context: u32) {}
+}
+
+/// A streamed wave: the exe's wave object and what `0x0083E060` reads of it.
+#[derive(Debug)]
+struct StreamWave {
+    base: WaveBase,
+    /// Its file record's id, which is the wave's data word (`+0x18`).
+    record: u32,
+    /// The clip's first byte in the file (`+0x50`).
+    start: u64,
+    /// The clip's bytes (`+0x48`).
+    size: u64,
+    block: u64,
+    /// The clip byte offset it starts at (`+0x40`).
+    start_at: u32,
+    /// Slot `+0x10` has run.
+    opened: bool,
+}
+
+/// The wave's calls out ([`WaveHost`]) over the region reads.
+struct Host<'a> {
+    reads: &'a mut RegionReads,
+    io: &'a mut StreamIo,
+    stats: &'a mut StreamStats,
+    record: u32,
+    start: u64,
+    size: u64,
+    block: u64,
+    /// The node the wave last looked at through [`WaveHost::record`], written back before anything else.
+    held: (u32, StreamRecord),
+    /// The data object's holder word and the filter, which a wave's step does not reach.
+    unreached: u16,
+}
+
+impl Host<'_> {
+    fn write_back(&mut self) {
+        let id = std::mem::take(&mut self.held.0);
+        if let Some(node) = self.reads.nodes.get_mut(&id) {
+            node.store_holds(&self.held.1);
+        }
+    }
+}
+
+impl WaveHost for Host<'_> {
+    fn data_refs(&mut self, _data: u32) -> &mut u16 {
+        &mut self.unreached
+    }
+
+    fn delete_data(&mut self, _data: u32) {}
+
+    fn delete_filter(&mut self, _filter: u32) {}
+
+    fn record(&mut self, record: u32) -> &mut StreamRecord {
+        self.write_back();
+        self.held = (record, self.reads.nodes.get(&record).map(RegionNode::stream_record).unwrap_or_default());
+        &mut self.held.1
+    }
+
+    fn release_record(&mut self, record: u32, reason: u32) {
+        self.write_back();
+        self.reads.release(record, reason, self.io);
+    }
+
+    /// `0x0083E060`: the offset rounded down to a block; past the clip nothing is asked for; else
+    /// [`WAVE_READ`] or what is left, rounded down to whole blocks, through the table's read
+    /// (`FUN_0082D370`). 0 with no node free.
+    fn read(&mut self, offset: u64) -> u32 {
+        self.write_back();
+        let at = offset - offset % self.block;
+        if at >= self.size {
+            return 0;
+        }
+        let len = WAVE_READ.min(self.size - at);
+        let len = len - len % self.block;
+        let file = self.start + at;
+        let mut refs = self.io.records.get(&self.record).map_or(0, |r| r.refs);
+        let id = self.reads.create(self.record, Some(&mut refs), file as u32, (file >> 32) as u32, len as u32);
+        if let Some(r) = self.io.records.get_mut(&self.record) {
+            r.refs = refs;
+        }
+        if id == 0 {
+            self.stats.refused += 1;
+        } else {
+            self.reads.append_pending(id);
+            self.reads.pump(self.io);
+        }
+        id
+    }
+
+    /// The sound engine's slot `+0x20` (`0x008305B0`): its two device flags (`+0x200`, `+0x20C`), both set
+    /// while the device is up. The port's mixer consumes for as long as the engine lives.
+    fn may_read_ahead(&mut self) -> bool {
+        true
+    }
+
+    /// Wave slot `+0x20` (`0x0083E000`): the three buffers go, and slot `+0x24` sets state 5.
+    fn release_buffers(&mut self, wave: &mut WaveBase) {
+        for (slot, reason) in [(0, 0x15), (1, 0x16), (2, 0x17)] {
+            if wave.buffers[slot] != 0 {
+                self.release_record(wave.buffers[slot], reason);
+                wave.buffers[slot] = 0;
+            }
+        }
+        wave.set_state(5);
+    }
+}
+
+/// Counts of what the stream reads did, for diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamStats {
+    /// Reads finished (never more than one per [`StreamWorker::run`]).
+    pub read: u64,
+    /// Reads refused because no region node was free.
+    pub refused: u64,
+    /// Frames a mix asked of a block that was not read yet.
+    pub missed: u64,
+    /// Waves that went to state 5.
+    pub failed: u64,
+}
+
+/// The wave reads: the region node pool and the table's lists ([`RegionReads`]), the read worker
+/// (`FUN_008271C0`) and the live streamed waves.
+#[derive(Debug)]
 pub struct StreamWorker {
-    queue: VecDeque<Request>,
+    reads: RegionReads,
+    io: StreamIo,
+    waves: BTreeMap<u32, StreamWave>,
+    /// The last id given to a wave and its file record.
+    last_wave: u32,
+    stats: StreamStats,
 }
 
-impl std::fmt::Debug for StreamWorker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "StreamWorker {{ queued: {} }}", self.queue.len())
+impl Default for StreamWorker {
+    fn default() -> StreamWorker {
+        let mut reads = RegionReads {
+            nodes: BTreeMap::new(),
+            live: RegionList::default(),
+            pending: RegionList::default(),
+            in_flight: 0,
+            alloc: Some(InstanceAllocator {
+                free: Ring::new(i32::from(REGION_NODES)),
+                recycled: Ring::new(0),
+                destroy_on_release: 0,
+                live: 0,
+                outstanding: 0,
+            }),
+            pool_size: REGION_NODES,
+            pool_block: 0,
+            pool_done: 0,
+            pool_context: 0,
+        };
+        let mut io = StreamIo::default();
+        reads.create_pool(&mut io);
+        StreamWorker { reads, io, waves: BTreeMap::new(), last_wave: 0, stats: StreamStats::default() }
     }
 }
 
 impl StreamWorker {
-    fn submit(&mut self, req: Request) {
-        self.queue.push_back(req);
-    }
-
-    /// Requests waiting.
+    /// Reads asked for and not finished: the one in flight and those waiting behind it.
     pub fn queued(&self) -> usize {
-        self.queue.len()
+        self.reads.pending.nodes.len() + usize::from(self.reads.in_flight != 0)
     }
 
-    /// Serve the head request: read the sectors [`read_plan`] names and keep the bytes asked for.
-    /// False when nothing is queued.
-    fn serve_head(&mut self) -> bool {
-        let Some(req) = self.queue.pop_front() else { return false };
-        let (start, len) = read_plan(req.offset, req.len as u64);
-        let result = match req.file.read(start, len as usize) {
-            Err(e) => Err(format!("read of {len} bytes at {start} from {}: {e}", req.file.path.display())),
-            Ok(bytes) => {
-                let from = (req.offset - start) as usize;
-                if bytes.len() < from + req.len {
-                    Err(format!(
-                        "read of {len} bytes at {start} from {} returned {} bytes; {} are needed",
-                        req.file.path.display(),
-                        bytes.len(),
-                        from + req.len
-                    ))
-                } else {
-                    Ok(bytes[from..from + req.len].to_vec())
-                }
-            }
-        };
-        *req.out.lock().expect("a request slot's lock is never held across a panic") = Some(result);
-        true
+    /// Region nodes not in use.
+    pub fn free_nodes(&self) -> usize {
+        self.reads.alloc.as_ref().map_or(0, |a| a.free.count.max(0) as usize)
     }
 
-    /// Serve every queued request, head first.
+    /// The counts so far.
+    pub fn stats(&self) -> StreamStats {
+        self.stats
+    }
+
+    /// One sound update's stream work (module doc): [`step_waves`](Self::step_waves), then
+    /// [`poll`](Self::poll).
     pub fn run(&mut self) {
-        while self.serve_head() {}
+        self.step_waves();
+        self.poll();
     }
 
-    /// Serve the queue, head first, until `slot` holds its result.
-    fn run_until(&mut self, slot: &Slot) {
-        while slot.lock().expect("a request slot's lock is never held across a panic").is_none() {
-            assert!(self.serve_head(), "a request the worker was never given");
+    /// The waves' half of a sound update: open those made since the last call (`0x00839620`, from the cue
+    /// walk), then step the others (wave slot `+0x54`).
+    pub fn step_waves(&mut self) {
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for (&id, wave) in &self.waves {
+            if wave.opened {
+                old.push(id);
+            } else {
+                new.push(id);
+            }
+        }
+        for id in new {
+            self.with_wave(id, |wave, host| {
+                let start = wave.start;
+                wave.opened = true;
+                wave.base.open_streaming(
+                    wave.record,
+                    [start as u32, (start >> 32) as u32],
+                    wave.size as u32,
+                    [wave.start_at, 0],
+                    host,
+                );
+            });
+        }
+        for id in old {
+            self.with_wave(id, |wave, host| {
+                wave.base.service(host);
+            });
+        }
+    }
+
+    /// The table's poll (`FUN_00606DC0`): the request in flight, if it has been read, is completed
+    /// (`FUN_0082D500`), which puts the next one in flight. One per call: it has no loop.
+    pub fn poll(&mut self) {
+        if self.reads.in_flight == 0 || !self.io.serve_head() {
+            return;
+        }
+        self.reads.complete(&mut self.io);
+        self.stats.read += 1;
+    }
+
+    fn with_wave(&mut self, id: u32, f: impl FnOnce(&mut StreamWave, &mut Host<'_>)) {
+        let Some(wave) = self.waves.get_mut(&id) else { return };
+        let was = wave.base.state;
+        let mut host = Host {
+            reads: &mut self.reads,
+            io: &mut self.io,
+            stats: &mut self.stats,
+            record: wave.record,
+            start: wave.start,
+            size: wave.size,
+            block: wave.block,
+            held: (0, StreamRecord::default()),
+            unreached: 0,
+        };
+        f(wave, &mut host);
+        host.write_back();
+        if was != 5 && wave.base.state == 5 {
+            self.stats.failed += 1;
+        }
+    }
+
+    /// The DirectSound wave's teardown (`0x008395B0`): its buffers go (reasons `0x21` to `0x23`) and its
+    /// data object loses its holder.
+    fn drop_wave(&mut self, id: u32) {
+        let Some(wave) = self.waves.remove(&id) else { return };
+        for (slot, reason) in [(0, 0x21), (1, 0x22), (2, 0x23)] {
+            if wave.base.buffers[slot] != 0 {
+                self.reads.release(wave.base.buffers[slot], reason, &mut self.io);
+            }
+        }
+        if let Some(record) = self.io.records.get_mut(&wave.record) {
+            record.orphaned = true;
+            if record.refs >> 2 == 0 {
+                self.io.records.remove(&wave.record);
+            }
         }
     }
 }
@@ -331,6 +626,21 @@ impl ReadNode {
     /// The node's file handle (`+0x10`).
     pub fn handle(&self) -> u32 {
         self.word(NODE_HANDLE)
+    }
+
+    /// The node's file offset (`+0x08`, `+0x0C`).
+    pub fn offset(&self) -> u64 {
+        u64::from(self.word(NODE_OFFSET_LO)) | (u64::from(self.word(NODE_OFFSET_HI)) << 32)
+    }
+
+    /// The node's bytes to read (`+0x14`).
+    pub fn size(&self) -> u32 {
+        self.word(NODE_SIZE_WORD)
+    }
+
+    /// The node's buffer start (`+0x00`).
+    pub fn buffer(&self) -> u32 {
+        self.word(NODE_BUFFER)
     }
 
     /// The node's priority byte (`+0x28`).
@@ -531,6 +841,33 @@ impl RegionNode {
         self.set_word(REGION_ALIGNED_LEN, REGION_SLICE);
         self.set_word(REGION_HELD, 0);
         self.set_word(REGION_RELEASED, 0);
+    }
+
+    /// The words of the node a wave reads and writes: offset `+0x38` / `+0x3C`, size `+0x44`, buffer `+0x48`,
+    /// the read and drop bytes `+0x4C` / `+0x4D`, the holds `+0x50` / `+0x54` and the count `+0x98`.
+    fn stream_record(&self) -> StreamRecord {
+        StreamRecord {
+            header: ChunkHeader {
+                bytes: self.word(REGION_OFFSET),
+                frames: self.word(REGION_LEN),
+                extra: self.word(REGION_BUFFER),
+                flag_a: self.0[REGION_DONE],
+                flag_b: self.0[REGION_DROPPED],
+            },
+            offset_hi: self.word(REGION_OFFSET + 4),
+            log_len: self.word(REGION_HELD),
+            log: std::array::from_fn(|i| self.word(REGION_HELD + 4 + 4 * i)),
+            refs: self.refs(),
+        }
+    }
+
+    /// Put back what a wave's hold changes: the holds and the count.
+    fn store_holds(&mut self, record: &StreamRecord) {
+        self.set_word(REGION_HELD, record.log_len);
+        for (i, &tag) in record.log.iter().enumerate() {
+            self.set_word(REGION_HELD + 4 + 4 * i, tag);
+        }
+        self.set_refs(record.refs);
     }
 
     /// What `FUN_00606D70` reads of this node, `handle` being the file record's `+0x08`.
@@ -1001,16 +1338,16 @@ fn resolve(game_dir: &Path, normalized: &str) -> Result<PathBuf, Resolve> {
     }
 }
 
-/// One read-ahead chunk of a streamed wave.
-struct Chunk {
-    slot: Slot,
-    samples: Option<Vec<i16>>,
-}
+/// A buffer a wave holds: its region node and file offset. The node's bytes stay as they are while held.
+type BufferKey = (u32, u64);
 
-/// A streamed wave's samples, read from its `.pws` in chunks and decoded block by block.
+/// A streamed wave's samples: its wave object among the [`StreamWorker`]'s, read from its `.pws` a buffer
+/// at a time and decoded block by block.
 pub struct StreamedPcm {
     worker: Arc<Mutex<StreamWorker>>,
-    file: Arc<StreamFile>,
+    /// The wave's id in the worker.
+    id: u32,
+    path: PathBuf,
     /// The clip's first byte in the file (record `+0x20`).
     base: u64,
     /// The clip's bytes in the file (record `+0x0C`).
@@ -1018,21 +1355,28 @@ pub struct StreamedPcm {
     channels: usize,
     /// The clip's frames: its decoded PCM16 byte count (record `+0x10`) over `2 × channels`.
     frames: u64,
-    chunks: BTreeMap<u64, Chunk>,
-    /// The chunk in play.
-    current: u64,
+    decoded: BTreeMap<BufferKey, Vec<i16>>,
+    /// The read buffers of the mix in progress (`0x00839760`): first frame and buffer.
+    playable: Vec<(u64, BufferKey)>,
+    /// Frames of the mix in progress found in no read buffer.
+    missed: u64,
 }
 
 impl std::fmt::Debug for StreamedPcm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "StreamedPcm {{ {} at {} + {}, {} frames }}", self.file.path.display(), self.base, self.size, self.frames)
+        write!(f, "StreamedPcm {{ {} at {} + {}, {} frames }}", self.path.display(), self.base, self.size, self.frames)
+    }
+}
+
+impl Drop for StreamedPcm {
+    fn drop(&mut self) {
+        self.lock().drop_wave(self.id);
     }
 }
 
 impl StreamedPcm {
-    /// The wave of the clip at `base`..`base + size` in `file`, `length` decoded PCM16 bytes long. The
-    /// head chunk and the one after it are requested now, as the wave's creation asks for its first
-    /// data.
+    /// The wave of the clip at `base`..`base + size` in `file`, `length` decoded PCM16 bytes long. It asks
+    /// for its first data at the next [`StreamWorker::run`].
     pub fn new(
         table: &StreamTable,
         file: Arc<StreamFile>,
@@ -1047,10 +1391,27 @@ impl StreamedPcm {
         }
         let decoded = size / block * ima::BLOCK_FRAMES as u64;
         let frames = (length / (2 * channels as u64)).min(decoded);
-        let mut s = StreamedPcm { worker: table.worker.clone(), file, base, size, channels, frames, chunks: BTreeMap::new(), current: 0 };
-        s.request(0);
-        s.request(1);
-        Ok(s)
+        let id = {
+            let mut w = table.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            w.last_wave += 1;
+            let id = w.last_wave;
+            w.io.records.insert(id, FileRecord { file: file.clone(), refs: 0, orphaned: false });
+            let wave = StreamWave { base: WaveBase::construct(), record: id, start: base, size, block, start_at: 0, opened: false };
+            w.waves.insert(id, wave);
+            id
+        };
+        Ok(StreamedPcm {
+            worker: table.worker.clone(),
+            id,
+            path: file.path.clone(),
+            base,
+            size,
+            channels,
+            frames,
+            decoded: BTreeMap::new(),
+            playable: Vec::new(),
+            missed: 0,
+        })
     }
 
     /// The clip's frames.
@@ -1058,76 +1419,165 @@ impl StreamedPcm {
         self.frames
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, StreamWorker> {
+        self.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn block(&self) -> u64 {
-        block_bytes(self.channels).expect("the channel count was checked at construction")
+        ima::MONO_BLOCK_SIZE as u64 * self.channels as u64
     }
 
-    /// Bytes in a full chunk: [`WAVE_READ`] rounded down to whole blocks (`FUN_0083AB00`).
-    fn chunk_bytes(&self) -> u64 {
-        WAVE_READ / self.block() * self.block()
+    /// Work on the wave. It lives as long as its samples do.
+    fn with_base<R: Default>(&self, f: impl FnOnce(&mut StreamWave) -> R) -> R {
+        self.lock().waves.get_mut(&self.id).map(f).unwrap_or_default()
     }
 
-    fn frames_per_chunk(&self) -> u64 {
-        self.chunk_bytes() / self.block() * ima::BLOCK_FRAMES as u64
+    /// The wave's state word (`+0xF0`): 0 to 5.
+    pub fn state(&self) -> u32 {
+        self.with_base(|w| w.base.state)
     }
 
-    fn chunk_count(&self) -> u64 {
-        self.size.div_ceil(self.chunk_bytes())
+    /// The loops left when it opens (wave `+0xBC`): a looping wave keeps its loop head.
+    pub(crate) fn set_loops(&mut self, loops: u32) {
+        self.with_base(|w| w.base.loops = loops);
     }
 
-    /// The chunks held, as clip byte offsets: the head, the chunk in play, the one after.
+    /// Start at `frame` (wave `+0x40`, the start offset slot `+0x10` is given). No effect once it has opened.
+    pub(crate) fn set_start(&mut self, frame: u64) {
+        let at = frame / ima::BLOCK_FRAMES as u64 * self.block();
+        self.with_base(|w| {
+            if !w.opened {
+                w.start_at = at.min(u64::from(u32::MAX)) as u32;
+            }
+        });
+    }
+
+    /// The wave wrapped to its start (`0x00839E90`: state 4, so the next step takes the loop head).
+    pub(crate) fn wrapped(&mut self) {
+        self.with_base(|w| w.base.set_state(4));
+    }
+
+    /// The clip byte offsets of the buffers the wave holds (`+0x20`, `+0x24`, `+0x28`), ascending.
     pub fn held(&self) -> Vec<u64> {
-        self.chunks.keys().map(|c| c * self.chunk_bytes()).collect()
+        let w = self.lock();
+        let buffers = w.waves.get(&self.id).map_or([0; 3], |wave| wave.base.buffers);
+        let mut at: Vec<u64> = buffers
+            .iter()
+            .filter_map(|b| w.reads.nodes.get(b))
+            .map(|n| n.stream_record())
+            .map(|r| (u64::from(r.header.bytes) | (u64::from(r.offset_hi) << 32)) - self.base)
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        at
     }
 
-    fn request(&mut self, c: u64) {
-        if c >= self.chunk_count() || self.chunks.contains_key(&c) {
-            return;
+    /// Take the wave's read buffers in their order (`0x00839760`) and decode the new ones.
+    fn collect(&mut self) {
+        let mut w = self.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block = self.block();
+        self.playable.clear();
+        let buffers = w.waves.get(&self.id).map_or([0; 3], |wave| wave.base.buffers);
+        let mut bad = None;
+        for id in buffers {
+            let Some(node) = w.reads.nodes.get(&id) else { continue };
+            let record = node.stream_record();
+            if record.header.flag_a == 0 {
+                continue;
+            }
+            let offset = u64::from(record.header.bytes) | (u64::from(record.offset_hi) << 32);
+            let first = (offset - self.base) / block * ima::BLOCK_FRAMES as u64;
+            self.playable.push((first, (id, offset)));
+            if !self.decoded.contains_key(&(id, offset)) {
+                let at = record.header.extra.wrapping_sub(POOL_BASE) as usize;
+                let Some(bytes) = w.io.block.get(at..at + record.header.frames as usize) else {
+                    bad = Some("its buffer is outside the pool".to_string());
+                    continue;
+                };
+                match if self.channels == 1 { ima::decode_mono(bytes) } else { ima::decode_stereo(bytes) } {
+                    Ok(samples) => drop(self.decoded.insert((id, offset), samples)),
+                    Err(e) => bad = Some(e.to_string()),
+                }
+            }
         }
-        let offset = c * self.chunk_bytes();
-        let len = self.chunk_bytes().min(self.size - offset);
-        let slot: Slot = Arc::new(Mutex::new(None));
-        self.worker
-            .lock()
-            .expect("the worker's lock is never held across a panic")
-            .submit(Request { file: self.file.clone(), offset: self.base + offset, len: len as usize, out: slot.clone() });
-        self.chunks.insert(c, Chunk { slot, samples: None });
-    }
-
-    /// Hold chunk 0, `c` and `c + 1`, with `c` read and decoded.
-    fn load(&mut self, c: u64) {
-        self.request(c);
-        self.request(c + 1);
-        self.chunks.retain(|&k, _| k == 0 || k == c || k == c + 1);
-        let chunk = self.chunks.get_mut(&c).unwrap_or_else(|| panic!("chunk {c} is past the clip"));
-        if chunk.samples.is_some() {
-            return;
+        // A block that does not decode fails its wave: once, as a failed wave is not collected again.
+        if let (Some(why), Some(wave)) = (bad, w.waves.get_mut(&self.id)) {
+            println!("[audio] {}: a streamed block does not decode, the wave stops: {why}", self.path.display());
+            wave.base.set_state(5);
+            self.playable.clear();
         }
-        self.worker.lock().expect("the worker's lock is never held across a panic").run_until(&chunk.slot);
-        let bytes = chunk
-            .slot
-            .lock()
-            .expect("a request slot's lock is never held across a panic")
-            .take()
-            .expect("the worker filled the slot")
-            .unwrap_or_else(|e| panic!("stream read failed: {e}"));
-        let decoded = if self.channels == 1 { ima::decode_mono(&bytes) } else { ima::decode_stereo(&bytes) };
-        chunk.samples = Some(decoded.unwrap_or_else(|e| panic!("{}: {e}", self.file.path.display())));
+        let playable = &self.playable;
+        self.decoded.retain(|key, _| playable.iter().any(|p| p.1 == *key));
     }
 
-    /// The sample of `frame`'s `channel`; 0 past the data.
+    /// The buffer of the mix in progress that covers `frame` (`0x00839820`: the first one).
+    fn lookup(&self, frame: u64, channel: usize) -> Option<i16> {
+        self.playable.iter().find_map(|&(first, key)| {
+            let within = usize::try_from(frame.checked_sub(first)?).ok()? * self.channels + channel;
+            self.decoded.get(&key).and_then(|s| s.get(within)).copied()
+        })
+    }
+
+    /// Begin a mix of the wave: false unless its state is 3 or 4 (`0x00838EC0`, asked by the wave's mix
+    /// `0x00839AE0`), when nothing is mixed and the clock stands.
+    pub(crate) fn begin_mix(&mut self) -> bool {
+        if !matches!(self.state(), 3 | 4) {
+            return false;
+        }
+        self.collect();
+        true
+    }
+
+    /// The sample of `frame`'s `channel` in the mix in progress: 0 when its block is not read
+    /// (`0x0083AA10`) and past the data.
+    pub(crate) fn mix_sample(&mut self, frame: u64, channel: usize) -> i16 {
+        match self.lookup(frame, channel) {
+            Some(s) => s,
+            None => {
+                if channel == 0 && frame < self.frames {
+                    self.missed += 1;
+                }
+                0
+            }
+        }
+    }
+
+    /// Store the play position `frame` as the clip byte offset at `+0x38` (slot `+0x144`, after every kernel
+    /// pass and silent advance: `frame × block bytes >> 6` in 32 bits, `0x0083A9AA`).
+    pub(crate) fn end_mix(&mut self, frame: u64) {
+        let at = (frame as u32).wrapping_mul(self.block() as u32) >> 6;
+        let missed = std::mem::take(&mut self.missed);
+        let mut w = self.lock();
+        w.stats.missed += missed;
+        if let Some(wave) = w.waves.get_mut(&self.id) {
+            wave.base.words_38 = [at, 0];
+        }
+    }
+
+    /// The sample of `frame`'s `channel`, for reading a clip forwards outside a mix: runs sound updates
+    /// ([`StreamWorker::run`]) until the wave has read the block. 0 past the data, and once the wave has
+    /// failed or gone past `frame`.
     pub fn sample(&mut self, frame: u64, channel: usize) -> i16 {
-        let per = self.frames_per_chunk();
-        let c = frame / per;
-        if c >= self.chunk_count() {
+        if frame >= self.size / self.block() * ima::BLOCK_FRAMES as u64 {
             return 0;
         }
-        if c != self.current || self.chunks.get(&c).is_none_or(|k| k.samples.is_none()) {
-            self.load(c);
-            self.current = c;
+        // Each buffer takes one read and at most two more updates to be taken up.
+        let updates = self.size / (WAVE_READ / 2) * 4 + 8;
+        for _ in 0..updates {
+            if let Some(s) = self.lookup(frame, channel) {
+                return s;
+            }
+            self.collect();
+            if let Some(s) = self.lookup(frame, channel) {
+                return s;
+            }
+            self.end_mix(frame);
+            if self.state() == 5 {
+                break;
+            }
+            self.lock().run();
         }
-        let within = (frame % per) as usize * self.channels + channel;
-        self.chunks[&c].samples.as_ref().and_then(|s| s.get(within)).copied().unwrap_or(0)
+        0
     }
 }
 
@@ -1287,28 +1737,8 @@ mod tests {
         t.open(".\\Data\\Audios\\music.pws", "music.pws").expect("a case-insensitive match");
     }
 
-    #[test]
-    fn the_worker_serves_the_head_first() {
-        let s = Scratch::new("order");
-        write(&s.0, "Data/f.pws", &(0..=255u8).cycle().take(10_000).collect::<Vec<_>>());
-        let mut t = table_in(&s.0);
-        let handle = t.open("f.pws", "f").unwrap();
-        let file = t.file(handle);
-        let (a, b): (Slot, Slot) = (Arc::default(), Arc::default());
-        let mut w = t.worker.lock().unwrap();
-        w.submit(Request { file: file.clone(), offset: 5000, len: 4, out: a.clone() });
-        w.submit(Request { file: file.clone(), offset: 3, len: 2, out: b.clone() });
-        assert_eq!(w.queued(), 2);
-        assert!(w.serve_head());
-        assert!(a.lock().unwrap().is_some() && b.lock().unwrap().is_none(), "the first request first");
-        w.run_until(&b);
-        assert_eq!(a.lock().unwrap().as_ref().unwrap().as_ref().unwrap(), &[136, 137, 138, 139]);
-        assert_eq!(b.lock().unwrap().as_ref().unwrap().as_ref().unwrap(), &[3, 4]);
-        assert_eq!(w.queued(), 0);
-    }
-
-    /// A streamed clip decodes to what the block decoder makes of its bytes, across chunk boundaries,
-    /// and holds the head, the chunk in play and the next.
+    /// A streamed clip read forwards decodes to what the block decoder makes of its bytes, across chunk
+    /// boundaries, and a looping one holds the head, the chunk in play and the next.
     #[test]
     fn a_streamed_clip_decodes_like_its_blocks_and_holds_three_chunks() {
         for channels in [1usize, 2] {
@@ -1329,24 +1759,114 @@ mod tests {
             let length = (want.len() * 2 - 100) as u64;
             let mut p = StreamedPcm::new(&t, f, lead as u64, clip.len() as u64, channels, length).unwrap();
             assert_eq!(p.frames(), length / (2 * channels as u64));
+            p.set_loops(1);
+            assert_eq!(p.held(), [0u64; 0], "it asks at the next sound update");
+            t.worker.lock().unwrap().run();
             assert_eq!(p.held(), [0, 65_520], "the wave asks for its head and the chunk after it");
             let per = per_chunk * ima::BLOCK_FRAMES;
-            for frame in [0usize, 1, per - 1, per, per * 3 + 17, per * 15] {
+            let step = |p: &mut StreamedPcm, frame: usize| {
                 for c in 0..channels {
                     assert_eq!(p.sample(frame as u64, c), want[frame * channels + c], "frame {frame} channel {c}");
                 }
+            };
+            for chunk in 0..16 {
+                step(&mut p, chunk * per);
+                step(&mut p, chunk * per + per - 1);
+            }
+            // Play in chunk 15: the loop head, it and the one after.
+            p.end_mix((15 * per) as u64);
+            for _ in 0..4 {
+                t.worker.lock().unwrap().run();
             }
             assert_eq!(p.held(), [0, 982_800, 1_048_320], "chunks 0, 15 and 16 of the capture's wave");
-            let frame = per * 16 + 63;
-            for c in 0..channels {
-                assert_eq!(p.sample(frame as u64, c), want[frame * channels + c]);
-            }
+            step(&mut p, per * 16 + 63);
             let last = (n * ima::BLOCK_FRAMES - 1) as u64;
+            step(&mut p, per * 17);
             assert_eq!(p.sample(last, 0), want[last as usize * channels]);
             assert_eq!(p.held(), [0, 1_113_840], "the last chunk has none after it");
             assert_eq!(p.sample(last + 1, 0), 0, "past the data");
-            assert_eq!(p.sample(0, 0), want[0], "back at the head after a wrap");
+            // The wrap: state 4 takes the loop head.
+            p.wrapped();
+            p.end_mix(0);
+            t.worker.lock().unwrap().run();
+            assert_eq!(p.state(), 3);
+            step(&mut p, 0);
+            drop(p);
+            let mut w = t.worker.lock().unwrap();
+            for _ in 0..4 {
+                w.run();
+            }
+            assert_eq!(w.free_nodes(), usize::from(REGION_NODES), "a dropped wave gives its nodes back");
+            assert_eq!(w.queued(), 0);
         }
+    }
+
+    /// A file shorter than the clip: the read stays in flight and is tried again at every update, nothing
+    /// behind it is read, the wave waits in state 1 and nothing stops the program.
+    #[test]
+    fn a_short_read_stays_in_flight_and_is_tried_again() {
+        let s = Scratch::new("short");
+        write(&s.0, "Data/f.pws", &blocks(1, 10, 5));
+        let mut t = table_in(&s.0);
+        let handle = t.open("f.pws", "f").unwrap();
+        let file = t.file(handle);
+        let size = 4000 * ima::MONO_BLOCK_SIZE as u64;
+        let p = StreamedPcm::new(&t, file, 0, size, 1, 4000 * ima::BLOCK_FRAMES as u64 * 2).unwrap();
+        for _ in 0..5 {
+            t.worker.lock().unwrap().run();
+        }
+        assert_eq!(p.state(), 1);
+        let w = t.worker.lock().unwrap();
+        assert_eq!((w.stats().read, w.queued()), (0, 2));
+        drop(w);
+        drop(p);
+    }
+
+    /// A wave set to start past its first buffer reads there, and a looping one reads the loop head too.
+    #[test]
+    fn a_start_past_the_first_buffer_reads_from_there() {
+        let s = Scratch::new("start");
+        let n = 1820 * 3;
+        let clip = blocks(1, n, 11);
+        write(&s.0, "Data/f.pws", &clip);
+        let mut t = table_in(&s.0);
+        let handle = t.open("f.pws", "f").unwrap();
+        let file = t.file(handle);
+        let want = ima::decode_mono(&clip).unwrap();
+        let mut p = StreamedPcm::new(&t, file, 0, clip.len() as u64, 1, want.len() as u64 * 2).unwrap();
+        p.set_loops(1);
+        let frame = 2000 * ima::BLOCK_FRAMES;
+        p.set_start(frame as u64);
+        for _ in 0..6 {
+            t.worker.lock().unwrap().run();
+        }
+        let at = 2000 * ima::MONO_BLOCK_SIZE as u64;
+        assert_eq!(p.held(), [0, at, at + 65_520]);
+        assert_eq!(p.sample(frame as u64, 0), want[frame]);
+    }
+
+    /// One read finishes per sound update, in the order asked for.
+    #[test]
+    fn one_read_finishes_per_update_in_order() {
+        let s = Scratch::new("order");
+        let clip = blocks(1, 4000, 3);
+        write(&s.0, "Data/f.pws", &clip);
+        let mut t = table_in(&s.0);
+        let handle = t.open("f.pws", "f").unwrap();
+        let file = t.file(handle);
+        let length = 4000 * ima::BLOCK_FRAMES as u64 * 2;
+        let waves: Vec<StreamedPcm> =
+            (0..3).map(|_| StreamedPcm::new(&t, file.clone(), 0, clip.len() as u64, 1, length).unwrap()).collect();
+        // Each wave asks for its head and the chunk after it; one of the six finishes per update.
+        for update in 1..=6u64 {
+            let mut w = t.worker.lock().unwrap();
+            w.run();
+            assert_eq!(w.stats().read, update);
+            assert_eq!(w.queued() as u64, 6 - update, "update {update}");
+        }
+        drop(waves);
+        let w = t.worker.lock().unwrap();
+        assert_eq!(w.free_nodes(), usize::from(REGION_NODES));
     }
 }
 
