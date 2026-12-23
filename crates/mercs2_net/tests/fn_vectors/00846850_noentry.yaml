@@ -1,0 +1,18 @@
+name: "0x846850: no entry (low byte 0): slot 0x58 is not called"
+function: 0x00846850
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+poke: [{address: 0x00973560, bytes: "8B442408C70041424344C740400000C03FC7804401000034120000E980010000"}]
+stubs:
+  - {name: x96f8a0, convention: thiscall, args: [{name: this}], returns: 0x100, at: 0x0096F8A0}
+  - {name: x9735c0, convention: thiscall, args: [{name: this}, {name: req}], returns: 0, at: 0x009735C0}
+  - {name: t973560, convention: thiscall, args: [{name: this}, {name: index}, {name: out}], returns: 0x100, at: 0x00973700}
+args:
+  - {name: self, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: req, kind: int}
+  - {name: unused, kind: int, edges: none}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: p, offset: 0x120, kind: int, min: 0x017D0124, max: 0x017D0124, edges: bounded, default: 0x017D0124}]}
+capture: [calls]
+cases:
+  - {req: 0x1234}
