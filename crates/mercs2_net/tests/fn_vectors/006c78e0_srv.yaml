@@ -1,0 +1,37 @@
+name: net state table per-frame pump, 0x6C78E0 (NetStateTable::pump), server with two players and every send taken
+function: 0x006c78e0
+convention: cdecl
+fpu_cw: 0x027F
+# No arguments. Reads: [0xDFBD74] net, [0xDFBD78] server, [0xDFBD77] client, [0x1176190]; the static table 0x14F9F48: its slots
+#   (0x18 bytes from +0x20: vtable word, +0x12, +0x14), +0x54B0 (32 words), +0x5530 (32 bytes), +0x5550..+0x5553.
+# Stubbed, with every input read from the caller's and the callee's bytes:
+#   0x6CDAC0 no input; 0x6BA070 edi = channel, one stack word: the 8-byte message (ret 4; it reads nothing else from the
+#   caller); 0x6D3A10 ecx = the queued word, esi = a local (returns a pointer, read once); the slot's vtable +0x18 and +0x1C
+#   thiscall with no stack argument (0x6F9D70 and 0x6F9DF0 are the element vtable's, both plain ret).
+# Every slot's vtable word is 0x01010101 (the fill), a fake vtable whose +0x18 and +0x1C are the recording stubs.
+# Cases: net clear 0; restart sent (+0x5552 1) 1; neither 2 (kind 6 sent, +0x5552 = 1); +0x5550 set 3 (kind 6 with the flag,
+#   then the slots, then no second send); queued words, some sent already, some 0, one in the last place 4; the same with
+#   +0x5550 set and +0x5552 1, 5; +0x5551 set 6 (not read on a server).
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: 2, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: channel, reg: edi}, {name: message, bytes: 8}], returns: 1, at: 0x006BA070}
+  - {name: word, convention: cdecl, args: [{name: arg, reg: ecx}, {name: local, reg: esi}], returns: [0x014A6700, 0x014A6704, 0x014A6708, 0x014A670C], at: 0x006D3A10}
+  - {name: serve, convention: thiscall, args: [{name: slot}], returns: 0}
+  - {name: apply, convention: thiscall, args: [{name: slot}], returns: 0}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 5, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 0}, {name: server, offset: 4, kind: u8, default: 1}]}
+  - {name: slots, kind: global, address: 0x014F9F68, size: 0x5490, fill: 0x01}
+  - {name: queued, kind: global, address: 0x014FF3F8, size: 0x80, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w1, offset: 4, kind: int, default: 0}, {name: w3, offset: 12, kind: int, default: 0}, {name: w9, offset: 36, kind: int, default: 0}, {name: w31, offset: 124, kind: int, default: 0}]}
+  - {name: sent, kind: global, address: 0x014FF478, size: 0x20, fields: [{name: s0, offset: 0, kind: u8, default: 0}, {name: s1, offset: 1, kind: u8, default: 0}, {name: s9, offset: 9, kind: u8, default: 0}, {name: s31, offset: 31, kind: u8, default: 0}]}
+  - {name: state, kind: global, address: 0x014FF498, size: 4, fields: [{name: f0, offset: 0, kind: u8, default: 0}, {name: f1, offset: 1, kind: u8, default: 0}, {name: f2, offset: 2, kind: u8, default: 0}, {name: f3, offset: 3, kind: u8, default: 0}]}
+  - {name: words, kind: global, address: 0x014A6700, size: 0x10, fields: [{name: a, offset: 0, kind: int, default: 0x900}, {name: b, offset: 4, kind: int, default: 0x901}, {name: c, offset: 8, kind: int, default: 0x902}, {name: d, offset: 12, kind: int, default: 0x903}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: serve, offset: 0x18, kind: stub, to: serve}, {name: apply, offset: 0x1C, kind: stub, to: apply}]}
+capture: ["mem:0x014FF3F8:0xA4", calls]
+cases:
+  - {gates: {net: 0}}
+  - {state: {f2: 1}}
+  - {}
+  - {state: {f0: 1}}
+  - {state: {f2: 1}, queued: {w0: 0x55, w1: 0x66, w9: 0x99, w31: 0x88}, sent: {s1: 1}}
+  - {state: {f0: 1, f2: 1}, queued: {w3: 0x77}}
+  - {state: {f1: 1}}
