@@ -8,7 +8,7 @@
 //!
 //! What the functions ask of the rest of the game is [`RoadWorld`].
 
-use mercs2_core::d3dx::{matrix_multiply, matrix_rotation_quaternion, normalize, quaternion_normalize, rotate_by};
+use mercs2_core::d3dx::{matrix_multiply, matrix_rotation_quaternion, neg_zero_minus, normalize, quaternion_normalize, rotate_by};
 use mercs2_core::random::Lcg;
 
 /// The values [`RoadDriver::drive`] answers in place of a speed.
@@ -126,6 +126,11 @@ pub trait RoadWorld {
     fn join_road(&mut self, join: &RoadJoin);
     /// The four words of `owner`'s row in the pool `0x17BFAB8` (`0x5857E0`): the next direction, word, road and lane.
     fn store_next(&mut self, owner: u32, next: [u32; 4]);
+    /// The length of the road path at `path` (its `+0x38`).
+    fn path_length(&self, path: u32) -> f32;
+    /// `0x461470` then `0x41BED0` (the population's `PathSpline` locate and evaluate): the point and the direction at
+    /// `t` of the path, in the road's own space.
+    fn path_at(&mut self, path: u32, t: f32) -> ([f32; 3], [f32; 3]);
     /// `0x5518C0` (the population's `members_near`): how many members of `road`'s `lane` (`forward`: the driver's lane
     /// number is above 0) are within 15 m of `point` (the last argument, 8).
     fn members_near(&mut self, point: [f32; 3], lane: i32, forward: bool, road: u32) -> u32;
@@ -146,6 +151,16 @@ pub struct RoadJoin {
     pub side: f32,
     /// `edi`.
     pub direction: i32,
+}
+
+/// `mulss` by the -1.0 at `0xDFDB5C` (`0x553F34`): a NaN keeps its sign, where the compiler turns `x * -1.0` into a
+/// negation.
+fn times_minus_one(x: f32) -> f32 {
+    if x.is_nan() {
+        x
+    } else {
+        -x
+    }
 }
 
 /// The five values of the table `0xD17BE4`, one of which `0x554650` draws into `+0x334`.
@@ -180,12 +195,16 @@ pub struct RoadDriver {
     pub stamp: u32,
     /// `+0x4C`: its rotation.
     pub rotation: [f32; 4],
-    /// `+0x6C`: the rotation `0x553AF0` turns the road's direction by.
+    /// `+0x5C`: the road's position.
+    pub road_position: [f32; 3],
+    /// `+0x6C`: the road's rotation.
     pub road_rotation: [f32; 4],
     /// `+0x7C`: the `t` the driver steers for.
     pub target_t: f32,
-    /// `+0x80`, `+0x84`: cleared by [`Self::reset`].
-    pub words_80: [u32; 2],
+    /// `+0x80`: the road's path; 0 for none.
+    pub path: u32,
+    /// `+0x84`: cleared by [`Self::reset`].
+    pub word_84: u32,
     /// `+0x88`: the velocity.
     pub velocity: [f32; 3],
     /// `+0x94`: the velocity's direction, the forward when it hardly moves.
@@ -196,9 +215,23 @@ pub struct RoadDriver {
     pub forward: [f32; 3],
     /// `+0xB8`: the vehicle's +X axis.
     pub side: [f32; 3],
+    /// `+0xC4`: the middle of the lane, abreast of the road point the driver heads for.
+    pub lane_point: [f32; 3],
+    /// `+0xD0`: from the vehicle to it.
+    pub to_lane_point: [f32; 3],
+    /// `+0xDC`: the step along the path, in metres.
+    pub step: f32,
     /// `+0xE0`, `+0xE4`: the `t` one step ahead and one step behind.
     pub t_ahead: f32,
     pub t_behind: f32,
+    /// `+0xE8`, `+0xF4`: the path's points there, in the road's space.
+    pub path_ahead: [f32; 3],
+    pub path_behind: [f32; 3],
+    /// `+0x100`, `+0x10C`: the same in the world.
+    pub road_ahead: [f32; 3],
+    pub road_behind: [f32; 3],
+    /// `+0x118`: from the point behind to the point ahead.
+    pub span: [f32; 3],
     /// `+0x124`: from the vehicle to the road point ahead of it.
     pub to_ahead: [f32; 3],
     /// `+0x130`: from the vehicle to the road point behind it.
@@ -271,7 +304,8 @@ impl RoadDriver {
         self.probe_timer = 0.0;
         self.blocked_time = 0.0;
         self.word_1c0 = 0;
-        self.words_80 = [0; 2];
+        self.path = 0;
+        self.word_84 = 0;
         self.draw_table = TABLE_D17BE4[(rng.next_draw() % 5) as usize];
         self.draw_338 = (0.5 - rng.next_unit()) * 2.25;
         let draw = rng.next_draw() % 100;
@@ -321,7 +355,7 @@ impl RoadDriver {
     /// None holds it: the driver's lane `+0x0C`.
     pub fn find_lane(&mut self) {
         let d = self.across_distance;
-        let magnitude = if 0.0 > d { -0.0 - d } else { d };
+        let magnitude = if 0.0 > d { neg_zero_minus(d) } else { d };
         self.lane_at = self.lane;
         for i in 0..4 {
             if self.lane_there[i] != 0 && magnitude > self.lane_min[i] && self.lane_max[i] > magnitude {
@@ -351,13 +385,14 @@ impl RoadDriver {
         let lane = self.lane.unsigned_abs() as usize;
         let (offset, tangent) = if self.direction < 0 { (self.to_behind, self.tangent_behind) } else { (self.to_ahead, self.tangent_ahead) };
         let across = rotate_by(self.road_rotation, normalize(tangent));
-        let mut d = (offset[2] * (-0.0 - across[0]) + offset[1] * 0.0) + across[2] * offset[0];
+        // `subss` from -0.0 at `0x553B80`: a NaN keeps its sign, which a negation would not.
+        let mut d = (offset[2] * neg_zero_minus(across[0]) + offset[1] * 0.0) + across[2] * offset[0];
         // A lane past the four has no stretch.
         let (min, max) = match self.lane_there.get(lane) {
             Some(&there) if there != 0 => (self.lane_min[lane], self.lane_max[lane]),
             _ => (0.0, 0.0),
         };
-        self.across_distance = if self.direction < 0 { -0.0 - d } else { d };
+        self.across_distance = if self.direction < 0 { neg_zero_minus(d) } else { d };
         self.find_lane();
         let other_side = if self.lane < 0 { d > 0.0 } else { 0.0 > d };
         if other_side {
@@ -365,7 +400,7 @@ impl RoadDriver {
             return;
         }
         if self.lane < 0 {
-            d = -0.0 - d;
+            d = neg_zero_minus(d);
         }
         self.across = if min > d {
             4
@@ -374,6 +409,65 @@ impl RoadDriver {
         } else {
             1
         };
+    }
+
+    /// `0x553C80` (stack record; `ret 4`): the road around the vehicle. A step of 1.5 m each way along the path gives
+    /// `t` ahead and behind (held to 0..1), the path's points and directions there, the points in the world and the
+    /// vectors to them from the vehicle; the `t` steered for is the one in the direction of travel. Then
+    /// [`Self::measure_across`]. Answers false, and does nothing, without a path.
+    pub fn sample_road(&mut self, world: &mut dyn RoadWorld) -> bool {
+        if self.path == 0 {
+            return false;
+        }
+        self.step = 1.5;
+        let share = 1.5 / world.path_length(self.path);
+        // `comiss` both ways: a NaN and -0.0 stay, as `clamp` leaves them.
+        self.t_ahead = (self.t + share).clamp(0.0, 1.0);
+        self.t_behind = (self.t - share).clamp(0.0, 1.0);
+        (self.path_ahead, self.tangent_ahead) = world.path_at(self.path, self.t_ahead);
+        (self.path_behind, self.tangent_behind) = world.path_at(self.path, self.t_behind);
+        let in_world = |v: [f32; 3]| {
+            let turned = rotate_by(self.road_rotation, v);
+            std::array::from_fn(|a| self.road_position[a] + turned[a])
+        };
+        self.road_ahead = in_world(self.path_ahead);
+        self.road_behind = in_world(self.path_behind);
+        self.span = std::array::from_fn(|a| self.road_ahead[a] - self.road_behind[a]);
+        self.to_ahead = std::array::from_fn(|a| self.road_ahead[a] - self.point[a]);
+        self.to_behind = std::array::from_fn(|a| self.road_behind[a] - self.point[a]);
+        self.target_t = if self.direction < 0 { self.t_behind } else { self.t_ahead };
+        self.measure_across();
+        true
+    }
+
+    /// `0x553EE0` (stack record; `ret 4`): the point of the driver's lane abreast of the road point ahead (behind, for
+    /// a negative direction): the middle of the lane's stretch, negated for a negative lane, square to the road's
+    /// direction there; and the vector to it from the vehicle.
+    pub fn aim_at_lane(&mut self) {
+        let lane = self.lane.unsigned_abs() as usize;
+        let mut middle = match self.lane_there.get(lane) {
+            Some(&there) if there != 0 => (self.lane_max[lane] + self.lane_min[lane]) * 0.5,
+            _ => 0.0,
+        };
+        if self.lane < 0 {
+            middle = times_minus_one(middle);
+        }
+        let (tangent, road) = if self.direction < 0 { (self.tangent_behind, self.road_behind) } else { (self.tangent_ahead, self.road_ahead) };
+        let along = rotate_by(self.road_rotation, normalize(tangent));
+        // `subss` from -0.0 at `0x553FC1`.
+        self.lane_point = [road[0] + neg_zero_minus(along[2]) * middle,road[1] + middle * 0.0, road[2] + along[0] * middle];
+        self.to_lane_point = std::array::from_fn(|a| self.lane_point[a] - self.point[a]);
+    }
+
+    /// `0x554070` (stack record; `ret 4`): the `t` the membership is filed with: where the vehicle stands between the
+    /// road points behind and ahead, by its projection on the line between them, held to 0..1. The path point the exe
+    /// then reads there is not kept.
+    pub fn place_between(&mut self) {
+        let dot = |a: [f32; 3], b: [f32; 3]| (a[2] * b[2] + a[1] * b[1]) + a[0] * b[0];
+        let behind = dot(self.to_behind, self.span);
+        let share = behind / (behind - dot(self.to_ahead, self.span));
+        let t = (1.0 - share) * self.t_behind + self.t_ahead * share;
+        self.member_t = t.clamp(0.0, 1.0);
     }
 
     /// `0x5538B0` (stack out; `esi` = record; `ret 4`): which lanes beside the driver's are free to change into.
