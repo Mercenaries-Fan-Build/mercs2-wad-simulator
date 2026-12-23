@@ -1,0 +1,23 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cab40
+# name: network manager session state check, 0x6CAB40, the slot answers other than 5 (Session::check_session_state)
+# spec_sha256: 7928889fddcd85ac442164aabe67a745aeef63b081f8d568f29c4b69f1492f49
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,arg0:int,vt:heap32,g_obj:global4@0x014d8000,trn:heap80,stt:heap80,g_net:global1@0x00dfbd74,g_mode:global4@0x017c0bc8,g_tr:global4@0x014cf36c,g_en:global1@0x014cf380
+# captures: calls
+# cases: 1
+# stub: 0 core at=0x0096dad0 args=
+# stub: 1 state at=0x0d200010 args=obj:word
+# stub: 2 act at=0x00844810 args=
+# stub_args: 0 core unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dad0 does not say how many arguments its callers push
+# stub_args: 1 state unchecked no function of the image stands at 0x0d200010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 2 act unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00844810 does not say how many arguments its callers push
+# via: 0 | stub corex1
+# via: 0 | stub statex1
+0	returned	-	3cf24c01,00000000,0000000000000000000000001000200d00000000000000000000000000000000,0001000e,0000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007003000e00000000000000000000000000000000,0000000000000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000,01,01000000,2002000e,01	02000000000000007aab6c000100000083ab6c0000804d01
