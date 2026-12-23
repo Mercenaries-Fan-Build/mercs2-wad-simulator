@@ -246,7 +246,7 @@ impl Session {
     /// `[0x17C0BC8]` == 1 sets `+0xF125` to 0; then [`ready`](Self::ready) and the byte `record+0x47` set post event `0x39`
     /// through the narrow post. The exe reads `record` only once the guard holds; `record_47` is that byte.
     pub fn report_member(&mut self, host: &mut dyn NetHost, record_47: u8) {
-        if host.load(0x17C0BC8, 4) != 1 {
+        if self.net_mode != 1 {
             return;
         }
         self.lobby.field_f125 = 0;
@@ -353,7 +353,7 @@ impl Session {
     /// non-zero answer. Otherwise, [`connected`](Self::connected): keeps the bytes of `name` that the C runtime's `isalnum`
     /// (the import `[0xB053A8]`, "C" locale) accepts and calls `0x846990` with the inner object + `0x38` and that string.
     pub fn redeem_code(&self, host: &mut dyn NetHost, name: &[u8]) {
-        if host.load(0x17C0BC8, 4) != 1 || host.load(0xDFBD74, 1) & 0xFF == 0 {
+        if self.net_mode != 1 || host.load(0xDFBD74, 1) & 0xFF == 0 {
             return;
         }
         if self.lobby.field_1bd != 0 {
@@ -402,7 +402,7 @@ impl Session {
     /// `0x6CCA30` (`ret 8`, `ecx` = manager + `0x1C`): with `[0x17C0BC8]` == 1, `[0xDFBD74]` set and `arg0` 0, stores the low
     /// byte of `arg1` at `+0x1BD`.
     pub fn set_unlock_done(&mut self, host: &mut dyn NetHost, arg0: u32, arg1: u32) {
-        if host.load(0x17C0BC8, 4) == 1 && host.load(0xDFBD74, 1) & 0xFF != 0 && arg0 == 0 {
+        if self.net_mode == 1 && host.load(0xDFBD74, 1) & 0xFF != 0 && arg0 == 0 {
             self.lobby.field_1bd = arg1 as u8;
         }
     }
@@ -454,7 +454,7 @@ impl Session {
     /// transport and [`connected`](Self::connected): asks `0x96DAD0` for its object and, when its virtual slot `+0xC` answers
     /// 5, calls `0x844810`.
     pub fn check_session_state(&self, host: &mut dyn NetHost) {
-        if host.load(0x17C0BC8, 4) != 1 || host.load(0xDFBD74, 1) & 0xFF == 0 || !self.connected(true) {
+        if self.net_mode != 1 || host.load(0xDFBD74, 1) & 0xFF == 0 || !self.connected(true) {
             return;
         }
         let object = host.call(0x96DAD0, &[]);
@@ -470,7 +470,7 @@ impl Session {
     /// pointers to the block and to the name, the dwords `+0x80`, the bytes `+0x88`, `+0x89`, the dwords `+0x8C`, `+0x90`,
     /// `+0x94`, then `eax` = the transport and `edi` = `+0x84`.
     pub fn publish_session(&mut self, host: &mut dyn NetHost, first: u32) {
-        if host.load(0x17C0BC8, 4) != 1
+        if self.net_mode != 1
             || host.load(0xDFBD74, 1) & 0xFF == 0
             || !self.connected(true)
             || self.transport.field_7448 == 0
@@ -518,7 +518,7 @@ impl Session {
     /// Clear: with a transport, `0x841330` (`esi`) and `+0x15C` = 0; then `+0x158` = 0, the question box `0xBBC4BC`, and on a
     /// non-zero answer `[0x1175FE4]` = `0x1C`.
     pub fn sign_in_result(&mut self, host: &mut dyn NetHost, signed_in: u8) {
-        if host.load(0x17C0BC8, 4) != 1 {
+        if self.net_mode != 1 {
             return;
         }
         host.call(0x6158C0, &[]);
