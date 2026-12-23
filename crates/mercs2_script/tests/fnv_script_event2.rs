@@ -74,7 +74,9 @@ fn fn_005f45d0_timer_rearm_agrees() {
         let got = timer_relative_rearm(float(rec, 0x24), float(rec, 0x20));
         let after = &case.outputs[0];
         assert!(same_float(word(after, 0x24), got), "row {}: {:#010x} != {:#010x}", case.index, word(after, 0x24), got.to_bits());
-        assert_eq!(word(after, 0x20), word(rec, 0x20), "row {}: the period is not written", case.index);
+        // Nothing else of the record is written.
+        assert_eq!(after[..0x24], rec[..0x24], "row {}", case.index);
+        assert_eq!(after[0x28..], rec[0x28..], "row {}", case.index);
     }
 }
 
