@@ -2299,10 +2299,77 @@ cases: [{}]
                     } else {
                         Vec::new()
                     };
-                    assert_eq!(kinds, want, "D9 {op:02X} a {sa} {a} b {sb} {b}: {t}");
+                    // the host-maths mark is another test's matter
+                    let kinds: Vec<MarkKind> = kinds.into_iter().filter(|k| !matches!(k, MarkKind::X87HostMaths(_))).collect();
+                    assert_eq!(kinds, want,"D9 {op:02X} a {sa} {a} b {sb} {b}: {t}");
                 }
             }
         }
+    }
+
+    /// `fld [second]; fld [first]; <code>; ret` over two numbers, `st0` captured: the marks' kinds and `st0`'s bytes.
+    fn x87_marks(kind: &str, code: &str, first: &str, second: &str) -> (Vec<MarkKind>, Vec<u8>) {
+        let load = if kind == "f32" { "d9442408d9442404" } else { "dd44240cdd442404" };
+        let text = spec_at(
+            0x0040_1600,
+            &format!("poke: [{{address: 0x00401600, bytes: \"{load}{code}c3\"}}]\n"),
+            &format!("{{name: a, kind: {kind}}}, {{name: b, kind: {kind}}}"),
+            "st0",
+            &format!("[[\"{first}\", \"{second}\"]]"),
+        );
+        let (t, c) = run_spec(&text);
+        assert_eq!(c.returned, 1, "{t}");
+        let v = Vectors::parse(&t).unwrap();
+        assert_eq!(v.is_evidence(0), v.marks(0).is_empty(), "{t}");
+        (v.marks(0).iter().map(|m| m.kind).collect(), v.cases[0].outputs[0].clone())
+    }
+
+    #[test]
+    fn a_row_that_ran_host_maths_is_not_evidence_whatever_its_operands() {
+        use mercs2_formats::fn_vectors::HostMaths;
+        for (code, i) in [
+            ("d9f3", HostMaths::Fpatan),
+            ("d9f1", HostMaths::Fyl2x),
+            ("d9f9", HostMaths::Fyl2xp1),
+            ("d9f8", HostMaths::Fprem),
+            ("d9f5", HostMaths::Fprem1),
+            ("d9f0", HostMaths::F2xm1),
+            ("d9f2", HostMaths::Fptan),
+            ("d9fe", HostMaths::Fsin),
+            ("d9ff", HostMaths::Fcos),
+            ("d9fb", HostMaths::Fsincos),
+        ] {
+            assert_eq!(x87_marks("f32", code, "0.5", "0.25").0, [MarkKind::X87HostMaths(i)], "{code}");
+        }
+        // soft-float in the emulator: fsqrt, fscale, frndint, fxtract, faddp, fmulp, fdivp, and no instruction at all
+        for code in ["d9fa", "d9fd", "d9fc", "d9f4", "dec1", "dec9", "def9", ""] {
+            assert_eq!(x87_marks("f32", code, "0.5", "0.25").0, [], "{code}");
+        }
+    }
+
+    #[test]
+    fn an_fyl2x_the_emulator_does_not_perform_is_marked_too() {
+        use mercs2_formats::fn_vectors::HostMaths;
+        for (code, i) in [("d9f1", HostMaths::Fyl2x), ("d9f9", HostMaths::Fyl2xp1)] {
+            for first in ["-2.0", "0x7FC00000"] {
+                let (marks, st0) = x87_marks("f32", code, first, "3.0");
+                assert!(marks.contains(&MarkKind::X87HostMaths(i)), "{code} {first}: {marks:?}");
+                // a processor pops the stack here; the emulator leaves the operand on top
+                let top = st0[9] & 0x7F == 0x7F && st0[8] == 0xFF;
+                let minus_two = st0 == [0, 0, 0, 0, 0, 0, 0, 0x80, 0x00, 0xC0];
+                assert!(if first == "-2.0" { minus_two } else { top }, "{code} {first}: {st0:02x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fprem_is_not_exact_in_the_emulator_even_for_doubles() {
+        // 3 + 2^-51 over 1 + 2^-52: the true quotient is just under 3, so `fprem` leaves x - 2y, about 1. The emulator
+        // rounds the quotient to 3 before it truncates it and leaves x - 3y, a negative number, which `fprem` never
+        // does for a positive dividend (how small a negative depends on whether the host fuses the multiply and subtract)
+        let (marks, st0) = x87_marks("f64", "d9f8", "0x4008000000000001", "0x3FF0000000000001");
+        assert_eq!(st0[9] & 0x80, 0x80, "the emulator's answer is negative: {st0:02x?}");
+        assert_eq!(marks, [MarkKind::X87HostMaths(mercs2_formats::fn_vectors::HostMaths::Fprem)]);
     }
 
     #[test]
