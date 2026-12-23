@@ -1748,7 +1748,8 @@ impl HavokWorld {
     /// The current time (`0x8D60F0`, simulation `+0x14`) is the world's current psi time. The simulation writes
     /// `+0x14` at the end of its step (`0x92B250`, called through vtable `+0x18` at `0x8F804E`), after the finish's
     /// unlock runs the queue (`0x8F7F46`) and after psi advances (`0x8F7F4B`): a queued change reads the value of
-    /// the step before, which the port's psi time still holds at its unlock ([`Self::step_finish`]).
+    /// the step before, which the port's psi time still holds at its unlock ([`Self::step_finish`]). The clock's
+    /// reset moves `+0x14` by the same shift as it moves the step (`0x8FA4E4`–`0x8FA4F4`).
     fn swap_motion_of(&mut self, e: usize, new_type: u8, with_world: bool) -> MotionTypeChange {
         let HavokWorld { entities, narrowphase, world, .. } = self;
         let body = &mut entities.bodies[e];
@@ -2836,7 +2837,7 @@ mod fn_vectors_settype_a {
     /// motion as the exe left them, and the child boxes of a collection re-made exactly when the exe called
     /// `0x8DD7D0`. Inputs: [0] the entity, [1] the type, [5] the saved block, [6] the world, [7] the simulation.
     #[test]
-    fn fn_006b2140_swaps_the_motion_of_a_body_in_a_world() {
+    fn fn_006b2140_world_swaps_the_motion() {
         let v = load(include_str!("../../tests/fn_vectors/006b2140_world.vec"), "0x006b2140");
         let (mut collapsed, mut remade, mut restored) = (0, 0, 0);
         for c in &v.cases {
@@ -2924,6 +2925,29 @@ mod fn_vectors_settype_a {
             }
         }
         assert!(queued > 5 && applied > 5, "{queued} queued, {applied} applied");
+    }
+
+    /// `0x8D50D0` for an entity in no world (`0x8D50D8`): `0x6B15E0` at once. Inputs: [1] the type, [2] the
+    /// activation, [3] the mode.
+    #[test]
+    fn fn_008d50d0_noworld_runs_at_once() {
+        let v = load(include_str!("../../tests/fn_vectors/008d50d0_noworld.vec"), "0x008d50d0");
+        let mut changed = 0;
+        for c in &v.cases {
+            let (t, activation, mode) = (c.input_u32(1), c.input_u32(2), c.input_u32(3));
+            assert!((4..=7).contains(&t), "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let e = w.create_entity(a_body(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2)), None, 0, 3);
+            w.lock_count = 1;
+            let answer = w.set_motion_type(e, t as u8, activation, mode == 0, &mut NoListener);
+            let calls = v.calls(c.index as usize, 0).expect("calls decode");
+            let names: Vec<&str> = calls.iter().map(|x| x.stub.as_str()).collect();
+            assert_eq!(names, ["apply"], "case {}", c.index);
+            assert_eq!((calls[0].args[1].word, calls[0].args[3].word), (t, mode), "case {}: the arguments passed on", c.index);
+            assert!(answer != MotionTypeChange::Queued && w.operations.is_empty(), "case {}: applied, whatever the lock", c.index);
+            changed += usize::from(answer == MotionTypeChange::Changed);
+        }
+        assert!(changed > 3, "{changed}");
     }
 
     /// `0x6B15E0` with its callees recorded: the port changes nothing exactly when the exe calls nothing, moves the
