@@ -1,0 +1,21 @@
+name: "hkpPrismaticConstraintData::setMotor, 0x8E0430"
+function: 0x008e0430
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# The new motor's reference is taken (when it is counted, +4 != 0), the old one's dropped, and an old one that falls to
+# 0 references is destroyed through its vtable's first slot with 1.
+stubs:
+  - {name: destroy, convention: thiscall, args: [{name: this_}, {name: flag}], returns: 0}
+args:
+  - {name: self, kind: this, size: 0xD0, fields: [{name: motor, offset: 0xAC, kind: ptr, to: old}]}
+  - {name: new, kind: inout, size: 0x24, fields: [{name: size, offset: 4, kind: u16, min: 36, max: 36, edges: none, default: 36}, {name: refs, offset: 6, kind: u16, min: 1, max: 5, edges: none, default: 1}]}
+  - {name: old, kind: heap, size: 0x24, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: size, offset: 4, kind: u16, min: 36, max: 36, edges: none, default: 36}, {name: refs, offset: 6, kind: u16, min: 1, max: 3, edges: none, default: 1}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: destroy, offset: 0, kind: stub, to: destroy}]}
+capture: ["out:self", "out:new", "out:old", calls]
+cases:
+  - {old: {refs: 1}, new: {refs: 1}}
+  - {old: {refs: 2}, new: {refs: 4}}
+  - {new: null, old: {refs: 1}}
+  - {new: null, old: {refs: 3}}
+generate: {seed: 8, count: 20, edges: false}
