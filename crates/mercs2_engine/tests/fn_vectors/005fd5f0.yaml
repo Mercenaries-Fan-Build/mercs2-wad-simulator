@@ -33,7 +33,7 @@ args:
       {name: k1, offset: 0x1C, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: y1, offset: 0x20, kind: int, default: 71}, {name: c1, offset: 0x24, kind: int, min: 0, max: 9, default: 6, edges: bounded}, {name: q1, offset: 0x30, kind: int, default: 10}, {name: f1, offset: 0x34, kind: u8},
       {name: k2, offset: 0x38, kind: int, min: 0, max: 2, default: 0, edges: bounded}, {name: y2, offset: 0x3C, kind: int, default: 72}, {name: c2, offset: 0x40, kind: int, min: 0, max: 9, default: 2, edges: bounded}, {name: q2, offset: 0x4C, kind: int, default: 11},
       {name: k3, offset: 0x54, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: y3, offset: 0x58, kind: int, default: 73}, {name: c3, offset: 0x5C, kind: int, min: 0, max: 9, default: 2, edges: bounded}, {name: q3, offset: 0x68, kind: int, default: 12}]}
-capture: [calls]
+capture: [calls, "mem:0x0122CEF8:40", "mem:0x0122DD20:4", "mem:0x0122CF20:112"]
 cases:
   - {}
   - {queue: {count: 4, p0: 4}, flags: {f3: 1}}
