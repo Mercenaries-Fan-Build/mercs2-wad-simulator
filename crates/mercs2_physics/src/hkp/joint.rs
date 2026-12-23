@@ -2361,23 +2361,24 @@ mod fn_vectors_joint_diverge {
     }
 
     /// 0x8EDCF0, 0x00A1C940, 0x00A2F840, 0x00A3CE20 and 0x008EE2D0 in turn, 45 steps: the gate leaf of model
-    /// 0x6307D65B on its fixed holder. The motion block and the runtime agree word for word; the leaf comes off its
-    /// pivot at yaw 0 and 90 (cases 0, 1, 2 and, with the motor on, 5) and stays on it at yaw 135 and -45 (3, 4).
+    /// 0x6307D65B on its fixed holder. The motion block and the runtime agree word for word. The leaf comes off its
+    /// pivot at yaw 0 and 90 (cases 0, 1, 2, with the motor on 5, and at the captured worlds' steps and 1/30 s 8, 9,
+    /// 11) and stays on it at yaw 135 and -45 (3, 4) and in the shipped placement, the builder's yaw 45 (6, 7, 10).
     #[test]
     fn fn_00a1c940_hinge_loop_over_45_steps() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/00a1c940_hinge_loop.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x00404000"));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        assert_eq!(v.cases.len(), 6);
+        assert_eq!(v.cases.len(), 12);
         assert!(v.cases.iter().all(|c| c.end == End::Returned), "every case returns");
         let runs: Vec<Run> = v.cases.iter().map(run).collect();
         for (k, r) in runs.iter().enumerate() {
             println!("case {k}: largest gap {} m, largest vertical speed {} m/s", r.gap, r.speed);
         }
-        for k in [0, 1, 2, 5] {
+        for k in [0, 1, 2, 5, 8, 9, 11] {
             assert!(runs[k].gap > 0.1 && runs[k].speed > 30.0, "case {k} diverges");
         }
-        for k in [3, 4] {
+        for k in [3, 4, 6, 7, 10] {
             assert!(runs[k].gap < 0.01 && runs[k].speed < 1.0, "case {k} holds");
         }
     }
