@@ -1,0 +1,20 @@
+name: unlock result, 0x6CC920, no shell movie (Session::unlock_result)
+function: 0x006cc920
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# As 006cc920_yes.yaml with 0x609940 answering 0.
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
+  - {name: ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: fn}], returns: 0, at: 0x00401860}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF244, max: 0x014CF244, default: 0x014CF244}
+  - {name: a0, kind: int, default: 0}
+  - {name: g_byte, kind: global, address: 0x014CF3E5, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xAA}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x014CF3E5:1", "mem:0x01175FE4:4", calls]
+cases:
+  - {}
+  - {a0: 1}
