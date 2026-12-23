@@ -51,7 +51,7 @@ use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowpha
 use super::penetrations::{box_query, capsule_query, sphere_query, BoxQuery, BoxQueryAnswer, CapsuleQuery};
 use super::phantom::{AabbPhantom, CachingShapePhantom, WorldPhantom};
 use super::body::IDENTITY_TRANSFORM;
-use super::raycast::{aabb_phantom_cast_ray, body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, PhantomRayCast, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
+use super::raycast::{aabb_phantom_cast_ray, body_box_cast, game_ray, object_cast, object_cast_filter, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, PhantomRayCast, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
 use super::shape::{motion_transform, RootShape, Transform, Vec4};
 use super::slab::Slab;
 use super::sort::hoare_quicksort;
@@ -371,8 +371,10 @@ impl HavokWorld {
 
     /// A rigid body outside the world (the entity constructor's result: no island, an invalid
     /// bounding-volume record, the maker's one reference): `body` with the collidable of `shape`,
-    /// `collision_filter_info` and `quality_type`. Its handle.
-    pub fn create_entity(&mut self, body: RigidBody, shape: RootShape, collision_filter_info: u32, quality_type: u16) -> usize {
+    /// `collision_filter_info` and `quality_type`. Its handle. `shape` is `None` for a null shape: such a body
+    /// goes into the world without going into the broadphase ([`Self::add_entity`], [`Self::add_entities`],
+    /// [`Self::remove_entity`]).
+    pub fn create_entity(&mut self, body: RigidBody, shape: impl Into<Option<RootShape>>, collision_filter_info: u32, quality_type: u16) -> usize {
         let e = self.entities.add_body(body);
         self.narrowphase.add_body(CollisionBody::new(e, shape, collision_filter_info, quality_type));
         e
@@ -648,7 +650,8 @@ impl HavokWorld {
     /// select-flag stamp `FUN_006AF2D0`; then with the world locked `FUN_006AF720` (`FUN_008EF520`
     /// with the world's collision input, the broadphase's single add of the unexpanded record,
     /// addPairs) and the entity-added listeners; the unlock, where the merges the pairs asked for
-    /// run.
+    /// run. `FUN_006AF720` does nothing for a body without a shape (`0x6AF73A`): no record, no broadphase
+    /// add, no pair; the listeners still run.
     pub fn add_entity(&mut self, e: usize, activation: u32, l: &mut dyn EntityListener) -> bool {
         if self.lock_count != 0 {
             self.queue(Operation::AddEntity { entity: e, activation });
@@ -667,11 +670,13 @@ impl HavokWorld {
         self.add_entity_to_island(e, activation);
         stamp_world_select_flags(&mut self.entities.bodies[e].motion, &self.world.solver_info);
         self.lock_count += 1;
-        let motion = self.entities.bodies[e].motion.clone();
-        self.narrowphase.update_aabb(e, &motion);
-        let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
-        let pairs = self.broadphase.add(BroadphaseHandle::Entity(e), &record.unexpanded());
-        self.add_pairs(&pairs, l);
+        if self.has_shape(e) {
+            let motion = self.entities.bodies[e].motion.clone();
+            self.narrowphase.update_aabb(e, &motion);
+            let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
+            let pairs = self.broadphase.add(BroadphaseHandle::Entity(e), &record.unexpanded());
+            self.add_pairs(&pairs, l);
+        }
         l.entity_added(self, e);
         self.unlock(l);
         true
@@ -687,7 +692,9 @@ impl HavokWorld {
     /// `FUN_008DD7D0`, and the invalid bounding-volume record (`0x8DA78C`, `0x8DA793`); the island's
     /// `+0x24` the low byte of its first entity's uid and its push (an island that got no entity is
     /// deleted); the broadphase's batch add and addPairs; the entity-added listeners of every entity
-    /// in order; the unlock.
+    /// in order; the unlock. An entity without a shape takes no getAabb, no place in the broadphase's batch
+    /// and no `FUN_008DD7D0` (`0x8DA736`); its record is still invalidated and the batch add is made with
+    /// whatever is left, also with none.
     pub fn add_entities(&mut self, entities: &[usize], activation: u32, l: &mut dyn EntityListener) -> bool {
         if self.lock_count != 0 {
             self.queue(Operation::AddEntityBatch { entities: entities.to_vec(), activation });
@@ -727,8 +734,10 @@ impl HavokWorld {
                 self.islands[g].add_entity(g, &mut self.entities, e);
                 any = true;
             }
-            let aabb = self.narrowphase.body(e).shape.get_aabb(&motion_transform(&self.entities.bodies[e].motion), half_tol);
-            objects.push((BroadphaseHandle::Entity(e), FloatAabb { min: aabb.min, max: aabb.max }));
+            if let Some(shape) = &self.narrowphase.body(e).shape {
+                let aabb = shape.get_aabb(&motion_transform(&self.entities.bodies[e].motion), half_tol);
+                objects.push((BroadphaseHandle::Entity(e), FloatAabb { min: aabb.min, max: aabb.max }));
+            }
             self.reset_bounding_volume(e);
         }
         if any {
@@ -745,6 +754,11 @@ impl HavokWorld {
         }
         self.unlock(l);
         true
+    }
+
+    /// Whether entity `e`'s collidable has a shape (entity `+0x10`).
+    fn has_shape(&self, e: usize) -> bool {
+        self.narrowphase.body(e).shape.is_some()
     }
 
     /// `FUN_008DD7D0(entity; world, shape)` and the batch add's stores `0x8DA78C` / `0x8DA793`: the
@@ -771,7 +785,7 @@ impl HavokWorld {
     /// A collidable's shape type (its shape's `+0x0C`); `None` for a null shape (an AABB phantom's).
     fn shape_type(&self, h: BroadphaseHandle) -> Option<u8> {
         match h {
-            BroadphaseHandle::Entity(e) => Some(self.narrowphase.body(e).shape.shape_type()),
+            BroadphaseHandle::Entity(e) => self.narrowphase.body(e).shape.as_ref().map(RootShape::shape_type),
             BroadphaseHandle::Phantom(p) => self.phantoms[p].shape().map(RootShape::shape_type),
         }
     }
@@ -1581,7 +1595,8 @@ impl HavokWorld {
     /// island's swap-remove `0x8EB530`, and an island other than the fixed one that is left empty
     /// leaves its world array by swap-with-last with its dirty slot nulled, `0x6B0140`, and is
     /// deleted); the child-AABB array freed; the world's reference dropped; the unlock. Nothing is
-    /// woken.
+    /// woken. `0x6AFB20` does nothing for a body without a shape (`0x6AFB32`): it is in no broadphase and has no
+    /// record to reset.
     pub fn remove_entity(&mut self, e: usize, l: &mut dyn EntityListener) -> bool {
         if self.lock_count != 0 {
             self.queue(Operation::RemoveEntity { entity: e });
@@ -1591,12 +1606,14 @@ impl HavokWorld {
             panic!("FUN_008D75D0: entity {e} is not in the world");
         }
         self.lock_count = 1;
-        if let Some(record) = &mut self.narrowphase.body_mut(e).entity_aabb {
-            record.invalidate();
-        }
-        let pairs = self.broadphase.remove(BroadphaseHandle::Entity(e));
-        if !pairs.is_empty() {
-            self.remove_pairs(&pairs, l);
+        if self.has_shape(e) {
+            if let Some(record) = &mut self.narrowphase.body_mut(e).entity_aabb {
+                record.invalidate();
+            }
+            let pairs = self.broadphase.remove(BroadphaseHandle::Entity(e));
+            if !pairs.is_empty() {
+                self.remove_pairs(&pairs, l);
+            }
         }
         // 0x8F49EF: slot +8 of the listeners of +0xCC. A character proxy's is 0x94EB20, which first takes itself out
         // of the block (0x8DDEB0); the rest of its work is the proxy's (`take_proxy_removals`).
@@ -1947,6 +1964,10 @@ impl HavokWorld {
     ///    (`[world+0x74] + 0x1BB0`), destroyed (`0x8EB480`) with its island's split request (`+0x25` &= 0xFD, |= 1);
     ///    else, with the collection flag, `0x908C00` ([`Narrowphase::update_entry_filter`]);
     /// 3. the pairs left of step 1 through addPairs `0x8CD7A0`; the unlock.
+    ///
+    /// The exe has no shape test here. For a body without a shape, which the broadphase never took, step 1
+    /// re-queries whatever node the handle's id word names; the port keeps no id for such a body, leaves step 1
+    /// out and says so once. Steps 2 and 3 find nothing: it has no agent.
     pub fn update_collision_filter_on_entity(&mut self, e: usize, full_check: bool, update_shape_collection_filter: bool, l: &mut dyn EntityListener) {
         if self.lock_count != 0 {
             self.queue(Operation::UpdateFilterOnEntity { entity: e, full_check, update_shape_collection_filter });
@@ -1955,7 +1976,10 @@ impl HavokWorld {
         self.lock_count += 1;
         let me = BroadphaseHandle::Entity(e);
         let mut pairs: Vec<(BroadphaseHandle, BroadphaseHandle)> = Vec::new();
-        if full_check {
+        if full_check && !self.has_shape(e) {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            say_once(&SAID, || format!("0x008D9FE0: the filter update of entity {e}, which has no shape, re-queries a broadphase handle the port does not keep; no re-query"));
+        } else if full_check {
             pairs = self.broadphase.requery(me).into_iter().collect();
             let mut i = 0;
             while i < pairs.len() {
@@ -2251,7 +2275,9 @@ impl HavokWorld {
     /// when the flag is set, the island is marked active and has no sparse bit (`0x8FE323`–`0x8FE349`,
     /// `world + 0xC5` set); the broadphase's update with every entity's expanded record, in entity
     /// order (`FUN_0092CB10`; a record that is invalid is written first, `0x92CCBB`); removeDuplicates
-    /// `FUN_008CD850`; removePairs, then addPairs.
+    /// `FUN_008CD850`; removePairs, then addPairs. `FUN_0092CB10` has no shape test: an entity without a shape
+    /// would fault it in `0x8EF520` ([`CollisionBody::update_aabb`]); here it is passed over, having no record
+    /// and no broadphase node.
     pub fn broadphase_job(&mut self, island: usize, may_deactivate: bool, l: &mut dyn EntityListener) {
         let isl = &self.islands[island];
         if may_deactivate && isl.is_marked_active() && isl.flags25 & 0x0C == 0 {
@@ -2260,6 +2286,9 @@ impl HavokWorld {
         let entities = self.islands[island].entities.clone();
         let mut objects: Vec<(BroadphaseHandle, Aabb32)> = Vec::with_capacity(entities.len());
         for &e in &entities {
+            if !self.has_shape(e) {
+                continue;
+            }
             if self.narrowphase.body(e).entity_aabb.is_none_or(|r| r.needs_update()) {
                 let motion = self.entities.bodies[e].motion.clone();
                 self.narrowphase.update_aabb(e, &motion);
@@ -2483,22 +2512,22 @@ impl HavokWorld {
     ///
     /// `0x41C960` rewrites the world's group filter before each cast ([`object_cast_filter`]), and the
     /// rewrite stays in the filter the narrowphase reads; it is the same on every call, so a list of any
-    /// length leaves the filter rewritten once, and an empty list (no call) leaves it as it was.
+    /// length leaves the filter rewritten once, and an empty list (no call) leaves it as it was. A link whose
+    /// body has no shape is a miss (`0x41CBBE`).
     pub fn object_ray(&mut self, links: &[BroadphaseHandle], from: [f32; 3], to: [f32; 3]) -> Result<Option<(usize, ObjectRayHit)>, String> {
         if links.is_empty() {
             return Ok(None);
         }
         self.narrowphase.filter = object_cast_filter(&self.narrowphase.filter);
         let filter = &self.narrowphase.filter;
-        object_ray(
-            links.iter().map(|&h| match h {
-                BroadphaseHandle::Entity(b) => (&self.narrowphase.body(b).shape, motion_transform(self.motion(b))),
-                BroadphaseHandle::Phantom(p) => self.link_phantom(p),
-            }),
-            filter,
-            from,
-            to,
-        )
+        for (i, &h) in links.iter().enumerate() {
+            if let Some((shape, t)) = self.link_collidable(h) {
+                if let Some(hit) = object_cast(shape, &t, filter, from, to)? {
+                    return Ok(Some((i, hit)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// What the game's box gather `0x404160` takes from the broadphase: the handles of everything whose box there meets
@@ -2513,9 +2542,10 @@ impl HavokWorld {
     }
 
     /// `0x41CCF0` on `body`: the fraction along from → to of the box over its root shape's local AABB,
-    /// 1.0 on a miss ([`body_box_cast`]).
+    /// 1.0 on a miss ([`body_box_cast`]) and for a body without a shape (`0x41CD24` → `0x41CF7C`, `[0xB9B664]`).
     pub fn body_ray(&self, body: usize, from: [f32; 3], to: [f32; 3]) -> Result<f32, String> {
-        body_box_cast(&self.narrowphase.body(body).shape, &motion_transform(self.motion(body)), from, to)
+        let Some(shape) = &self.narrowphase.body(body).shape else { return Ok(1.0) };
+        body_box_cast(shape, &motion_transform(self.motion(body)), from, to)
     }
 
     /// `FUN_00431370(object, &box, in_world)`: the union of the boxes `0x41E6A0(link, key 0xEEEEFFFF,
@@ -2525,13 +2555,11 @@ impl HavokWorld {
     /// matrix (the body's transform, or a phantom's motion state). The first box is copied; each later one
     /// is ignored when it lies inside the union (`0x40B220`: every new min ≥ the union's and every union
     /// max ≥ the new one, ordered), else min = (new > union) ? union : new, max = (union > new) ? union : new.
+    /// A link whose body has no shape gives no box and is passed over (`0x4313DF`).
     pub fn object_box(&self, links: &[BroadphaseHandle], in_world: bool) -> [f32; 6] {
         let mut union: Option<[f32; 6]> = None;
         for &h in links {
-            let (shape, t) = match h {
-                BroadphaseHandle::Entity(b) => (&self.narrowphase.body(b).shape, motion_transform(self.motion(b))),
-                BroadphaseHandle::Phantom(p) => self.link_phantom(p),
-            };
+            let Some((shape, t)) = self.link_collidable(h) else { continue };
             let t = if in_world { transform_matrix(&t) } else { IDENTITY_TRANSFORM };
             let a = shape.get_aabb(&t, 0.0);
             let new = [a.min[0], a.min[1], a.min[2], a.max[0], a.max[1], a.max[2]];
@@ -2605,6 +2633,14 @@ impl HavokWorld {
         answer
     }
 
+    /// A link's root shape and `0x41DC50` matrix; `None` for a body without a shape.
+    fn link_collidable(&self, h: BroadphaseHandle) -> Option<(&RootShape, Transform)> {
+        match h {
+            BroadphaseHandle::Entity(b) => self.narrowphase.body(b).shape.as_ref().map(|s| (s, motion_transform(self.motion(b)))),
+            BroadphaseHandle::Phantom(p) => Some(self.link_phantom(p)),
+        }
+    }
+
     /// A phantom link's shape and `0x41DC50` matrix. Only a caching shape phantom is ever an object's
     /// link (the game's links hold bodies and the human's shape phantom); an AABB phantom has no shape for
     /// `[[link + 0x34] + 0x10]`, so naming one is a caller's error.
@@ -2624,7 +2660,7 @@ impl HavokWorld {
         match h {
             BroadphaseHandle::Entity(e) => {
                 let b = self.narrowphase.body(e);
-                Collidable { shape: Some(&b.shape), key: NO_KEY, motion: motion_transform(self.motion(e)), filter_info: b.collision_filter_info }
+                Collidable { shape: b.shape.as_ref(), key: NO_KEY, motion: motion_transform(self.motion(e)), filter_info: b.collision_filter_info }
             }
             BroadphaseHandle::Phantom(p) => match &self.phantoms[p] {
                 WorldPhantom::CachingShape(ph) => Collidable { shape: Some(&ph.shape), key: NO_KEY, motion: ph.motion.transform(), filter_info: ph.collision_filter_info },
