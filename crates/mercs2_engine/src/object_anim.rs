@@ -142,6 +142,7 @@ impl ObjectAnimations {
             ObjectAnimation::Play { clip, hold, token, blend, from_time, .. } => {
                 let Ok(model) = world.get::<&ModelRef>(entity).map(|m| m.model) else {
                     // The exe's model lookup `0x649F00` answers none: nothing starts.
+                    self.say_once(format!("[anim] Object.PlayAnimation {clip:?} on 0x{key:08X}: the entity has no model"));
                     return;
                 };
                 let Some(skeleton) = self.skeleton(wad, model) else { return };
