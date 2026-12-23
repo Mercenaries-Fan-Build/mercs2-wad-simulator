@@ -2966,6 +2966,9 @@ mod fn_vectors_collector_g3_surface {
         assert!(fixed > 3 && pushed > 0, "fixed {fixed} pushed {pushed}");
     }
 
+    /// The rows of the moving-body vectors of `0x428380` whose surface velocity the port does not reproduce.
+    const OPEN_ROWS: [u32; 7] = [79, 82, 161, 178, 191, 230, 257];
+
     /// One row of the moving-body vectors of `0x428380`: the exe's bytes of the actor and the port's answer.
     fn support_row(c: &mercs2_formats::fn_vectors::Case) -> (Vec<u8>, ActorSupport) {
         let [_actor, down, proxy, man, col0, col1, ..] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
@@ -2996,10 +2999,12 @@ mod fn_vectors_collector_g3_surface {
         (c.outputs[0].clone(), p.check_support(&w, [0.0, float(down, 0), 0.0, 0.0]).into())
     }
 
-    /// `0x428380` over contacts on keyframed and moving bodies: the supported and sliding bytes and the normal.
+    /// `0x428380` over contacts on keyframed and moving bodies: every word of the actor.
     ///
-    /// OPEN 0x428380: the surface velocity `+0x3EC..` differs from the exe in last bits on some such rows, because
-    /// `surface` does (see the test above). Row 16 of the vectors file is one.
+    /// OPEN 0x428380: the surface velocity `+0x3EC..+0x3F4` differs from the exe in the last bit of one word on the rows
+    /// [`OPEN_ROWS`] names, because `surface` does (see the test above). Row 161 (three contacts on bodies of motion
+    /// types 5 and 3): exe `(C11F023A, 4002B681, C02B0AD3)`, port `(C11F023A, 4002B682, C02B0AD3)`; its inputs are
+    /// that row of the vectors file.
     #[test]
     fn fn_00428380_moving_state() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/00428380_moving.vec")).expect("vectors file parses");
@@ -3015,8 +3020,12 @@ mod fn_vectors_collector_g3_surface {
             for k in 0..3 {
                 want[0x404 + 4 * k..0x408 + 4 * k].copy_from_slice(&port.normal[k].to_bits().to_le_bytes());
             }
-            // every word of the actor but the three of the surface velocity (the OPEN above)
-            for o in (0..got.len()).step_by(4).filter(|o| !(0x3EC..0x3F8).contains(o)) {
+            for k in 0..3 {
+                want[0x3EC + 4 * k..0x3F0 + 4 * k].copy_from_slice(&port.surface_velocity[k].to_bits().to_le_bytes());
+            }
+            // every word of the actor, but the surface velocity on the rows the OPEN above names
+            let open = OPEN_ROWS.contains(&c.index);
+            for o in (0..got.len()).step_by(4).filter(|o| !(open && (0x3EC..0x3F8).contains(o))) {
                 assert_eq!(word(&got, o), word(&want, o), "case {} word at {o:#x}", c.index);
             }
             match (port.supported, port.sliding) {
