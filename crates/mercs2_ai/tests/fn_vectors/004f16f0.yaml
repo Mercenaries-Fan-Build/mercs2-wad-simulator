@@ -1,0 +1,78 @@
+# 0x4F16F0 Chatter::classify (post.rs), the slot [0x245EA34] = 0x291C000. One stack word: the message (ret 4). al tells
+# whether it has a voice. The kinds' table 0x1278F78 (keys at +0x408, values at +8, [0x245FE30] = 0x100 slots) holds here
+# only the cases' kinds at kind % 0x100 with their indices; the priorities 0x1175084 are the captured game's. The row
+# lookup 0x5857E0 (ecx = 0x17BD498, eax = the sender) is replaced by one that gives &v.set for sender v.who, else 0.
+# Branches: a voice already there, urgent, kinds of priority 0, 1 and 2, a kind in no table, kind 0, no row, a row
+# whose word is 0.
+name: fn_004f16f0
+function: 0x004f16f0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245EA34, bytes: "00c09102"}
+  - {address: 0x0245FE30, bytes: "00010000"}
+  - {address: 0x01175084, bytes: "0101010101010201010101010202010102010101010202020101010101010001010101010102010101010101010101010102"}
+  - {address: 0x005857E0, bytes: "3B0500004D01740333C0C3B804004D01C3"}
+args:
+  - name: msg
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: sender, offset: 0x00, kind: int, min: 0x11, max: 0x12, default: 0x11, edges: none}
+      - {name: kind, offset: 0x04, kind: int, min: 0x8AE3D3BD, max: 0x8AE3D3BD, default: 0x8AE3D3BD, edges: none}
+      - {name: voice, offset: 0x1C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: priority, offset: 0x2C, kind: u8, min: 0, max: 255, default: 0, edges: none}
+      - {name: flags, offset: 0x2D, kind: u8, min: 0, max: 255, default: 0, edges: none}
+  - name: v
+    kind: global
+    address: 0x014D0000
+    size: 8
+    fields:
+      - {name: who, offset: 0, kind: int, min: 0x11, max: 0x11, default: 0x11, edges: none}
+      - {name: set, offset: 4, kind: int, min: 0, max: 0x7FFFFFFF, default: 0x9C417637, edges: none}
+  - name: keys
+    kind: global
+    address: 0x01279380
+    size: 0x400
+    fields:
+      - {name: k00, offset: 0x0B4, kind: int, min: 0x065BD62D, max: 0x065BD62D, default: 0x065BD62D, edges: none}
+      - {name: k21, offset: 0x378, kind: int, min: 0xF4434ADE, max: 0xF4434ADE, default: 0xF4434ADE, edges: none}
+      - {name: k22, offset: 0x078, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: k23, offset: 0x2F4, kind: int, min: 0x8AE3D3BD, max: 0x8AE3D3BD, default: 0x8AE3D3BD, edges: none}
+      - {name: k24, offset: 0x294, kind: int, min: 0x587029A5, max: 0x587029A5, default: 0x587029A5, edges: none}
+      - {name: k30, offset: 0x0EC, kind: int, min: 0xB4DA003B, max: 0xB4DA003B, default: 0xB4DA003B, edges: none}
+      - {name: k35, offset: 0x1E4, kind: int, min: 0x50CF4B79, max: 0x50CF4B79, default: 0x50CF4B79, edges: none}
+      - {name: k49, offset: 0x2A8, kind: int, min: 0x9F3CB6AA, max: 0x9F3CB6AA, default: 0x9F3CB6AA, edges: none}
+  - name: values
+    kind: global
+    address: 0x01278F80
+    size: 0x400
+    fields:
+      - {name: v00, offset: 0x0B4, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: v21, offset: 0x378, kind: int, min: 21, max: 21, default: 21, edges: none}
+      - {name: v22, offset: 0x078, kind: int, min: 22, max: 22, default: 22, edges: none}
+      - {name: v23, offset: 0x2F4, kind: int, min: 23, max: 23, default: 23, edges: none}
+      - {name: v24, offset: 0x294, kind: int, min: 24, max: 24, default: 24, edges: none}
+      - {name: v30, offset: 0x0EC, kind: int, min: 30, max: 30, default: 30, edges: none}
+      - {name: v35, offset: 0x1E4, kind: int, min: 35, max: 35, default: 35, edges: none}
+      - {name: v49, offset: 0x2A8, kind: int, min: 49, max: 49, default: 49, edges: none}
+capture: [eax, "out:msg"]
+cases:
+  - {}
+  - {msg: {voice: 5}}
+  - {msg: {flags: 1}}
+  - {msg: {flags: 0xFE}}
+  - {msg: {kind: 0x065BD62D}}
+  - {msg: {kind: 0xF4434ADE}}
+  - {msg: {kind: 0x982A4F1E}}
+  - {msg: {kind: 0x587029A5}}
+  - {msg: {kind: 0xB4DA003B}}
+  - {msg: {kind: 0x50CF4B79}}
+  - {msg: {kind: 0x9F3CB6AA}}
+  - {msg: {kind: 0x12345678}}
+  - {msg: {kind: 0}}
+  - {msg: {sender: 0x12}}
+  - {msg: {sender: 0x12, flags: 1}}
+  - {v: {set: 0}}
+generate: {seed: 76, count: 20, edges: false}
