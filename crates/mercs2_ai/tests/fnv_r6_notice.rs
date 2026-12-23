@@ -361,6 +361,11 @@ impl Reacts for Callees {
     }
 }
 
+// OPEN 0x005773B0: the call of 0x573940 has a second argument that `Reacts::suspect` does not take. In the death case
+// the exe calls it with `eax` = the entry it has for the one blamed (`0x57776A` zeroes it, `0x57777A` looks him up with
+// `0x56EDE0`; 0 when nobody is blamed or he is not known), and `0x573940` writes that entry (`0x573969`: `+0xD4`,
+// `+0xC4`, `+0xE8`). Failing case: the death cases of `005773b0_b.vec` with the blamed one known: the exe's `eax` is his
+// entry, the port hands on the place alone. The test below compares the place and not the entry.
 #[test]
 fn fn_005773b0_react() {
     let mut rows = 0;
