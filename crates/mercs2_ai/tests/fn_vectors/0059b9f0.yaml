@@ -1,0 +1,45 @@
+# 0x59B9F0: `Reactor::unsubscribe`. For each of the four words [0x1175F18..24] that is not 0: the queue's unsubscribe
+# (0x4B6C80, 0x4F41D0, 0x5202A0, 0x4B2800, stubbed; the first, third and fourth take the word's address in `edi`, the second
+# takes it on the stack and pops it), then the word is zeroed. Captures the words and the calls.
+function: 0x0059B9F0
+name: fn_0059b9f0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: handles
+    kind: global
+    address: 0x01175F18
+    size: 16
+    fields:
+      - {name: h0, offset: 0, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+      - {name: h1, offset: 4, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+      - {name: h2, offset: 8, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+      - {name: h3, offset: 12, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+  - name: client
+    kind: global
+    address: 0x00DFBD77
+    size: 1
+    fields: [{name: v, offset: 0, kind: u8, edges: bounded, min: 0, max: 0, default: 0}]
+stubs:
+  - {name: hit, at: 0x004B6C80, convention: cdecl, args: [{name: word, reg: edi, bytes: 4}], returns: 0}
+  - {name: weapon, at: 0x004F41D0, convention: stdcall, args: [{name: word, bytes: 4}], returns: 0}
+  - {name: damage, at: 0x005202A0, convention: cdecl, args: [{name: word, reg: edi, bytes: 4}], returns: 0}
+  - {name: destroy, at: 0x004B2800, convention: cdecl, args: [{name: word, reg: edi, bytes: 4}], returns: 0}
+capture: ["mem:0x01175F18:16", calls]
+cases:
+  - {handles: {}}
+  - {handles: {h0: -2}}
+  - {handles: {h1: -3}}
+  - {handles: {h0: -2, h1: -3}}
+  - {handles: {h2: -4}}
+  - {handles: {h0: -2, h2: -4}}
+  - {handles: {h1: -3, h2: -4}}
+  - {handles: {h0: -2, h1: -3, h2: -4}}
+  - {handles: {h3: -5}}
+  - {handles: {h0: -2, h3: -5}}
+  - {handles: {h1: -3, h3: -5}}
+  - {handles: {h0: -2, h1: -3, h3: -5}}
+  - {handles: {h2: -4, h3: -5}}
+  - {handles: {h0: -2, h2: -4, h3: -5}}
+  - {handles: {h1: -3, h2: -4, h3: -5}}
+  - {handles: {h0: -2, h1: -3, h2: -4, h3: -5}}
