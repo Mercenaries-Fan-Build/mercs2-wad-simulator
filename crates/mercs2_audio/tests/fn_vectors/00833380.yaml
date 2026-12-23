@@ -1,0 +1,58 @@
+# 0x00833380: drop a reference on a region node (RegionReads::release).
+#
+# Registers: EDI = the node, ECX = the tag. Plain `ret`; AX = the references left.
+# Reads: node +0x74, u16 +0x98, +0x2C, +8, +0xC; [0x011763F4] = the table, its +0x2C; [0x01176400] = the allocator.
+# Writes: u16 +0x98 -= 1; history +0x78+4*count = tag, count +0x74 += 1 when count < 8. At 0 references: 0x606A80 on the
+# file record (stubbed: it drops the record's reference), +0x2C = 0; when table +0x2C != 0: it goes down, +0x10 = 0, the
+# link at +8 is taken out; +0x4C, +0x4D, +0x30..+0x44 = 0; when the allocator is not null: 0x8345C0 (runs as the exe has
+# it: the node's destructor, stubbed, or a push on the ring at +0x7C).
+# Branches: count >= 8 (0x83338F) = tags 8, 9; refs left (0x8333A6) = refs 2, 0 (0 wraps to 0xFFFF); record null
+# (0x8333AD); live count 0 (0x8333C2); allocator null (0x8333FF); destroy or push = pooling 1 or 0.
+function: 0x00833380
+name: stream region node release
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: destroy, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+  - {name: release_record, convention: thiscall, args: [{name: record}], returns: 0, at: 0x00606A80}
+args:
+  - {name: node, kind: inout, reg: edi, size: 0xA0, fill: 0xA5, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vtable},
+      {name: lnext, offset: 8, kind: ptr, to: after, at: 8},
+      {name: lprev, offset: 0xC, kind: ptr, to: before, at: 8},
+      {name: lnode, offset: 0x10, kind: ptr, to: node},
+      {name: record, offset: 0x2C, kind: ptr, to: record},
+      {name: released, offset: 0x74, kind: int, min: 0, max: 12, edges: bounded},
+      {name: refs, offset: 0x98, kind: u16, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: tag, kind: int, reg: ecx}
+  - {name: before, kind: heap, size: 0xA0, fill: 0xA5, fields: [{name: bnext, offset: 8, kind: ptr, to: node, at: 8}]}
+  - {name: after, kind: heap, size: 0xA0, fill: 0xA5, fields: [{name: aprev, offset: 0xC, kind: ptr, to: node, at: 8}]}
+  - {name: record, kind: heap, size: 8}
+  - {name: vtable, kind: heap, size: 8, fields: [{name: slot0, offset: 0, kind: stub, to: destroy}]}
+  - {name: table, kind: heap, size: 0x60, fields: [{name: lcount, offset: 0x2C, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+  - {name: alloc, kind: heap, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: -4, max: 20, edges: bounded, default: 1},
+      {name: cap, offset: 0x80, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 7, edges: bounded, default: 2},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 7, edges: bounded, default: 5},
+      {name: data, offset: 0x90, kind: ptr, to: slots},
+      {name: pooling, offset: 0x128, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: alive, offset: 0x130, kind: u16, default: 4}]}
+  - {name: slots, kind: heap, size: 0x20}
+  - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: galloc, kind: global, address: 0x01176400, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: alloc}]}
+capture: [eax, "out:node", "out:before", "out:after", "out:table", "out:alloc", "out:slots", calls]
+cases:
+  - {node: {refs: 1, released: 0}, tag: 1}
+  - {node: {refs: 2, released: 7}, tag: 2}
+  - {node: {refs: 0, released: 8}, tag: 3}
+  - {node: {refs: 3, released: 9}, tag: 4}
+  - {node: {refs: 1}, record: null}
+  - {node: {refs: 1}, table: {lcount: 0}}
+  - {node: {refs: 1}, alloc: null}
+  - {node: {refs: 1}, alloc: {pooling: 1, alive: 0}}
+  - {node: {refs: 1}, alloc: {pooling: 255, alive: 3}}
+  - {node: {refs: 1}, alloc: {pooling: 0, full: 1, head: 3, tail: 3}}
+generate: {seed: 83338, count: 60}
