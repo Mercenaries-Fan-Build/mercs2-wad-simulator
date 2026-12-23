@@ -8,7 +8,7 @@
 //! Gated bit for bit against the exe's bytes run on the mid-mission capture (`world_cast_gate_n12.rs`, G10d and G10f).
 
 use super::convex_agent::CastPoint;
-use super::shape::{transform_position, CapsuleShape, SphereShape, Transform, TriangleShape, Vec4};
+use super::shape::{transform_position, BoxShape, CapsuleShape, SphereShape, Transform, TriangleShape, Vec4};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// `f64 [0xB12A58]` (bits `0x3F50624DE0000000`, the float 0.001 widened): the margin `0x9227B0` adds to the two
@@ -217,6 +217,120 @@ pub fn sphere_capsule_penetrates(a: &SphereShape, b: &CapsuleShape, world_from_a
     let len2 = ld(st(fadd(fadd(fmul(d[1], d[1]), fmul(d[0], d[0])), fmul(d[2], d[2]))));
     let sum_r2 = ld(st(fmul(sum_r, sum_r)));
     sum_r2 > len2
+}
+
+/// What agent2 #33 finds for a sphere (A) against a capsule (B): the body of its process `0x8B3910` and of its instance
+/// getClosestPoints `0x8B2F00`. The capsule's vertexB then vertexA go to the world by B's transform
+/// ([`transform_position`]); q = [`point_segment`] of A's translation P on them; d = f32(P − q) (four lanes), sumR =
+/// f32(rA + rB), lim = f32(tolerance + sumR), len² = f32((dx² + dy²) + dz²). Nothing when f32(lim²) ≤ len² (ordered,
+/// `0x8B3B1E`: a NaN goes on). When 0 < len²: dist = f32(√len²) and n = d; else (`0x8B3B6C`) dist = +0 and n is
+/// perpendicular to the capsule's axis f32(vertexB − vertexA) (world): with i the smaller of |x| and |y| (y only when
+/// |x| > |y|) and k the other one, or z when not (|axis i| > |axis z|): n i = axis k, n k = −axis i, the other lanes +0.
+/// n is scaled by inv = 0 when its f32((ny² + nx²) + nz²) is 0, else f32(1 / f32(√·)), all four lanes. The position is
+/// f32(n·f32(rB − dist) + P) per lane and normal.w = f32(dist − sumR).
+pub fn sphere_capsule_hit(a: &SphereShape, b: &CapsuleShape, world_from_a: &Transform, world_from_b: &Transform, tolerance: f32) -> Option<CastPoint> {
+    let p = [world_from_a[12], world_from_a[13], world_from_a[14], world_from_a[15]];
+    let wb = transform_position(world_from_b, &b.vertex_b);
+    let wa = transform_position(world_from_b, &b.vertex_a);
+    let (_, q) = point_segment(&p, &wa, &wb);
+    let d = sub(&p, &q, 4);
+    let sum_r = st(fadd(ld(a.radius), ld(b.radius)));
+    let lim = st(fadd(ld(tolerance), ld(sum_r)));
+    let dd = d.map(ld);
+    let l2 = st(fadd(fadd(fmul(dd[0], dd[0]), fmul(dd[1], dd[1])), fmul(dd[2], dd[2])));
+    let lim2 = st(fmul(ld(lim), ld(lim)));
+    if ld(lim2) <= ld(l2) {
+        return None;
+    }
+    let (dist, n) = if 0.0 < ld(l2) {
+        (st(fsqrt(l2)), d)
+    } else {
+        let axis = sub(&wb, &wa, 4);
+        let [ax, ay, az, _] = axis.map(f32::abs);
+        let (min, i, other) = if ax > ay { (ay, 0usize, 1usize) } else { (ax, 1, 0) };
+        let k = if min > az { other } else { 2 };
+        let mut n = [0.0f32; 4];
+        n[i] = axis[k];
+        n[k] = -axis[i];
+        (0.0, n)
+    };
+    let nn = n.map(ld);
+    let nl2 = st(fadd(fadd(fmul(nn[1], nn[1]), fmul(nn[0], nn[0])), fmul(nn[2], nn[2])));
+    let inv = if nl2 == 0.0 { 0.0 } else { ld(st(fdiv(1.0, ld(st(fsqrt(nl2)))))) };
+    let n = nn.map(|x| st(fmul(x, inv)));
+    let k = ld(st(fsub(ld(b.radius), ld(dist))));
+    let position = [0, 1, 2, 3].map(|j| st(fadd(fmul(ld(n[j]), k), ld(p[j]))));
+    Some(CastPoint { position, normal: [n[0], n[1], n[2], st(fsub(ld(dist), ld(sum_r)))] })
+}
+
+/// What agent2 #37 finds for a sphere (A) against a box (B): the body of its process `0x8B5400` and of its instance
+/// getClosestPoints `0x8B58A0`. L = A's translation in B's space (`0x88EAA0`); per lane c = |L| when the half extent is
+/// above it (ordered), else the half extent, and e = f32(c − |L|). With e < 0 (ordered) in any of x, y, z (the lane 3 bit
+/// of the region code is masked out, `0x8B55B4`) the centre is outside: dist = f32(√f32((ex² + ey²) + ez²)), sep =
+/// f32(dist − (rB + rA)), nothing when tolerance < sep (ordered); n = (f32(e·f32(1/dist)) with the sign of L flipped and
+/// negated, per lane) turned by B's rotation, n.w = +0. Else (`0x8B56F0`, no range test) g = f32(|L| − halfExtent), the
+/// face i is y when not (g.y < g.x) and not (g.z < g.y), x when g.y < g.x and g.z < g.x, else z; n = column i of B's
+/// rotation, all four lanes negated when 0 > L i (ordered), and sep = f32((g i − rB) − rA). The position is
+/// f32(n·f32(−sep − rA) + A's translation) per lane (with n.w), and normal = (n.xyz, sep).
+///
+/// `stale_w` is n's lane 3 on the inside path, which the exe does not write: the word already at `+0x1C` of the slot the
+/// point is built in (`0x8B579C`, `0x8B57EE`). It reaches the position's lane 3 only.
+pub fn sphere_box_hit(a: &SphereShape, b: &BoxShape, world_from_a: &Transform, world_from_b: &Transform, tolerance: f32, stale_w: f32) -> Option<CastPoint> {
+    let p = [world_from_a[12], world_from_a[13], world_from_a[14], world_from_a[15]];
+    let t = world_from_b;
+    let r = [0, 1, 2].map(|k| ld(st(fsub(ld(p[k]), ld(t[12 + k])))));
+    let col = |c: usize| [ld(t[4 * c]), ld(t[4 * c + 1]), ld(t[4 * c + 2])];
+    let (c0, c1, c2) = (col(0), col(1), col(2));
+    let l = [
+        st(fadd(fadd(fmul(r[1], c0[1]), fmul(r[0], c0[0])), fmul(r[2], c0[2]))),
+        st(fadd(fadd(fmul(c1[2], r[2]), fmul(c1[0], r[0])), fmul(c1[1], r[1]))),
+        st(fadd(fadd(fmul(r[2], c2[2]), fmul(c2[1], r[1])), fmul(c2[0], r[0]))),
+        0.0,
+    ];
+    let abs = l.map(f32::abs);
+    let c = [0, 1, 2, 3].map(|k| if ld(b.half_extents[k]) > ld(abs[k]) { abs[k] } else { b.half_extents[k] });
+    let e = [0, 1, 2, 3].map(|k| st(fsub(ld(c[k]), ld(abs[k]))));
+    let sum = fadd(ld(b.radius), ld(a.radius));
+    let (n, sep) = if ld(e[0]) < 0.0 || ld(e[1]) < 0.0 || ld(e[2]) < 0.0 {
+        let ee = e.map(ld);
+        let l2 = st(fadd(fadd(fmul(ee[0], ee[0]), fmul(ee[1], ee[1])), fmul(ee[2], ee[2])));
+        let dist = st(fsqrt(l2));
+        let inv = ld(st(fdiv(1.0, ld(dist))));
+        let sep = st(fsub(ld(dist), sum));
+        if ld(tolerance) < ld(sep) {
+            return None;
+        }
+        // e·inv, the sign bit of L xored in, then negated (`0x8B5651`..`0x8B568B`)
+        let m = [0, 1, 2].map(|k| ld(-f32::from_bits(st(fmul(ee[k], inv)).to_bits() ^ (l[k].to_bits() & 0x8000_0000))));
+        let n = [
+            st(fadd(fadd(fmul(c0[0], m[0]), fmul(c1[0], m[1])), fmul(c2[0], m[2]))),
+            st(fadd(fadd(fmul(c0[1], m[0]), fmul(c1[1], m[1])), fmul(c2[1], m[2]))),
+            st(fadd(fadd(fmul(c0[2], m[0]), fmul(c1[2], m[1])), fmul(c2[2], m[2]))),
+            0.0,
+        ];
+        (n, sep)
+    } else {
+        let g = [0, 1, 2].map(|k| st(fsub(ld(abs[k]), ld(b.half_extents[k]))));
+        let i = if ld(g[1]) < ld(g[0]) {
+            if ld(g[2]) < ld(g[0]) {
+                0
+            } else {
+                2
+            }
+        } else if ld(g[2]) < ld(g[1]) {
+            1
+        } else {
+            2
+        };
+        let mut n = [t[4 * i], t[4 * i + 1], t[4 * i + 2], stale_w];
+        if 0.0 > ld(l[i]) {
+            n = n.map(|x| -x);
+        }
+        (n, st(fsub(fsub(ld(g[i]), ld(b.radius)), ld(a.radius))))
+    };
+    let k = ld(st(fsub(-ld(sep), ld(a.radius))));
+    let position = [0, 1, 2, 3].map(|j| st(fadd(fmul(ld(n[j]), k), ld(p[j]))));
+    Some(CastPoint { position, normal: [n[0], n[1], n[2], sep] })
 }
 
 /// agent2 #31's getPenetrations `0x8B2040(cdBodyA, cdBodyB, input, collector)` (`hkpSphereSphereAgent`), whether it
