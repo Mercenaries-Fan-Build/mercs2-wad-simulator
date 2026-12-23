@@ -1,0 +1,33 @@
+# FUN_008D50D0 setMotionType on a rigid body: thiscall(entity; type, activation, mode), `ret 0xC`. For an entity whose world
+# (+0x08) has the lock count (+0x84) set, the record {4, entity, type, activation, mode} goes through 0x8D6390; else 0x6B15E0.
+# The slot [0x2455674] resolves to 0x501736 (the lock test). Both callees are recording stubs.
+# Port: `HavokWorld::set_motion_type` (the queue form). The activation and mode are bytes of the record.
+function: 0x008d50d0
+name: fn_008d50d0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+slots: auto
+stubs:
+  - {name: queue, at: 0x008D6390, convention: thiscall, args: [{name: world}, {name: record, bytes: 12}], returns: 0}
+  - {name: apply, at: 0x006B15E0, convention: cdecl, args: [{name: entity}, {name: type}, {name: activation}, {name: mode}], returns: 0}
+args:
+  - name: self
+    kind: this
+    size: 0x20
+    fields:
+      - {name: world, offset: 8, kind: ptr, to: w}
+  - {name: type, kind: int, min: 4, max: 7, edges: bounded}
+  - {name: activation, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: mode, kind: int, min: 0, max: 1, edges: bounded}
+  - name: w
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: lock, offset: 0x84, kind: int, min: 0, max: 2, edges: bounded}
+capture: [calls]
+cases:
+  # 1: locked: queued. 2: unlocked: run. An entity in no world takes the same direct call (0x8D50D8).
+  - {type: 7, activation: 1, mode: 0, w: {lock: 1}}
+  - {type: 7, activation: 1, mode: 0, w: {lock: 0}}
+generate: {seed: 21, count: 30, edges: true}
