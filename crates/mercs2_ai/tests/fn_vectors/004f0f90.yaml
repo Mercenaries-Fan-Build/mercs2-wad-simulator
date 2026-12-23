@@ -1,0 +1,13 @@
+# 0x4F0F90 Cue::of_message / Chatter::cue_message (post.rs). eax = a message; builds the stack record {+0 = msg+0,
+# +4 = msg+4, +8 = msg+8, +0xC = 0.0, +0x10 (byte) = 1, +0x14 = msg+0x24} and calls 0x58FB10 (a recording stub) with it.
+# The bytes +0x11..+0x13 are stack.
+name: fn_004f0f90
+function: 0x004f0f90
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: cue, convention: stdcall, args: [{name: cue, bytes: 24}], returns: 0, at: 0x0058FB10}
+args:
+  - {name: msg, kind: in, size: 0x30, reg: eax}
+capture: [calls]
+generate: {seed: 131, count: 24, edges: false}
