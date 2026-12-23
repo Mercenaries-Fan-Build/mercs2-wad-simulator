@@ -1,0 +1,43 @@
+name: vehicle owner, forward axis (slot +0x54)
+function: 0x004309d0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = the owner; stack: the out vector. It calls the owner's slot +0x40 with a 16-byte local and reads the four words
+# (x, y, z, w) at the pointer that answers. SSE only. The slot is the harness's own accessor, poked at 0x980000 (code no
+# case runs otherwise): lea eax,[ecx+0x10]; ret 4, so the quaternion is the owner's +0x10.
+poke:
+  - {address: 0x00980000, bytes: "8D4110C20400"}
+args:
+  - name: self
+    kind: this
+    size: 0x20
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vtable}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1}
+  - {name: out, kind: ptr, to: vec}
+  - {name: vec, kind: heap, size: 12}
+  - name: vtable
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: s40, offset: 0x40, kind: int, min: 0x00980000, max: 0x00980000, default: 0x00980000, edges: none}
+capture: ["out:vec"]
+cases:
+  - {self: {qx: 0, qy: 0, qz: 0, qw: 1}}
+  - {self: {qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {self: {qx: 1, qy: 0, qz: 0, qw: 0}}
+  - {self: {qx: 0, qy: 1, qz: 0, qw: 0}}
+  - {self: {qx: 0, qy: 0, qz: 1, qw: 0}}
+  - {self: {qx: 0, qy: 0.7071068, qz: 0, qw: 0.7071068}}
+  - {self: {qx: 0.7071068, qy: 0, qz: 0, qw: 0.7071068}}
+  - {self: {qx: 0.3, qy: 0.1, qz: -0.2, qw: 0.9}}
+  - {self: {qx: 0.1, qy: 0.2, qz: 0.3, qw: 0.4}}
+  - {self: {qx: "inf", qy: 0, qz: 0, qw: 1}}
+  - {self: {qx: "nan", qy: 0, qz: 0, qw: 1}}
+  - {self: {qx: 1e30, qy: 1e30, qz: 1e30, qw: 1e30}}
+  - {self: {qx: 1e-30, qy: 0, qz: 0, qw: 0}}
+generate: {seed: 430, count: 40, edges: false}
