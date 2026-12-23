@@ -1,0 +1,57 @@
+name: VO.AddSequence on the manager (FUN_00515630, a slot jump to 0x02489330, called by 0x005EA452)
+function: 0x00515630
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: esi = the manager, edi = priority; one stack argument: speaker. RET 4. [+0x524] >= 0x20 -> al = 0. A
+# sequence (8 bytes at +0x424) with this speaker and a priority greater than edi (JG) -> al = 0. Else 0x515850
+# (manager, speaker; edx = priority) cuts the speaker's lines, [+0x524] grows and {priority, speaker} is stored.
+slots: auto
+poke: [{address: 0x02460688, bytes: "28000000"}]
+stubs:
+  - {name: command, convention: cdecl, args: [{name: cmd, reg: ecx, bytes: 25}], returns: 0, at: 0x00446340}
+  - {name: post, convention: cdecl, args: [{name: rec, reg: ecx, bytes: 12}], returns: 0, at: 0x00515E90}
+  - {name: talk, convention: cdecl, args: [{name: ev, reg: esi, bytes: 17}], returns: 0, at: 0x004F2280}
+  - {name: lua_nil, convention: cdecl, args: [], returns: 0, at: 0x0059DD70}
+  - {name: lua_get, convention: cdecl, args: [], returns: 0, at: 0x004EFB00}
+  - {name: lua_push, convention: stdcall, args: [{name: index}], returns: 0, at: 0x00514FC0}
+  - {name: lua_is, convention: cdecl, args: [], returns: 0, at: 0x0085D5D0}
+  - {name: lua_call, convention: cdecl, args: [{name: n}], returns: 0, at: 0x0085DF50}
+  - {name: report, convention: stdcall, args: [{name: callback}, {name: args}, {name: state, bytes: 7}], returns: 0, at: 0x00515B90}
+args:
+  - {name: mgr, kind: inout, size: 0x52C, reg: esi, fields: [
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 2, edges: bounded},
+      {name: ns, offset: 0x524, kind: int, min: 0, max: 3, edges: bounded},
+      {name: cin, offset: 0x528, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: p0, offset: 0x20, kind: int, min: -1, max: 3},
+      {name: s0, offset: 0x24, kind: int, min: 0, max: 1},
+      {name: c0, offset: 0x28, kind: int, min: 1, max: 3},
+      {name: cb0, offset: 0x38, kind: int},
+      {name: p1, offset: 0x40, kind: int, min: -1, max: 3},
+      {name: s1, offset: 0x44, kind: int, min: 0, max: 1},
+      {name: c1, offset: 0x48, kind: int, min: 1, max: 3},
+      {name: cb1, offset: 0x58, kind: int},
+      {name: q0, offset: 0x424, kind: int, min: -1, max: 3},
+      {name: t0, offset: 0x428, kind: int, min: 0, max: 1},
+      {name: q1, offset: 0x42C, kind: int, min: -1, max: 3},
+      {name: t1, offset: 0x430, kind: int, min: 0, max: 1},
+      {name: q2, offset: 0x434, kind: int, min: -1, max: 3},
+      {name: t2, offset: 0x438, kind: int, min: 0, max: 1},
+      {name: q31, offset: 0x51C, kind: int},
+      {name: t31, offset: 0x520, kind: int}]}
+  - {name: priority, kind: int, reg: edi, min: -1, max: 3, edges: bounded}
+  - {name: speaker, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: lua, kind: heap, size: 0x20, fields: [
+      {name: top, offset: 8, kind: int, min: 0, max: 0, edges: none},
+      {name: base, offset: 0xC, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: holder, kind: heap, size: 0x20, fields: [{name: l, offset: 0x18, kind: ptr, to: lua}]}
+  - {name: luaptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+capture: [eax, calls, "out:mgr"]
+cases:
+  - {priority: 2, speaker: 1, mgr: {nl: 2, p0: 3, s0: 1, c0: 1, p1: 1, s1: 1, c1: 2}}
+  - {priority: 2, speaker: 1, mgr: {ns: 1, q0: 3, t0: 1}}
+  - {priority: 2, speaker: 1, mgr: {ns: 1, q0: 2, t0: 1}}
+  - {priority: 2, speaker: 1, mgr: {ns: 1, q0: 1, t0: 1}}
+  - {priority: 2, speaker: 1, mgr: {ns: 1, q0: 3, t0: 0}}
+  - {priority: 2, speaker: 1, mgr: {ns: 32, q31: 0, t31: 0}}
+  - {priority: 2, speaker: 1, mgr: {ns: 31}}
+generate: {seed: 19, count: 60, edges: false}
