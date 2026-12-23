@@ -143,7 +143,6 @@ mod support {
         Set { this: u32, guid: [u8; 16], prop: u32, data: Vec<u8> },
         Get { this: u32, guid: [u8; 16], prop: u32, len: u32 },
         HrOk { hr: i32 },
-        EffectGuid { key: [u8; 16] },
         QuerySupport { guid: [u8; 16], prop: u32 },
         CreateBuffer { this: u32, desc: Vec<u8> },
         QueryInterface { this: u32, iid: [u8; 16] },
@@ -212,7 +211,6 @@ mod support {
                     Ev::Get { this: a[0].0, guid: guid(&a[1].1, 0), prop: a[2].0, len: a[6].0 }
                 }
                 "hr_ok" => Ev::HrOk { hr: a[0].0 as i32 },
-                "effect_guid" => Ev::EffectGuid { key: guid(&a[2].1, 0) },
                 "query_support" => Ev::QuerySupport { guid: guid(&a[1].1, 0), prop: a[2].0 },
                 "create_buffer" => {
                     // The format pointer at `+0x10` is the exe's stack address: zeroed on both sides.
@@ -235,6 +233,16 @@ mod support {
         List(Vec<bool>),
     }
 
+    /// What the `_out` specs of `0x832030` store through the out parameter of a call that then fails.
+    pub const SCRIBBLE: u32 = 0x1122_3344;
+
+    /// Which call stores [`SCRIBBLE`]: CreateSoundBuffer, or the QueryInterface for one interface id.
+    #[derive(Clone, Copy)]
+    pub enum Scribble {
+        Create,
+        Query([u8; 16]),
+    }
+
     /// The card the port's items are run against: it records every call as an [`Ev`] and answers as the case's stubs did.
     pub struct Recorder {
         pub evs: Vec<Ev>,
@@ -244,12 +252,17 @@ mod support {
         pub get_retlen: u32,
         pub get_pattern: u32,
         pub get_calls: u32,
-        /// How many dwords the Get writes after its first call: `None` for the whole buffer (the `_stale` specs poke a Get
-        /// that writes dword 0 only, `Some(1)`).
-        pub get_after_first: Option<usize>,
-        /// The GUIDs `effect_guid` answers with, one a call.
-        pub guids: Vec<[u8; 16]>,
-        pub guid_calls: usize,
+        /// How many dwords the Get writes on every call but `full_call`: `None` for the whole buffer (the `_stale` specs poke a
+        /// Get that writes dword 0 only, `Some(1)`).
+        pub get_partial: Option<usize>,
+        /// The one call, counted from 1, on which the `_stale` Get writes the whole buffer.
+        pub full_call: u32,
+        /// The `script` global of the `00832fc0` specs, when the Get answers from it: a counter, then 20 bytes a call (a byte
+        /// count and the bytes).
+        pub script: Option<Vec<u8>>,
+        pub script_calls: usize,
+        /// The failing call whose out parameter the `_out` specs' poked code writes [`SCRIBBLE`] to.
+        pub scribble: Option<Scribble>,
         /// How `0x831FE0` answers: one answer a call.
         pub q_script: Script,
         pub q_calls: usize,
@@ -279,9 +292,11 @@ mod support {
                 get_retlen: 0x70,
                 get_pattern: 0,
                 get_calls: 0,
-                get_after_first: None,
-                guids: Vec::new(),
-                guid_calls: 0,
+                get_partial: None,
+                full_call: 1,
+                script: None,
+                script_calls: 0,
+                scribble: None,
                 q_script: Script::Always(true),
                 q_calls: 0,
                 q_fail: None,
@@ -323,20 +338,29 @@ mod support {
 
         /// The routine poked at `0x19FAC00`: dword `k` of the buffer is `((calls << 16) + pattern) + k * 0x01010101`, `*retlen` is
         /// the global, and the answer is the stub's ([`numbered`](Self::numbered)). The pattern and a reported length that is not
-        /// the number of bytes written are probes of what the exe's code does with the buffer, not a claim about a card. After the
-        /// first call only the first [`get_after_first`](Self::get_after_first)
-        /// dwords are written, when that is set.
+        /// the number of bytes written are probes of what the exe's code does with the buffer, not a claim about a card. With
+        /// [`get_partial`](Self::get_partial) set, only that many dwords are written except on [`full_call`](Self::full_call).
+        /// With a [`script`](Self::script), the routine of the `00832fc0` specs instead: the call's entry says which bytes are
+        /// written.
         fn property_get(&mut self, this: u32, guid: &[u8; 16], prop: u32, out: &mut [u8]) -> (i32, u32) {
             self.get_calls = self.get_calls.wrapping_add(1);
-            let mut x = (self.get_calls << 16).wrapping_add(self.get_pattern);
-            let written = match self.get_after_first {
-                Some(n) if self.get_calls > 1 => n,
-                _ => out.len() / 4,
-            };
-            let (chunks, _) = out.as_chunks_mut::<4>();
-            for chunk in chunks.iter_mut().take(written) {
-                *chunk = x.to_le_bytes();
-                x = x.wrapping_add(0x0101_0101);
+            if let Some(script) = &self.script {
+                let at = 4 + 20 * self.script_calls;
+                let n = word(script, at) as usize;
+                assert!(n <= out.len(), "script entry {} writes {n} bytes", self.script_calls);
+                out[..n].copy_from_slice(&script[at + 4..at + 4 + n]);
+                self.script_calls += 1;
+            } else {
+                let mut x = (self.get_calls << 16).wrapping_add(self.get_pattern);
+                let written = match self.get_partial {
+                    Some(n) if self.get_calls != self.full_call => n,
+                    _ => out.len() / 4,
+                };
+                let (chunks, _) = out.as_chunks_mut::<4>();
+                for chunk in chunks.iter_mut().take(written) {
+                    *chunk = x.to_le_bytes();
+                    x = x.wrapping_add(0x0101_0101);
+                }
             }
             self.evs.push(Ev::Get { this, guid: *guid, prop, len: out.len() as u32 });
             self.get_answers += 1;
@@ -363,34 +387,39 @@ mod support {
             answer && self.q_fail != Some(*guid)
         }
 
-        fn effect_guid(&mut self, _obj: &EaxObject, key: &[u8; 16]) -> [u8; 16] {
-            self.evs.push(Ev::EffectGuid { key: *key });
-            let g = self.guids[self.guid_calls];
-            self.guid_calls += 1;
-            g
-        }
-
         fn teardown(&mut self, _obj: &mut EaxObject) {
             self.evs.push(Ev::Teardown);
         }
 
-        fn create_sound_buffer(&mut self, direct_sound: u32, desc: &mercs2_audio::reverb::BufferDesc) -> (i32, u32) {
+        /// The exe's stubs store nothing through the out parameter of a call that succeeds (the spec presets the exe's words);
+        /// the port's card stores the preset handle there. A failing call stores only what the `_out` specs' code does.
+        fn create_sound_buffer(&mut self, direct_sound: u32, desc: &mercs2_audio::reverb::BufferDesc, out: &mut u32) -> i32 {
             self.evs.push(Ev::CreateBuffer { this: direct_sound, desc: desc.to_bytes(0).to_vec() });
             self.wfx = desc.format.to_bytes().to_vec();
-            (self.create_hr, self.handles[0])
+            if matches!(self.scribble, Some(Scribble::Create)) {
+                *out = SCRIBBLE;
+            } else if self.create_hr >= 0 {
+                *out = self.handles[0];
+            }
+            self.create_hr
         }
 
-        fn query_interface(&mut self, this: u32, iid: &[u8; 16]) -> (i32, u32) {
+        fn query_interface(&mut self, this: u32, iid: &[u8; 16], out: &mut u32) -> i32 {
             self.evs.push(Ev::QueryInterface { this, iid: *iid });
             let n = self.qi_calls;
             self.qi_calls += 1;
-            (self.qi_hr[n], self.handles[1 + n])
+            if matches!(self.scribble, Some(Scribble::Query(g)) if g == *iid) {
+                *out = SCRIBBLE;
+            } else if self.qi_hr[n] >= 0 {
+                *out = self.handles[1 + n];
+            }
+            self.qi_hr[n]
         }
     }
 }
 
 use mercs2_audio::reverb::{self, EaxObject, EaxPlatform, PresetTable, PRESET_COUNT, PRESET_DEFAULTS};
-use support::{decode_calls, load, read_obj, read_table, returned, word, write_obj, Ev, Recorder, Script};
+use support::{decode_calls, load, read_obj, read_table, returned, word, write_obj, Ev, Recorder, Scribble, Script, SCRIBBLE};
 
 /// `0x830840`: select an environment for a listener. The exe's object is the spec's `self`, the table `tbl` and the preset count
 /// `count` (`[0x1176408]`); the port's [`select_environment`](mercs2_audio::reverb::EaxObject::select_environment) runs on the
@@ -409,7 +438,7 @@ fn fn_00830840_select_environment() {
         let mut obj = read_obj(this);
         let before_preset = obj.listeners[listener].preset;
         let ret = obj.select_environment(&table, count, env, flag as u8, listener);
-        assert_eq!(u8::from(ret), c.outputs[0][0], "case {} AL", c.index);
+        assert_eq!(ret.map(u8::from), Some(c.outputs[0][0]), "case {} AL", c.index);
         assert!(write_obj(&obj, this) == c.outputs[1], "case {} object", c.index);
         if env < 0 || env >= count {
             refused += 1;
@@ -450,31 +479,33 @@ struct Reached {
     carried_v2: usize,
     /// The same for the EAX 3 values, with row 0 left at its defaults (its Get was rejected, its bytes reach the later rows).
     carried_v3: usize,
+    /// Cases that left the null GUID at `+0x38C`, `+0x39C` and `+0x3AC`.
+    null_guid: [usize; 3],
 }
 
-type FillFn = fn(&mut EaxObject, &mut PresetTable, &mut dyn EaxPlatform) -> bool;
+type FillFn = fn(&mut EaxObject, &mut PresetTable, &mut dyn EaxPlatform) -> Option<bool>;
 
 /// Run the port's fill function on one vectors file and compare, case by case, the return, the whole object, the whole table
 /// and the calls the card was sent in order. The exe's inputs are the spec's `self` (argument 0) and the Get model global
 /// `g` (argument `g_arg`); the card answers `hr` checks from `script`.
-fn check_fill(text: &str, function: &str, g_arg: usize, guid_args: &[usize], script: impl Fn() -> Script, fill: FillFn) -> Reached {
-    check_fill_with(text, function, g_arg, guid_args, (None, false), script, fill)
+fn check_fill(text: &str, function: &str, g_arg: usize, script: impl Fn() -> Script, fill: FillFn) -> Reached {
+    check_fill_with(text, function, g_arg, (None, false), script, fill)
 }
 
 /// [`check_fill`] for an all-true spec, whose Set and Get answer numbered successes.
-fn check_fill_numbered(text: &str, function: &str, g_arg: usize, guid_args: &[usize], script: impl Fn() -> Script, fill: FillFn) -> Reached {
-    check_fill_with(text, function, g_arg, guid_args, (None, true), script, fill)
+fn check_fill_numbered(text: &str, function: &str, g_arg: usize, script: impl Fn() -> Script, fill: FillFn) -> Reached {
+    check_fill_with(text, function, g_arg, (None, true), script, fill)
 }
 
-/// [`check_fill`] with a Get that writes only `after_first` dwords after its first call (`None` writes the whole buffer).
-fn check_fill_get(text: &str, function: &str, g_arg: usize, guid_args: &[usize], after_first: Option<usize>, script: impl Fn() -> Script, fill: FillFn) -> Reached {
-    check_fill_with(text, function, g_arg, guid_args, (after_first, false), script, fill)
+/// [`check_fill`] with the `_stale` Get, which writes the whole buffer on call `full_call` and dword 0 on every other call.
+fn check_fill_get(text: &str, function: &str, g_arg: usize, full_call: u32, script: impl Fn() -> Script, fill: FillFn) -> Reached {
+    check_fill_with(text, function, g_arg, (Some(full_call), false), script, fill)
 }
 
 /// Every row of every case is compared: no row is left out for any state of the Get buffer.
-fn check_fill_with(text: &str, function: &str, g_arg: usize, guid_args: &[usize], card: (Option<usize>, bool), script: impl Fn() -> Script, fill: FillFn) -> Reached {
-    // The Get model (dwords written after call 1) and whether Set and Get answer numbered successes.
-    let (after_first, numbered) = card;
+fn check_fill_with(text: &str, function: &str, g_arg: usize, card: (Option<u32>, bool), script: impl Fn() -> Script, fill: FillFn) -> Reached {
+    // The `_stale` Get's one full call, and whether Set and Get answer numbered successes.
+    let (full_call, numbered) = card;
     let v = load(text, function);
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
@@ -484,13 +515,15 @@ fn check_fill_with(text: &str, function: &str, g_arg: usize, guid_args: &[usize]
         let mut obj = read_obj(this);
         let mut table = PresetTable::exe_image();
         let mut rec = Recorder::new(script()).with_get_global(&c.inputs[g_arg]);
-        rec.get_after_first = after_first;
-        // A Get that writes less after call 1 leaves no byte unwritten only when its count starts at call 1.
-        assert!(after_first.is_none() || rec.get_calls == 0, "case {}: the Get model starts at its first call", c.index);
+        if let Some(n) = full_call {
+            rec.get_partial = Some(1);
+            rec.full_call = n;
+        }
+        // No byte a row copies is left unwritten only when the Get's count starts at call 1.
+        assert!(full_call.is_none() || rec.get_calls == 0, "case {}: the Get model starts at its first call", c.index);
         rec.numbered = numbered;
-        rec.guids = guid_args.iter().map(|&a| support::guid(&c.inputs[a], 0)).collect();
         let ret = fill(&mut obj, &mut table, &mut rec);
-        assert_eq!(u8::from(ret), c.outputs[0][0], "case {} AL", c.index);
+        assert_eq!(ret.map(u8::from), Some(c.outputs[0][0]), "case {} AL", c.index);
         assert!(write_obj(&obj, this) == c.outputs[1], "case {} object", c.index);
         assert!(read_table(&c.outputs[2]) == table, "case {} table", c.index);
         let want = decode_calls(&v, &c.outputs[3]);
@@ -503,7 +536,11 @@ fn check_fill_with(text: &str, function: &str, g_arg: usize, guid_args: &[usize]
         if table.rows[0].v3 == PRESET_DEFAULTS[0] && first.v3[0] != last.v3[0] && first.v3[1..] == last.v3[1..] && first.v3 != PRESET_DEFAULTS[1] {
             reached.carried_v3 += 1;
         }
-        reached.gets += rec.evs.iter().filter(|e| matches!(e, Ev::Get { .. })).count();
+        // The rows' Gets (property 1), not the lookups'.
+        reached.gets += rec.evs.iter().filter(|e| matches!(e, Ev::Get { prop: 1, .. })).count();
+        for (n, g) in [obj.guid_38c, obj.guid_39c, obj.guid_3ac].iter().enumerate() {
+            reached.null_guid[n] += usize::from(*g == reverb::GUID_NULL);
+        }
         for (row, defaults) in table.rows.iter().zip(PRESET_DEFAULTS.iter()) {
             if row.v3 == *defaults {
                 reached.rows_default += 1;
@@ -511,7 +548,7 @@ fn check_fill_with(text: &str, function: &str, g_arg: usize, guid_args: &[usize]
                 reached.rows_from_card += 1;
             }
         }
-        if ret {
+        if ret == Some(true) {
             reached.ret_true += 1;
         } else {
             reached.ret_false += 1;
@@ -529,30 +566,42 @@ fn check_fill_with(text: &str, function: &str, g_arg: usize, guid_args: &[usize]
 /// table and every call in order.
 #[test]
 fn fn_00832470_fill_presets_v2() {
-    let all = check_fill_numbered(include_str!("fn_vectors/00832470.vec"),"0x00832470", 3, &[], || Script::Always(true), |o, t, p| o.fill_presets_v2(t, p));
-    let fail = check_fill(include_str!("fn_vectors/00832470_fail.vec"), "0x00832470", 3, &[], || Script::Always(false), |o, t, p| o.fill_presets_v2(t, p));
-    let stale = check_fill_get(include_str!("fn_vectors/00832470_stale.vec"), "0x00832470", 3, &[], Some(1), || Script::Always(true), |o, t, p| o.fill_presets_v2(t, p));
+    let all = check_fill_numbered(include_str!("fn_vectors/00832470.vec"), "0x00832470", 3, || Script::Always(true), |o, t, p| o.fill_presets_v2(t, p));
+    let fail = check_fill(include_str!("fn_vectors/00832470_fail.vec"), "0x00832470", 3, || Script::Always(false), |o, t, p| o.fill_presets_v2(t, p));
+    let stale = check_fill_get(include_str!("fn_vectors/00832470_stale.vec"), "0x00832470", 3, 1, || Script::Always(true), |o, t, p| o.fill_presets_v2(t, p));
     assert!(all.gets == all.cases * PRESET_COUNT && all.ret_true == all.cases, "all-true");
     assert!(fail.gets == fail.cases * PRESET_COUNT && fail.ret_false == fail.cases, "all-false");
     assert!(stale.cases > 0 && stale.carried_v2 == stale.cases, "stale: {} of {}", stale.carried_v2, stale.cases);
 }
 
-/// `0x832A80`: fill the EAX 5 preset table. The exe's lookup stub answers the 16 bytes of `gsrc1` for the first call (key
-/// `0xB6A790`) and `gsrc2` for the second (key `0xB6A760`). Four vectors files as for `0x832710`. A null first GUID skips the
-/// table, a null second GUID skips its two Sets; the return is true on every path. The port's
+/// `0x832A80`: fill the EAX 5 preset table, the exe's own lookup `0x832FC0` running for the keys `0xB6A790` and `0xB6A760`.
+/// Six vectors files: every check true, every check false, the scripted mix, `_stale`, and `_null1` / `_null2`, where the
+/// checks refuse every slot of the first or the second lookup. A null first GUID skips the table, a null second GUID skips its
+/// two Sets; the return is true on every path. The port's
 /// [`fill_presets_v5`](mercs2_audio::reverb::EaxObject::fill_presets_v5) is compared on the return, the whole object, the whole
-/// table and every call in order (the `0x28`-byte block in the last Set).
+/// table and every call in order (the lookups' own calls, the `0x28`-byte block in the last Set).
 #[test]
 fn fn_00832a80_fill_presets_v5() {
     let f: FillFn = |o, t, p| o.fill_presets_v5(t, p);
-    let all = check_fill_numbered(include_str!("fn_vectors/00832a80.vec"),"0x00832a80", 3, &[4, 5], || Script::Always(true), f);
-    let fail = check_fill(include_str!("fn_vectors/00832a80_fail.vec"), "0x00832a80", 3, &[4, 5], || Script::Always(false), f);
-    let mixed = check_fill(include_str!("fn_vectors/00832a80_mix.vec"), "0x00832a80", 3, &[4, 5], mix, f);
-    let stale = check_fill_get(include_str!("fn_vectors/00832a80_stale.vec"), "0x00832a80", 3, &[4, 5], Some(1), || reject_one(2), f);
+    let all = check_fill_numbered(include_str!("fn_vectors/00832a80.vec"), "0x00832a80", 3, || Script::Always(true), f);
+    let fail = check_fill(include_str!("fn_vectors/00832a80_fail.vec"), "0x00832a80", 3, || Script::Always(false), f);
+    let mixed = check_fill(include_str!("fn_vectors/00832a80_mix.vec"), "0x00832a80", 3, mix, f);
+    // Call 3 is row 0's Get (the first lookup makes two) and answer 4 its check.
+    let stale = check_fill_get(include_str!("fn_vectors/00832a80_stale.vec"), "0x00832a80", 3, 3, || reject_one(4), f);
+    let null1 = check_fill(include_str!("fn_vectors/00832a80_null1.vec"), "0x00832a80", 3, || answers(&[(4, false), (4, true)]), f);
+    let null2 = check_fill(include_str!("fn_vectors/00832a80_null2.vec"), "0x00832a80", 3, || answers(&[(56, true), (3, false)]), f);
     assert!(stale.cases > 0 && stale.carried_v3 == stale.cases, "stale: {} of {}", stale.carried_v3, stale.cases);
-    assert!(all.ret_true == all.cases && all.gets > 0 && all.rows_from_card > 0 && all.rows_default > 0, "all-true");
-    assert!(fail.ret_true == fail.cases && fail.gets == 0 && fail.rows_from_card == 0, "all-false");
+    assert!(all.ret_true == all.cases && all.gets > 0 && all.rows_from_card > 0 && all.rows_default > 0 && all.null_guid[0] == 0 && all.null_guid[2] == 0, "all-true");
+    // No table is filled: no row takes its defaults.
+    assert!(fail.ret_true == fail.cases && fail.gets == 0 && fail.rows_default == 0 && fail.null_guid[0] == fail.cases && fail.null_guid[2] == fail.cases, "all-false");
+    assert!(null1.cases > 0 && null1.null_guid[0] == null1.cases && null1.null_guid[2] == 0 && null1.gets == 0, "first lookup null");
+    assert!(null2.cases > 0 && null2.null_guid[0] == 0 && null2.null_guid[2] == null2.cases && null2.gets > 0, "second lookup null");
     assert!(mixed.cases > 0, "mixed");
+}
+
+/// Answers for `0x831F60`, as runs of one answer.
+fn answers(runs: &[(usize, bool)]) -> Script {
+    Script::List(runs.iter().flat_map(|&(n, b)| std::iter::repeat_n(b, n)).collect())
 }
 
 /// One vectors file of `0x832030` and how the card answers in it.
@@ -560,8 +609,6 @@ struct SetupRun {
     text: &'static str,
     /// The `g` global's argument index (the Get model), when the spec has one.
     g_arg: Option<usize>,
-    /// The `gsrc` globals the effect GUID lookups answer.
-    guid_args: &'static [usize],
     hr: Script,
     support: Script,
     create_hr: i32,
@@ -572,6 +619,8 @@ struct SetupRun {
     numbered: bool,
     /// The argument index of the `_links` spec's `fail` global: the address of the GUID QuerySupport refuses.
     fail_arg: Option<usize>,
+    /// The failing call whose out parameter the exe's side writes (the `_out` specs).
+    scribble: Option<Scribble>,
 }
 
 /// The GUIDs `0x832030` asks about, by their address in the exe, in the order it asks.
@@ -624,7 +673,7 @@ fn check_setup(r: SetupRun) -> SetupReached {
         if let Some(g) = r.g_arg {
             rec = rec.with_get_global(&c.inputs[g]);
         }
-        rec.guids = r.guid_args.iter().map(|&a| support::guid(&c.inputs[a], 0)).collect();
+        rec.scribble = r.scribble;
         rec.q_script = script(&r.support);
         rec.create_hr = r.create_hr;
         rec.qi_hr = r.qi_hr.to_vec();
@@ -650,8 +699,12 @@ fn check_setup(r: SetupRun) -> SetupReached {
         }
         let ret = obj.setup(&mut table, &mut rec);
         let (wfx_out, calls_out) = if r.with_table { (3, 4) } else { (2, 3) };
-        assert_eq!(u8::from(ret), c.outputs[0][0], "case {} AL", c.index);
+        assert_eq!(ret.map(u8::from), Some(c.outputs[0][0]), "case {} AL", c.index);
         assert!(write_obj(&obj, this) == c.outputs[1], "case {} object", c.index);
+        if r.scribble.is_some() {
+            let held = [obj.primary_buffer, obj.buffer_380, obj.buffer_384, obj.property_set];
+            assert_eq!(held.iter().filter(|&&h| h == SCRIBBLE).count(), 1, "case {}: what the failed call wrote stays", c.index);
+        }
         if r.with_table {
             assert!(read_table(&c.outputs[2]) == table, "case {} table", c.index);
         }
@@ -660,7 +713,7 @@ fn check_setup(r: SetupRun) -> SetupReached {
         let want = decode_calls(&v, &c.outputs[calls_out]);
         assert!(rec.evs == want, "case {} calls: port {} exe {}", c.index, rec.evs.len(), want.len());
         seen.versions.push(if rec.q_calls_made() { obj.version } else { -99 });
-        if ret {
+        if ret == Some(true) {
             seen.ret_true += 1;
         } else {
             seen.ret_false += 1;
@@ -673,10 +726,11 @@ fn check_setup(r: SetupRun) -> SetupReached {
 
 /// `0x832030`: make the sound buffer and find the card's EAX version. The exe's object is the spec's `self` with the exe pointers
 /// of its COM objects preset in `+0x370`, `+0x37C`, `+0x380`, `+0x384` and `+0x388` (the stubs do not write the out parameters, so
-/// the port's platform answers those words back); CreateSoundBuffer, QueryInterface, `0x831FE0`, `0x831F60`, the lookup `0x832FC0`
-/// and the teardown `0x832E10` are recording stubs, the fill functions the exe's own code. Ten vectors files: EAX 5 (all cases
-/// of the sample-rate chain, `ds` null, `+0x201` zero, the teardown path), the version found as 4, 3, 2 and none, EAX 5 refused by
-/// the property 8 check, and CreateSoundBuffer and each QueryInterface failing. The port's
+/// the port's platform stores those words back); CreateSoundBuffer, QueryInterface, `0x831FE0`, `0x831F60` and the teardown
+/// `0x832E10` are recording stubs, the fill functions and their lookup `0x832FC0` the exe's own code. Fourteen vectors files:
+/// EAX 5 (all cases of the sample-rate chain, `ds` null, `+0x201` zero, the teardown path), the version found as 4, 3, 2 and
+/// none, EAX 5 refused by the property 8 check, CreateSoundBuffer and each QueryInterface failing, and the same four failures
+/// with the out parameter written first (`_out`). The port's
 /// [`setup`](mercs2_audio::reverb::EaxObject::setup) is compared on the return, the whole object, the table, the format bytes the
 /// exe built (copied out by the poked CreateSoundBuffer routine) and every call in order (CreateSoundBuffer with its description,
 /// QueryInterface with its interface id, each support query with its GUID and property, the Set of property 8, the fill's calls).
@@ -684,10 +738,9 @@ fn check_setup(r: SetupRun) -> SetupReached {
 fn fn_00832030_setup() {
     let t = Script::Always(true);
     let list = |l: &[u8]| Script::List(l.iter().map(|&b| b != 0).collect());
-    let full = |text: &'static str, support: Script, hr: Script, guid_args: &'static [usize]| SetupRun {
+    let full = |text: &'static str, support: Script, hr: Script| SetupRun {
         text,
         g_arg: Some(9),
-        guid_args,
         hr,
         support,
         create_hr: 0,
@@ -695,17 +748,17 @@ fn fn_00832030_setup() {
         with_table: true,
         numbered: false,
         fail_arg: None,
+        scribble: None,
     };
-    let v5 = check_setup(SetupRun { numbered: true, ..full(include_str!("fn_vectors/00832030.vec"), t, Script::Always(true), &[10, 11]) });
-    let v5fail = check_setup(full(include_str!("fn_vectors/00832030_v5fail.vec"), Script::Always(true), Script::Always(false), &[10, 11]));
-    let v4 = check_setup(full(include_str!("fn_vectors/00832030_v4.vec"), list(&[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]), Script::Always(true), &[10, 11]));
-    let v3 = check_setup(full(include_str!("fn_vectors/00832030_v3.vec"), list(&[1, 1, 1, 1, 0, 0]), Script::Always(true), &[10, 11]));
-    let v2 = check_setup(full(include_str!("fn_vectors/00832030_v2.vec"), list(&[1, 1, 0, 0, 0]), Script::Always(true), &[10, 11]));
-    let none = check_setup(full(include_str!("fn_vectors/00832030_none.vec"), list(&[1, 0, 0, 0, 0]), Script::Always(true), &[10, 11]));
+    let v5 = check_setup(SetupRun { numbered: true, ..full(include_str!("fn_vectors/00832030.vec"), t, Script::Always(true)) });
+    let v5fail = check_setup(full(include_str!("fn_vectors/00832030_v5fail.vec"), Script::Always(true), Script::Always(false)));
+    let v4 = check_setup(full(include_str!("fn_vectors/00832030_v4.vec"), list(&[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]), Script::Always(true)));
+    let v3 = check_setup(full(include_str!("fn_vectors/00832030_v3.vec"), list(&[1, 1, 1, 1, 0, 0]), Script::Always(true)));
+    let v2 = check_setup(full(include_str!("fn_vectors/00832030_v2.vec"), list(&[1, 1, 0, 0, 0]), Script::Always(true)));
+    let none = check_setup(full(include_str!("fn_vectors/00832030_none.vec"), list(&[1, 0, 0, 0, 0]), Script::Always(true)));
     let short = |text: &'static str, create_hr: i32, qi_hr: [i32; 3]| SetupRun {
         text,
         g_arg: None,
-        guid_args: &[],
         hr: Script::Always(true),
         support: Script::Always(true),
         create_hr,
@@ -713,18 +766,24 @@ fn fn_00832030_setup() {
         with_table: false,
         numbered: false,
         fail_arg: None,
+        scribble: None,
     };
     let cfail = check_setup(short(include_str!("fn_vectors/00832030_cfail.vec"), -1, [0, 0, 0]));
     let qi1 = check_setup(short(include_str!("fn_vectors/00832030_qi1.vec"), 0, [-1, 0, 0]));
     let qi2 = check_setup(short(include_str!("fn_vectors/00832030_qi2.vec"), 0, [0, -1, 0]));
     let qi3 = check_setup(short(include_str!("fn_vectors/00832030_qi3.vec"), 0, [0, 0, -1]));
+    let out = |text: &'static str, create_hr: i32, qi_hr: [i32; 3], s: Scribble| check_setup(SetupRun { scribble: Some(s), ..short(text, create_hr, qi_hr) });
+    let cfail_out = out(include_str!("fn_vectors/00832030_cfail_out.vec"), -1, [0, 0, 0], Scribble::Create);
+    let qi1_out = out(include_str!("fn_vectors/00832030_qi1_out.vec"), 0, [-1, 0, 0], Scribble::Query(reverb::IID_B70308));
+    let qi2_out = out(include_str!("fn_vectors/00832030_qi2_out.vec"), 0, [0, -1, 0], Scribble::Query(reverb::IID_B702F8));
+    let qi3_out = out(include_str!("fn_vectors/00832030_qi3_out.vec"), 0, [0, 0, -1], Scribble::Query(reverb::IID_B702E8));
     assert!(v5.versions.iter().filter(|&&x| x == 5).count() > 0 && v5.versions.contains(&-99) && v5.teardowns > 0 && v5.fills > 0, "version 5 run");
     assert!(v5fail.versions.iter().all(|&x| x == 4) && v5fail.ret_false > 0 && v5fail.teardowns > 0, "version 5 refused: 4, false");
     assert!(v4.versions.iter().all(|&x| x == 4) && v4.ret_true > 0, "version 4");
     assert!(v3.versions.iter().all(|&x| x == 3) && v3.fills > 0, "version 3");
     assert!(v2.versions.iter().all(|&x| x == 2) && v2.fills > 0, "version 2");
     assert!(none.versions.iter().all(|&x| x == -1) && none.teardowns == none.versions.len() && none.ret_false == none.versions.len(), "no version");
-    for s in [&cfail, &qi1, &qi2, &qi3] {
+    for s in [&cfail, &qi1, &qi2, &qi3, &cfail_out, &qi1_out, &qi2_out, &qi3_out] {
         assert!(s.ret_false == s.versions.len() && s.versions.iter().all(|&x| x == -99), "a failed call returns false before the queries");
     }
 }
@@ -737,7 +796,6 @@ fn fn_00832030_links_setup() {
     let seen = check_setup(SetupRun {
         text: include_str!("fn_vectors/00832030_links.vec"),
         g_arg: None,
-        guid_args: &[],
         hr: Script::Always(true),
         support: Script::Always(true),
         create_hr: 0,
@@ -745,6 +803,7 @@ fn fn_00832030_links_setup() {
         with_table: true,
         numbered: false,
         fail_arg: Some(9),
+        scribble: None,
     });
     let mut want = vec![5; 10];
     want.extend([4; 6]);
@@ -773,10 +832,10 @@ fn mix() -> Script {
 /// `HRESULT`), in order, are compared.
 #[test]
 fn fn_008325a0_fill_presets_v3() {
-    let all = check_fill_numbered(include_str!("fn_vectors/008325a0.vec"),"0x008325a0", 3, &[], || Script::Always(true), |o, t, p| o.fill_presets_v3(t, p));
-    let fail = check_fill(include_str!("fn_vectors/008325a0_fail.vec"), "0x008325a0", 3, &[], || Script::Always(false), |o, t, p| o.fill_presets_v3(t, p));
-    let mixed = check_fill(include_str!("fn_vectors/008325a0_mix.vec"), "0x008325a0", 3, &[], mix, |o, t, p| o.fill_presets_v3(t, p));
-    let stale = check_fill_get(include_str!("fn_vectors/008325a0_stale.vec"), "0x008325a0", 3, &[], Some(1), || reject_one(1), |o, t, p| o.fill_presets_v3(t, p));
+    let all = check_fill_numbered(include_str!("fn_vectors/008325a0.vec"), "0x008325a0", 3, || Script::Always(true), |o, t, p| o.fill_presets_v3(t, p));
+    let fail = check_fill(include_str!("fn_vectors/008325a0_fail.vec"), "0x008325a0", 3, || Script::Always(false), |o, t, p| o.fill_presets_v3(t, p));
+    let mixed = check_fill(include_str!("fn_vectors/008325a0_mix.vec"), "0x008325a0", 3, mix, |o, t, p| o.fill_presets_v3(t, p));
+    let stale = check_fill_get(include_str!("fn_vectors/008325a0_stale.vec"), "0x008325a0", 3, 1, || reject_one(1), |o, t, p| o.fill_presets_v3(t, p));
     assert!(stale.cases > 0 && stale.carried_v3 == stale.cases, "stale: {} of {}", stale.carried_v3, stale.cases);
     assert!(all.gets > 0 && all.rows_from_card > 0 && all.rows_default > 0, "all-true: {} {} {}", all.gets, all.rows_from_card, all.rows_default);
     assert!(fail.gets == 0 && fail.rows_from_card == 0 && fail.ret_false == fail.cases, "all-false");
@@ -788,22 +847,95 @@ fn reject_one(at: usize) -> Script {
     Script::List((0..64).map(|k| k != at).collect())
 }
 
-/// `0x832710`: fill the EAX 4 preset table. The exe's object is the spec's `self`, the GUID lookup `0x832FC0` a stub answering
-/// the 16 bytes of the case's `gsrc` global, `0x830510` the exe's own compare. Four vectors files: every check true, every
-/// check false (the final Set's check fails: the function returns before the lookup), the scripted mix and `_stale` (as for
-/// `0x8325A0`). The port's
+/// `0x832710`: fill the EAX 4 preset table. The exe's object is the spec's `self`; the GUID lookup `0x832FC0` and the compare
+/// `0x830510` are the exe's own. Five vectors files: every check true, every check false (the final Set's check fails: the
+/// function returns before the lookup), the scripted mix, `_stale` (as for `0x8325A0`) and `_null`, where the checks refuse
+/// both free slots of the lookup. The port's
 /// [`fill_presets_v4`](mercs2_audio::reverb::EaxObject::fill_presets_v4) is compared on the return, the whole object (the effect
 /// GUIDs at `+0x3BC..`, `+0x38C` and `+0x39C` included), the whole table and every call in order (the first Set to `0xB6A7F0`,
-/// the rows, the lookup with its key, the two Sets to the looked-up GUID, `0x14` bytes in the second).
+/// the rows, the lookup's calls, the two Sets to the looked-up GUID, `0x14` bytes in the second).
 #[test]
 fn fn_00832710_fill_presets_v4() {
     let f: FillFn = |o, t, p| o.fill_presets_v4(t, p);
-    let all = check_fill_numbered(include_str!("fn_vectors/00832710.vec"),"0x00832710", 3, &[4], || Script::Always(true), f);
-    let fail = check_fill(include_str!("fn_vectors/00832710_fail.vec"), "0x00832710", 3, &[4], || Script::Always(false), f);
-    let mixed = check_fill(include_str!("fn_vectors/00832710_mix.vec"), "0x00832710", 3, &[4], mix, f);
-    let stale = check_fill_get(include_str!("fn_vectors/00832710_stale.vec"), "0x00832710", 3, &[4], Some(1), || reject_one(2), f);
+    let all = check_fill_numbered(include_str!("fn_vectors/00832710.vec"), "0x00832710", 3, || Script::Always(true), f);
+    let fail = check_fill(include_str!("fn_vectors/00832710_fail.vec"), "0x00832710", 3, || Script::Always(false), f);
+    let mixed = check_fill(include_str!("fn_vectors/00832710_mix.vec"), "0x00832710", 3, mix, f);
+    let stale = check_fill_get(include_str!("fn_vectors/00832710_stale.vec"), "0x00832710", 3, 1, || reject_one(2), f);
+    let null = check_fill(include_str!("fn_vectors/00832710_null.vec"), "0x00832710", 3, || answers(&[(54, true), (2, false)]), f);
     assert!(stale.cases > 0 && stale.carried_v3 == stale.cases, "stale: {} of {}", stale.carried_v3, stale.cases);
-    assert!(all.ret_true == all.cases && all.gets > 0 && all.rows_from_card > 0, "all-true");
+    assert!(all.ret_true == all.cases && all.gets > 0 && all.rows_from_card > 0 && all.null_guid[1] == 0, "all-true");
     assert!(fail.ret_false == fail.cases && fail.gets == 0, "all-false");
+    assert!(null.cases > 0 && null.ret_true == null.cases && null.null_guid[1] == null.cases, "lookup null");
     assert!(mixed.cases > 0, "mixed");
+}
+
+/// `0x832FC0`: the effect GUID lookup. The exe's object is the spec's `self` (the slots at `+0x3BC..`, the property set), the
+/// key the case's `key`, the Get the poked routine that answers from the `script` global, Set and `0x831F60` recording stubs.
+/// Three vectors files: every check true, every check false, and `_mix`, where each of the three checks fails on one slot. The
+/// port's [`effect_guid`](mercs2_audio::reverb::EaxObject::effect_guid) is compared on the whole object, the GUID it returns
+/// and every call in order.
+#[test]
+fn fn_00832fc0_effect_guid() {
+    let run = |text: &str, hr: fn() -> Script| {
+        let v = load(text, "0x00832fc0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        // Cases that: returned a GUID, returned the null GUID, made a Set.
+        let mut seen = [0usize; 3];
+        for c in ok {
+            let this = &c.inputs[0];
+            let mut obj = read_obj(this);
+            let key = support::guid(&c.inputs[2], 0);
+            let mut rec = Recorder::new(hr());
+            rec.numbered = true;
+            rec.script = Some(c.inputs[5].clone());
+            let got = obj.effect_guid(&key, &mut rec);
+            assert_eq!(got[..], c.outputs[1][..], "case {} GUID", c.index);
+            assert!(write_obj(&obj, this) == c.outputs[0], "case {} object", c.index);
+            let want = decode_calls(&v, &c.outputs[2]);
+            assert!(rec.evs == want, "case {} calls: port {} exe {}", c.index, rec.evs.len(), want.len());
+            seen[usize::from(got == reverb::GUID_NULL)] += 1;
+            seen[2] += usize::from(rec.evs.iter().any(|e| matches!(e, Ev::Set { .. })));
+        }
+        seen
+    };
+    let all = run(include_str!("fn_vectors/00832fc0.vec"), || Script::Always(true));
+    let fail = run(include_str!("fn_vectors/00832fc0_fail.vec"), || Script::Always(false));
+    let mixed = run(include_str!("fn_vectors/00832fc0_mix.vec"), || answers(&[(1, false), (1, true), (1, false), (2, true), (1, false), (3, true)]));
+    assert!(all.iter().all(|&n| n > 0), "all-true: {all:?}");
+    assert!(fail[0] == 0 && fail[1] > 0 && fail[2] == 0, "all-false: {fail:?}");
+    assert!(mixed[0] > 0 && mixed[2] > 0, "mixed: {mixed:?}");
+}
+
+/// Where the port leaves a step out it says so: a preset outside the table and a listener past the object's four. The exe
+/// writes and reads past both, so no vector stands behind these.
+#[test]
+fn left_out_steps_answer_none() {
+    let mut obj = EaxObject { property_set: 1, version: 3, ..EaxObject::default() };
+    let mut table = PresetTable::exe_image();
+    let before = obj.clone();
+    assert_eq!(obj.select_environment(&table, 30, 1, 0, 4), None);
+    assert_eq!(obj, before, "a listener past the four: nothing done");
+    assert_eq!(obj.select_environment(&table, 30, 30, 0, 4), Some(false), "the range check comes first");
+    obj.current = [7; 28];
+    obj.to = [9; 28];
+    assert_eq!(obj.select_environment(&table, 30, 27, 0, 0), None);
+    assert_eq!((obj.from, obj.to), ([7; 28], [9; 28]));
+
+    let fills: [FillFn; 3] = [|o, t, p| o.fill_presets_v2(t, p), |o, t, p| o.fill_presets_v3(t, p), |o, t, p| o.fill_presets_v4(t, p)];
+    for fill in fills {
+        let mut rec = Recorder::new(Script::Always(true));
+        let mut o = obj.clone();
+        assert_eq!(fill(&mut o, &mut table, &mut rec), None);
+        assert_eq!((o.current, o.from, o.to), (obj.current, obj.from, obj.to), "the blocks are left as they are");
+        // No block goes to the card, and no lookup follows in EAX 4.
+        let block_sets = rec.evs.iter().filter(|e| matches!(e, Ev::Set { prop: 1, .. })).count();
+        let lookups = rec.evs.iter().filter(|e| matches!(e, Ev::Get { prop: 0x1_0004, .. })).count();
+        assert_eq!((block_sets, lookups), (0, 0));
+    }
+    let mut rec = Recorder::new(Script::Always(true));
+    let mut o = obj.clone();
+    assert_eq!(o.fill_presets_v5(&mut table, &mut rec), None);
+    assert_eq!((o.current, o.from, o.to), (obj.current, obj.from, obj.to));
+    assert!(o.guid_3ac != reverb::GUID_NULL, "the second lookup still runs");
 }
