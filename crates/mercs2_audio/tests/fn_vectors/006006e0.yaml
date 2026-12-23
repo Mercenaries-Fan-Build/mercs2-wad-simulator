@@ -1,0 +1,39 @@
+name: source music, take an object's source out, 0x6006E0
+function: 0x006006E0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# ecx = the source-music block (at 0x01190000 here), edi = the current region table (at 0x01180000), [esp+4] = the object's
+# key; `ret 4`. For each of the 8 queue records: when the playing entry (block +0x80) holds the key, the region's +0x115C
+# takes the block's +0x9C, +0x1163 0, block +0x524 and +0x80 0; when this record holds the key it takes {0, 0, 25.0
+# ([0x00BD2154]), byte +0xC 0} and the walk ends. The active entry word is 0 or the address of a queue record.
+args:
+  - {name: blockp, kind: int, reg: ecx, min: 0x01190000, max: 0x01190000, default: 0x01190000, edges: none}
+  - {name: regionp, kind: int, reg: edi, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+  - {name: key, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+  - {name: queue, kind: global, address: 0x01190000, size: 0x80, fields: [
+      {name: h0, offset: 0x00, kind: int, min: 0, max: 3, edges: bounded}, {name: p0, offset: 0x04, kind: int}, {name: r0, offset: 0x08, kind: f32}, {name: f0, offset: 0x0C, kind: u8},
+      {name: h1, offset: 0x10, kind: int, min: 0, max: 3, edges: bounded}, {name: p1, offset: 0x14, kind: int}, {name: r1, offset: 0x18, kind: f32}, {name: f1, offset: 0x1C, kind: u8},
+      {name: h2, offset: 0x20, kind: int, min: 0, max: 3, edges: bounded}, {name: p2, offset: 0x24, kind: int},
+      {name: h7, offset: 0x70, kind: int, min: 0, max: 3, edges: bounded}, {name: p7, offset: 0x74, kind: int}]}
+  - {name: entry, kind: global, address: 0x01190080, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: resume, kind: global, address: 0x0119009C, size: 4, fields: [{name: s, offset: 0, kind: int}]}
+  - {name: playing, kind: global, address: 0x01190524, size: 4, fields: [{name: p, offset: 0, kind: int}]}
+  - {name: requested, kind: global, address: 0x0118115C, size: 8, fields: [{name: s, offset: 0, kind: int}, {name: pending, offset: 7, kind: u8, min: 0, max: 1, edges: bounded}]}
+capture: ["mem:0x01190000:132", "mem:0x0119009C:4", "mem:0x01190524:4", "mem:0x0118115C:8"]
+cases:
+  # not queued: nothing written
+  - {key: 3, queue: {h0: 1, h1: 2}}
+  # queued at record 1, nothing playing
+  - {key: 2, queue: {h0: 1, h1: 2, r1: 5, p1: 9, f1: 1}, resume: {s: 0x11}, playing: {p: 0x55}, requested: {s: 0x22, pending: 1}}
+  # the playing entry is this object's, at record 0, at record 1 and at record 7
+  - {key: 1, queue: {h0: 1, p0: 9}, entry: {p: 0x01190000}, resume: {s: 0x11}, playing: {p: 0x55}, requested: {s: 0x22, pending: 1}}
+  - {key: 2, queue: {h0: 1, h1: 2, p1: 9}, entry: {p: 0x01190010}, resume: {s: 0x11}, playing: {p: 0x55}, requested: {s: 0x22, pending: 1}}
+  - {key: 3, queue: {h0: 1, h7: 3, p7: 9}, entry: {p: 0x01190070}, resume: {s: 0x11}, playing: {p: 0x55}, requested: {s: 0x22, pending: 1}}
+  # the playing entry is another object's: only the queue record goes
+  - {key: 2, queue: {h0: 1, h1: 2}, entry: {p: 0x01190000}, resume: {s: 0x11}, playing: {p: 0x55}, requested: {s: 0x22, pending: 1}}
+  # two records of one key: the first goes
+  - {key: 2, queue: {h0: 2, h1: 2, p1: 4}, entry: {p: 0x01190010}, resume: {s: 0x11}, playing: {p: 0x55}, requested: {s: 0x22, pending: 1}}
+  # a key of 0 matches the first free record
+  - {key: 0, queue: {h0: 1, h1: 0, r1: 3}}
+generate: {seed: 6293216, count: 60, edges: true}
