@@ -1,0 +1,33 @@
+# 0x00840990 on a stream with no current node (+0xC = 0): a first node from 0x00843020. World as in 00840990.yaml.
+# Branches: a free node; no free node (+0x18 cleared); a data size the word does not fit.
+function: 0x00840990
+name: fn_00840990_nocur
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: st, kind: heap, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: count, offset: 8, kind: int, default: 0},
+      {name: cur, offset: 0xC, kind: int, default: 0}, {name: pos, offset: 0x10, kind: int, default: 32},
+      {name: word, offset: 0x14, kind: int, default: -1513908495}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: thisp, kind: ptr, reg: eax, to: st}
+  - {name: nodes, kind: heap, size: 0x6C, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: -1}, {name: n0prev, offset: 0x04, kind: int, default: -1},
+      {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, default: 2}, {name: n1prev, offset: 0x28, kind: int, default: -1},
+      {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, default: -1}, {name: n2prev, offset: 0x4C, kind: int, default: 1},
+      {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16}]}
+  - {name: blk, kind: heap, size: 24, fill: 0xEE, fields: []}
+  - {name: free, kind: heap, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, default: 1}, {name: tail, offset: 4, kind: int, default: 2}, {name: count, offset: 8, kind: int, default: 2}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 3}]}
+  - {name: size, kind: global, address: 0x01176420, size: 4, fields: [{name: n, offset: 0, kind: int, default: 8}]}
+  - {name: lcount, kind: global, address: 0x01176424, size: 4, fields: [{name: n, offset: 0, kind: int, default: 0}]}
+capture: ["out:st", "out:nodes", "out:blk", "out:free"]
+cases:
+  - {}
+  - {free: {count: 0, head: -1, tail: -1}}
+  - {size: {n: 3}}
