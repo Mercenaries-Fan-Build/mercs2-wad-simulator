@@ -11,6 +11,8 @@
 use mercs2_core::random::Lcg;
 use mercs2_formats::spawner_record::SpawnerRecord;
 
+use crate::lists::KeySet;
+
 /// Groups a tweak can address (`FUN_004E2480` / `FUN_004E3630` bound the group with `> 7`).
 pub const ADJUST_GROUPS: usize = 8;
 
@@ -133,6 +135,53 @@ impl SpawnerAdjust {
     pub fn group_on(&self, g: usize) -> bool {
         self.state_mask & (1 << g) != 0 && self.state[g] != 0
     }
+}
+
+/// The records each of `0x4E3130`'s four lists holds at most (`cmp eax, 0x80; jge`).
+pub const BUCKET_CAP: usize = 0x80;
+
+/// The records a tweak may create spawners from, by family (`0x4E3130`'s four lists).
+#[derive(Debug, Default)]
+pub struct SpawnerBuckets<'a> {
+    /// IgnoreModel is 1.
+    pub no_model: Vec<&'a SpawnerRecord>,
+    /// Else WindowSpawner is 1.
+    pub window: Vec<&'a SpawnerRecord>,
+    /// Else PathCount, as a signed byte, is 0 or less.
+    pub hardpoint: Vec<&'a SpawnerRecord>,
+    /// Else.
+    pub path: Vec<&'a SpawnerRecord>,
+}
+
+/// `FUN_004E3130` (`eax` = the key whose records `records` are, in the class manager's order, template rows included):
+/// sorts into `out` the first record of each SpawnerName that `names` does not hold yet. A record with no name is
+/// passed over. The name goes into `names` (the exe's 128-slot table, value 1) even when its list is full. An error for
+/// an insert into a full table, where the exe probes forever.
+pub fn bucket_records<'a>(
+    records: impl IntoIterator<Item = &'a SpawnerRecord>,
+    names: &mut KeySet,
+    out: &mut SpawnerBuckets<'a>,
+) -> Result<(), String> {
+    for record in records {
+        let name = record.spawner_name;
+        if name == 0 || names.get(name).is_some_and(|held| held != 0) {
+            continue;
+        }
+        let list = if record.ignore_model == 1 {
+            &mut out.no_model
+        } else if record.window_spawner == 1 {
+            &mut out.window
+        } else if record.path_count as i8 <= 0 {
+            &mut out.hardpoint
+        } else {
+            &mut out.path
+        };
+        if list.len() < BUCKET_CAP {
+            list.push(record);
+        }
+        names.insert(name, 1, "0x4E325C")?;
+    }
+    Ok(())
 }
 
 /// `FUN_004E2480`: whether `record` must NOT become a runtime spawner now. True when its list is 0;
