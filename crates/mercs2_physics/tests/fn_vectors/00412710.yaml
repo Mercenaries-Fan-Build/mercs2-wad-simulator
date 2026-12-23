@@ -1,0 +1,18 @@
+# 0x412710 (ecx = the entity; [esp+4] point, [esp+8] out; ret 8): the velocity of the body at a world point (Motion::point_velocity).
+# +0x130 centre of mass, +0x1A0 linear and +0x1B0 angular velocity of the entity.
+function: 0x00412710
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: body, kind: this, size: 0x1C0, fields: [
+      {name: cx, offset: 0x130, kind: f32}, {name: cy, offset: 0x134, kind: f32}, {name: cz, offset: 0x138, kind: f32},
+      {name: vx, offset: 0x1A0, kind: f32}, {name: vy, offset: 0x1A4, kind: f32}, {name: vz, offset: 0x1A8, kind: f32}, {name: vw, offset: 0x1AC, kind: f32},
+      {name: wx, offset: 0x1B0, kind: f32}, {name: wy, offset: 0x1B4, kind: f32}, {name: wz, offset: 0x1B8, kind: f32}]}
+  - {name: point, kind: in, size: 0x10, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]}
+  - {name: out, kind: out, size: 0x10}
+capture: ["out:out"]
+cases:
+  - {body: {wx: 1.0, wy: 2.0, wz: 3.0}, point: {x: 4.0, y: 5.0, z: 6.0}}
+  - {body: {vw: "0x7F800001"}}
+generate: {seed: 16, count: 100, edges: true}
