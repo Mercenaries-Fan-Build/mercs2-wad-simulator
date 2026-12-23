@@ -2382,9 +2382,17 @@ impl AudioEngine {
             self.pool.tick(dt);
             self.sync_waves(&due);
         }
-        // An emitter's source goes with its holder: a cue's own with the cue, an object's with its record.
-        let holders = &self.holders;
-        self.mixer.retain_emitters(|key| holders.contains_key(&key));
+        // An emitter's source goes with its holder: a cue's own with the cue, an object's with its record. A child cue
+        // can outlive the cue whose emitter it has (a cue loop starts a track's child again), and its instances may
+        // still be waiting for a wave.
+        let (holders, playbacks) = (&self.holders, &self.playbacks);
+        let named = |key: u32| {
+            playbacks.iter().any(|p| {
+                let tracks = p.tracks.iter().flat_map(|t| t.sounds.instances.iter());
+                p.single.iter().chain(tracks).any(|i| i.positional && i.voice.is_some() && i.emitter == key)
+            })
+        };
+        self.mixer.retain_emitters(|key| holders.contains_key(&key) || named(key));
         self.streams.worker().lock().expect("the worker's lock is never held across a panic").step_waves();
     }
 
