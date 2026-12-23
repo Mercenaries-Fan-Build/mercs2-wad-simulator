@@ -1,0 +1,13 @@
+name: helicopter engine model, may_stop (slot +0x4)
+function: 0x00604310
+convention: thiscall
+fpu_cw: 0x027F
+# ECX = the model; answers EAX = 1 when [0xB98748] (0.05) is above the f32 at +0x04 (the rotor's speed).
+args:
+  - {name: self, kind: this, size: 0x44, fields: [{name: rpm, offset: 4, kind: f32, min: -1, max: 1}]}
+capture: [eax]
+cases:
+  - {self: {rpm: 0.05}}
+  - {self: {rpm: "0x3D4CCCCC"}}
+  - {self: {rpm: "0x3D4CCCCE"}}
+generate: {seed: 604310, count: 40}
