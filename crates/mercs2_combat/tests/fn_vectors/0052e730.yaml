@@ -1,0 +1,41 @@
+name: the lock-on pass's order and conditions, 0x52E730 (FUN_0052E730, homing::lock_pass)
+function: 0x0052e730
+convention: cdecl
+fpu_cw: 0x027F
+# Stack: dt. Runs as the exe's own bytes: 0x407610 on the three pools' iterators (0x17BF6C0, 0x17BF710, 0x17BF760).
+# Replaced: 0x52D7F0 writes the weapon count [0x1100000] to its 4th argument; 0x52DAA0 the seeker count [0x1100004] to
+# its 3rd; 0x52DBF0 the target count [0x1100008] to its 3rd; 0x52DCE0 and 0x52E1F0 are recorded. The counts and pool
+# sizes are 0 or 1: what each of those functions does is in its own vectors.
+# Cases: every combination of the three pools and the three counts, and dt 0.
+poke:
+  - {address: 0x0052D7F0, bytes: "8B4424108B0D000010018908C3"}
+  - {address: 0x0052DAA0, bytes: "8B44240C8B0D040010018908C3"}
+  - {address: 0x0052DBF0, bytes: "8B44240C8B0D080010018908C3"}
+  - {address: 0x017BF6DC, bytes: "00021001"}
+  - {address: 0x017BF72C, bytes: "00021001"}
+  - {address: 0x017BF77C, bytes: "00021001"}
+  - {address: 0x01100200, bytes: "0500000005000000"}
+stubs:
+  - {name: machine, at: 0x0052DCE0, convention: cdecl, args: [{name: dt}, {name: weapons}, {name: targets}, {name: count}], returns: 0}
+  - {name: seek, at: 0x0052E1F0, convention: cdecl, args: [{name: dt}, {name: targets}, {name: count}, {name: seekers, reg: eax}], returns: 0}
+args:
+  - {name: dt, kind: f32, min: 0.001, max: 0.5, default: 0.1}
+  - {name: nw, kind: global, address: 0x01100000, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: nm, kind: global, address: 0x01100004, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: nt, kind: global, address: 0x01100008, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: pw, kind: global, address: 0x017BF6C8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: pm, kind: global, address: 0x017BF718, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: pt, kind: global, address: 0x017BF768, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+capture: [calls]
+cases:
+  - {}
+  - {pw: {v: 0}, nw: {v: 0}}
+  - {pm: {v: 0}, nm: {v: 0}}
+  - {pt: {v: 0}, nt: {v: 0}}
+  - {pw: {v: 0}, nw: {v: 0}, pm: {v: 0}, nm: {v: 0}}
+  - {nw: {v: 0}}
+  - {nm: {v: 0}}
+  - {nw: {v: 0}, nm: {v: 0}}
+  - {nt: {v: 0}}
+  - {dt: 0.0}
+generate: {seed: 47, count: 120, edges: false}
