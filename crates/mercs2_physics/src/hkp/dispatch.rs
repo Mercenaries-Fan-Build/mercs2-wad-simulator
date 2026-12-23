@@ -300,6 +300,8 @@ pub const AGENT2_SPHERE_SPHERE: u8 = 31;
 pub const AGENT2_SPHERE_CAPSULE: u8 = 33;
 /// Agent2 type 37, `hkpSphereBoxAgent` (create `0x8B5180`).
 pub const AGENT2_SPHERE_BOX: u8 = 37;
+/// Agent2 type 38, `hkpCapsuleCapsuleAgent` (create `0x8B6470`).
+pub const AGENT2_CAPSULE_CAPSULE: u8 = 38;
 
 /// The record of agent2 type `t`.
 pub fn agent2_record(t: u8) -> &'static Agent2Record {
