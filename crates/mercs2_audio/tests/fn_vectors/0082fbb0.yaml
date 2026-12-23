@@ -1,0 +1,21 @@
+name: release a record's pitch fade, 0x82FBB0 (FUN_0082fbb0, categories::CategoryTable::release_record_pitch)
+function: 0x0082FBB0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: edx = the slots object, esi = the record. Stack: [esp+4] = length (f32); `ret 4`. Caller: 0x606A30. Calls 0x830350.
+# The buffer is filled with 0x11 except the fields: slots 23 and 31 (the pitch bank) link the record (record 1), slot 7 (the volume bank) too.
+# Branches (cases that reach each): the first linked slot: case 0; the later one: case 1; none in the bank: case 2.
+# Control word 0x027F (INFERRED main thread).
+args:
+  - {name: slots, kind: heap, size: 0x584, fill: 0x11, fields: [{name: a7, offset: 0x138, kind: ptr, to: recs, at: 0x10}, {name: a23, offset: 0x3F8, kind: int, min: 0x0E0007A0, max: 0x0E0007A0, edges: none}, {name: w23, offset: 0x400, kind: f32, min: -1, max: 2, default: 1.0, edges: none}, {name: s23, offset: 0x404, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: k23, offset: 0x408, kind: int, min: 1, max: 1, edges: none}, {name: r23, offset: 0x40C, kind: int, min: -1, max: 3, default: 1, edges: none}, {name: a31, offset: 0x558, kind: int, min: 0x0E0007A0, max: 0x0E0007A0, edges: none}, {name: w31, offset: 0x560, kind: f32, min: -1, max: 2, default: 0.5, edges: none}, {name: s31, offset: 0x564, kind: int, min: 0, max: 3, default: 0, edges: none}, {name: k31, offset: 0x568, kind: int, min: 1, max: 1, edges: none}, {name: r31, offset: 0x56C, kind: int, min: -1, max: 3, default: 1, edges: none}]}
+  - {name: slotp, kind: ptr, to: slots, reg: edx}
+  - {name: record, kind: ptr, to: recs, at: 0x10, reg: esi}
+  - {name: length, kind: f32, min: 0, max: 4}
+  - {name: recs, kind: heap, size: 0x40, fields: [{name: w1, offset: 0x18, kind: f32, min: -1, max: 2}]}
+capture: ["out:slots", "out:recs"]
+cases:
+  - {length: 1.0, recs: {w1: 0.25}}
+  - {length: 1.0, slots: {a23: "0x22222222"}, recs: {w1: 0.25}}
+  - {length: 1.0, slots: {a23: "0x22222222", a31: "0x22222222"}, recs: {w1: 0.25}}
+generate: {seed: 82811, count: 40, edges: true}
