@@ -1,0 +1,30 @@
+# FUN_006ABE60 (pc-v10, 0x6ABE60..0x6ABEF5): run the sent disguise level on and send again when the sides are apart. `esi` =
+# the sent state, `dt`, the flag, level and rate on the stack, `ret 0x10`. Constants: [0xB92870] 100, [0xB9B688] 0.3,
+# [0xBA8990] 3.0. Calls 0x401750 (fabs, runs) and 0x6ABDF0 (runs; its send 0x6B9F90 is a stub that records).
+# The port's item is `mercs2_player::disguise::sync_check`.
+# Branches: another flag; the level held at 0 and at 100; close; apart; exactly 3.0; unordered.
+function: 0x006abe60
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}], returns: 0, at: 0x006b9f90}
+args:
+  - {name: sent, kind: inout, reg: esi, size: 0x0C, fields: [{name: level, offset: 0, kind: f32}, {name: rate, offset: 4, kind: f32}, {name: on, offset: 8, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: dt, kind: f32}
+  - {name: "on", kind: int, min: 0, max: 1, edges: bounded}
+  - {name: level, kind: f32}
+  - {name: rate, kind: f32}
+capture: ["out:sent", calls]
+cases:
+  - {sent: {level: 50.0, rate: 10.0, on: 1}, dt: 0.1, on: 0, level: 51.0, rate: 10.0}
+  - {sent: {level: 50.0, rate: 10.0, on: 1}, dt: 0.1, on: 1, level: 51.0, rate: 10.0}
+  - {sent: {level: 50.0, rate: 10.0, on: 1}, dt: 0.1, on: 1, level: 60.0, rate: 10.0}
+  - {sent: {level: 1.0, rate: -30.0, on: 0}, dt: 1.0, on: 0, level: 0.0, rate: -30.0}
+  - {sent: {level: 99.0, rate: 30.0, on: 0}, dt: 1.0, on: 0, level: 100.0, rate: 30.0}
+  - {sent: {level: 40.0, rate: 0.0, on: 0}, dt: 0.0, on: 0, level: 43.0, rate: 0.0}
+  - {sent: {level: 40.0, rate: 0.0, on: 0}, dt: 0.0, on: 0, level: 37.5, rate: 0.0}
+  - {sent: {level: "0x7fc00000", rate: 0.0, on: 0}, dt: 0.5, on: 0, level: 37.5, rate: 0.0}
+  - {sent: {level: 40.0, rate: 1.0, on: 0}, dt: 0.5, on: 0, level: 40.0, rate: "0x7fc00000"}
+generate: {seed: 25, count: 30, edges: false}
