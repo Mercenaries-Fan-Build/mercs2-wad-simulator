@@ -266,7 +266,7 @@ pub fn layout(field: &EditText, text: &str, font: &FontLib, subs: &[ImageSub]) -
     let mut out = Vec::new();
     if !vertices.is_empty() {
         let color: Rgba = field.color.unwrap_or([0, 0, 0, 255]);
-        out.push(Part { paint: Paint::Glyphs { atlas: font.atlas.clone(), color, uvs }, vertices, indices });
+        out.push(Part { paint: Paint::Glyphs { atlas: font.atlas.clone(), color, uvs }, vertices, indices, stroke: false });
     }
     out.extend(images);
     out
@@ -286,6 +286,7 @@ fn image_part(sub: &ImageSub, pen: f32, baseline: f32) -> Option<Part> {
         paint: Paint::Bitmap { id: sub.image, to_pixels, clamp: true, smooth: true },
         vertices: vec![[x0, y0], [x1, y0], [x0, y1], [x1, y1]],
         indices: vec![0, 1, 2, 2, 1, 3],
+        stroke: false,
     })
 }
 
