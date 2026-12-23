@@ -101,7 +101,8 @@ mod support {
         StartLobby(u32, u32, u32),
         StopLobby(u32),
         ShutdownSdk,
-        DeleteInner(u32),
+        /// The address and the `up` byte of the object deleted.
+        DeleteInner(u32, u8),
         SessionReset,
         SessionClose(u32, u32),
         CreateGame(u32, [u32; 8]),
@@ -167,8 +168,8 @@ mod support {
         fn shutdown_sdk(&mut self) {
             self.log.push(Ev::ShutdownSdk);
         }
-        fn delete_inner(&mut self, inner: u32) {
-            self.log.push(Ev::DeleteInner(inner));
+        fn delete_inner(&mut self, inner: &Inner) {
+            self.log.push(Ev::DeleteInner(inner.addr, inner.up));
         }
         fn session_reset(&mut self) {
             self.log.push(Ev::SessionReset);
@@ -729,23 +730,29 @@ fn fn_00841370_create_game() {
     }
 }
 
+/// The `0x8413C0` vectors file `v`, the session object's virtual answering `answer`.
+fn set_game_attributes(v: &Vectors, answer: bool) {
+    for c in &v.cases {
+        let args: Vec<u32> = (1..9).map(|i| input(c, i)).collect();
+        let mut o = with_inner(&c.inputs[9], &c.inputs[10]);
+        let mut host = Host { present: answer, ..Host::default() };
+        let al = o.set_game_attributes(input(c, 0), eight(&args), &mut host);
+        assert_eq!(c.outputs[0][0], u8::from(al), "case {} al", c.index);
+        let all = calls(c, 1, &[&[0], &[0; 9]]);
+        assert_eq!(words_of(&all, 0).len(), 1, "case {} asked once", c.index);
+        let want: Vec<Ev> = words_of(&all, 1).into_iter().map(|w| Ev::Attributes(w[0], eight(&w[1..]))).collect();
+        assert_eq!(host.log, want, "case {} calls", c.index);
+    }
+}
+
 #[test]
 fn fn_008413c0_set_game_attributes() {
-    let present = load(include_str!("fn_vectors/008413c0.vec"), "0x008413C0");
-    let absent = load(include_str!("fn_vectors/008413c0_no.vec"), "0x008413C0");
-    for (v, answer) in [(&present, true), (&absent, false)] {
-        for c in &v.cases {
-            let args: Vec<u32> = (1..9).map(|i| input(c, i)).collect();
-            let mut o = with_inner(&c.inputs[9], &c.inputs[10]);
-            let mut host = Host { present: answer, ..Host::default() };
-            let al = o.set_game_attributes(input(c, 0), eight(&args), &mut host);
-            assert_eq!(c.outputs[0][0], u8::from(al), "case {} al", c.index);
-            let all = calls(c, 1, &[&[0], &[0; 9]]);
-            assert_eq!(words_of(&all, 0).len(), 1, "case {} asked once", c.index);
-            let want: Vec<Ev> = words_of(&all, 1).into_iter().map(|w| Ev::Attributes(w[0], eight(&w[1..]))).collect();
-            assert_eq!(host.log, want, "case {} calls", c.index);
-        }
-    }
+    set_game_attributes(&load(include_str!("fn_vectors/008413c0.vec"), "0x008413C0"), true);
+}
+
+#[test]
+fn fn_008413c0_no_session_object() {
+    set_game_attributes(&load(include_str!("fn_vectors/008413c0_no.vec"), "0x008413C0"), false);
 }
 
 #[test]
@@ -763,22 +770,28 @@ fn fn_00841420_leave_game() {
     }
 }
 
+/// The `0x841450` vectors file `v`, the session object's virtual answering `answer`.
+fn accept_invite(v: &Vectors, answer: bool) {
+    for c in &v.cases {
+        let mut o = with_inner(&c.inputs[1], &c.inputs[2]);
+        let mut host = Host { present: answer, ..Host::default() };
+        let al = o.accept_invite(input(c, 0), &mut host);
+        assert_eq!(c.outputs[0][0], u8::from(al), "case {} al", c.index);
+        let all = calls(c, 1, &[&[0], &[0, 0]]);
+        assert_eq!(words_of(&all, 0).len(), usize::from(al), "case {} asked", c.index);
+        let want: Vec<Ev> = words_of(&all, 1).into_iter().map(|w| Ev::Invite(w[0], w[1])).collect();
+        assert_eq!(host.log, want, "case {} calls", c.index);
+    }
+}
+
 #[test]
 fn fn_00841450_accept_invite() {
-    let present = load(include_str!("fn_vectors/00841450.vec"), "0x00841450");
-    let absent = load(include_str!("fn_vectors/00841450_no.vec"), "0x00841450");
-    for (v, answer) in [(&present, true), (&absent, false)] {
-        for c in &v.cases {
-            let mut o = with_inner(&c.inputs[1], &c.inputs[2]);
-            let mut host = Host { present: answer, ..Host::default() };
-            let al = o.accept_invite(input(c, 0), &mut host);
-            assert_eq!(c.outputs[0][0], u8::from(al), "case {} al", c.index);
-            let all = calls(c, 1, &[&[0], &[0, 0]]);
-            assert_eq!(words_of(&all, 0).len(), usize::from(al), "case {} asked", c.index);
-            let want: Vec<Ev> = words_of(&all, 1).into_iter().map(|w| Ev::Invite(w[0], w[1])).collect();
-            assert_eq!(host.log, want, "case {} calls", c.index);
-        }
-    }
+    accept_invite(&load(include_str!("fn_vectors/00841450.vec"), "0x00841450"), true);
+}
+
+#[test]
+fn fn_00841450_no_session_object() {
+    accept_invite(&load(include_str!("fn_vectors/00841450_no.vec"), "0x00841450"), false);
 }
 
 #[test]
@@ -992,13 +1005,18 @@ fn fn_00841010_close() {
         put(&mut want, 0x3C, o.inner.as_ref().map_or(0, |i| i.addr));
         assert_eq!(c.outputs[0], want, "case {} object", c.index);
         assert_eq!(c.outputs[1], [o.flag_7448], "case {} flag", c.index);
-        let all = calls(c, 2, &[&[0], &[], &[0]]);
+        // the exe clears the inner byte `+8` before the delete; the stubs leave the rest of the object as it was
+        let after = &c.outputs[2];
+        let mut want = inner.clone();
+        want[8] = after[8];
+        assert_eq!(after, &want, "case {} inner", c.index);
+        let all = calls(c, 3, &[&[0], &[], &[0]]);
         let want: Vec<Ev> = all
             .iter()
             .map(|k| match k.stub {
                 0 => Ev::StopLobby(k.words[0]),
                 1 => Ev::ShutdownSdk,
-                _ => Ev::DeleteInner(k.words[0]),
+                _ => Ev::DeleteInner(k.words[0], after[8]),
             })
             .collect();
         assert_eq!(host.log, want, "case {} calls", c.index);
