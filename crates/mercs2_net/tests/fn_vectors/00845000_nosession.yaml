@@ -1,0 +1,18 @@
+name: "0x845000: the core has no slot 0x40 object: does nothing"
+function: 0x00845000
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: source, kind: int}
+  - {name: u1, kind: int, edges: none}
+  - {name: u2, kind: int, edges: none}
+  - {name: u3, kind: int, edges: none}
+  - {name: u4, kind: int, edges: none}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+capture: [calls]
+cases:
+  - {}
