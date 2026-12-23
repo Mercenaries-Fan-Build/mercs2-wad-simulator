@@ -104,6 +104,9 @@ pub struct Lobby {
     pub field_f125: u8,
     /// `+0x78`: the `0xCC` bytes the reset zeroes (`0x6C8A6B`), the record `0x6C98B0` copies.
     pub record_78: [u8; 0xCC],
+    /// `+0xF140`, `+0xF144`: two dwords the reset zeroes; `0x6CBEC0` stores the two words it is given.
+    pub field_f140: u32,
+    pub field_f144: u32,
 }
 
 impl Lobby {
@@ -132,6 +135,8 @@ impl Lobby {
             block_da65: vec![0; 0x1680],
             field_f125: 0,
             record_78: [0; 0xCC],
+            field_f140: 0,
+            field_f144: 0,
         }
     }
 }
@@ -1193,6 +1198,84 @@ impl Session {
     pub fn lobby_clear_selection(&mut self, host: &mut dyn NetHost) {
         self.lobby.field_1bc = 0;
         Session::shell_please_wait(host, 0xBC_FE38);
+    }
+
+    /// `0x6CBEC0` (`ret 8`, `ecx` = manager + `0x1C`; `pad` = the first stack word, `words` = the two dwords the second
+    /// points to): with [`net_mode`](Self::net_mode) 1 and `pad` equal to `[0x1175A6C]`. With the byte `[0x17C0BBF]` clear
+    /// asks `0x615680` with `0xBB81CC`, stores `0x18` in `[0x1175FE4]` on a non-zero answer and returns.
+    ///
+    /// Otherwise an inner state other than 2 posts the event `{0x14, 1}` through `0x4BDDA0`. Then, when the byte
+    /// `[[0x1175CDC]+0x61]` is set and the byte `[0x1175FDC]` is not, or the dword at `[0x1175C7C]+4` is `0x7D0B162C`,
+    /// hands the two words to `0x841490` (`ecx` = the transport) and returns. When that dword is `0xB8CB300C` it builds a
+    /// shell event: a 12-byte node from `0x8445B0`, zeroed when there is one; `0x60D4C0(node, 0xBAD3D0)` answers an entry
+    /// whose `+0x94` gets `[0xD1E50C]` as a float and `+0x30` 1; `0x60D420(node, 0xBAD37C, 0xBAD3B0)`; the node is queued
+    /// by `0x60D570` when the UI object `[0x1175FB0]` has `+4` set, `+0xC` clear and at most `0x40` (signed) in the list
+    /// at `+0x5C`, else emptied by `0x60D530` and freed by `0x84ACD0` when there is one.
+    ///
+    /// Last, `words` go to `+0xF140` and `+0xF144` and `0x615580` is called with `esi` = 0 and `edi` = 4. The exe reads
+    /// the transport without a test; the port leaves out what needs it when there is none.
+    pub fn controller_input(&mut self, host: &mut dyn NetHost, pad: u32, words: [u32; 2]) {
+        if self.net_mode != 1 || host.load(0x117_5A6C, 4) != pad {
+            return;
+        }
+        if host.load(0x17C_0BBF, 1) & 0xFF == 0 {
+            if Session::ask(host, 0x1A7C_4871, 0x3F5F_875E, 0xBB_81CC, 0x4C75_712E) {
+                host.store(0x117_5FE4, 0x18);
+            }
+            return;
+        }
+        if self.connection.is_some_and(|c| c.state != 2) {
+            host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x14), (8, 4, 1)])]);
+        }
+        let flags = host.load(0x117_5CDC, 4);
+        let flagged = host.load(flags.wrapping_add(0x61), 1) & 0xFF != 0 && host.load(0x117_5FDC, 1) & 0xFF == 0;
+        // `None`: the words go to the transport without the screen's hash being read
+        let screen = if flagged {
+            None
+        } else {
+            let screen = host.load(0x117_5C7C, 4);
+            Some(if screen == 0 { 0 } else { host.load(screen.wrapping_add(4), 4) })
+        };
+        match screen {
+            None | Some(0x7D0B_162C) => {
+                if self.connection.is_some() {
+                    host.call(0x841490, &[NetArg::Transport, NetArg::Word(words[0]), NetArg::Word(words[1])]);
+                }
+                return;
+            }
+            Some(0xB8CB_300C) => Session::post_pad_event(host),
+            Some(_) => {}
+        }
+        self.lobby.field_f140 = words[0];
+        self.lobby.field_f144 = words[1];
+        host.call(0x615580, &[NetArg::Word(0), NetArg::Word(4)]);
+    }
+
+    /// The shell event of `0x6CBEC0` (`0x6CBFB3..0x6CC048`), see [`controller_input`](Self::controller_input).
+    fn post_pad_event(host: &mut dyn NetHost) {
+        let node = host.call(0x8445B0, &[NetArg::Word(0xC)]);
+        if node != 0 {
+            for k in 0..3 {
+                host.store(node.wrapping_add(4 * k), 0);
+            }
+        }
+        let number = host.load(0xD1_E50C, 4) as i32 as f32;
+        let entry = host.call(0x60D4C0, &[NetArg::Word(node), NetArg::Word(0xBA_D3D0)]);
+        host.store(entry.wrapping_add(0x94), number.to_bits());
+        host.store(entry.wrapping_add(0x30), 1);
+        host.call(0x60D420, &[NetArg::Word(node), NetArg::Word(0xBA_D37C), NetArg::Word(0xBA_D3B0)]);
+        let ui = host.load(0x117_5FB0, 4);
+        if host.load(ui.wrapping_add(4), 1) & 0xFF != 0 && host.load(ui.wrapping_add(0xC), 1) & 0xFF == 0 {
+            let list = host.load(ui.wrapping_add(0x5C), 4);
+            if host.load(list.wrapping_add(8), 4) as i32 <= 0x40 {
+                host.call(0x60D570, &[NetArg::Word(node), NetArg::Word(list)]);
+                return;
+            }
+        }
+        if node != 0 {
+            host.call(0x60D530, &[NetArg::Word(node)]);
+            host.call(0x84ACD0, &[NetArg::Word(node)]);
+        }
     }
 
     /// `0x6CC080` (`ret 4`, `ecx` = manager + `0x1C`): when `+0x15C` is not 1 posts the event `{0x56, byte 1 at +8, 0 at +0xC}`
