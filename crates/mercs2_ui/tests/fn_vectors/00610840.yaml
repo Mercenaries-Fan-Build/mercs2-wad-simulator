@@ -1,0 +1,80 @@
+# 0x610840: the faction icon of one object. EAX = the object, [esp+4] = the overlay; ret 4.
+# The pool row 0x17BD588 (its first word the texture) comes from 0x649C00 (a stub answering 0x019C0000); 0x649C60
+# (the entity record: point at +0x84, height at +0x90) is a stub answering 0x019C1000. GetTransform runs (lookup
+# 0x6496B0 a stub answering slot 0; index 0x100: no transform, the fallback 0x64A090 a stub answering none).
+# 0x824D90 and its D3DX calls run. [[0x1175FB0]+0x60] = 0x019B1000; the texture request 0x618760 is a stub.
+# 0x60F640 (the icon push) is a stub: its position bytes and three words are compared. View points are at
+# 0x17BBB08, their count the u16 at 0x1902B90. Branches: object 0, texture 0, no transform, no view, view far.
+function: 0x00610840
+convention: stdcall
+fpu_cw: 0x027F
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+libraries: [d3dx9_36.dll]
+poke:
+  - {address: 0x00DF9CD8, bytes: "00009801"}
+  - {address: 0x00DF9D00, bytes: "00019801"}
+  - {address: 0x00DF9CB0, bytes: "00010000"}
+  - {address: 0x00DF9CB4, bytes: "20000800"}
+  - {address: 0x01980100, bytes: "0002980100000000"}
+  - {address: 0x017BD590, bytes: "00000000"}
+  - {address: 0x017C02E0, bytes: "08000000"}
+  - {address: 0x00DFC2F8, bytes: "00009001"}
+  - {address: 0x01175FB0, bytes: "00009B01"}
+  - {address: 0x019B0060, bytes: "00109B01"}
+  - {address: 0x00EDAFDC, bytes: "00401C46"}
+stubs:
+  - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: 0}
+  - {name: row, at: 0x00649c00, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: 0x019C0000}
+  - {name: nohash, at: 0x0064a090, convention: cdecl, args: [], returns: 0xFFFFFFFF}
+  - {name: record, at: 0x00649c60, convention: cdecl, args: [{name: key, reg: eax}], returns: 0x019C1000}
+  - {name: load, at: 0x00618760, convention: stdcall, args: [{name: context}, {name: hash}], returns: 0}
+  - {name: icon, at: 0x0060f640, convention: thiscall, args: [{name: pos, bytes: 12}, {name: texture}, {name: b}, {name: c}], returns: 0}
+args:
+  - {name: guid, kind: int, reg: eax, min: 0, max: 1, edges: bounded}
+  - {name: self, kind: int}
+  - {name: row, kind: global, address: 0x019C0000, size: 4, fields: [{name: texture, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  - name: record
+    kind: global
+    address: 0x019C1084
+    size: 16
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -5, max: 5}
+      - {name: y, offset: 4, kind: f32, min: -5, max: 5}
+      - {name: z, offset: 8, kind: f32, min: -5, max: 5}
+      - {name: h, offset: 12, kind: f32, min: -5, max: 5}
+  - {name: index, kind: global, address: 0x01980000, size: 4, fields: [{name: i, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - name: xf
+    kind: global
+    address: 0x01980200
+    size: 32
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -90, max: 90}
+      - {name: y, offset: 4, kind: f32, min: -90, max: 90}
+      - {name: z, offset: 8, kind: f32, min: -90, max: 90}
+      - {name: qx, offset: 16, kind: f32, min: -1, max: 1}
+      - {name: qy, offset: 20, kind: f32, min: -1, max: 1}
+      - {name: qz, offset: 24, kind: f32, min: -1, max: 1}
+      - {name: qw, offset: 28, kind: f32, min: -1, max: 1}
+  - {name: n, kind: global, address: 0x01902B90, size: 2, fields: [{name: count, offset: 0, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - name: points
+    kind: global
+    address: 0x017BBB08
+    size: 24
+    fields:
+      - {name: x0, offset: 0, kind: f32, min: -120, max: 120}
+      - {name: y0, offset: 4, kind: f32, min: -30, max: 30}
+      - {name: z0, offset: 8, kind: f32, min: -120, max: 120}
+      - {name: x1, offset: 12, kind: f32, min: -120, max: 120}
+      - {name: y1, offset: 16, kind: f32, min: -30, max: 30}
+      - {name: z1, offset: 20, kind: f32, min: -120, max: 120}
+capture: [calls]
+cases:
+  - {guid: 0, self: 1}
+  - {guid: 1, self: 1, row: {texture: 0}, n: {count: 2}}
+  - {guid: 1, self: 1, row: {texture: 1}, n: {count: 1}}
+  - {guid: 1, self: 1, row: {texture: 1}, index: {i: 0x100}, n: {count: 2}}
+  - {guid: 1, self: 1, row: {texture: 1}, xf: {x: 0, y: 0, z: 0, qw: 1}, record: {x: 0, y: 0, z: 0, h: 0}, points: {x0: 100, y0: 0, z0: 0}, n: {count: 2}}
+  - {guid: 1, self: 1, row: {texture: 1}, xf: {x: 0, y: 0, z: 0, qw: 1}, record: {x: 0, y: 0, z: 0, h: 0}, points: {x0: 99.9, y0: 0, z0: 0}, n: {count: 2}}
+  - {guid: 1, self: 1, row: {texture: 1}, xf: {qx: 0, qy: 0, qz: 0, qw: 0}, n: {count: 2}}
+generate: {seed: 68, count: 80, edges: false}
