@@ -30,7 +30,6 @@ struct Level {
 
 /// A level host with the asset requests installed, or (`installed` false) with every callback kept from
 /// `Pg.LoadAsset`, as the binding that only records the call does.
-
 fn level(installed: bool) -> Level {
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     // Widgets the scripts make need a display.
