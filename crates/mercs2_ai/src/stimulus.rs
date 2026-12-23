@@ -461,19 +461,7 @@ impl Record {
         self.bits |= 2;
         self.centred = 0;
         self.live = 1;
-        self.kind = if range == 0.0 {
-            0
-        } else if range == FOREVER {
-            2
-        } else {
-            1
-        };
-        // `0x5890E4..0x589101`: below the shortest life the shortest, above the longest (`0x5890FC` JBE not taken) the longest.
-        self.life = match (SHORTEST_LIFE.partial_cmp(&range), range.partial_cmp(&LONGEST_LIFE)) {
-            (Some(std::cmp::Ordering::Greater), _) => SHORTEST_LIFE,
-            (_, Some(std::cmp::Ordering::Greater)) => LONGEST_LIFE,
-            _ => range,
-        };
+        self.set_life(range);
         self.sound = NO_POSITION;
         [self.amount, self.word_3c] = [NO_POSITION[0], NO_POSITION[2]];
         self.blamed = NO_POSITION[1].to_bits();
@@ -487,6 +475,26 @@ impl Record {
             self.owner = count as u32;
             log_once!("[unported] 0x0058B880 brings the record of {count:#x} up to date");
         }
+    }
+
+    /// `0x588C20` (`ecx` = the record, `xmm0` = `range`): `+0x50` is 0 for a range of 0, 2 for [`FOREVER`], else 1, and
+    /// `+0x64`, how long it lives, is the range kept between [`SHORTEST_LIFE`] and [`LONGEST_LIFE`] (a NaN stays).
+    /// `0x589060` sets the two so for a new record; `0x58A800` and `0x574470` set them again.
+    pub fn set_life(&mut self, range: f32) {
+        self.kind = if range == 0.0 {
+            0
+        } else if range == FOREVER {
+            2
+        } else {
+            1
+        };
+        // `0x588C53..0x588C70` (and `0x5890E4..0x589101`): below the shortest life the shortest, above the longest
+        // (`JBE` not taken) the longest.
+        self.life = match (SHORTEST_LIFE.partial_cmp(&range), range.partial_cmp(&LONGEST_LIFE)) {
+            (Some(std::cmp::Ordering::Greater), _) => SHORTEST_LIFE,
+            (_, Some(std::cmp::Ordering::Greater)) => LONGEST_LIFE,
+            _ => range,
+        };
     }
 
     /// `0x579830` (body `0x4E5640`): whether the flags word has bit 0 and bit 1 but not bit 2 (`and eax, [0x24605CC]` = 6, then 2).
@@ -590,6 +598,27 @@ pub struct Making {
     pub flags2: u32,
     pub range: f32,
     pub row: Option<[f32; 2]>,
+}
+
+/// A float copied by `fld` and `fstp`: a signalling NaN comes out quiet, every other value as it was.
+fn fld_fstp(x: f32) -> f32 {
+    if x.is_nan() {
+        f32::from_bits(x.to_bits() | 0x0040_0000)
+    } else {
+        x
+    }
+}
+
+/// What `0x588D10` is asked for, beside the transform: the two flags words, how far it is heard and seen, the range that
+/// sets its life, and the id's `count` (0: one from the pool).
+#[derive(Clone, Copy, Debug)]
+pub struct MakingAt {
+    pub flags: u32,
+    pub flags2: u32,
+    pub heard: f32,
+    pub seen: f32,
+    pub range: f32,
+    pub count: i32,
 }
 
 /// The exe's store of stimulus records: the four lists (`0x17B6FB8`, 16 bytes each, a record's node at `+0x88`), the table of
@@ -774,6 +803,27 @@ impl Store {
         rec.heard = heard;
         rec.seen = seen;
         rec.at = tr.pos;
+        rec.rot = tr.rot;
+        rec.stamp = rec.stamp.max(tr.stamp).wrapping_add(1);
+        rec.sound = NO_POSITION;
+        Some(id)
+    }
+
+    /// `0x588D10` (stack: the two flags words, the transform's address, `heard`, `seen`, `range`, `count`; the caller
+    /// cleans) with its arguments but the transform in [`MakingAt`]: a new record ([`Store::alloc`], [`Store::insert`]
+    /// with `count` and `range`), heard and seen from the two ranges as they are given, at the transform's place and
+    /// rotation (`0x56F160`), `+0x14` one above the larger of 0 (its heap's word) and the transform's counter, and
+    /// `+0x28..+0x30` the origin. None when no record can be made. `0x58A800` and `0x697790` make the records of type
+    /// 0x13 with it.
+    pub fn make_at(&mut self, client: bool, tr: &Transform, want: MakingAt) -> Option<RecId> {
+        let MakingAt { flags, flags2, heard, seen, range, count } = want;
+        let id = self.alloc(client)?;
+        self.insert(id, flags, flags2, count, range);
+        let rec = self.record_mut(id)?;
+        rec.heard = heard;
+        rec.seen = seen;
+        // `0x56F160..0x56F171`: the place goes through `fld` and `fstp`
+        rec.at = tr.pos.map(fld_fstp);
         rec.rot = tr.rot;
         rec.stamp = rec.stamp.max(tr.stamp).wrapping_add(1);
         rec.sound = NO_POSITION;
@@ -1451,7 +1501,8 @@ impl Store {
         if projectile {
             r.flags2 |= 8;
         }
-        r.sound = hit.way;
+        // `0x58A5D9..0x58A5EF`: the way goes through `fld` and `fstp`
+        r.sound = hit.way.map(fld_fstp);
         r.amount = amount;
         let who = self.blame(world, hit);
         if let Some(r) = self.record_mut(id) {
@@ -2132,5 +2183,64 @@ mod fn_vectors_stimulus3_review {
             nan += usize::from(range.is_nan());
         }
         assert!(high > 4 && low > 4 && forever > 0 && counted > 4 && pooled > 4 && nan > 0, "{high} {low} {forever} {counted} {pooled} {nan}");
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_r5_suspect {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// A float word with the quiet bit of a NaN set: the harness's emulator keeps a signalling NaN's bits through `fld`,
+    /// a processor quiets it, and the port follows the processor. Only for a row with a signalling NaN input.
+    fn quieted(w: u32, snan: bool) -> u32 {
+        if snan && f32::from_bits(w).is_nan() {
+            w | 0x0040_0000
+        } else {
+            w
+        }
+    }
+
+    /// `0x588D10` with `0x589000`, `0x5891C0` and `0x56F160` run as the exe has them: the record whole (the list node
+    /// apart), the counters and the id pool.
+    #[test]
+    fn fn_00588d10_make_at() {
+        let v = load(include_str!("../tests/fn_vectors/00588d10.vec"), "0x00588d10");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut made, mut none) = (0, 0);
+        for c in ok {
+            let i = &c.inputs;
+            let (tr, pool, nexts) = (&i[2], &i[10], &i[11]);
+            let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+            let tr = Transform { pos: [f(tr, 0), f(tr, 4), f(tr, 8)], stamp: word(tr, 0x0C), rot: [f(tr, 0x10), f(tr, 0x14), f(tr, 0x18), f(tr, 0x1C)] };
+            let snan = tr.pos.iter().any(|x| x.is_nan() && x.to_bits() & 0x0040_0000 == 0);
+            let mut s = Store::default();
+            s.system.running = true;
+            s.system.records = word(&i[12], 0) as i32;
+            s.system.ready = i[13][0] != 0;
+            s.table_count = word(&i[14], 0) as i32;
+            s.system.pool = Some(IdPool { next: (0..8).map(|k| u16::from_le_bytes([nexts[2 * k], nexts[2 * k + 1]])).collect(), base: word(pool, 4) as i32, first: word(pool, 8), last: word(pool, 12) });
+            let want = MakingAt { flags: word(&i[0], 0), flags2: word(&i[1], 0), heard: f(&i[3], 0), seen: f(&i[4], 0), range: f(&i[5], 0), count: word(&i[6], 0) as i32 };
+            let got = s.make_at(i[8][0] != 0, &tr, want);
+            assert_eq!(c.output_u32(0) != 0, got.is_some(), "case {}: the answer", c.index);
+            assert_eq!(s.system.records as u32, word(&c.outputs[2], 0), "case {} [0x1175E48]", c.index);
+            assert_eq!(u8::from(s.system.ready), c.outputs[3][0], "case {} [0x1175E50]", c.index);
+            assert_eq!(s.table_count as u32, word(&c.outputs[4], 0), "case {} [0x17B6FF8]", c.index);
+            let ids = s.system.pool.as_ref().expect("the pool stays");
+            let exe = &c.outputs[5];
+            assert_eq!((ids.first, ids.last, ids.base as u32), (word(exe, 8), word(exe, 12), word(exe, 4)), "case {} the id pool", c.index);
+            let Some(id) = got else {
+                none += 1;
+                continue;
+            };
+            made += 1;
+            let port = s.record(id).expect("the record is held").to_bytes();
+            for o in (0..Record::SIZE).step_by(4).filter(|o| !(0x88..0x94).contains(o)) {
+                let loosened = snan && (0x08..=0x10).contains(&o);
+                assert_eq!(quieted(word(&port, o), loosened), quieted(word(&c.outputs[1], o), loosened), "case {}: record +{o:#x}", c.index);
+            }
+        }
+        assert!(made > 40 && none > 5, "{made} {none}");
     }
 }
