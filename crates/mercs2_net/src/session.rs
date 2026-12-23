@@ -107,6 +107,10 @@ pub struct Lobby {
     /// `+0xF140`, `+0xF144`: two dwords the reset zeroes; `0x6CBEC0` stores the two words it is given.
     pub field_f140: u32,
     pub field_f144: u32,
+    /// `+0x154`: a dword the reset zeroes (`0x6C8A8A`); `0x6CAF20` stores the failure's word.
+    pub field_154: u32,
+    /// `+0x1C0`: a float (as bits) the reset zeroes (`0x6C8AD4`); `0x6CAF20` stores 0 on success.
+    pub field_1c0: u32,
 }
 
 impl Lobby {
@@ -137,6 +141,8 @@ impl Lobby {
             record_78: [0; 0xCC],
             field_f140: 0,
             field_f144: 0,
+            field_154: 0,
+            field_1c0: 0,
         }
     }
 }
@@ -155,6 +161,8 @@ pub struct TransportFields {
     pub field_e8: u8,
     /// `[transport+0x3C]+0x140`: a dword `0x844060` stores and `0x6C9F50` reads after it.
     pub field_140: u32,
+    /// `[transport+0x3C]+0x1C`: the code `0x6CAF20` picks its message by.
+    pub field_1c: u32,
 }
 
 /// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
