@@ -599,10 +599,10 @@ pub fn instance_body(links: &[InstanceBody], node: usize) -> Option<usize> {
 }
 
 /// A constructed body as the Havok world takes it (`HavokWorld::create_entity`): the entity, and its
-/// collidable's shape in the narrowphase's form, filter info and quality type.
+/// collidable's shape in the narrowphase's form (`None` for a null shape), filter info and quality type.
 pub struct WorldBody {
     pub body: RigidBody,
-    pub shape: RootShape,
+    pub shape: Option<RootShape>,
     pub collision_filter_info: u32,
     pub quality_type: u16,
 }
@@ -618,13 +618,12 @@ impl BuiltBody {
     }
 
     /// The body for the world ([`WorldBody`]): its entity ([`Self::into_rigid_body`]) and its shape as
-    /// a collidable root ([`BodyShape::to_root_shape`]: a list or a bare convex shape). `None` for a
-    /// body without a shape, which has no collidable.
-    pub fn into_world_body(self) -> Result<Option<WorldBody>, String> {
-        let Some(shape) = &self.shape else { return Ok(None) };
-        let shape = shape.to_root_shape().map_err(|e| format!("node {}: {e}", self.node))?;
+    /// a collidable root ([`BodyShape::to_root_shape`]: a list or a bare convex shape), `None` for a
+    /// body without a shape.
+    pub fn into_world_body(self) -> Result<WorldBody, String> {
+        let shape = self.shape.as_ref().map(BodyShape::to_root_shape).transpose().map_err(|e| format!("node {}: {e}", self.node))?;
         let (collision_filter_info, quality_type) = (self.collision_filter_info, self.quality_type);
-        Ok(Some(WorldBody { body: self.into_rigid_body()?, shape, collision_filter_info, quality_type }))
+        Ok(WorldBody { body: self.into_rigid_body()?, shape, collision_filter_info, quality_type })
     }
 
     /// hkpRigidBody::setCenterOfMassLocal `0x8D5290`: the motion's slot 11 (`0x8DF3C0` → `0x896A40`), then
