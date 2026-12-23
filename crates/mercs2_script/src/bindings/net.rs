@@ -1102,10 +1102,9 @@ pub fn show_message(g: NetGates, parsed: Option<&ShowMessage>, target: Option<Me
 pub enum FanfareLines {
     /// Nil or a boolean (`0x59F6D0`): there are no lines to post.
     Passed,
-    /// A table with no entry.
-    Empty,
-    /// A table of rows.
-    Rows,
+    /// A table: the number of its rows, which are `t[1]`, `t[2]`, ... up to the first value that is not a table
+    /// (`0x59F230`, body `0x3590000`: the index goes to `lua_rawgeti`).
+    Rows(usize),
 }
 
 /// What `0x5C8180` (`Net.SendEvent_Fanfare`) reads after its five strings.
@@ -1130,7 +1129,16 @@ pub fn read_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<
     let lines = if c.boolean().is_some() {
         Some(FanfareLines::Passed)
     } else {
-        c.table().map(|t| if t.pairs::<mercs2_luac::rt::Value, mercs2_luac::rt::Value>().next().is_none() { FanfareLines::Empty } else { FanfareLines::Rows })
+        match c.table() {
+            Some(t) => {
+                let mut rows = 0;
+                while matches!(t.raw_get::<mercs2_luac::rt::Value>(rows as i64 + 1)?, mercs2_luac::rt::Value::Table(_)) {
+                    rows += 1;
+                }
+                Some(FanfareLines::Rows(rows))
+            }
+            None => None,
+        }
     };
     let numbers = match (c.int(), c.int()) {
         (Some(a), Some(b)) => Some([a, b]),
@@ -1141,12 +1149,13 @@ pub fn read_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<
 
 /// `0x5C8180` `Net.SendEvent_Fanfare`. With a gate zero nothing is read and true is pushed. Otherwise, with the five
 /// strings read, it calls `0x6BB020`, `0x6FBD30` (`eax` = the first string; stack: a zeroed 0x3C-byte record and the
-/// other four) and posts the record with `0x6B9F90`; then argument 6 (a table's rows are each built by `0x6FBEB0`,
-/// and after the last row, or at once for an empty table, a record is posted: `0x5C83CB`) and two integers, whose low
-/// bytes go to +4 and +5 of a record of kind 7 posted the same way. Returns the calls and whether true is pushed; false
-/// stands for nil, after a failed read (calls made before it stay made). For a table with rows, one `0x6FBEB0` with no
-/// argument stands for the row posts and the post after them.
-pub fn fanfare(g: NetGates, parsed: Option<&FanfareArgs>) -> (Vec<EngineCall>, bool) {
+/// other four) and posts the record with `0x6B9F90`; then argument 6 and two integers, whose low bytes go to +4 and +5
+/// of a record of kind 7 posted the same way. For a table, each row is read (`sDescription`, `nValue`, `sType`,
+/// `nPlayer`) and given to `0x6FBEB0` with a record; when that answers false (the record is full) the record is posted,
+/// cleared and given again; after the rows the record is posted (`0x5C83CB`). `added` is what `0x6FBEB0` answers, call
+/// by call; where it says nothing, no post is made between rows. The row's fields are not arguments here. Returns the
+/// calls and whether true is pushed; false stands for nil, after a failed read (calls made before it stay made).
+pub fn fanfare(g: NetGates, parsed: Option<&FanfareArgs>, added: &[bool]) -> (Vec<EngineCall>, bool) {
     if g.b74 == 0 || g.b78 == 0 {
         return (vec![], true);
     }
@@ -1160,9 +1169,19 @@ pub fn fanfare(g: NetGates, parsed: Option<&FanfareArgs>) -> (Vec<EngineCall>, b
     match p.lines {
         None => return (calls, false),
         Some(FanfareLines::Passed) => {}
-        // The zeroed record the exe posts when the table is done (`0x5C83CB`).
-        Some(FanfareLines::Empty) => calls.push(post_record()),
-        Some(FanfareLines::Rows) => calls.push(EngineCall { callee: 0x006F_BEB0, args: vec![] }),
+        Some(FanfareLines::Rows(rows)) => {
+            let add = || EngineCall { callee: 0x006F_BEB0, args: vec![zero_record()] };
+            let mut answers = added.iter();
+            for _ in 0..rows {
+                calls.push(add());
+                if answers.next() == Some(&false) {
+                    calls.push(post_record());
+                    calls.push(add());
+                    answers.next();
+                }
+            }
+            calls.push(post_record());
+        }
     }
     let Some(numbers) = p.numbers else { return (calls, false) };
     let mut record = vec![0u8; 0x3C];
@@ -2250,7 +2269,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let (h, said_f, g) = (host.clone(), said.clone(), gates.clone());
     b.real("SendEvent_Fanfare", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
         let parsed = read_fanfare(lua, &args)?;
-        let (calls, pushed) = fanfare(g(), parsed.as_ref());
+        // What `0x6FBEB0` answers is not known here.
+        let (calls, pushed) = fanfare(g(), parsed.as_ref(), &[]);
         say_unported(&calls, &said_f);
         let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
         h.borrow_mut().net_event("SendEvent_Fanfare", sa);
@@ -3329,8 +3349,7 @@ mod fn_vectors_script_net2 {
         }
     }
 
-    /// `0x005C8180` `Net.SendEvent_Fanfare`, with argument 6 nil, a boolean or unreadable; the table of lines is not in
-    /// the vectors.
+    /// `0x005C8180` `Net.SendEvent_Fanfare`, with argument 6 nil, a boolean or unreadable.
     #[test]
     fn fn_005c8180_fanfare_without_a_table() {
         let v = load(include_str!("../../tests/fn_vectors/005c8180.vec"), "0x005c8180");
@@ -3338,11 +3357,15 @@ mod fn_vectors_script_net2 {
         binding_pushes_true(&sh, "Net.SendEvent_Fanfare('t', '', '', '', '', {}, 2, 0)");
         let nil: bool = sh.eval("return Net.SendEvent_Fanfare('victory', 3) == nil").expect("eval");
         assert!(nil, "a fanfare with two arguments answers nil");
-        // Argument 6 a table, read from the exe's instructions (`0x5C8306`, `0x5C83CB`), not in the vectors.
-        // OPEN 0x005C8180: the exe's rows are `t[1]`, `t[2]`, ... up to the first value that is not a table (`0x59F230`,
-        // body `0x3590000` in the mid-mission dump: the index goes to `lua_rawgeti`). For `{ key = 1 }` the exe has no row
-        // and posts the zeroed record (`0x5C83CB`); `read_fanfare` asks for any entry and gives `Rows`.
-        for (lua, want) in [("{}", FanfareLines::Empty), ("{ { sType = 'a' } }", FanfareLines::Rows)] {
+        // The rows of a table: the consecutive `t[1..]` that are tables.
+        for (lua, want) in [
+            ("{}", 0),
+            ("{ key = 1 }", 0),
+            ("{ key = {} }", 0),
+            ("{ 1, {} }", 0),
+            ("{ { sType = 'a' } }", 1),
+            ("{ {}, {}, 'x', {} }", 2),
+        ] {
             let table: mercs2_luac::rt::Table = sh.eval(&format!("return {lua}")).expect("eval");
             let mut args = vec![mercs2_luac::rt::Value::Nil; 8];
             for slot in args.iter_mut().take(5) {
@@ -3352,13 +3375,8 @@ mod fn_vectors_script_net2 {
             args[6] = mercs2_luac::rt::Value::Number(1.0);
             args[7] = mercs2_luac::rt::Value::Number(2.0);
             let parsed = read_fanfare(sh.lua(), &mercs2_luac::rt::MultiValue::from_vec(args)).expect("read").expect("five strings");
-            assert_eq!(parsed.lines, Some(want), "{lua}");
+            assert_eq!(parsed.lines, Some(FanfareLines::Rows(want)), "{lua}");
             assert_eq!(parsed.numbers, Some([1, 2]), "the integers follow the table: {lua}");
-            let (port, pushed) = fanfare(NetGates::SINGLE_PLAYER, Some(&parsed));
-            assert!(pushed, "{lua} answers true");
-            let fourth = if want == FanfareLines::Empty { post_record() } else { EngineCall { callee: 0x006F_BEB0, args: vec![] } };
-            assert_eq!(port[3], fourth, "the call after the first post: {lua}");
-            assert_eq!(port.len(), 5, "{lua}");
         }
         for c in all_returned(&v) {
             // inputs: gate (74 at 0, 78 at 4), L, ci, stk, a, b, c, d, e. outputs: eax, L, stk, calls.
@@ -3366,13 +3384,62 @@ mod fn_vectors_script_net2 {
             let s = |i: usize| Some(&c.inputs[i][..]);
             let objs = [s(4), s(5), s(6), s(7), s(8), None, None, None];
             let parsed = read_fanfare(sh.lua(), &lua_values(&sh, &c.inputs[3], &objs)).expect("read");
-            let (port, pushed) = fanfare(g, parsed.as_ref());
+            let (port, pushed) = fanfare(g, parsed.as_ref(), &[]);
             if pushed {
                 pushed_true(c, 1, 1, 2);
             } else {
                 pushed_nil(c, 1);
             }
             same_calls(&port, &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C8180` with a table for argument 6: three rows with `0x6FBEB0` refusing the third (`005c8180_rows`), and no
+    /// row (`005c8180_norows`). The reads of the row's fields are compared by their names; their values are not.
+    #[test]
+    fn fn_005c8180_fanfare_rows() {
+        let sh = bare_host();
+        for (text, rows, added) in [
+            (include_str!("../../tests/fn_vectors/005c8180_rows.vec"), 3, &[true, true, false, true][..]),
+            (include_str!("../../tests/fn_vectors/005c8180_norows.vec"), 0, &[][..]),
+        ] {
+            let v = load(text, "0x005c8180");
+            for c in all_returned(&v) {
+                // inputs: gate, L, ci, stk, a, b, c, d, e. outputs: eax, L, stk, calls.
+                let s = |i: usize| c.inputs[i].clone();
+                let lua_string = |i: usize| {
+                    let chars = s(i);
+                    let chars = &chars[0x10..];
+                    let text = &chars[..chars.iter().position(|b| *b == 0).expect("the string ends")];
+                    mercs2_luac::rt::Value::String(sh.lua().create_string(text).expect("string"))
+                };
+                let table: mercs2_luac::rt::Table = sh.eval(&format!("local t = {{}} for i = 1, {rows} do t[i] = {{}} end return t")).expect("eval");
+                let mut args: Vec<_> = (4..9).map(lua_string).collect();
+                args.push(mercs2_luac::rt::Value::Table(table));
+                args.push(mercs2_luac::rt::Value::Number(f32::from_bits(word_at(&c.inputs[3], 48))));
+                args.push(mercs2_luac::rt::Value::Number(f32::from_bits(word_at(&c.inputs[3], 56))));
+                let parsed = read_fanfare(sh.lua(), &mercs2_luac::rt::MultiValue::from_vec(args)).expect("read");
+                let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+                let (port, pushed) = fanfare(g, parsed.as_ref(), added);
+                assert!(pushed, "case {}", c.index);
+                pushed_true(c, 1, 1, 2);
+                // `0x59F230` (the next row) and the field reads `0x59E3B0` / `0x59E300` are recorded apart.
+                let (reads, mut exe): (Vec<_>, Vec<_>) = calls(&v, c, 3).into_iter().partition(|e| matches!(e.at, 0x0059_F230 | 0x0059_E3B0 | 0x0059_E300 | 0x005A_01F0));
+                // Of `0x6FBEB0`'s arguments only the record is compared: the three field values are not written by a stub.
+                for e in exe.iter_mut().filter(|e| e.at == 0x006F_BEB0) {
+                    e.words.truncate(1);
+                    e.bytes.truncate(1);
+                }
+                same_calls(&port, &exe, &[], c.index);
+                let got: Vec<(u32, u32)> = reads.iter().filter(|e| e.at != 0x005A_01F0).map(|e| (e.at, e.words[0])).collect();
+                let mut want = Vec::new();
+                for row in 1..=rows as u32 {
+                    want.push((0x0059_F230, row));
+                    want.extend([(0x0059_E3B0, 0x00BB_8180), (0x0059_E300, 0x00BB_8190), (0x0059_E3B0, 0x00BB_8198), (0x0059_E300, 0x00BB_81A0)]);
+                }
+                want.push((0x0059_F230, rows as u32 + 1));
+                assert_eq!(got, want, "the row reads, case {}", c.index);
+            }
         }
     }
 
