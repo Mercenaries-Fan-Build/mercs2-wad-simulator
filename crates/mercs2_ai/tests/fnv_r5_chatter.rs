@@ -51,9 +51,9 @@ mod support {
 }
 
 use mercs2_ai::post::{
-    condition_4f18b0, priority_walk, row_weight, rows_for, urgent_walk, Chatter, ChatterAsset, ChatterLine,
-    ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Durations, Message, RemarkContext, Saying, Words,
-    COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS, PLAYING_LINES,
+    condition_4f18b0, priority_walk, row_weight, rows_for, urgent_walk, Chatter, ChatterAsset, ChatterEngine,
+    ChatterLine, ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Cue, Durations, LineOut, Message, RemarkContext,
+    Saying, Words, CHATTER_TYPE, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS, PLAYING_LINES,
 };
 use mercs2_formats::fn_vectors::Vectors;
 use std::cell::RefCell;
@@ -609,6 +609,255 @@ fn fn_004f1440_say_one_priority() {
         said += walk.said.len();
     }
     assert!(said > 8, "said {said}");
+}
+
+/// What a say asks of the audio side, in the order asked.
+#[derive(Clone, Debug, PartialEq)]
+enum Sent {
+    Play(u32, u32, u8),
+    Line(u32, u32),
+    Cue([u32; 4], f32, u8),
+}
+
+/// The audio side of `004f1230.yaml` and `004f1490.yaml`: the cue lookup over the mask, the rest logged.
+struct Sounds {
+    mask: u32,
+    at_1175d12: u8,
+    here: Option<bool>,
+    asset: Option<(u16, ChatterAsset)>,
+    sent: Vec<Sent>,
+}
+
+impl ChatterEngine for Sounds {
+    fn cue(&mut self, c: &Cue) {
+        self.sent.push(Sent::Cue([c.speaker, c.kind, c.a08, c.a14], c.seconds, c.flag));
+    }
+    fn stop_line(&mut self, _speaker: u32, _line: u32) {
+        unreachable!("saying stops nothing")
+    }
+    fn request_asset(&mut self, _hash: u32) {
+        unreachable!("saying asks for no asset")
+    }
+    fn release_asset(&mut self, _hash: u32) {
+        unreachable!("saying gives no asset back")
+    }
+    fn open_channels(&mut self) -> [u32; 3] {
+        unreachable!("saying opens nothing")
+    }
+    fn close_channels(&mut self, _channels: [u32; 3]) {
+        unreachable!("saying closes nothing")
+    }
+}
+
+impl LineOut for Sounds {
+    fn has_sound(&self, line: u32) -> bool {
+        line & self.mask == 0
+    }
+    fn play_line(&mut self, speaker: u32, line: u32, at_1175d12: u8) {
+        self.sent.push(Sent::Play(speaker, line, at_1175d12));
+    }
+    fn send_line(&mut self, speaker: u32, line: u32) {
+        self.sent.push(Sent::Line(speaker, line));
+    }
+    fn at_1175d12(&self) -> u8 {
+        self.at_1175d12
+    }
+    fn plays_here(&mut self, _message: &Message) -> Option<bool> {
+        self.here
+    }
+    fn chatter_asset(&self, _voice: u32) -> Option<(u16, &ChatterAsset)> {
+        self.asset.as_ref().map(|(state, asset)| (*state, asset))
+    }
+}
+
+/// The calls the exe made, as the audio side would have been asked. `audio` is `[0x1175DBC]`.
+fn sent_by_the_exe(v: &Vectors, case: usize, output: usize, audio: u32) -> Vec<Sent> {
+    let calls = v.calls(case, output).expect("the calls decode");
+    calls
+        .iter()
+        .map(|call| {
+            let w: Vec<u32> = call.args.iter().map(|a| a.word).collect();
+            match call.stub.as_str() {
+                "play" => {
+                    assert_eq!((w[0], w[3], w[4], w[6]), (audio, 0, 0, 5), "case {case}");
+                    Sent::Play(w[1], w[2], w[5] as u8)
+                }
+                "event" => {
+                    let r = &call.args[0].bytes;
+                    let fields = (word(r, 0), word(r, 8), word(r, 12), word(r, 16), r[24]);
+                    assert_eq!(fields, (0, 6, 0, (-1.0f32).to_bits(), 1), "case {case}");
+                    Sent::Line(word(r, 4), word(r, 20))
+                }
+                "cue" => {
+                    let r = &call.args[0].bytes;
+                    let seconds = f32::from_bits(word(r, 12));
+                    Sent::Cue([word(r, 0), word(r, 4), word(r, 8), word(r, 20)], seconds, r[16])
+                }
+                other => panic!("case {case}: a call of {other}"),
+            }
+        })
+        .collect()
+}
+
+/// Where the parts of a cooldown table lie that `004f1230.yaml` gives and captures.
+const PARTS: [(usize, usize); 7] =
+    [(0x000, 0x20), (0x404, 0x20), (0x804, 0x20), (0xA04, 0x2C), (0xC10, 0x12), (0xE20, 0x48), (0x1420, 0x90)];
+
+/// The whole table of the parts a case gives, the rest 0.
+fn whole(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = vec![0u8; TABLE];
+    for (&(at, len), part) in PARTS.iter().zip(parts) {
+        assert_eq!(part.len(), len);
+        b[at..at + len].copy_from_slice(part);
+    }
+    b
+}
+
+/// The captured parts against the port's table, and that the port wrote nowhere else.
+fn assert_parts(exe: &[Vec<u8>], before: &[u8], table: &Cooldowns, book: &CooldownRows, case: u32) {
+    let port = write_table(before, table, book);
+    let mut rest = port.clone();
+    for (&(at, len), part) in PARTS.iter().zip(exe) {
+        assert_eq!(part, &port[at..at + len], "case {case}: the table at {at:#x}");
+        rest[at..at + len].copy_from_slice(&before[at..at + len]);
+    }
+    assert_eq!(rest, before, "case {case}: a write outside the captured parts");
+}
+
+/// Where `004f1230.yaml` has its row structs' block.
+const BLOCK_AT: u32 = 0x014D_1200;
+
+/// `0x4F1230`: al, the audio calls, the generator, both lists, the records and both cooldown tables.
+#[test]
+fn fn_004f1230_say_a_row() {
+    let v = load(include_str!("fn_vectors/004f1230.vec"), "0x004f1230");
+    assert!(v.cases.len() >= 45, "{}", v.cases.len());
+    let (mut played, mut sent, mut nothing) = (0, 0, 0);
+    for c in &v.cases {
+        let input = |i: usize| word(&c.inputs[i], 0);
+        let block = &c.inputs[8];
+        let line = |at: usize| ChatterLine {
+            sound: word(block, at),
+            at_4: half(block, at + 4) as i16,
+            weight: half(block, at + 6) as i16,
+            missions: [block[at + 8], block[at + 9], block[at + 10]],
+            flags: block[at + 11],
+        };
+        let row = |at: usize, lines: usize| {
+            let n = word(block, at + 0x0C) as usize;
+            assert!(n <= 2, "case {}: {n} lines", c.index);
+            let kind = word(block, at + 8);
+            ChatterRow { conditions: [0xFF; 6], kind, lines: (0..n).map(|i| line(lines + 12 * i)).collect() }
+        };
+        let asset = ChatterAsset { rows: vec![row(0x10, 0x60), row(0x30, 0xA0)] };
+        let count = input(2) as usize;
+        assert!(count <= 2, "case {}: {count} rows", c.index);
+        let rows: Vec<usize> = (0..count).collect();
+
+        let lists = &c.inputs[9];
+        let free = word(lists, 0xB0) as usize;
+        assert!(free <= 2 && word(lists, 0x54) == 0, "case {}: {free} free", c.index);
+        let index = |p: u32| ((p - RECORDS_AT) / RECORD) as usize;
+        let lines_before = whole(&c.inputs[11..18]);
+        let kinds_before = whole(&c.inputs[18..25]);
+        let (lines, line_rows) = read_table(&lines_before);
+        let (kinds, kind_rows) = read_table(&kinds_before);
+        let mut durations = Durations::default();
+        (durations.keys[0x1E], durations.seconds[0x1E]) = (0x982A_4F1E, 6.0);
+        let mut chatter = Chatter {
+            silent: (0..free).map(|i| index(word(lists, 0x5C + 4 * i))).collect(),
+            lines,
+            line_rows,
+            kinds,
+            kind_rows,
+            durations,
+            ..Chatter::default()
+        };
+        let mut sounds = Sounds {
+            mask: input(5),
+            at_1175d12: c.inputs[6][0],
+            here: None,
+            asset: None,
+            sent: Vec::new(),
+        };
+        let mut seed = input(4);
+        let message = message_of(&c.inputs[0]);
+        let got = chatter.say_row(&message, input(1) as u8 != 0, &asset, &rows, &mut seed, &mut sounds);
+
+        assert_eq!(c.output_u32(0) as u8, u8::from(got), "case {}", c.index);
+        assert_eq!(sent_by_the_exe(&v, c.index as usize, 1, input(7)), sounds.sent, "case {}", c.index);
+        assert_eq!(word(&c.outputs[2], 0), seed, "case {} generator", c.index);
+
+        let mut held = lists.clone();
+        for (i, &record) in chatter.speaking.iter().enumerate() {
+            put(&mut held, 4 * i, RECORDS_AT + RECORD * record as u32);
+        }
+        put(&mut held, 0x54, chatter.speaking.len() as u32);
+        put(&mut held, 0xB0, chatter.silent.len() as u32);
+        assert_eq!(c.outputs[3], held, "case {} lists", c.index);
+
+        let mut records = c.inputs[10].clone();
+        for &i in &chatter.speaking {
+            let p = chatter.playing[i];
+            let line_at = BLOCK_AT + [0x60, 0xA0][(p.row >> 16) as usize] + 12 * (p.row & 0xFFFF);
+            let words = [p.speaker, p.seconds.to_bits(), p.line, p.voice, p.a10, line_at, p.a18, p.a1c, p.kind];
+            for (k, w) in words.into_iter().enumerate() {
+                put(&mut records, (RECORD as usize) * i + 4 * k, w);
+            }
+        }
+        assert_eq!(c.outputs[4], records, "case {} records", c.index);
+        assert_parts(&c.outputs[5..12], &lines_before, &chatter.lines, &chatter.line_rows, c.index);
+        assert_parts(&c.outputs[12..19], &kinds_before, &chatter.kinds, &chatter.kind_rows, c.index);
+        match sounds.sent.last() {
+            Some(Sent::Play(..)) => played += 1,
+            Some(Sent::Line(..)) => sent += 1,
+            _ => nothing += 1,
+        }
+    }
+    assert!(played > 10 && sent > 3 && nothing > 3, "played {played} sent {sent} nothing {nothing}");
+}
+
+/// `0x4F1490`: the asset asked for, and whether `0x4F1230` is called, with which byte and rows.
+#[test]
+fn fn_004f1490_rows_of_a_message() {
+    let v = load(include_str!("fn_vectors/004f1490.vec"), "0x004f1490");
+    assert!(v.cases.len() >= 30, "{}", v.cases.len());
+    let (mut handed, mut dropped) = (0, 0);
+    for c in &v.cases {
+        let (inputs, asset, rows) = (&c.inputs[1], &c.inputs[3], &c.inputs[4]);
+        let message = message_of(&c.inputs[0]);
+        assert_eq!((word(&c.outputs[0], 4), word(&c.outputs[0], 8)), (message.voice, CHATTER_TYPE), "case {}", c.index);
+        let count = word(asset, 0x18) as usize;
+        assert!(count <= 4, "case {}: {count} rows", c.index);
+        let held = ChatterAsset { rows: (0..count).map(|i| row_of(&rows[20 * i..20 * i + 20])).collect() };
+        let mut sounds = Sounds {
+            mask: 0,
+            at_1175d12: 0,
+            here: Some(inputs[0x0C] != 0),
+            asset: (word(inputs, 0) != 0).then(|| (half(asset, 0x14), held)),
+            sent: Vec::new(),
+        };
+        // The rows have no condition, so no judge is asked.
+        let judges = Judges { v: &[], log: RefCell::new(Vec::new()) };
+        let got = Chatter::rows_to_say(&message, c.inputs[5][0] != 0, &judges, &mut sounds);
+        let exe = &c.outputs[1];
+        match got {
+            Some((here, chosen)) => {
+                handed += 1;
+                assert_eq!(word(exe, 0x1C), 1, "case {}", c.index);
+                assert_eq!(word(exe, 4) as u8, u8::from(here), "case {}", c.index);
+                assert_eq!(word(exe, 8) as usize, chosen.len(), "case {}", c.index);
+                for (k, &i) in chosen.iter().enumerate() {
+                    assert_eq!(word(exe, 0x0C + 4 * k), ROWS_AT + 20 * i as u32, "case {} row {k}", c.index);
+                }
+            }
+            None => {
+                dropped += 1;
+                assert_eq!(word(exe, 0x1C), 0, "case {}", c.index);
+            }
+        }
+    }
+    assert!(handed > 10 && dropped > 8, "handed {handed} dropped {dropped}");
 }
 
 /// The bytes of one cooldown table.
