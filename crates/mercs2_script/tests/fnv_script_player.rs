@@ -194,6 +194,49 @@ fn answers(text: &str, function: &str, name: &str, resolves: bool) {
     assert!(trued + nilled == v.cases.len() && (trued > 0 || nilled > 0));
 }
 
+/// `0x006A22B0` (body `0x2475740`): the mode at `+0x1B4` is made only by "on" with none; "off", and "on" with one, leave
+/// none. The port's `cinematic_depth` is non-zero exactly where the exe's word is, after the same starting state. The exe
+/// writes no other word of the player, and calls what that change needs: enter `0x006A0570` for a mode made, release
+/// `0x006A05B0` with the old mode for one released, then `0x006A1BE0`; nothing where there is no change.
+#[test]
+fn fn_006a22b0_cinematic_mode_on_while_on_releases_it() {
+    let v = support::load(include_str!("fn_vectors/006a22b0.vec"), "0x006a22b0");
+    let (mut released_by_on, mut made) = (0, 0);
+    let mut players = std::collections::BTreeSet::new();
+    for c in support::all_returned(&v) {
+        // inputs: player, on, flag, a, b; outputs: player, calls.
+        let mode = word_at(&c.inputs[0], 0x1b4);
+        let existed = mode != 0;
+        let on = word_at(&c.inputs[1], 0) as u8 != 0;
+        let exists = word_at(&c.outputs[0], 0x1b4) != 0;
+        let (sh, world) = host();
+        world.borrow_mut().roster.by_guid_mut(KEY).expect("the player").cinematic_depth = i32::from(existed);
+        sh.exec(&format!("Player.SetCinematicMode(P, {on})"), "case").expect("call");
+        let port: bool = sh.eval("return Player.InCinematicMode(P)").expect("eval");
+        assert_eq!(port, exists, "case {}: existed {existed}, on {on}", c.index);
+
+        let mut others = c.outputs[0].clone();
+        others[0x1b4..0x1b8].copy_from_slice(&c.inputs[0][0x1b4..0x1b8]);
+        assert_eq!(others, c.inputs[0], "case {}: no other word of the player is written", c.index);
+
+        let mut got = calls(&c.outputs[1], &[1, 2, 1]);
+        for (_, args) in &mut got {
+            players.insert(args.remove(0));
+        }
+        let want = match (existed, port) {
+            (false, true) => vec![(0, vec![]), (2, vec![])],
+            (true, false) => vec![(1, vec![mode]), (2, vec![])],
+            _ => vec![],
+        };
+        assert_eq!(got, want, "case {}: the engine calls", c.index);
+
+        released_by_on += usize::from(on && existed && !exists);
+        made += usize::from(!existed && exists);
+    }
+    assert_eq!(players.len(), 1, "every call gets the one player");
+    assert!(released_by_on > 0 && made > 0, "both sides of the toggle are reached");
+}
+
 /// The rows of one `0x005DBEE0` file: the answer, whether `0x006A22B0` runs, and the flag it gets.
 fn cinematic_rows(text: &str, resolves: bool) {
     let v = support::load(text, "0x005dbee0");
