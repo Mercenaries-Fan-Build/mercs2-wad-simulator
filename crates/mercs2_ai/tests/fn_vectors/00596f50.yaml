@@ -1,0 +1,13 @@
+# 0x596F50: `behaviours::cower_score`. ECX = the "Cower" node; ST0 = 1.0 when the clock [0x1175E6C] is above +0x70 (COMISS / JBE), else 0.
+function: 0x00596F50
+name: fn_00596f50
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x80, fields: [{name: until, offset: 0x70, kind: f32, min: 0, max: 10, default: 5}]}
+  - {name: clock, kind: global, address: 0x01175E6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 10, default: 5}]}
+capture: [st0]
+cases:
+  - {self: {until: 5}, clock: {v: 5.0000005}}
+generate: {seed: 49, count: 30, edges: true}
