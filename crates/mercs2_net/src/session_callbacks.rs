@@ -123,7 +123,7 @@ fn send(host: &mut dyn NetHost, event: &NetEvent) {
 }
 
 /// The shell movie `0x609940([0x1175FB0])` answers, when it is not null and the dword at its `+0x1E8` is 3.
-fn shell_movie(host: &mut dyn NetHost) -> Option<u32> {
+pub(crate) fn shell_movie(host: &mut dyn NetHost) -> Option<u32> {
     let shell = host.load(0x117_5FB0, 4);
     let movie = host.call(0x609940, &[NetArg::Word(shell)]);
     (movie != 0 && host.load(movie.wrapping_add(0x1E8), 4) == 3).then_some(movie)
@@ -131,14 +131,14 @@ fn shell_movie(host: &mut dyn NetHost) -> Option<u32> {
 
 /// `0x61C550` (`esi` = `movie`, `edi` = `method`; stack words: the argument list, its count, 0): invoke `method` on the movie.
 /// With no arguments the list word is 0.
-fn invoke(host: &mut dyn NetHost, movie: u32, method: u32, list: &[(u32, u8, u32)], count: u32) {
+pub(crate) fn invoke(host: &mut dyn NetHost, movie: u32, method: u32, list: &[(u32, u8, u32)], count: u32) {
     let list = if count == 0 { NetArg::Word(0) } else { NetArg::Record(list) };
     host.call(0x61C550, &[list, NetArg::Word(count), NetArg::Word(0), NetArg::Word(movie), NetArg::Word(method)]);
 }
 
 /// One Scaleform number argument of an invoke list, as the exe builds it on the stack: the type word 3 at `at` and the
 /// double at `at + 8`.
-fn push_number(list: &mut Vec<(u32, u8, u32)>, at: u32, value: f64) {
+pub(crate) fn push_number(list: &mut Vec<(u32, u8, u32)>, at: u32, value: f64) {
     let bits = value.to_bits();
     list.extend([(at, 4, 3), (at + 8, 4, bits as u32), (at + 12, 4, (bits >> 32) as u32)]);
 }
@@ -169,6 +169,19 @@ impl Session {
         stack[..8].copy_from_slice(&args[1..9]);
         stack[8] = args[11];
         BuilderCall { eax: args[0], stack }
+    }
+
+    /// `0x6CC450` with both calls made through the host: `0x6B37C0` with `eax` = argument 0 and the stack words of
+    /// [`post_built_event`](Self::post_built_event) after its buffer pointer, then the post `0x4BDDA0` with the pointer
+    /// the builder returns.
+    pub fn post_built_event_through(host: &mut dyn NetHost, args: &[u32; 12]) {
+        let mut builder = [NetArg::Word(args[0]); 10];
+        for (slot, arg) in builder[1..9].iter_mut().zip(&args[1..9]) {
+            *slot = NetArg::Word(*arg);
+        }
+        builder[9] = NetArg::Word(args[11]);
+        let event = host.call(0x6B37C0, &builder);
+        host.call(EventPost::Wide.address(), &[NetArg::Word(event)]);
     }
 
     /// `0x6CC140` (`ret 4`, the argument is not read): posts event `0x57` with no other word.
