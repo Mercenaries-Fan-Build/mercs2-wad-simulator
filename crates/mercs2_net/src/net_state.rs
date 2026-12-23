@@ -152,6 +152,35 @@ pub trait DrainHost: UpdateHost {
     fn index_remove(&mut self, key: u32);
 }
 
+/// `0x6C6170` (a jump through a SecuROM slot, body `0x2909000` in the memory dumps; `eax` = the address of the word), the
+/// same code `0x6C6AD0` holds inline: the engine id a stored word stands for. With bit 31 set, the word at `+0x20` of
+/// `0x6CDAF0(w & 0x3FFFFFFF)`'s object (0 with no object); with bit 30 set, `table[w & 0x3FFFFFFF]` when the table exists
+/// and the index is at most `0x1FF`, else 0; otherwise `w & 0x3FFFFFFF`.
+pub fn resolve_word(w: u32, table: Option<&[u32]>, host: &mut dyn TransformHost) -> u32 {
+    let low = w & 0x3FFF_FFFF;
+    if w & 0x8000_0000 != 0 {
+        host.object_key(low).unwrap_or(0)
+    } else if w & 0x4000_0000 != 0 {
+        match table {
+            Some(t) if low <= 0x1FF => t.get(low as usize).copied().unwrap_or(0),
+            _ => 0,
+        }
+    } else {
+        low
+    }
+}
+
+/// The calls `0x6C6910` makes into code outside this file, past those of [`TransformHost`].
+pub trait ReceiveHost: TransformHost {
+    /// `0x648D80` on the table `0xDF9160` and the two array reads behind it: the word of `guid`'s row, `0` with no row.
+    fn row_word(&mut self, guid: u32) -> u32;
+    /// `0x6C6BF0` (a jump through a SecuROM slot no memory dump resolves; `edi` = the record's `+4`, `esi` = a local): the
+    /// five words behind the pointer it returns.
+    fn expected_words(&mut self, payload: &[u32; 5]) -> [u32; 5];
+    /// `0x6F90E0` (`ecx` = the update, `edx` = the row word, `esi` = a local): the five words it writes there.
+    fn update_words(&mut self, update: &[u32; 7], row: u32) -> [u32; 5];
+}
+
 /// The entity-transform replication cache, the static object at `0x14A2824` (vtable `0xBCF6F8`), `0x3C` bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransformCache {
@@ -341,6 +370,38 @@ impl TransformCache {
         self.pend.truncate(count);
     }
 
+    /// `0x6C6910` (`eax` = the cache, one stack argument: a 28-byte update). With the byte at `+5` not 0, the entry of the
+    /// update's id is removed ([`TransformCache::remove_by_id`]), and unless `0x6F9260` answers true for the update it is
+    /// appended while the count is below the capacity (a signed compare). With the byte 0, the record the index pool maps
+    /// the id to gets `+0x24` = 1 when the words `0x6C6BF0` gives for its payload differ from those `0x6F90E0` reads of the
+    /// update.
+    pub fn receive_update(&mut self, update: &[u32; 7], table: Option<&[u32]>, index: &IndexPool, host: &mut dyn ReceiveHost) {
+        let id = resolve_word(update[0], table, host);
+        if update[1] & 0xFF00 != 0 {
+            self.remove_by_id(id, table, host);
+            if !host.entry_expired(update) && (self.entries.len() as i32) < self.entries_cap {
+                self.entries.push(*update);
+            }
+            return;
+        }
+        let value = match mercs2_formats::shader_registry::pool_find(id, &index.slots) {
+            Some(slot) => index.values.get(slot).copied().unwrap_or(0),
+            None => index.absent,
+        };
+        if value == 0 {
+            return;
+        }
+        let row = host.row_word(id);
+        let Some(rec) = self.pool.get_mut((value - 1) as usize) else {
+            println!("[unported] 0x006C6910 record handle {value} of id 0x{id:08X} is outside the pool: left alone");
+            return;
+        };
+        let expected = host.expected_words(&rec.body);
+        if expected != host.update_words(update, row) {
+            rec.flag_24 = 1;
+        }
+    }
+
     /// `0x6C6AD0` (`edi` = the cache, `id` one stack argument, `table` the array behind `[0x1176140]`: element `k` is the word at
     /// `[[ptr + 0x20] + k * 4 + 4]`, `None` when `[0x1176140]` is 0): removes the first entry whose first word resolves to `id`,
     /// by copying the last entry over it. The word resolves, with bit 31 set, to `0x6CDAF0(w & 0x3FFFFFFF)`'s object word at
@@ -348,19 +409,7 @@ impl TransformCache {
     /// index is at most `0x1FF` (else 0); otherwise to `w & 0x3FFFFFFF`.
     pub fn remove_by_id(&mut self, id: u32, table: Option<&[u32]>, host: &mut dyn TransformHost) {
         for i in 0..self.entries.len() {
-            let w = self.entries[i][0];
-            let low = w & 0x3FFF_FFFF;
-            let resolved = if w & 0x8000_0000 != 0 {
-                host.object_key(low).unwrap_or(0)
-            } else if w & 0x4000_0000 != 0 {
-                match table {
-                    Some(t) if low <= 0x1FF => t.get(low as usize).copied().unwrap_or(0),
-                    _ => 0,
-                }
-            } else {
-                low
-            };
-            if resolved == id {
+            if resolve_word(self.entries[i][0], table, host) == id {
                 let last = self.entries.len() - 1;
                 self.entries[i] = self.entries[last];
                 self.entries.pop();
