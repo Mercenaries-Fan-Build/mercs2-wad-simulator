@@ -3,9 +3,10 @@
 # weighs its rows with 0x45CEA0 (reached at [0x245AA64] + [0x5A3564], run as it is, with 0x45D130) into a list on the
 # stack, asks 0x1A53CE0 (reached at 0x70BB180F ^ [0x246048C]) for the byte and hands (message, byte, number, list) to
 # 0x4F1230. The registry 0x874150 is replaced by one that records the two words asked and answers [0x14D0000];
-# 0x1A53CE0, SecuROM's virtual machine, by one that answers [0x14D000C]; 0x4F1230 by one that records its arguments and
-# the first four words of the list at 0x14D0100. The asset is at 0x14D1000, its four rows of no condition at 0x14D1100.
-# Branches: no asset, each state, no rows, rows of this kind and of another, the message's own speaker, the byte 0 and 1.
+# 0x1A53CE0 by one that answers [0x14D000C] = 1, what the exe's own evaluator gives (01a53ce0.yaml); 0x4F1230 by one
+# that records its arguments and the first four words of the list at 0x14D0100. The asset is at 0x14D1000, its four rows
+# of no condition at 0x14D1100. Branches: no asset, each state, no rows, rows of this kind and of another, the message's
+# own speaker.
 name: fn_004f1490
 function: 0x004f1490
 convention: stdcall
@@ -35,7 +36,7 @@ args:
     size: 0x10
     fields:
       - {name: asset, offset: 0x00, kind: int, min: 0x014D1000, max: 0x014D1000, default: 0x014D1000, edges: none}
-      - {name: here, offset: 0x0C, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: here, offset: 0x0C, kind: int, min: 1, max: 1, default: 1, edges: none}
   - {name: got, kind: global, address: 0x014D0100, size: 0x20, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
   - name: asset
     kind: global
@@ -67,7 +68,6 @@ capture: ["mem:0x014D0000:0x10", "mem:0x014D0100:0x20"]
 cases:
   - {}
   - {v: {asset: 0}}
-  - {v: {here: 0}}
   - {asset: {state: 0}}
   - {asset: {state: 1}}
   - {asset: {state: 3}}
