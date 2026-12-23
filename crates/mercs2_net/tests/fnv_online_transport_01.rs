@@ -1,7 +1,7 @@
-//! The net transport's small methods (`0x842410..0x8434B0`, the object `0x6C8CD0` allocates at the network manager's
-//! `+0x144`) against the exe's own bytes: each test reads the vectors file that `mercs2_probe fn-vectors` wrote for the
-//! function's spec (`tests/fn_vectors/<va>[_variant].yaml` -> `.vec`), feeds the same inputs to the port's own item and
-//! compares every captured output.
+//! The net transport's small methods (`0x842410..0x8434B0`: the endpoint of the constructor `0x842230`, its packet
+//! buffers, listener array and packet ring) against the exe's own bytes: each test reads the vectors file that
+//! `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>[_variant].yaml` -> `.vec`), feeds the
+//! same inputs to the port's own item and compares every captured output.
 //!
 //! Regenerate a file with
 //! `mercs2_probe fn-vectors tests/fn_vectors/<name>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<name>.vec`.
@@ -87,6 +87,7 @@ mod support {
         let base = word(ring, 8);
         let size = word(ring, 0x14) as usize;
         let count = word(ring, 0x18) as usize;
+        assert!(count <= 4 && size <= 8, "ring of {count} nodes of {size} bytes");
         let idx = |p: u32| -> Option<usize> {
             if p == 0 {
                 return None;
@@ -157,6 +158,7 @@ use support::*;
 /// The transport the exe bytes `t` hold: the count at `+0x7410`, each slot's `+0x70` and `+0x71` bytes.
 fn transport(t: &[u8]) -> Transport {
     let count = word(t, 0x7410) as usize;
+    assert!(count <= 0x100, "slot count {count} within the exe's 256 slots");
     let slots = (0..count)
         .map(|i| Slot { taken: t[0x80 + i * 0x74], open: t[0x81 + i * 0x74], state: 0, substate: 0 })
         .collect();
@@ -498,4 +500,41 @@ fn fn_008434b0_ring_store() {
         used.insert(got);
     }
     assert_eq!(used.len(), 3, "nodes 0, 1 and 2 each used: {used:?}");
+}
+
+#[test]
+fn fn_00843440_nullhead_ring_pop() {
+    let v = load(include_str!("fn_vectors/00843440_nullhead.vec"), "0x00843440");
+    for c in returned(&v) {
+        let (ring_in, nodes_in, slab_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
+        assert_eq!(word(ring_in, 0), 0, "case {}: the head is null", c.index);
+        let mut r = ring(ring_in, nodes_in, slab_in);
+        assert_eq!(r.pop(), None, "case {} node", c.index);
+        assert_eq!(c.output_u32(0), 0, "case {} eax", c.index);
+        let (rb, nb, _) = ring_bytes(&r, ring_in, nodes_in, slab_in);
+        assert_eq!(rb, c.outputs[1], "case {} ring", c.index);
+        assert_eq!(nb, c.outputs[2], "case {} nodes", c.index);
+    }
+}
+
+/// With a null head `0x8434B0` takes node 0 without looking at any free byte.
+#[test]
+fn fn_008434b0_nullhead_ring_store() {
+    let v = load(include_str!("fn_vectors/008434b0_nullhead.vec"), "0x008434b0");
+    let mut taken_node_0 = 0;
+    for c in returned(&v) {
+        let (ring_in, nodes_in, slab_in) = (&c.inputs[0], &c.inputs[4], &c.inputs[5]);
+        assert_eq!(word(ring_in, 0), 0, "case {}: the head is null", c.index);
+        taken_node_0 += u32::from(nodes_in[0x10] == 0);
+        let len = c.input_u32(3) as usize;
+        assert!(len <= 8, "case {}: length {len}", c.index);
+        let mut r = ring(ring_in, nodes_in, slab_in);
+        let got = r.store(c.input_u32(1), &c.inputs[2][..len]);
+        assert_eq!(got.map_or(u32::MAX, |i| i as u32), c.output_u32(0), "case {} index", c.index);
+        let (rb, nb, sb) = ring_bytes(&r, ring_in, nodes_in, slab_in);
+        assert_eq!(rb, c.outputs[1], "case {} ring", c.index);
+        assert_eq!(nb, c.outputs[2], "case {} nodes", c.index);
+        assert_eq!(sb, c.outputs[3], "case {} slab", c.index);
+    }
+    assert!(taken_node_0 > 0, "a case where node 0 is not free");
 }
