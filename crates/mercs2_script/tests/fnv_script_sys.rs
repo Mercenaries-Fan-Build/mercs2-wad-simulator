@@ -225,15 +225,19 @@ fn fn_005e57b0_real_time_stamp() {
 /// `{ticks, counter pointer}` has its tick word set to the counter's word; any other argument changes nothing; no value
 /// in every case. The port's stamp is the table `Sys.MainTimeStamp` returns (the tick word in slots 3 and 4): a row with a
 /// stamp takes it at the exe's tick word, drives the clock to the counter's word and compares the word after the mark.
+/// A light userdata holding NULL is passed as a NULL light userdata.
 #[test]
 fn fn_005e57e0_time_stamp_mark() {
+    use mercs2_script::mercs2_luac::rt::{LightUserData, Value};
     let text = include_str!("fn_vectors/005e57e0.vec");
     let v = support::load(text, "0x005e57e0");
     let (ok, other) = support::returned(&v);
     assert_eq!(other, 0, "every case must return");
     assert!(!ok.is_empty(), "the vectors file has cases");
     let sh = bare_host();
-    let (mut marked, mut untouched) = (0, 0);
+    let null = Value::LightUserData(LightUserData(std::ptr::null_mut()));
+    sh.lua().globals().set("NULL_STAMP", null).expect("set the NULL light userdata");
+    let (mut marked, mut untouched, mut null_pointer) = (0, 0, 0);
     for c in ok {
         // inputs: L, stk, ud, cnt; outputs: eax, L, ud, stk.
         let (stk_in, ud_in, cnt) = (&c.inputs[1], &c.inputs[2], &c.inputs[3]);
@@ -252,14 +256,18 @@ fn fn_005e57e0_time_stamp_mark() {
             assert_eq!(stamp_word(&sh, "STAMP"), support::word_at(&c.outputs[2], off), "the tick word after the mark, case {}", c.index);
             marked += 1;
         } else {
-            assert_eq!(support::word_at(&c.outputs[2], off), support::word_at(ud_in, off), "nothing written, case {}", c.index);
+            // The NULL-pointer row has no `ud` buffer, so there is nothing for the exe to have written.
+            assert_eq!(&c.outputs[2], ud_in, "nothing written, case {}", c.index);
             let arg = match tag {
                 0 => "nil",
                 1 => "true",
                 3 => "5",
                 4 => "'x'",
                 6 => "print",
-                _ if val == 0 => "nil",
+                2 if val == 0 => {
+                    null_pointer += 1;
+                    "NULL_STAMP"
+                }
                 _ => "{}",
             };
             let n: f64 = sh.eval(&format!("return select('#', Sys.TimeStampMark({arg}))")).expect("eval");
@@ -268,6 +276,7 @@ fn fn_005e57e0_time_stamp_mark() {
         }
     }
     assert!(marked > 0 && untouched > 0, "both exits are covered: {marked} marked, {untouched} untouched");
+    assert_eq!(null_pointer, 1, "the row of the NULL-pointer branch");
 }
 
 /// The position of the input named `name` in a vectors file's `args` header (`L:in80,cib:heap32,...`).
