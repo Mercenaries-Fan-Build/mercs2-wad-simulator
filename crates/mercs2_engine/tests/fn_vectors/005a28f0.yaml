@@ -1,0 +1,64 @@
+# 0x5A28F0, the poll of the Pg asset callback table. Reads its one stack argument (the script manager, popped by
+# `ret 4`): +0x14 the lua state, +0xC28 the record count, +0xC2C the records (0x28 bytes each). A record: +0 the
+# asset record (0 = free), +0xC / +0x10 the references of the name and type (kept below 1 here, so only the success
+# boolean is pushed), +0x18 the callback struct (marked 100+i, so a call names its record), +0x20 the op. An asset
+# record: +0xC..+0x12 the four hold counts, +0x14 the state, +0x16 the flags (the busy bits are & 7).
+# Globals: [0x1176630] the asset manager (handed to the lookup stub only). The lookup 0x874150 is stubbed to answer the
+# object at 0x01170000 (`005a28f0_gone.yaml` answers none). Callees stubbed: lua_checkstack 0x85D5D0, lua_rawgeti
+# 0x8697E0, luaL_unref 0x59DBE0, the callback call 0x5A06B0 (eax = 3, four stack words, popped by it).
+function: 0x005A28F0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+max_steps: 20000
+stubs:
+  - {name: checkstack, convention: cdecl, args: [{name: state, reg: ecx}, {name: n, reg: eax}], returns: 1, at: 0x0085D5D0}
+  - {name: unref, convention: cdecl, args: [{name: state, reg: eax}, {name: ref, reg: esi}], returns: 0, at: 0x0059DBE0}
+  - {name: call, convention: stdcall, args: [{name: state}, {name: cb, bytes: 4}, {name: unref}, {name: zero}], returns: 1, at: 0x005A06B0}
+  - {name: lookup, convention: stdcall, args: [{name: key, bytes: 8}], returns: 0x01170000, at: 0x00874150}
+args:
+  - {name: mgr, kind: heap, size: 0xC30, fields: [
+      {name: lua, offset: 0x14, kind: ptr, to: state},
+      {name: count, offset: 0xC28, kind: int, min: 0, max: 3, edges: none},
+      {name: records, offset: 0xC2C, kind: ptr, to: records}]}
+  - {name: self, kind: ptr, to: mgr}
+  - {name: state, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: stack}]}
+  - {name: stack, kind: heap, size: 0x80}
+  - {name: records, kind: heap, size: 0x78, fields: [
+      {name: asset0, offset: 0x00, kind: int, default: 0x01170100},{name: name0, offset: 0x04, kind: int}, {name: type0, offset: 0x08, kind: int},
+      {name: cb0, offset: 0x18, kind: int}, {name: op0, offset: 0x20, kind: u8},
+      {name: asset1, offset: 0x28, kind: int, default: 0x01170120},{name: name1, offset: 0x2C, kind: int}, {name: type1, offset: 0x30, kind: int},
+      {name: cb1, offset: 0x40, kind: int}, {name: op1, offset: 0x48, kind: u8},
+      {name: asset2, offset: 0x50, kind: int, default: 0x01170140},{name: name2, offset: 0x54, kind: int}, {name: type2, offset: 0x58, kind: int},
+      {name: cb2, offset: 0x68, kind: int}, {name: op2, offset: 0x70, kind: u8}]}
+  # the asset records, at fixed addresses so a record's first word can name one or be 0
+  - {name: obj0, kind: global, address: 0x01170100, size: 0x20, fields: [{name: c0, offset: 0x0C, kind: u16}, {name: c1, offset: 0x0E, kind: u16}, {name: c2, offset: 0x10, kind: u16}, {name: c3, offset: 0x12, kind: u16}, {name: st, offset: 0x14, kind: u16}, {name: flags, offset: 0x16, kind: u16}]}
+  - {name: obj1, kind: global, address: 0x01170120, size: 0x20, fields: [{name: c0, offset: 0x0C, kind: u16}, {name: c1, offset: 0x0E, kind: u16}, {name: c2, offset: 0x10, kind: u16}, {name: c3, offset: 0x12, kind: u16}, {name: st, offset: 0x14, kind: u16}, {name: flags, offset: 0x16, kind: u16}]}
+  - {name: obj2, kind: global, address: 0x01170140, size: 0x20, fields: [{name: c0, offset: 0x0C, kind: u16}, {name: c1, offset: 0x0E, kind: u16}, {name: c2, offset: 0x10, kind: u16}, {name: c3, offset: 0x12, kind: u16}, {name: st, offset: 0x14, kind: u16}, {name: flags, offset: 0x16, kind: u16}]}
+  - {name: gone, kind: global, address: 0x01170000, size: 0x20, fields: [{name: c0, offset: 0x0C, kind: u16}, {name: c1, offset: 0x0E, kind: u16}, {name: c2, offset: 0x10, kind: u16}, {name: c3, offset: 0x12, kind: u16}, {name: st, offset: 0x14, kind: u16}, {name: flags, offset: 0x16, kind: u16}]}
+capture: [calls, "out:stack", "out:records"]
+cases:
+  # a load at each state: 2, 3 and 4 complete, 3 fails; 0, 1 and 5 wait
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 0}, obj0: {st: 0}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 0}, obj0: {st: 1}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 0}, obj0: {st: 2}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 0}, obj0: {st: 3}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 0}, obj0: {st: 4}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 0}, obj0: {st: 5}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 0}, obj0: {st: 0xFFFF}}
+  # an unload: no hold (quiet, busy), a hold at each priority (quiet, busy)
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {flags: 1}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {flags: 4}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {flags: 8}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {c0: 1}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {c1: 2, flags: 7}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {c2: 1}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {c3: 0xFFFF, flags: 2}}
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}, gone: {st: 3}}
+  # an empty table, a free slot, a count that stops short, several at once in table order
+  - {mgr: {count: 0}}
+  - {mgr: {count: 2}, records: {asset0: 0, cb1: 101, op1: 0}, obj1: {st: 2}}
+  - {mgr: {count: 2}, records: {cb0: 100, op0: 0, cb1: 101, op1: 0, cb2: 102, op2: 0}, obj0: {st: 2}, obj1: {st: 2}, obj2: {st: 2}}
+  - {mgr: {count: 3}, records: {cb0: 100, op0: 0, cb1: 101, op1: 0, cb2: 102, op2: 1}, obj0: {st: 1}, obj1: {st: 3}}
+  - {mgr: {count: 3}, records: {cb0: 100, op0: 0, asset1: 0, cb2: 102, op2: 0}, obj0: {st: 4}, obj2: {st: 2}}
