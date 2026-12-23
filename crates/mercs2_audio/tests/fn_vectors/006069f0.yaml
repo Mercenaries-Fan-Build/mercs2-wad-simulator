@@ -1,4 +1,4 @@
-name: start a category's volume fade, 0x6069F0 (FUN_006069f0, categories::CategoryTable::start_volume_fade)
+name: fade a category up, 0x6069F0 (FUN_006069f0, categories::CategoryTable::category_fade_up)
 function: 0x006069F0
 convention: stdcall
 pops: 4
@@ -6,25 +6,24 @@ fpu_cw: 0x027F
 # Registers: ecx = the category guid. Stack: [esp+4] = length (f32); `ret 4`. Nothing is returned.
 # Globals: [0x011763FC] = M, the Pal machine (the spec points it at `mach`): +4 the slots object, +8 the record array, +0xC the record count,
 #   +0x10 the sound database D (u16 key count at D+0xA, u32 key table offset at D+0x14, 8-byte entries, key first).
-# Does: with D, the key's index (0x83C570, the exe's own code) below the count, and a record: the length passes through x87 FLD/FSTP (a signalling
-#   NaN is quieted) into the stack slot where the guid was pushed, and 0x82FAF0 is called with edx = [M+4] (the slots object), esi = the record,
-#   stack = the length. 0x82FAF0 is stubbed; the caller's esi is saved and restored around it.
-# Branches (cases that reach each): no database: explicit case 0; index >= count: explicit case 1; record found, call: explicit cases 2-3 and the generated ones.
+# Does: with D, the key's index (0x83C570) below the count, and a record: the length passes through x87 FLD/FSTP and 0x82FAF0 releases the
+#   record's volume slot. 0x83C570, 0x82FAF0 and 0x830350 are the exe's own code.
+# Slots: 0 links record 1 (volume bank), 1 record 3, 2 record 4, 15 record 2, 16 record 0 and 17 record 1 (pitch bank).
+# Branches: no database: case 0; index >= count: case 1; release: cases 2, 3; a record with no volume slot (record 0): case 4.
 # Control word 0x027F (INFERRED main thread; FLD/FSTP only).
-stubs:
-  - {name: fade, at: 0x0082FAF0, convention: stdcall, args: [{name: length}, {name: slots, reg: edx}, {name: record, reg: esi}], returns: 0}
 args:
   - {name: guid, kind: int, reg: ecx, min: 0, max: 9, edges: bounded}
   - {name: length, kind: f32, min: 0, max: 10}
   - {name: palm, kind: global, address: 0x011763FC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: mach}]}
   - {name: mach, kind: heap, size: 0x20, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 0, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
-  - {name: slots, kind: heap, size: 0x30}
-  - {name: recs, kind: heap, size: 0x60}
+  - {name: slots, kind: heap, size: 0x584, fields: [{name: l0, offset: 0x004, kind: ptr, to: recs, at: 0x10}, {name: s0, offset: 0x010, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: r0, offset: 0x018, kind: int, min: 0, max: 2, default: 1, edges: none}, {name: l1, offset: 0x030, kind: ptr, to: recs, at: 0x30}, {name: s1, offset: 0x03C, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: r1, offset: 0x044, kind: int, min: 0, max: 2, default: 2, edges: none}, {name: l15, offset: 0x298, kind: ptr, to: recs, at: 0x20}, {name: s15, offset: 0x2A4, kind: int, min: 0, max: 3, default: 1, edges: none}, {name: l16, offset: 0x2C4, kind: ptr, to: recs, at: 0x00}, {name: k16, offset: 0x2D4, kind: int, min: 1, max: 1, edges: none}, {name: l17, offset: 0x2F0, kind: ptr, to: recs, at: 0x10}, {name: k17, offset: 0x300, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: recs, kind: heap, size: 0x60, fields: [{name: v1, offset: 0x14, kind: f32, min: -2, max: 2}, {name: v2, offset: 0x24, kind: f32, min: -2, max: 2}, {name: v3, offset: 0x34, kind: f32, min: -2, max: 2}]}
   - {name: db, kind: heap, size: 0x40, fields: [{name: n, offset: 0xA, kind: u16, min: 0, max: 4, edges: bounded, default: 4}, {name: off, offset: 0x14, kind: int, min: 0x20, max: 0x20, edges: bounded, default: 0x20}, {name: k0, offset: 0x20, kind: int, min: 0, max: 9, edges: bounded}, {name: k1, offset: 0x28, kind: int, min: 0, max: 9, edges: bounded}, {name: k2, offset: 0x30, kind: int, min: 0, max: 9, edges: bounded}, {name: k3, offset: 0x38, kind: int, min: 0, max: 9, edges: bounded}]}
-capture: ["out:mach", calls]
+capture: ["out:mach", "out:slots", "out:recs"]
 cases:
   - {guid: 3, length: 2.0, db: null}
   - {guid: 4, length: 2.0, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
-  - {guid: 1, length: 0.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 3, length: 0.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
   - {guid: 7, length: 0.0, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
-generate: {seed: 6069, count: 120, edges: true}
+  - {guid: 1, length: 0.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+generate: {seed: 6069, count: 60, edges: true}
