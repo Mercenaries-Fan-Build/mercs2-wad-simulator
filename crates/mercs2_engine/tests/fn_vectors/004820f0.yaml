@@ -1,0 +1,21 @@
+# 0x4820F0: fills the wake object's index buffer (256 quads, six u16 each) and declares the vertex layout.
+# The object is in eax. +0x210 is the index buffer's lock: when zero the buffer is created first (stub `create`).
+# 0x751FD0 (lock) answers the scratch address 0x01702000 (image .data), poked with 0xCD before each case so that
+# the 16 bytes past the last index stay compared. The other callees are Direct3D plumbing, stubbed and recorded.
+function: 0x004820F0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01702000, bytes: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}
+  - {address: 0x01702BF0, bytes: "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}
+stubs:
+  - {name: create, convention: stdcall, at: 0x00751EE0, args: [{name: count, reg: eax}, {name: slot}, {name: bytes}], returns: 0}
+  - {name: lock, convention: stdcall, at: 0x00751FD0, args: [{name: buffer, reg: eax}, {name: flags}], returns: 0x01702000}
+  - {name: unlock, convention: cdecl, at: 0x00752170, args: [{name: buffer, reg: eax}], returns: 0}
+  - {name: declare, convention: stdcall, at: 0x00752B30, args: [{name: buffer, reg: eax}, {name: elements, bytes: 24}], returns: 0}
+args:
+  - {name: self, kind: inout, size: 0x220, reg: eax, fill: 0xCD, fields: [{name: lock, offset: 0x210, kind: int, edges: none}]}
+capture: ["mem:0x01702000:0xC10", "out:self", calls]
+cases:
+  - {self: {lock: 0}}
+  - {self: {lock: 1}}
