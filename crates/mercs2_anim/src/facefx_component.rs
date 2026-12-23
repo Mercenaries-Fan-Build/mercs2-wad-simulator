@@ -17,19 +17,17 @@
 //! Every component of one actor shares the actor's words ([`FaceActor`]), as the exe's components share its node
 //! objects.
 
+use crate::bone_controllers::follow_bone;
 use crate::facefx::{player_state, FaceRig};
 use crate::facefx_actor::{FxActorInstance, FxActorRuntime};
 use crate::facefx_graph::FaceGraphState;
 use crate::graph::{BonePose, BoneTable};
-use crate::pose::{qs_set_mul_inverse_mul_sse, HkaPose};
+use crate::pose::HkaPose;
 use mercs2_formats::facefx::Actor;
 use mercs2_formats::hash::pandemic_hash_m2_bytes;
 
 /// `pandemic_hash_m2("stop")`, the message id the handler compares with (`0x687897`).
 pub const FACE_STOP: u32 = 0xE2EC_63DD;
-
-/// `+0x1C` flags bit 2 of an `hkaPose` bone while the pose write walks the bones below the one it changes.
-const FOLLOWS: u32 = 4;
 
 /// What all the face components of one actor share: the actor's runtime lists, its solver and the words its graph
 /// holds between updates.
@@ -140,7 +138,8 @@ impl<'a> FaceComponent<'a> {
         let solved = face.rig.solve_state(&mut face.graph);
         for (bone, &to) in solved.iter().zip(&self.bone_map) {
             let Ok(to) = usize::try_from(to) else { continue };
-            follow_face_bone(pose, to)?;
+            // The walk inlined at `0x687694`-`0x6877de`.
+            follow_bone(pose, to)?;
             let l = &bone.local;
             pose.local[to] = BonePose {
                 translation: [l.translation[0], l.translation[1], l.translation[2], 0.0],
@@ -166,39 +165,4 @@ impl<'a> AsMut<FxActorInstance<'a>> for FaceComponent<'a> {
     fn as_mut(&mut self) -> &mut FxActorInstance<'a> {
         &mut self.instance
     }
-}
-
-/// The walk the pose write makes before it stores `bone` (`0x687694`-`0x6877de` and `0x6877c0`): flags bit 2 of
-/// `bone` is set; every later bone, in order, whose parent has bit 2 gets its local record brought up to date when
-/// stale (bit 0; a stale parent model record first: `0x8783b0`, then `0x440b50`), loses bit 0, gains bit 2, and
-/// `+0x28` = 0. Every later bone with bit 2 then becomes model-stale.
-fn follow_face_bone(pose: &mut HkaPose, bone: usize) -> Result<(), String> {
-    let n = pose.flags.len();
-    if bone >= n || pose.parents.len() != n || pose.local.len() != n || pose.model.len() != n {
-        return Err(format!("face pose write: bone {bone} of a {n}-bone pose"));
-    }
-    pose.flags[bone] |= FOLLOWS;
-    for c in bone + 1..n {
-        let Some(p) = usize::try_from(pose.parents[c]).ok().filter(|&p| p < n) else {
-            return Err(format!("face pose write: bone {c} after bone {bone} has no parent"));
-        };
-        if pose.flags[p] & FOLLOWS == 0 {
-            continue;
-        }
-        if pose.flags[c] & HkaPose::LOCAL_DIRTY != 0 {
-            if pose.flags[p] & HkaPose::MODEL_DIRTY != 0 {
-                pose.calculate_bone_model_space(p)?;
-            }
-            pose.local[c] = qs_set_mul_inverse_mul_sse(&pose.model[p], &pose.model[c]);
-            pose.flags[c] &= !HkaPose::LOCAL_DIRTY;
-        }
-        pose.flags[c] |= FOLLOWS;
-        pose.model_in_sync = false;
-    }
-    for j in bone + 1..n {
-        if pose.flags[j] & FOLLOWS != 0 {
-            pose.flags[j] = (pose.flags[j] & !FOLLOWS) | HkaPose::MODEL_DIRTY;
-        }
-    }
-    Ok(())
 }
