@@ -1,0 +1,85 @@
+# 0x4F0490 Chatter::record_mission_states (post.rs). Stack (ret 4): the manager (0x14BAF08). Asks the script
+# MrxMissionFlow.GetMissionStates and, for each pair of the table it gives, looks the mission's name hash up in the
+# 0x80 keys at manager +0xF004 (0x8242B0); found, the state is 0 for 0x7B855F9D, 1 for 0x591FE2DF, 2 for 0xB6741F78,
+# else 3, written at manager +0xF204 + index when the slot's index (+0xEF81, a byte) is not above 0x3F.
+# Replaced: the script's machinery. The gates are set to pass ([0x1175CDC] +0x63 = 1; 0x874150 gives a module whose
+# +0x44 is 5; 0x59DD70 and 0x5A0CC0 do nothing; 0x4EFB00 answers 1; the Lua stack is empty). 0x59F230 (ret 4) answers
+# whether [0x17C9704] < [0x17C9700]; 0x59F070(eax = 1 or 2; iterator, out; ret 8) writes the pair's name or state from
+# 0x17C9620 and, for 2, counts the pair. Branches: no pair, a name not in the index, each state, an unknown state, an
+# index above 0x3F, a name listed twice.
+name: fn_004f0490
+function: 0x004f0490
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x01175CDC, bytes: "00987C01"}
+  - {address: 0x017C9863, bytes: "01"}
+  - {address: 0x017C9944, bytes: "05"}
+  - {address: 0x01175F30, bytes: "009A7C01"}
+  - {address: 0x017C9A18, bytes: "009B7C01"}
+  - {address: 0x00874150, bytes: "B800997C01C20400"}
+  - {address: 0x0059DD70, bytes: "C3"}
+  - {address: 0x005A0CC0, bytes: "C21000"}
+  - {address: 0x004EFB00, bytes: "B001C3"}
+  - {address: 0x0059F230, bytes: "A104977C013B0500977C010F9CC0C20400"}
+  - {address: 0x0059F070, bytes: "8B0D04977C018D4C48FF8B0C8D20967C018B542408890A83F8027506FF0504977C01B001C20800"}
+args:
+  - {name: mgr, kind: int, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - name: pairs
+    kind: global
+    address: 0x017C9620
+    size: 32
+    fields:
+      - {name: n0, offset: 0x00, kind: int, default: 0x11111101, edges: none, min: 0x11111101, max: 0x11111101}
+      - {name: s0, offset: 0x04, kind: int, default: 0x7B855F9D, edges: none}
+      - {name: n1, offset: 0x08, kind: int, default: 0x22222202, edges: none}
+      - {name: s1, offset: 0x0C, kind: int, default: 0x591FE2DF, edges: none}
+      - {name: n2, offset: 0x10, kind: int, default: 0x33333382, edges: none}
+      - {name: s2, offset: 0x14, kind: int, default: 0xB6741F78, edges: none}
+      - {name: n3, offset: 0x18, kind: int, default: 0x55555505, edges: none}
+      - {name: s3, offset: 0x1C, kind: int, default: 0x591FE2DF, edges: none}
+  - {name: count, kind: global, address: 0x017C9700, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 4, default: 4, edges: none}]}
+  - {name: cursor, kind: global, address: 0x017C9704, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: keys
+    kind: global
+    address: 0x014C9F0C
+    size: 0x200
+    fields:
+      - {name: k1, offset: 0x04, kind: int, default: 0x11111101, edges: none}
+      - {name: k2, offset: 0x08, kind: int, default: 0x22222202, edges: none}
+      - {name: k3, offset: 0x0C, kind: int, default: 0x33333382, edges: none}
+      - {name: k5, offset: 0x14, kind: int, default: 0x55555505, edges: none}
+      - {name: k6, offset: 0x18, kind: int, default: 0x66666606, edges: none}
+  - name: rows
+    kind: global
+    address: 0x014C9E89
+    size: 0x80
+    fields:
+      - {name: r1, offset: 1, kind: u8, min: 0, max: 7, default: 0, edges: none}
+      - {name: r2, offset: 2, kind: u8, min: 0, max: 7, default: 1, edges: none}
+      - {name: r3, offset: 3, kind: u8, min: 0, max: 7, default: 2, edges: none}
+      - {name: r5, offset: 5, kind: u8, min: 0, max: 255, default: 0x3F, edges: none}
+      - {name: r6, offset: 6, kind: u8, min: 0, max: 255, default: 0x40, edges: none}
+  - name: states
+    kind: global
+    address: 0x014CA10C
+    size: 0x40
+    fields:
+      - {name: z0, offset: 0, kind: int, default: 0x03030303, edges: none, min: 0x03030303, max: 0x03030303}
+      - {name: z1, offset: 4, kind: int, default: 0x03030303, edges: none, min: 0x03030303, max: 0x03030303}
+      - {name: z15, offset: 0x3C, kind: int, default: 0x03030303, edges: none, min: 0x03030303, max: 0x03030303}
+capture: ["mem:0x014CA10C:0x40", "mem:0x017C9704:4"]
+cases:
+  - {}
+  - {count: {n: 0}}
+  - {count: {n: 1}}
+  - {pairs: {s0: 0x591FE2DF, s1: 0xB6741F78, s2: 0x7B855F9D}}
+  - {pairs: {s0: 0, s1: 0x7B855F9E, s2: 0xFFFFFFFF}}
+  - {pairs: {n1: 0x11111101, s1: 0x591FE2DF}}
+  - {pairs: {n0: 0x11111101, n1: 0x99999901}}
+  - {pairs: {n3: 0x66666606}}
+  - {rows: {r5: 0x40}}
+  - {rows: {r5: 0xFF}}
+  - {pairs: {n3: 0x55555505}, rows: {r5: 0x3F}}
