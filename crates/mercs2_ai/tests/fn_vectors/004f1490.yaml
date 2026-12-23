@@ -1,0 +1,82 @@
+# 0x4F1490 Chatter::rows_to_say (post.rs), the slot [0x24590F8] = 0x2479C50. One stack word: the message (ret 4). Asks
+# the asset registry for (message+0x1C, 0xFA0B8DBC) under its lock, goes on for an asset whose word +0x14 is 2 or 4,
+# weighs its rows with 0x45CEA0 (reached at [0x245AA64] + [0x5A3564], run as it is, with 0x45D130) into a list on the
+# stack, asks 0x1A53CE0 (reached at 0x70BB180F ^ [0x246048C]) for the byte and hands (message, byte, number, list) to
+# 0x4F1230. The registry 0x874150 is replaced by one that records the two words asked and answers [0x14D0000];
+# 0x1A53CE0, SecuROM's virtual machine, by one that answers [0x14D000C]; 0x4F1230 by one that records its arguments and
+# the first four words of the list at 0x14D0100. The asset is at 0x14D1000, its four rows of no condition at 0x14D1100.
+# Branches: no asset, each state, no rows, rows of this kind and of another, the message's own speaker, the byte 0 and 1.
+name: fn_004f1490
+function: 0x004f1490
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x024590F8, bytes: "509c4702"}
+  - {address: 0x0245AA64, bytes: "9e451d01"}
+  - {address: 0x005A3564, bytes: "028928ff"}
+  - {address: 0x0246048C, bytes: "ef241e71"}
+  - {address: 0x00874150, bytes: "8B4424048B08890D04004D018B4804890D08004D01A100004D01C20400"}
+  - {address: 0x01A53CE0, bytes: "A10C004D01C20800"}
+  - {address: 0x004F1230, bytes: "8B442404A300014D018B442408A304014D018B44240CA308014D018B5424108B02A30C014D018B4204A310014D018B4208A314014D018B420CA318014D01FF051C014D01B001C21000"}
+args:
+  - name: msg
+    kind: in
+    size: 0x30
+    fields:
+      - {name: sender, offset: 0x00, kind: int, min: 0x11, max: 0x11, default: 0x11, edges: none}
+      - {name: kind, offset: 0x04, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: a08, offset: 0x08, kind: int, min: 0x11, max: 0x12, default: 0x12, edges: none}
+      - {name: voice, offset: 0x1C, kind: int, default: 0x9C417637, edges: none}
+  - name: v
+    kind: global
+    address: 0x014D0000
+    size: 0x10
+    fields:
+      - {name: asset, offset: 0x00, kind: int, min: 0x014D1000, max: 0x014D1000, default: 0x014D1000, edges: none}
+      - {name: here, offset: 0x0C, kind: int, min: 0, max: 1, default: 1, edges: none}
+  - {name: got, kind: global, address: 0x014D0100, size: 0x20, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: asset
+    kind: global
+    address: 0x014D1000
+    size: 0x20
+    fields:
+      - {name: state, offset: 0x14, kind: u16, min: 0, max: 5, default: 2, edges: none}
+      - {name: count, offset: 0x18, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: rows, offset: 0x1C, kind: int, min: 0x014D1100, max: 0x014D1100, default: 0x014D1100, edges: none}
+  - name: rows
+    kind: global
+    address: 0x014D1100
+    size: 80
+    fields:
+      - {name: a0, offset: 0, kind: int, min: 0xFFFFFFFF, max: 0xFFFFFFFF, default: 0xFFFFFFFF, edges: none}
+      - {name: a1, offset: 4, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k0, offset: 8, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: b0, offset: 20, kind: int, min: 0xFFFFFFFF, max: 0xFFFFFFFF, default: 0xFFFFFFFF, edges: none}
+      - {name: b1, offset: 24, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k1, offset: 28, kind: int, min: 0x8AE3D3BD, max: 0x8AE3D3BD, default: 0x8AE3D3BD, edges: none}
+      - {name: c0, offset: 40, kind: int, min: 0xFFFFFFFF, max: 0xFFFFFFFF, default: 0xFFFFFFFF, edges: none}
+      - {name: c1, offset: 44, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k2, offset: 48, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: d0, offset: 60, kind: int, min: 0xFFFFFFFF, max: 0xFFFFFFFF, default: 0xFFFFFFFF, edges: none}
+      - {name: d1, offset: 64, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: k3, offset: 68, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+  - {name: flag, kind: global, address: 0x00D0094A, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: none}]}
+capture: ["mem:0x014D0000:0x10", "mem:0x014D0100:0x20"]
+cases:
+  - {}
+  - {v: {asset: 0}}
+  - {v: {here: 0}}
+  - {asset: {state: 0}}
+  - {asset: {state: 1}}
+  - {asset: {state: 3}}
+  - {asset: {state: 4}}
+  - {asset: {state: 5}}
+  - {asset: {count: 0}}
+  - {asset: {count: 1}}
+  - {msg: {kind: 0x8AE3D3BD}}
+  - {msg: {kind: 0x12345678}}
+  - {msg: {kind: 0xF4434ADE, a08: 0x11}, rows: {k0: 0xF4434ADE}}
+  - {msg: {voice: 0}}
+generate: {seed: 81, count: 20, edges: false}
