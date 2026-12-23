@@ -1,0 +1,15 @@
+name: 0x6FA5E0, the object without a transform
+function: 0x006fa5e0
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: transform, convention: cdecl, args: [{name: object, reg: edi}], returns: 0, at: 0x00665AF0}
+  - {name: known, convention: stdcall, args: [{name: name, bytes: 8}], returns: 1, at: 0x008732D0}
+  - {name: ready, convention: cdecl, args: [], returns: 1, at: 0x00441810}
+args:
+  - {name: rec, kind: this, size: 0x88, fields: [{name: w04, offset: 0x04, kind: int, default: 1, edges: none}, {name: w80, offset: 0x80, kind: int, default: 1, edges: none}, {name: w74, offset: 0x74, kind: int, default: 6, edges: none}, {name: pend, offset: 0x84, kind: u8, default: 0xFF, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: refs, kind: global, address: 0x01176140, size: 4}
+capture: [this, calls]
+cases:
+  - {}
