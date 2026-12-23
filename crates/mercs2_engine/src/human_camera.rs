@@ -189,15 +189,17 @@ pub fn ease_row(x: &[f32; 12], target: &[f32; 12], dt: f32) -> [f32; 12] {
     std::array::from_fn(|i| smooth(x[i], target[i], KEEP, dt))
 }
 
-/// `FUN_0071E5D0` (`eax` = the camera, `edi` = the entity object, `esi` = the pose block; no stack arguments): the run shake. Nothing happens
-/// without an entity (`velocity` is `None`), with Crouch not held (`+0x7DD`, `crouch_held`) or when the entity's pool row (`0x5857E0`
-/// on the camera's handle `+0x20`; `row_flags` is its byte `+0x3E`, `None` for no row) lacks bit 1. Otherwise the entity's vtable slot
+/// `FUN_0071E5D0` (`eax` = the camera, `edi` = the entity object, `esi` = the pose matrix; no stack arguments): a shake of at most
+/// 1 cm along the matrix's up row, added to its translation, the eye. Nothing happens without an entity (`velocity` is `None`), with
+/// Crouch not held (`+0x7DD`, `crouch_held`) or when the hero's `RTHuman` record (`0x5857E0` of `0x17BF9C8` on the camera's handle
+/// `+0x20`; `row_flags` is its byte `+0x3E`, `None` for no record) lacks bit 1. That bit marks a timed window that `0x42B3E0` opens
+/// (`0x42B5F2`): INFERRED, the time while the hero is stopping from a run. Otherwise the entity's vtable slot
 /// `+0x4C` gives a velocity `v` and the ground speed is `sqrt(v.x² + v.z²)·[0xB92B58]` (0.1; `0x401740` and the multiply are x87 at 53
 /// bits, stored as a float). That speed `a` is held to [0, 1] (a NaN is kept). One draw `r` of the game's random state `[0xDFCBAC]`
 /// ([`Lcg::next_unit`]) is scaled by `t = 1 − (1 − a)²`: `amount = ((r·t)·[0xB97EEC])·t` with `[0xB97EEC]` = 0.01, and each word of the
 /// offset block (`+0x30`, `+0x34`, `+0x38`, `offset`) gains the block's direction (`+0x10`, `+0x14`, `+0x18`, `dir`) times `amount`.
 /// Caller: the update `0x71DC40` (`0x71E48C`).
-pub fn run_shake(
+pub fn crouch_shake(
     velocity: Option<&dyn Fn() -> Vec3>,
     crouch_held: bool,
     row_flags: Option<u8>,
@@ -226,8 +228,8 @@ pub fn run_shake(
     *offset = Vec3::new(offset.x + dir.x * amount, offset.y + dir.y * amount, offset.z + dir.z * amount);
 }
 
-/// The words of a camera modifier record that `FUN_0071C090` reads: the camera's own record sits at `+0x9A0`, an entity's in the pool
-/// `0x17BCEA8`.
+/// The words of a camera modifier record that `FUN_0071C090` reads: the camera's own record sits at `+0x9A0`, a weapon's
+/// `HumanCameraModifier` in the pool `0x17BCEA8`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ModifierRecord {
     /// `+0x00`, `+0x04`: with `a_kind` 3 they pick row 1 (`x >= 1`, `y < 0.1`), row 2 (`x < 0.1`, `y < 0.1`) or row 0.
@@ -245,8 +247,9 @@ pub struct ModifierRecord {
 
 /// `FUN_0071C090` (`esi` = the block returned, `edi` = the camera, the stack's byte `own`, `ret 4`): the camera's modifier block of twelve
 /// floats from its three rows (`rows`, each `0x30` bytes at `+0xA08`) and a record. With `own` set the record is the camera's (`+0x9A0`,
-/// `camera`); otherwise it is the entity component's, which `lookup` finds (the pool rows `0x5857E0` of `0x17BF3D8` then `0x17BCEA8`,
-/// the first making the component by `0x526F30` when it has none) and which falls back to the camera's when the pool has none. Words
+/// `camera`); otherwise `lookup` finds it: the `HumanCameraModifier` (`0x17BCEA8`) of the hero's equipped primary weapon
+/// (`RuntimeInventory` `0x17BF3D8` `+0x00`; when that is empty, the weapon `0x526F30` finds: a carried, equipped primary other than
+/// the one in `+0x0C`, [`mercs2_combat::switch::held_weapon`]'s pick), or the camera's own when that weapon has none. Words
 /// `0..6` are those of row `a`, `6..8` those of row `b` (`a`, `b` as [`ModifierRecord`] says), `8..12` the record's `tail`. A kind past
 /// the three rows reads other fields of the exe's camera: that is not ported (`[unported]`, the block's words stay 0).
 pub fn modifier_block(rows: &[[f32; 12]; 3], camera: &ModifierRecord, own: bool, lookup: &mut dyn FnMut() -> Option<ModifierRecord>) -> [f32; 12] {
