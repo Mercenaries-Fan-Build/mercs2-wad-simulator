@@ -112,6 +112,9 @@ impl Agent2Instance {
         match t {
             AGENT2_NULL => Agent2Instance::Null,
             AGENT2_SPHERE_SPHERE => Agent2Instance::SphereSphere(OnePointAgent { owner: manager, id: NO_ID }),
+            // `0x8B2820` and `0x8B5180`: 0x10 bytes, `+4` = 0x10, `+6` = 1, `+8` = the manager, `+0xC` = 0xFFFF
+            AGENT2_SPHERE_CAPSULE => Agent2Instance::SphereCapsule(OnePointAgent { owner: manager, id: NO_ID }),
+            AGENT2_SPHERE_BOX => Agent2Instance::SphereBox(OnePointAgent { owner: manager, id: NO_ID }),
             _ => {
                 unported_agent2(t, type_a, type_b);
                 Agent2Instance::Unported { agent2: t }
@@ -164,13 +167,14 @@ impl Agent2Instance {
     }
 
     /// The bridge's destroy `0x8D1FC0` → the instance's slot `+0x1C` (clean-up): #31's `0x8B1FC0` (#33's `0x8B2860`,
-    /// #37's `0x8B5110`) removes its contact point when it has one (owner slot `+0x14`) and sets the id to 0xFFFF, then
-    /// deletes the object (the destructor, slot 0, with flag 1: here the entry's removal from the track); the null
+    /// #37's `0x8B5110`) removes its contact point when it has one (owner slot `+0x14`; only #31 also sets the id to
+    /// 0xFFFF), then deletes the object (the destructor, slot 0, with flag 1: here the entry's removal from the track); the null
     /// object's `0x848E30` (`ret 4`) does nothing and does not delete the static object.
     pub fn cleanup(&mut self, mgr: &mut dyn ContactMgr) {
         match self {
             Agent2Instance::Null | Agent2Instance::Unported { .. } => {}
-            Agent2Instance::SphereSphere(s) | Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => s.cleanup(mgr),
+            Agent2Instance::SphereSphere(s) => s.cleanup(mgr),
+            Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => s.remove_held(mgr),
         }
     }
 }
@@ -205,12 +209,18 @@ impl OnePointAgent {
         }
     }
 
-    /// `0x8B1FC0` (`0x8B2860`, `0x8B5110`): with a contact point id, the owner's slot `+0x14` removes it and the id
-    /// becomes 0xFFFF (`0x8B1FC3`..`0x8B1FDE`); the object is then deleted (`0x8B1FE5`..`0x8B1FED`).
+    /// `0x8B1FC0`: [`OnePointAgent::remove_held`], then the id becomes 0xFFFF (`0x8B1FDE`); the object is then deleted
+    /// (`0x8B1FE5`..`0x8B1FED`).
     fn cleanup(&mut self, mgr: &mut dyn ContactMgr) {
+        self.remove_held(mgr);
+        self.id = NO_ID;
+    }
+
+    /// `0x8B2860` and `0x8B5110`: with a contact point id, the owner's slot `+0x14` removes it (`0x8B286D`..`0x8B287C`);
+    /// the object is then deleted with the id still in it.
+    fn remove_held(&mut self, mgr: &mut dyn ContactMgr) {
         if self.id != NO_ID {
             mgr.remove_contact_point(self.id);
-            self.id = NO_ID;
         }
     }
 }
@@ -464,6 +474,76 @@ mod fn_vectors_agent2 {
         assert!(with_id > 0 && without > 0, "both branches reached: {with_id} with an id, {without} without");
     }
 
+    /// A create's vectors (#33's `0x8B2820`, #37's `0x8B5180`): the 0x10-byte block it answers is the port's instance
+    /// for that shape pair, `+4` size, `+6` flags, `+8` the manager, `+0xC` no id.
+    fn create_agrees(v: &Vectors, type_b: u8, state: fn(Agent2Instance) -> Option<OnePointAgent>) {
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let manager = word(&c.inputs[3], 0);
+            let s = state(Agent2Instance::create(false, 2, type_b, manager as usize)).expect("the bridge makes this type");
+            let block = &c.outputs[1];
+            assert_eq!(word(&c.outputs[0], 0), 0x0C00_0000, "case {}: eax is the allocated block", c.index);
+            assert_eq!((half(block, 4), half(block, 6), word(block, 8), half(block, 0xC)), (SPHERE_SPHERE_SIZE, AGENT2_FLAGS, s.owner as u32, s.id), "case {}", c.index);
+            assert_eq!(s.owner as u32, manager, "case {}", c.index);
+        }
+        assert!(!v.cases.is_empty());
+    }
+
+    /// A one-point instance's clean-up vectors, as `fn_008b1fc0_sphere_sphere_cleanup`.
+    fn cleanup_agrees(v: &Vectors, variant: fn(OnePointAgent) -> Agent2Instance) {
+        let (mut with_id, mut without) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (sink_in, sink_out) = (&c.inputs[3], &c.outputs[0]);
+            let remove_calls = word(sink_out, 0x3C).wrapping_sub(word(sink_in, 0x3C));
+            let dtor_calls = word(sink_out, 0x44).wrapping_sub(word(sink_in, 0x44));
+            let id_in = half(&c.inputs[4], 0xC);
+            let mut instance = variant(OnePointAgent { owner: 0, id: id_in });
+            let mut mgr = Recorder { answer: 0, added: Vec::new(), removed: Vec::new() };
+            instance.cleanup(&mut mgr);
+            let want_removed: Vec<u16> = (0..remove_calls).map(|_| word(sink_out, 0x34) as u16).collect();
+            assert!(remove_calls <= 1, "case {}: {remove_calls} removes", c.index);
+            assert_eq!(mgr.removed, want_removed, "case {}: removes", c.index);
+            assert_eq!(instance.contact_point_id(), Some(half(&c.outputs[1], 0xC)), "case {}: id after", c.index);
+            assert_eq!((dtor_calls, word(sink_out, 0x40)), (1, 1), "case {}: the delete", c.index);
+            assert!(mgr.added.is_empty());
+            if id_in == NO_ID {
+                without += 1;
+            } else {
+                with_id += 1;
+            }
+        }
+        assert!(with_id > 0 && without > 0, "both branches reached: {with_id} with an id, {without} without");
+    }
+
+    #[test]
+    fn fn_008b2820_sphere_capsule_create() {
+        let v = load(include_str!("../../tests/fn_vectors/008b2820.vec"), "0x008b2820");
+        create_agrees(&v, 6, |i| match i {
+            Agent2Instance::SphereCapsule(s) => Some(s),
+            _ => None,
+        });
+    }
+
+    #[test]
+    fn fn_008b5180_sphere_box_create() {
+        let v = load(include_str!("../../tests/fn_vectors/008b5180.vec"), "0x008b5180");
+        create_agrees(&v, 5, |i| match i {
+            Agent2Instance::SphereBox(s) => Some(s),
+            _ => None,
+        });
+    }
+
+    #[test]
+    fn fn_008b2860_sphere_capsule_cleanup() {
+        cleanup_agrees(&load(include_str!("../../tests/fn_vectors/008b2860.vec"), "0x008b2860"), Agent2Instance::SphereCapsule);
+    }
+
+    #[test]
+    fn fn_008b5110_sphere_box_cleanup() {
+        cleanup_agrees(&load(include_str!("../../tests/fn_vectors/008b5110.vec"), "0x008b5110"), Agent2Instance::SphereBox);
+    }
+
     /// `0x8D20E0`, the bridge's create: the agent2 type is the byte of the table the input's `+0x10` picks (`+0x5A0` when set,
     /// else `+0x1A0`) at `32·typeA + typeB`: the record the stubs say was called is [`bridge_select`]'s answer on the case's
     /// own tables; the record got (cdA, cdB, input, manager) in that order; the entry's bytes are
@@ -553,8 +633,8 @@ mod scenes_agent2 {
     use super::super::motion::Motion;
     use super::super::narrowphase::{bridge_entry, NO_ID};
     use super::super::narrowphase_scenes::{material, OPEN};
-    use super::super::shape::{motion_transform, CapsuleShape, Convex, RootShape, SphereShape};
-    use super::super::sphere_agent::sphere_sphere_hit;
+    use super::super::shape::{motion_transform, BoxShape, CapsuleShape, Convex, RootShape, SphereShape};
+    use super::super::sphere_agent::{sphere_box_hit, sphere_capsule_hit, sphere_sphere_hit};
     use super::super::world::World;
     use super::super::RigidBody;
     use super::*;
@@ -626,25 +706,96 @@ mod scenes_agent2 {
         assert_eq!(s.id, NO_ID);
     }
 
-    /// A sphere on a capsule is agent2 #33, a capsule on a sphere #32 (which the dispatcher flips to the sphere first): the
-    /// port does not run them, so the entry is a bridge entry with an unported instance, one `[unported]` line names the
-    /// create `0x8B2820`'s address, and the pair makes no contacts and does not stop the game.
+    /// The points of the pair's manager, as words: position then separating normal of each.
+    fn points(w: &HavokWorld, a: usize, b: usize) -> Vec<[u32; 8]> {
+        let atom = &w.entities.managers[w.entry_manager(a, b)].atom;
+        atom.points.iter().map(|p| [p.position, p.separating_normal].concat().iter().map(|x| x.to_bits()).collect::<Vec<_>>().try_into().expect("eight lanes")).collect()
+    }
+
+    fn words(p: &CastPoint) -> [u32; 8] {
+        [p.position, p.normal].concat().iter().map(|x| x.to_bits()).collect::<Vec<_>>().try_into().expect("eight lanes")
+    }
+
+    /// A sphere (the pair's A) and another shape (its B), the moving body at three heights over the fixed one: two in range
+    /// and one out. Each step the manager holds exactly the point `kernel` (the port of the instance's process, bit for
+    /// bit against the exe) gives at the bodies' positions of that step, under one id; out of range the point is removed
+    /// and the instance holds no id. `flipped` puts the sphere on the fixed body, so that the dispatcher's isFlipped byte
+    /// (`0x90904F`) has to turn the pair.
+    fn one_point_scene(other: fn() -> RootShape, flipped: bool, agent2: fn(Agent2Instance) -> Option<OnePointAgent>, heights: [f32; 2], kernel: fn(&Transform, &Transform, f32) -> Option<CastPoint>) {
+        let (moving, fixed_shape) = if flipped { (other(), sphere()) } else { (sphere(), other()) };
+        let (mut w, d, g) = scene(moving, heights[0], fixed_shape);
+        w.pair_added(d, g, &mut NoListener);
+        assert_eq!(w.entry_kind(d, g), (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE));
+        let (a, b) = if flipped { (g, d) } else { (d, g) };
+        assert_eq!(agent2(instance(&w, d, a, b).expect("a bridge entry")).expect("the pair's agent2 type").id, NO_ID);
+        let tolerance = CollisionInput::opening_level().tolerance;
+        let mut held = None;
+        for y in heights {
+            w.entities.bodies[d].motion.set_position([0.0, y, 0.0, 0.0]);
+            w.entities.bodies[d].motion.linear_velocity = [0.0; 4];
+            w.step_without_broadphase(STEP);
+            let (ta, tb) = (motion_transform(&w.entities.bodies[a].motion), motion_transform(&w.entities.bodies[b].motion));
+            let want = kernel(&ta, &tb, tolerance).expect("in range");
+            assert_eq!(points(&w, d, g), [words(&want)], "at height {y}");
+            let id = agent2(instance(&w, d, a, b).expect("a bridge entry")).expect("the type").id;
+            assert_ne!(id, NO_ID);
+            assert_eq!(*held.get_or_insert(id), id, "the id is kept between steps");
+        }
+        w.entities.bodies[d].motion.set_position([0.0, 6.0, 0.0, 0.0]);
+        w.step_without_broadphase(STEP);
+        assert_eq!(points(&w, d, g).len(), 0);
+        assert_eq!(agent2(instance(&w, d, a, b).expect("a bridge entry")).expect("the type").id, NO_ID);
+    }
+
+    fn box_shape() -> RootShape {
+        RootShape::Convex(Convex::Box(BoxShape::new([1.0, 0.25, 1.0, 0.0], 0.05)))
+    }
+
+    fn sphere_shape() -> SphereShape {
+        SphereShape { radius: RADIUS }
+    }
+
+    fn capsule_kernel(ta: &Transform, tb: &Transform, tolerance: f32) -> Option<CastPoint> {
+        let RootShape::Convex(Convex::Capsule(c)) = capsule() else { return None };
+        sphere_capsule_hit(&sphere_shape(), &c, ta, tb, tolerance)
+    }
+
+    fn box_kernel(ta: &Transform, tb: &Transform, tolerance: f32) -> Option<CastPoint> {
+        sphere_box_hit(&sphere_shape(), &BoxShape::new([1.0, 0.25, 1.0, 0.0], 0.05), ta, tb, tolerance, 0.0)
+    }
+
+    /// Agent2 #33 in the world (`0x8B2820` create, `0x8B3910` process), and #32's pair flipped onto it.
+    #[test]
+    fn a_sphere_and_a_capsule_make_the_exes_contact_point_over_steps() {
+        let one = |i| match i {
+            Agent2Instance::SphereCapsule(s) => Some(s),
+            _ => None,
+        };
+        one_point_scene(capsule, false, one, [0.82, 0.78], capsule_kernel);
+        one_point_scene(capsule, true, one, [0.82, 0.78], capsule_kernel);
+    }
+
+    /// Agent2 #37 in the world (`0x8B5180` create, `0x8B5400` process), and #36's pair flipped onto it.
+    #[test]
+    fn a_sphere_and_a_box_make_the_exes_contact_point_over_steps() {
+        let one = |i| match i {
+            Agent2Instance::SphereBox(s) => Some(s),
+            _ => None,
+        };
+        one_point_scene(box_shape, false, one, [0.8, 0.76], box_kernel);
+        one_point_scene(box_shape, true, one, [0.8, 0.76], box_kernel);
+    }
+
+    /// Two capsules are agent2 #38, which the port does not run: the entry is a bridge entry with an unported instance, one
+    /// `[unported]` line names the create `0x8B6470`, and the pair makes no contacts and does not stop the game.
     #[test]
     fn a_pair_of_an_unported_agent2_type_passes_through_with_its_line() {
-        let (mut w, d, g) = scene(sphere(), 0.35, capsule());
+        let (mut w, d, g) = scene(capsule(), 0.55, capsule());
         w.pair_added(d, g, &mut NoListener);
         assert_eq!(w.entry_kind(d, g), (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE));
-        assert_eq!(instance(&w, d, d, g), Some(Agent2Instance::Unported { agent2: 33 }));
+        assert_eq!(instance(&w, d, d, g), Some(Agent2Instance::Unported { agent2: 38 }));
         w.step_without_broadphase(STEP);
-        assert_eq!(w.entities.managers[w.entry_manager(d, g)].atom.points.len(), 0);
-        assert!(unported_line(33, 2, 6).starts_with(&format!("[unported] 0x{:08X}", agent2_record(33).create)));
-
-        let (mut w, d, g) = scene(capsule(), 0.35, sphere());
-        w.pair_added(d, g, &mut NoListener);
-        assert_eq!(w.entry_kind(d, g), (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE));
-        // `0x90904F`: #32's isFlipped byte is 1, so the entry is (sphere, capsule) = (g, d) and holds #33's instance
-        assert_eq!(instance(&w, d, g, d), Some(Agent2Instance::Unported { agent2: 33 }));
-        w.step_without_broadphase(STEP);
-        assert_eq!(w.entities.managers[w.entry_manager(d, g)].atom.points.len(), 0);
+        assert_eq!(points(&w, d, g).len(), 0);
+        assert!(unported_line(38, 6, 6).starts_with(&format!("[unported] 0x{:08X}", agent2_record(38).create)));
     }
 }
