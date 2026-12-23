@@ -1,0 +1,66 @@
+# 0x59AD20: `Reactor::leave`. `edi` = the guid; plain `ret`. The actor with +0x70 == guid gets vtable +4 and vtable +0 (1)
+# (stubs), the last entry of [0xED9C80] takes its place and [0x1175E7C] falls by one; then the object of the guid
+# (0x5857E0 on 0x17BF888, stubbed: a row or 0) whose vtable +0xE0 answers 1 runs vtable +0xF4 and the message
+# {2, [obj+0x10], [that +0x60], 0x15} goes to 0x42BEF0 (stubbed, `esi` = the message). Then, found or not, the guid leaves
+# the second table [0xEDA480] / [0x1175E78] the same way. Captures both counts, both tables and the calls.
+function: 0x0059AD20
+name: fn_0059ad20
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: guid, kind: int, reg: edi, edges: bounded, min: 0, max: 6, default: 2}
+  - name: count
+    kind: global
+    address: 0x01175E7C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: bounded, min: 0, max: 3, default: 3}]
+  - name: table
+    kind: global
+    address: 0x00ED9C80
+    size: 12
+    fields: [{name: p0, offset: 0, kind: ptr, to: a0}, {name: p1, offset: 4, kind: ptr, to: a1}, {name: p2, offset: 8, kind: ptr, to: a2}]
+  - name: count2
+    kind: global
+    address: 0x01175E78
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: bounded, min: 0, max: 4, default: 4}]
+  - name: table2
+    kind: global
+    address: 0x00EDA480
+    size: 16
+    fields: [{name: g0, offset: 0x0, kind: int, edges: bounded, min: 0, max: 6, default: 4}, {name: g1, offset: 0x4, kind: int, edges: bounded, min: 0, max: 6, default: 2}, {name: g2, offset: 0x8, kind: int, edges: bounded, min: 0, max: 6, default: 1}, {name: g3, offset: 0xC, kind: int, edges: bounded, min: 0, max: 6, default: 5}]
+  - {name: a0, kind: heap, size: 0x98, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1, default: 1}]}
+  - {name: a1, kind: heap, size: 0x98, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: guid, offset: 0x70, kind: int, edges: none, min: 2, max: 2, default: 2}]}
+  - {name: a2, kind: heap, size: 0x98, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: guid, offset: 0x70, kind: int, edges: none, min: 3, max: 3, default: 3}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: d, offset: 0, kind: stub, to: destroy}, {name: t, offset: 4, kind: stub, to: detach}]}
+  - name: row
+    kind: heap
+    size: 0x10
+    fields: [{name: o, offset: 0, kind: ptr, to: obj}]
+  - name: obj
+    kind: heap
+    size: 0x20
+    fields: [{name: vt, offset: 0, kind: ptr, to: ovt}, {name: id, offset: 0x10, kind: int, default: 0x1234}]
+  - name: ovt
+    kind: heap
+    size: 0x100
+    fields: [{name: c, offset: 0xE0, kind: stub, to: klass}, {name: f, offset: 0xF4, kind: stub, to: part}]
+  - {name: part_of, kind: heap, size: 0x70, fields: [{name: w, offset: 0x60, kind: int, default: 0x5678}]}
+stubs:
+  - {name: destroy, convention: thiscall, args: [{name: actor}, {name: flag}], returns: 0}
+  - {name: detach, convention: thiscall, args: [{name: actor}], returns: 0}
+  - {name: object, at: 0x005857E0, convention: cdecl, args: [{name: guid, reg: eax}, {name: pool, reg: ecx}], returns: 0x0E0006F0}
+  - {name: klass, convention: thiscall, args: [{name: object}], returns: 1}
+  - {name: part, convention: thiscall, args: [{name: object}], returns: 0x0E000B20}
+  - {name: send, at: 0x0042BEF0, convention: cdecl, args: [{name: message, reg: esi, bytes: 16}], returns: 0}
+capture: ["mem:0x01175E7C:4", "mem:0x00ED9C80:12", "mem:0x01175E78:4", "mem:0x00EDA480:16", calls]
+cases:
+  - {guid: 1}
+  - {guid: 2}
+  - {guid: 3}
+  - {guid: 4}
+  - {guid: 9}
+  - {guid: 2, count: {v: 0}}
+  - {guid: 2, count: {v: 1}}
+  - {guid: 2, count2: {v: 0}}
+generate: {seed: 3, count: 60, edges: true}
