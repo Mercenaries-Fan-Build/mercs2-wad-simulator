@@ -1,0 +1,45 @@
+name: "0x848990, the account form's message box"
+function: 0x00848990
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ecx = the login screen (fixed at 0x01310000, a 0x18-byte global), [esp+4] = state, [esp+8] = a word tested for 0 (0x8489F9),
+#   [esp+12] = a pointer (0x01320100) to the pointer to the field name (0x01320000), read only when [esp+8] is not 0 and the state is
+#   not 0xA0 / 0xA1. ret 0xC (0x848ADA).
+# Calls: 0x61C550 once (stdcall, esi = movie, edi = 0xBB7158, stack: array, 6, 0; a jump through a SecuROM slot, popping 12 as the frame
+#   of 0x848D50 requires). The array's six 16-byte elements are recorded whole (96 bytes).
+# Branches: state 0xA0 (case 1), 0xA1 (case 2), [esp+8] = 0 (cases 3, 4), each of the four field names (cases 5-8), no name equal
+#   (cases 9-13: a last letter changed, one letter more, one less, the empty string, another word), states next to 0xA0/0xA1 (14, 15).
+stubs:
+  - {name: invoke, convention: stdcall, args: [{name: esi, reg: esi}, {name: edi, reg: edi}, {name: arr, bytes: 96}, {name: count}, {name: flag}], returns: 0, at: 0x0061C550}
+poke:
+  - {address: 0x01176054, bytes: "00003301"}
+  - {address: 0x0133A884, bytes: "77070000"}
+  - {address: 0x01320100, bytes: "00003201"}
+args:
+  - {name: self, kind: int, min: 0x01310000, max: 0x01310000, edges: bounded}
+  - {name: state, kind: int}
+  - {name: has, kind: int}
+  - {name: pfield, kind: int, default: 0x01320100}
+  - {name: screen, kind: global, address: 0x01310000, size: 0x18, fill: 0x5A, fields: [{name: x, offset: 0, kind: u8, default: 0x5A}]}
+  - {name: region, kind: global, address: 0x0117645B, size: 0x47, fill: 0x5A, fields: [{name: x, offset: 0x30, kind: u8, default: 0x5A}]}
+  - {name: field, kind: global, address: 0x01320000, size: 0x20}
+capture: ["mem:0x01310000:24", "mem:0x0117645B:71", calls]
+cases:
+  - {self: 0x01310000, state: 0xA0, has: 1, field: "4163636f756e742e426972746844617465000000000000000000000000000000"}
+  - {self: 0x01310000, state: 0xA1, has: 0, field: "0000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, state: 0, has: 0, field: "4163636f756e742e426972746844617465000000000000000000000000000000"}
+  - {self: 0x01310000, state: 0x78, has: 0, field: "4163636f756e742e456d61696c41646472657373000000000000000000000000"}
+  # "Account.BirthDate", "Account.EmailAddress", "Account.ParentalEmailAddress", "Account.Address.Zip"
+  - {self: 0x01310000, state: 0, has: 1, field: "4163636f756e742e426972746844617465000000000000000000000000000000"}
+  - {self: 0x01310000, state: 1, has: 2, field: "4163636f756e742e456d61696c41646472657373000000000000000000000000"}
+  - {self: 0x01310000, state: 2, has: -1, field: "4163636f756e742e506172656e74616c456d61696c4164647265737300000000"}
+  - {self: 0x01310000, state: 3, has: 0x100, field: "4163636f756e742e416464726573732e5a697000000000000000000000000000"}
+  # "Account.BirthDatE", "Account.BirthDate2", "Account.BirthDat", "", "Password"
+  - {self: 0x01310000, state: 4, has: 1, field: "4163636f756e742e426972746844617445000000000000000000000000000000"}
+  - {self: 0x01310000, state: 5, has: 1, field: "4163636f756e742e426972746844617465320000000000000000000000000000"}
+  - {self: 0x01310000, state: 6, has: 1, field: "4163636f756e742e426972746844617400000000000000000000000000000000"}
+  - {self: 0x01310000, state: 7, has: 1, field: "0000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, state: 8, has: 1, field: "50617373776f7264000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, state: 0x9F, has: 0, field: "0000000000000000000000000000000000000000000000000000000000000000"}
+  - {self: 0x01310000, state: 0xA2, has: 1, field: "50617373776f7264000000000000000000000000000000000000000000000000"}
