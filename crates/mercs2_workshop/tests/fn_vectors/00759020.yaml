@@ -14,7 +14,9 @@
 # memset runs through the import model. Stubs: sprintf, fopen (returns 1), fclose, fflush, the surface copy lookups
 # 0x85D4D0 / 0x85D490 (none), the surface size 0x750970 and reader 0x74D920, the HRESULT check 0x74D410 (no error).
 # Branches: count 0 (case 0), a record with flags bit 1 (cases 1, 2, 6..9), records with and without data, aligned and
-# unaligned positions. The short-write and out-of-memory branches only log and are not reached.
+# unaligned positions, a resource whose +0x10 is not its header's flags (case 9), an index, vertex, declaration and
+# display WriteData whose +0x20 is null (cases 10..13: no data bytes). The short-write and out-of-memory branches only
+# log and are not reached.
 function: 0x00759020
 convention: thiscall
 fpu_cw: 0x027F
@@ -151,3 +153,25 @@ cases:
   - mgr: {name: 0x00BD69E8, kind: 6, count: 1, hsize: 0xc, head: 0x019F2000}
     n: 6
     r0: {vt: 0x019F30C0, next: 0, id: 0xFCE1BDBD, flags: 3, h0: 0xFCE1BDBD, h1: 3, h2: 0x0CD5C020}
+  # 9: case 6 with the second surface's +0x10 at 3 while its header says 1 (RegisterResource ORs bit 1 into +0x10 only)
+  - mgr: {name: 0x00BD6E88, kind: 1, count: 2, hsize: 0x28, head: 0x019F2000}
+    n: 8
+    r0: {vt: 0x019F3020, next: 0x019F2100, id: 0x3058571F, flags: 3, h0: 0x3058571F, h1: 3, h2: 0x019F4000, h3: 113, h4: 1, h5: 0, h6: 0, h7: 0, h8: 640, h9: 480}
+    r1: {vt: 0x019F3020, next: 0, id: 0xDC517E83, flags: 3, h0: 0xDC517E83, h1: 1, h2: 0x019F4000, h3: 75, h4: 2, h5: 1, h6: 2, h7: 3, h8: 320, h9: 240}
+  # 10: an index buffer with no object: its header says 20 bytes, the file holds none
+  - mgr: {name: 0x00BD65A4, kind: 2, count: 2, hsize: 0x1c, head: 0x019F2000}
+    n: 9
+    r0: {vt: 0x019F3040, next: 0x019F2100, id: 0x0CD5B660, flags: 0, h0: 0x0CD5B660, h1: 0, h2: 0, h3: 101, h4: 520, h5: 0, h6: 20}
+    r1: {vt: 0x019F3040, next: 0, id: 0x0CD791E0, flags: 1, h0: 0x0CD791E0, h1: 1, h2: 0x019F4000, h3: 101, h4: 8, h5: 1, h6: 3}
+  # 11: a vertex buffer with no object
+  - mgr: {name: 0x00BD231C, kind: 3, count: 1, hsize: 0x1c, head: 0x019F2000}
+    n: 10
+    r0: {vt: 0x019F3060, next: 0, id: 0xBE4D3D61, flags: 0, h0: 0xBE4D3D61, h1: 0, h2: 0, h3: 100, h4: 520, h5: 0, h6: 7}
+  # 12: a vertex declaration with no object
+  - mgr: {name: 0x00BD6C30, kind: 4, count: 1, hsize: 0x10, head: 0x019F2000}
+    n: 11
+    r0: {vt: 0x019F3080, next: 0, id: 0x0CD5AA20, flags: 0, h0: 0x0CD5AA20, h1: 0, h2: 0, h3: 2}
+  # 13: a display list with no buffer
+  - mgr: {name: 0x00BD7350, kind: 7, count: 1, hsize: 0x10, head: 0x019F2000}
+    n: 12
+    r0: {vt: 0x019F30E0, next: 0, id: 0x4823, flags: 0, h0: 0x4823, h1: 0, h2: 0, h3: 3}
