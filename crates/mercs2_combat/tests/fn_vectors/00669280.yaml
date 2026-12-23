@@ -1,0 +1,44 @@
+name: a thing with a signature gets its target row, 0x669280 (FUN_00669280, homing::add_target_row)
+function: 0x00669280
+convention: stdcall
+fpu_cw: 0x027F
+# Stack: the guid. Runs as the exe's own bytes: 0x52CA40.
+# Replaced: 0x5857E0 (ecx = 0x17BE6B8, eax = the guid; recorded) answers [0x1100060], the HomingTarget record;
+# 0x64A600 (the insert into 0x17BF760) adds [0x1100080] to the pool's count [0x17BF764] and is recorded with the 0x30
+# row bytes; 0x665590 (the attach report) recorded. The flag bits 0xF8 of +0x20, which the exe does not write, are the
+# emulator's cleared stack.
+# Cases: 1 a target; 2 NeedsDriver; 3 a byte with other bits, bit 0 clear; 4 with bit 0 set; 5 a new row; 6 a new row
+# with [0xCFB58A] clear; 7-8 NaN and infinite signatures.
+poke:
+  - {address: 0x005857E0, bytes: "E81BA8C70CA160001001C3"}
+  - {address: 0x0064A600, bytes: "A180001001010564F77B01E9005ABB0C"}
+stubs:
+  - {name: row, convention: cdecl, args: [{name: container, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: insert, convention: stdcall, args: [{name: key}, {name: row, bytes: 0x30}, {name: pool, reg: edi}], returns: 0}
+  - {name: report, at: 0x00665590, convention: cdecl, args: [{name: guid}, {name: id}], returns: 0}
+args:
+  - {name: guid, kind: int, min: 0x21, max: 0x80000021, edges: none}
+  - name: rec
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: heat, offset: 0, kind: f32, min: -1, max: 4, default: 0.25}
+      - {name: radar, offset: 4, kind: f32, min: -1, max: 4, default: 0.2}
+      - {name: grapple, offset: 8, kind: f32, min: -1, max: 4, default: 0.0}
+      - {name: needs, offset: 0x0C, kind: u8, min: 0, max: 255, default: 0, edges: bounded}
+  - {name: found, kind: global, address: 0x01100060, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: rec}]}
+  - {name: added, kind: global, address: 0x01100080, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: listening, kind: global, address: 0x00CFB58A, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, edges: none}]}
+  - {name: gen0, kind: global, address: 0x017C0320, size: 4, fields: [{name: v, offset: 0, kind: int, min: 5, max: 5, edges: none}]}
+  - {name: gen1, kind: global, address: 0x00DF9CC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 7, max: 7, edges: none}]}
+capture: [calls]
+cases:
+  - {}
+  - {rec: {needs: 1}}
+  - {rec: {needs: 254}}
+  - {rec: {needs: 255}}
+  - {added: {v: 1}}
+  - {added: {v: 1}, listening: {v: 0}}
+  - {rec: {heat: "nan", radar: "inf", grapple: "-inf"}}
+  - {rec: {heat: "-0", radar: "nan", grapple: "nan"}}
+generate: {seed: 23, count: 60, edges: false}
