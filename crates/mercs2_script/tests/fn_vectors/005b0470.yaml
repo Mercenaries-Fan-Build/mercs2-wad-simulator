@@ -1,0 +1,27 @@
+# FUN_005B0470 (pc-v10, 0x5B0470..0x5B04CD), `Graphics.SetShadowBaseDistance`: number 0x59F780, else one nil; stored at
+# [[0xDFC2F8]+0x2BC0]; no value.
+# Branches: stored (cases 1-3), not read (4, 5).
+function: 0x005b0470
+name: fn_005b0470
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+args:
+  - {name: L, kind: inout, size: 0x30, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x48}, {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}, {name: ci, offset: 20, kind: ptr, to: ci}, {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}]}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0x40, kind: int, default: 0x40000000, edges: none}
+      - {name: t0, offset: 0x44, kind: int, default: 3, edges: none}
+  - {name: rp, kind: global, address: 0x00dfc2f8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: r}]}
+  - {name: r, kind: heap, size: 0x2bd0, fields: [{name: base, offset: 0x2bc0, kind: int, default: 0x41200000, edges: none}]}
+capture: [eax, "out:stk", "out:r"]
+cases:
+  - {}
+  - {stk: {v0: 0x437a0000}}
+  - {stk: {v0: 0}}
+  - {stk: {t0: 0}}
+  - {stk: {t0: 1}}
