@@ -508,11 +508,14 @@ fn fn_00885c80_sample_individual_bone() {
         let mut out = mercs2_anim::graph::BonePose { translation: [0.0; 4], rotation: [0.0; 4], scale: [0.0; 4] };
         let given = std::ptr::from_ref(&out);
         let s = hka::HkaAnimatedSkeleton::new(Arc::default(), 0);
+        let mut calls_made = 0;
         s.sample_individual_bone(&mut out, c.input_u32(2), |bones, bone_out, slots, slot_out| {
+            calls_made += 1;
             assert_eq!((exe[1].0 as usize, &exe[2].1), (bones.len(), &bones[0].to_le_bytes().to_vec()), "case {}", c.index);
             assert!(std::ptr::eq(bone_out.as_ptr(), given) && exe[3].0 == c.input_u32(1), "case {}: the output", c.index);
             assert_eq!((exe[4].0 as usize, exe[6].0), (slots.len(), slot_out.len() as u32), "case {}", c.index);
         });
+        assert_eq!(calls_made, 1, "case {}: calls of the combine", c.index);
     }
 }
 
@@ -525,11 +528,14 @@ fn fn_00885ca0_sample_individual_float_slot() {
         let mut out = 0.0f32;
         let given = std::ptr::from_ref(&out);
         let s = hka::HkaAnimatedSkeleton::new(Arc::default(), 0);
+        let mut calls_made = 0;
         s.sample_individual_float_slot(&mut out, c.input_u32(2), |bones, bone_out, slots, slot_out| {
+            calls_made += 1;
             assert_eq!((exe[1].0 as usize, exe[3].0), (bones.len(), bone_out.len() as u32), "case {}", c.index);
             assert_eq!((exe[4].0 as usize, &exe[5].1), (slots.len(), &slots[0].to_le_bytes().to_vec()), "case {}", c.index);
             assert!(std::ptr::eq(slot_out.as_ptr(), given) && exe[6].0 == c.input_u32(1), "case {}: the output", c.index);
         });
+        assert_eq!(calls_made, 1, "case {}: calls of the combine", c.index);
     }
 }
 
@@ -550,12 +556,15 @@ fn fn_00885cc0_sample_individual_bones() {
         let mut out = vec![mercs2_anim::graph::BonePose { translation: [0.0; 4], rotation: [0.0; 4], scale: [0.0; 4] }; bones.len()];
         let given = out.as_ptr();
         let s = hka::HkaAnimatedSkeleton::new(Arc::default(), 0);
+        let mut calls_made = 0;
         s.sample_individual_bones(&mut out, &bones, |got, bone_out, slots, slot_out| {
+            calls_made += 1;
             assert_eq!((exe[1].0, got), (count, bones.as_slice()), "case {}", c.index);
             assert_eq!(&exe[2].1, &c.inputs[5], "case {}: the list itself", c.index);
             assert!(std::ptr::eq(bone_out.as_ptr(), given) && exe[3].0 == c.input_u32(1), "case {}: the output", c.index);
             assert_eq!((exe[4].0 as usize, exe[6].0), (slots.len(), slot_out.len() as u32), "case {}", c.index);
         });
+        assert_eq!(calls_made, 1, "case {}: calls of the combine", c.index);
     }
 }
 
@@ -570,11 +579,14 @@ fn fn_00885cf0_sample_individual_float_slots() {
         let mut out = vec![0.0f32; slots.len()];
         let given = out.as_ptr();
         let s = hka::HkaAnimatedSkeleton::new(Arc::default(), 0);
+        let mut calls_made = 0;
         s.sample_individual_float_slots(&mut out, &slots, |bones, bone_out, got, slot_out| {
+            calls_made += 1;
             assert_eq!((exe[1].0 as usize, exe[3].0), (bones.len(), bone_out.len() as u32), "case {}", c.index);
             assert_eq!((exe[4].0, got), (count, slots.as_slice()), "case {}", c.index);
             assert!(std::ptr::eq(slot_out.as_ptr(), given) && exe[6].0 == c.input_u32(1), "case {}: the output", c.index);
         });
+        assert_eq!(calls_made, 1, "case {}: calls of the combine", c.index);
     }
 }
 
