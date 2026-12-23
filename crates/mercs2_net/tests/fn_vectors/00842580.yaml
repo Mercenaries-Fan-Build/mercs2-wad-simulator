@@ -1,0 +1,53 @@
+# 0x00842580: Endpoint::submit. ecx = the endpoint; stack: the node, the slot index; ret 8. When slot +0x71 is set: node +0x18 =
+# the float [+0x743C] (fld/fstp), +0xC/+0x10 = slot +0/+4, +0x14 = slot byte +0x68. With bit 16 of slot +4 set and [+0x7424] != 0,
+# 0x008428D0 on the peer ([[peer]+8](index), the stub `ask`, then push on the peer's slot +0x24); else push on +0x7440
+# (0x00840840). Then 0x00842610, the send pump, whose send 0x00846010 (stdcall, ret 0x10) is the stub `send`.
+# Endpoint and pool as in 008427a0.yaml. A node is due when its +0x18 is not above the clock.
+# Stale stack words: the region below the entry stack pointer (global `stk`) is filled with 0xA5 (a released node's +0x10).
+# Branches: slot closed; no loopback bit; loopback with a peer (loopback with no peer: 00842580_nopeer.yaml); role 0 and 1;
+# a send byte of 0; a clock that is a signalling NaN (the processor quiets it at the load).
+function: 0x00842580
+name: fn_00842580
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245ACD0, bytes: "20BB08A0"}]
+stubs:
+  - {name: send, convention: stdcall, at: 0x00846010, args: [{name: lobby}, {name: byte}, {name: data, bytes: 8}, {name: len}], returns: 1}
+  - {name: ask, convention: thiscall, args: [{name: self}, {name: index}], returns: 1}
+args:
+  - {name: self, kind: this, size: 0x745C, fields: [
+      {name: role, offset: 0xC, kind: int, default: 1},
+      {name: s0open, offset: 0x81, kind: u8, default: 0},
+      {name: s1lo, offset: 0x84, kind: int, default: 0x11223344}, {name: s1hi, offset: 0x88, kind: int, default: 0x55660000},
+      {name: s1route, offset: 0xEC, kind: int, default: 0x1234AB07}, {name: s1open, offset: 0xF5, kind: u8, default: 1},
+      {name: count, offset: 0x7410, kind: int, default: 2}, {name: peer, offset: 0x7424, kind: ptr, to: peerobj},
+      {name: lobby, offset: 0x7428, kind: int, default: 0x0BADF00D}, {name: now, offset: 0x743C, kind: int, default: 0x41200000},
+      {name: qh, offset: 0x7440, kind: int, default: 0}, {name: qt, offset: 0x7444, kind: int, default: 0}, {name: qc, offset: 0x7448, kind: int, default: 1}]}
+  - {name: node, kind: ptr, to: nodes, at: 0x48}
+  - {name: index, kind: int, min: 0, max: 1, edges: none, default: 1}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x00, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: -1}, {name: n0prev, offset: 0x04, kind: int, default: -1}, {name: n0len, offset: 0x0A, kind: u16, default: 8},
+      {name: n0byte, offset: 0x14, kind: u8, default: 3}, {name: n0due, offset: 0x18, kind: int, default: 0x41A00000}, {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: -1}, {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, default: -1}, {name: n2prev, offset: 0x4C, kind: int, default: -1}, {name: n2len, offset: 0x52, kind: u16, default: 0xFFFE}, {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: -1}, {name: n3data, offset: 0x88, kind: ptr, to: blk, at: 24}]}
+  - {name: blk, kind: heap, size: 32, fill: 0x30, fields: [
+      {name: a, offset: 0, kind: int, default: 0x44332211}, {name: b, offset: 8, kind: int, default: 0x55555555}, {name: c, offset: 16, kind: int, default: 0x66554433}]}
+  - {name: peerobj, kind: heap, size: 0x200, fields: [
+      {name: vtp, offset: 0, kind: ptr, to: vt}, {name: s1ph, offset: 0xA8, kind: int, default: -1}, {name: s1pt, offset: 0xAC, kind: int, default: -1}]}
+  - {name: vt, kind: heap, size: 0x14, fields: [{name: ask, offset: 8, kind: stub, to: ask}]}
+  - {name: free, kind: heap, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: stk, kind: global, address: 0x0F0EFE00, size: 0x200, fill: 0xA5, fields: [{name: last, offset: 0x1FC, kind: int, default: -1515870811}]}
+capture: ["mem:0x0E007540:0x0C", "out:nodes", "out:free", "out:peerobj", calls]
+cases:
+  - {}
+  - {index: 0}
+  - {self: {role: 0}}
+  - {self: {s1hi: 0x55670000}}
+  - {self: {s1route: 0x100}, nodes: {n0due: 0x41000000}}
+  - {self: {now: 0x7F800001}}
+  - {self: {qc: 0, qh: -1, qt: -1}}
