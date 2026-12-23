@@ -364,18 +364,6 @@ pub fn end_layer_event_group(
     }
 }
 
-/// One layer record with both halves (`0x18` bytes): the outgoing half is a [`ChannelSlot`] (`+4`, `+8`, `+0xA`, `+0x14`
-/// the pending bits, and `+0x12` the incoming flags).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LayerRecord {
-    /// The fields the net state table's functions read.
-    pub slot: ChannelSlot,
-    /// `+0xC`: the incoming key.
-    pub incoming_key: u32,
-    /// `+0x10`: the incoming id.
-    pub incoming_id: u16,
-}
-
 /// The layer object `0x874150` finds for a name, as the handlers read it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayerEntry {
@@ -461,14 +449,15 @@ pub fn apply_layer_reloaded(value: u32, flag: u8, script: &mut dyn LayerScript) 
     true
 }
 
-impl LayerRecord {
+/// The slot's own methods, the layer record's vtable `0xBB0A34`.
+impl ChannelSlot {
     /// `0x6F9D50` (vtable `0xBB0A34` slots `+4`, `+8`): clears both halves (`+4..+0x14`) and the net state cursor
     /// `[0x1176194]`. The pending byte is left.
     pub fn reset(&mut self, cursor: &mut u16) {
-        self.slot.key = 0;
-        self.slot.id = 0;
-        self.slot.flags = 0;
-        self.slot.flags_12 = 0;
+        self.key = 0;
+        self.id = 0;
+        self.flags = 0;
+        self.flags_12 = 0;
         self.incoming_key = 0;
         self.incoming_id = 0;
         *cursor = 0;
@@ -480,34 +469,34 @@ impl LayerRecord {
     /// one player or a refused send nothing changes. `send` is `0x6BA070`, its second argument the word in `edi`
     /// ([`LAYER_SEND_EDI`]).
     pub fn send(&mut self, players: &mut dyn PlayerTable, send: &mut dyn FnMut([u8; 8], u32) -> bool) -> bool {
-        if self.slot.flags_14 & 0x2 == 0 {
+        if self.flags_14 & 0x2 == 0 {
             return false;
         }
         let mut accepted = false;
-        if self.slot.flags & 0x8 != 0 {
+        if self.flags & 0x8 != 0 {
             let mut message = [0u8; 8];
-            message[..4].copy_from_slice(&self.slot.key.to_le_bytes());
-            message[4..6].copy_from_slice(&self.slot.id.to_le_bytes());
-            message[6..].copy_from_slice(&self.slot.flags.to_le_bytes());
+            message[..4].copy_from_slice(&self.key.to_le_bytes());
+            message[4..6].copy_from_slice(&self.id.to_le_bytes());
+            message[6..].copy_from_slice(&self.flags.to_le_bytes());
             if players.player_count() <= 1 || !send(message, LAYER_SEND_EDI) {
                 return false;
             }
             accepted = true;
-            let kind = self.slot.flags & 0x7;
+            let kind = self.flags & 0x7;
             if kind == 1 || kind == 3 {
-                self.slot.flags &= 0xFFF7;
+                self.flags &= 0xFFF7;
             }
         }
-        self.slot.flags_14 &= !0x2;
+        self.flags_14 &= !0x2;
         accepted
     }
 
     /// Copies the incoming half over the outgoing one and clears bit 2 of `+0x14`, the end of `0x6F9DF0`.
     fn take_incoming(&mut self) {
-        self.slot.key = self.incoming_key;
-        self.slot.id = self.incoming_id;
-        self.slot.flags = self.slot.flags_12;
-        self.slot.flags_14 &= !0x4;
+        self.key = self.incoming_key;
+        self.id = self.incoming_id;
+        self.flags = self.flags_12;
+        self.flags_14 &= !0x4;
     }
 
     /// `0x6F9DF0` (vtable `0xBB0A34` slot `+0x1C`), not on the server: applies the incoming half. Below id 900 only with
@@ -520,22 +509,22 @@ impl LayerRecord {
         if server {
             return;
         }
-        let kind = self.slot.flags_12 & 0x7;
+        let kind = self.flags_12 & 0x7;
         let done = if self.incoming_id < BEGIN_SLOT {
-            if self.slot.flags_14 & 0x4 == 0 {
+            if self.flags_14 & 0x4 == 0 {
                 return;
             }
-            self.slot.key == self.incoming_key && self.slot.flags & 0x7 == kind && kind != 2
+            self.key == self.incoming_key && self.flags & 0x7 == kind && kind != 2
         } else {
-            self.slot.flags_12 & 0x8 == 0
+            self.flags_12 & 0x8 == 0
         };
         if done {
-            self.slot.flags_14 &= !0x4;
+            self.flags_14 &= !0x4;
             return;
         }
         match kind {
             0 => {
-                let flag = ((self.slot.flags_12 >> 4) & 1) as u8;
+                let flag = ((self.flags_12 >> 4) & 1) as u8;
                 if !apply_layer_added(self.incoming_key, flag, script) {
                     return;
                 }
@@ -544,19 +533,19 @@ impl LayerRecord {
                 if !apply_layer_removed(self.incoming_key, script) {
                     return;
                 }
-                self.slot.flags_12 &= 0xFFF7;
+                self.flags_12 &= 0xFFF7;
             }
             2 => {
-                let flag = ((self.slot.flags_12 >> 5) & 1) as u8;
+                let flag = ((self.flags_12 >> 5) & 1) as u8;
                 let ok = apply_layer_reloaded(self.incoming_key, flag, script);
-                self.slot.flags_12 ^= ((u16::from(!ok) << 5) ^ self.slot.flags_12) & 0x20;
+                self.flags_12 ^= ((u16::from(!ok) << 5) ^ self.flags_12) & 0x20;
                 if !ok {
                     return;
                 }
             }
             3 => {
                 group.run(self.incoming_id == BEGIN_SLOT);
-                self.slot.flags_12 &= 0xFFF7;
+                self.flags_12 &= 0xFFF7;
             }
             _ => {}
         }
@@ -764,29 +753,6 @@ pub fn serialize_reconcile(record: &mut ReconcileRecord, stream: &mut BitStream,
     true
 }
 
-/// The bytes of the incoming half below its live bit: `+0x44..+0x80` of an entry.
-pub const INCOMING_HEAD: usize = 0x3C;
-
-/// A record of 64 replicated bytes, an entry of the event queue (vtable `0xBB0A74`) with both halves: [`EventEntry`]
-/// holds the outgoing half `+4..+0x44` (`payload`), the incoming half's byte `+0x80` (`flags_80`: bit 0 says the
-/// incoming half is live, `0x6FA807`) and the pending bits `+0x84` (`flags_84`: bit 1 a send is pending, bit 2 an
-/// incoming half is); the other bytes of the incoming half `+0x44..+0x84` are here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Replica64 {
-    /// The queue entry.
-    pub entry: EventEntry,
-    /// `+0x44..+0x80`.
-    pub incoming_head: [u8; INCOMING_HEAD],
-    /// `+0x81..+0x84`.
-    pub incoming_tail: [u8; 3],
-}
-
-impl Default for Replica64 {
-    fn default() -> Replica64 {
-        Replica64 { entry: EventEntry::default(), incoming_head: [0; INCOMING_HEAD], incoming_tail: [0; 3] }
-    }
-}
-
 /// The calls `0x6FA5E0` makes. A half is the 64 bytes from an entry's `+4` or `+0x44`.
 pub trait ReplicaHost {
     /// `0x6FB3E0` (`edi` = the outgoing half `+4`, `ecx` = the incoming half `+4`): their lists are equal.
@@ -813,28 +779,13 @@ fn same_handle(a: u32, b: u32) -> bool {
     (a ^ b) & 0x7FFF_FFFF == 0
 }
 
-impl Replica64 {
-    /// The incoming half, `+0x44..+0x84`.
-    pub fn incoming(&self) -> [u8; PAYLOAD_BYTES] {
-        let mut half = [0; PAYLOAD_BYTES];
-        half[..INCOMING_HEAD].copy_from_slice(&self.incoming_head);
-        half[INCOMING_HEAD] = self.entry.flags_80;
-        half[INCOMING_HEAD + 1..].copy_from_slice(&self.incoming_tail);
-        half
-    }
-
-    /// Stores the incoming half, `+0x44..+0x84`.
-    pub fn set_incoming(&mut self, half: &[u8; PAYLOAD_BYTES]) {
-        self.incoming_head.copy_from_slice(&half[..INCOMING_HEAD]);
-        self.entry.flags_80 = half[INCOMING_HEAD];
-        self.incoming_tail.copy_from_slice(&half[INCOMING_HEAD + 1..]);
-    }
-
+/// The entry's own methods, the event queue's vtable `0xBB0A74`: the replication of its 64 bytes.
+impl EventEntry {
     /// `0x6FA550` (slots `+4`, `+8`): clears both halves and the event queue cursor `[0x1176198]`. The pending byte is
     /// left.
     pub fn reset(&mut self, cursor: &mut u16) {
         self.set_incoming(&[0; PAYLOAD_BYTES]);
-        self.entry.payload = [0; PAYLOAD_BYTES];
+        self.payload = [0; PAYLOAD_BYTES];
         *cursor = 0;
     }
 
@@ -845,14 +796,14 @@ impl Replica64 {
         players: &mut dyn PlayerTable,
         send: &mut dyn FnMut(&[u8; PAYLOAD_BYTES]) -> bool,
     ) -> bool {
-        if self.entry.flags_84 & 0x2 == 0 {
+        if self.flags_84 & 0x2 == 0 {
             return false;
         }
-        let copy = self.entry.payload;
+        let copy = self.payload;
         if players.player_count() <= 1 || !send(&copy) {
             return false;
         }
-        self.entry.flags_84 &= !0x2;
+        self.flags_84 &= !0x2;
         true
     }
 
@@ -860,7 +811,7 @@ impl Replica64 {
     /// form; its handle is at `+0x30`. Form 0 compares single bytes, form 1 bytes and floats, form 2 the list of
     /// `0x6FB3E0`; form 3 nothing more.
     fn same(&self, host: &mut dyn ReplicaHost) -> bool {
-        let (a, b) = (&self.entry.payload, &self.incoming());
+        let (a, b) = (&self.payload, &self.incoming());
         let form = body_u32(a, 0x38) & 3;
         if form != body_u32(b, 0x38) & 3 {
             return false;
@@ -904,14 +855,14 @@ impl Replica64 {
         }
         if !self.same(host) {
             let mut incoming = self.incoming();
-            let (a, b) = (&self.entry.payload, &incoming);
+            let (a, b) = (&self.payload, &incoming);
             // Forms 0..2 also need equal keys; form 3 differs only when form or handle do.
             let comparable = body_u32(a, 0x38) & 3 == body_u32(b, 0x38) & 3
                 && same_handle(body_u32(a, 0x30), body_u32(b, 0x30))
                 && (body_u32(a, 0x38) & 3 == 3 || body_u32(a, 0) == body_u32(b, 0));
-            let live = self.entry.flags_80 & 1 != 0;
-            if !(comparable && live) && self.entry.payload[0x36] & 1 != 0 {
-                host.remove(&mut self.entry.payload);
+            let live = self.flags_80 & 1 != 0;
+            if !(comparable && live) && self.payload[0x36] & 1 != 0 {
+                host.remove(&mut self.payload);
             }
             if live {
                 let object = resolve_ref(body_u32(&incoming, 0x30), refs);
@@ -920,12 +871,12 @@ impl Replica64 {
                 if resource != 0 && host.resource_ready(resource) && placed {
                     host.build(&mut incoming);
                     self.set_incoming(&incoming);
-                    self.entry.payload = incoming;
+                    self.payload = incoming;
                 }
             } else {
-                self.entry.payload = incoming;
+                self.payload = incoming;
             }
         }
-        self.entry.flags_84 &= !0x4;
+        self.flags_84 &= !0x4;
     }
 }
