@@ -1,6 +1,6 @@
 //! The wave reads against the shipped streams: `music.pws`, `ambience.pws` and `vo_stream.english.pws`
-//! played through the port's stream table, mixer and voice pool, one sound update per 30 fps frame (the
-//! fewest the game gives the exe's read queue), with the clips the shipped wavebanks name.
+//! played through the port's stream table, mixer and voice pool, one sound update per frame (30 frames a
+//! second unless a test says otherwise), with the clips the shipped wavebanks name.
 //!
 //! Game-gated (the `retail` feature): the install is the one the repo-root `.mercs2-local.toml` or
 //! `MERCS2_GAME_DIR` names.
@@ -111,10 +111,16 @@ impl Rig {
 
     /// One frame as the engine runs it: the stream work, the pool's step, the mix.
     fn step(&mut self) {
+        self.frame(1.0 / FPS as f32);
+    }
+
+    /// A frame of `dt` seconds: one sound update, and a mix of the time that passed, capped at 250 ms as
+    /// `AudioEngine::pump` caps it.
+    fn frame(&mut self, dt: f32) {
         self.update += 1;
         self.table.worker().lock().expect("the worker's lock").run();
-        self.pool.tick(1.0 / FPS as f32);
-        let mut out = vec![0i16; (RATE / FPS) as usize * 2];
+        self.pool.tick(dt);
+        let mut out = vec![0i16; (RATE as f32 * dt.min(0.25)).round() as usize * 2];
         self.mixer.mix(&mut self.pool, &mut out, |_| 1.0);
         for v in &mut self.voices {
             // Voice ids are reused: a voice that ended is not looked at again.
@@ -203,6 +209,37 @@ fn music_voice_lines_and_effects_together_play_without_a_gap() {
     assert!(loops.iter().all(|&i| rig.voices[i].heard.ended.is_none()));
     // The first is the bank's longest line and may outlast the minute; the short ones have ended.
     assert!(lines[1..20].iter().all(|&i| rig.voices[i].heard.ended.is_some()), "the short lines end");
+}
+
+/// Four stereo music streams, looping, for a minute of low and uneven frame rates. One read finishes per
+/// frame and a 48 kHz stereo buffer lasts 1.21 s, so four streams are fed at 4 frames a second, where the mix's
+/// 250 ms cap still keeps up with the clock; no mix finds an unread block at any of these rates.
+#[test]
+fn low_and_uneven_frame_rates_play_without_a_gap() {
+    let music = longest(&bank(&vz_wad(), "music"));
+    let patterns: [&[f32]; 4] = [&[0.1], &[0.25], &[0.008, 0.008, 0.008, 0.2], &[1.0 / 30.0, 1.0 / 30.0, 3.0]];
+    for frames in patterns {
+        let mut rig = Rig::new();
+        for i in 0..4 {
+            rig.play("music.pws", &music[i % 2], 255);
+        }
+        let mut passed = 0.0;
+        for &dt in frames.iter().cycle() {
+            rig.frame(dt);
+            passed += dt;
+            if passed >= 60.0 {
+                break;
+            }
+        }
+        rig.report(&format!("four streams, frames of {frames:?} s"));
+        assert_eq!((rig.stats().missed, rig.stats().refused, rig.stats().failed), (0, 0, 0), "{frames:?}");
+        for (i, v) in rig.voices.iter().enumerate() {
+            assert!(v.heard.start.is_some() && v.heard.ended.is_none(), "{frames:?} voice {i}: {:?}", v.heard);
+            assert_eq!(v.heard.stood, 0, "{frames:?} voice {i}: {:?}", v.heard);
+        }
+        // More than one buffer each was crossed: a read for every 1.21 s of each stream.
+        assert!(rig.stats().read > 4 * 4, "{frames:?}: {:?}", rig.stats());
+    }
 }
 
 /// Thirty looping streams at once against 25 nodes: the first twelve get both buffers, the thirteenth
