@@ -156,14 +156,16 @@ pub fn light_view_fade(raw: f32, clamp: bool) -> f32 {
     raw.clamp(0.0, 1.0)
 }
 
-/// `1 - (distance - start) / span` at the main thread's 53-bit x87 precision (`0x4A7233..0x4A725B`: `fst` of the
-/// distance, `fsub m32`, `fdiv m32`, `fld1`, `fsubrp`, `fstp m32`), the distance being `0x401740`'s `fsqrt` of the
-/// float `sum` (`(dz² + dy²) + dx²`, SSE) kept in the x87 register. Returns the distance as the float `fst` stores
-/// it and the raw fade as the float `fstp` stores it.
+/// `1 - (distance - start) / span` as the worker thread's x87 does it (control word `0x007F`, 24-bit precision):
+/// `0x4A7233..0x4A725B` is `fst` of the distance, `fsub m32`, `fdiv m32`, `fld1`, `fsubrp` (`1 - quotient`),
+/// `fstp m32`, the distance being `0x401740`'s `fsqrt` of the float `sum` (`(dz² + dy²) + dx²`, SSE). Every step
+/// rounds to 24 bits, so each is one `f32` operation. The x87 registers keep a wider exponent than `f32`, which
+/// does not show in the stored words: a quotient too large for `f32` stores as the same infinity after `1 - q`,
+/// and one too small for it gives 1 either way. Returns the distance and the raw fade.
 fn light_distance_and_raw_fade(sum: f32, start: f32, span: f32) -> (f32, f32) {
-    let root = (sum as f64).sqrt();
-    let raw = 1.0 - (root - start as f64) / span as f64;
-    (root as f32, raw as f32)
+    let root = sum.sqrt();
+    let raw = 1.0 - (root - start) / span;
+    (root, raw)
 }
 
 /// What a light's view update leaves in the node besides its 16-byte record: the per-view distance (`+0x18 + view * 4`)
@@ -265,16 +267,18 @@ impl LightList {
     }
 }
 
-/// The point lights a view's packet holds (`cmp ebx, 8; jge` at `0x4A6840`): the first eight of type 2 that pass.
-pub const VIEW_POINT_LIGHTS: usize = 8;
-/// The spot lights a view's packet holds (`cmp eax, 4; jge` at `0x4A682C`): the first four of type 3 that pass.
-pub const VIEW_SPOT_LIGHTS: usize = 4;
-/// The rows of the packet ring (`cmp bx, 0x200; jnc` at `0x4A689C`).
-pub const VIEW_LIGHT_RING_ROWS: u16 = 0x200;
+/// The point lights one draw's packet holds (`cmp ebx, 8; jge` at `0x4A6840`): the first eight of type 2 that pass,
+/// in visible-list order.
+pub const DRAW_POINT_LIGHTS: usize = 8;
+/// The spot lights one draw's packet holds (`cmp eax, 4; jge` at `0x4A682C`): the first four of type 3 that pass,
+/// in visible-list order.
+pub const DRAW_SPOT_LIGHTS: usize = 4;
+/// The rows of the packet ring, one row per draw that takes a light (`cmp bx, 0x200; jnc` at `0x4A689C`).
+pub const DRAW_LIGHT_RING_ROWS: u16 = 0x200;
 
-/// One light of the manager's visible list as `0x004A66F0` reads it.
+/// One light of the manager's visible list (built per view) as `0x004A66F0` reads it for a draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ViewLightCandidate {
+pub struct DrawLightCandidate {
     /// The occlusion query's index: the dword at `+0x1C4 + (u16 at +0x1C0) * 4`, `None` when it is `0xFFFF`.
     pub query: Option<u32>,
     /// `+0x1D0`: the frame the light last counted as visible.
@@ -292,40 +296,45 @@ pub enum QueryAnswer {
     Pixels(u32),
 }
 
-/// The nodes `0x004A66F0` chose, as indexes into the visible list in the order they were found.
+/// The nodes `0x004A66F0` chose for one draw, as indexes into the visible list in the order they were found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ViewLightPick {
+pub struct DrawLightPick {
     pub points: Vec<usize>,
     pub spots: Vec<usize>,
 }
 
-/// `0x004A68F0`'s extra test (`0x4A6A2A..0x4A6A68`, body at `0x544248`): a light is kept only when
-/// `(radius + eye_range)² > (dz² + dy²) + dx²`, the offsets taken from the eye position (the eye block's point put through
-/// `D3DXVec3TransformCoord` with the view matrix) to the light's position, all SSE singles (`comiss; jbe` drops a NaN).
-pub fn view_light_in_range(position: [f32; 3], radius: f32, eye: [f32; 3], eye_range: f32) -> bool {
-    let dz = position[2] - eye[2];
-    let dy = position[1] - eye[1];
-    let dx = position[0] - eye[0];
-    let reach = radius + eye_range;
+/// `0x004A68F0`'s extra test (`0x4A6A09..0x4A6A68`, body at `0x544248`), sphere against sphere: a light is kept only
+/// when `(radius + sphere_radius)² > (dz² + dy²) + dx²`, the offsets taken from the centre of the drawn object's
+/// bounding sphere (its local centre put through `D3DXVec3TransformCoord` with the object's matrix) to the light's
+/// position, all SSE singles (`comiss; jbe` drops a NaN).
+pub fn light_reaches_sphere(position: [f32; 3], radius: f32, centre: [f32; 3], sphere_radius: f32) -> bool {
+    let dz = position[2] - centre[2];
+    let dy = position[1] - centre[1];
+    let dx = position[0] - centre[0];
+    let reach = radius + sphere_radius;
     reach * reach > (dz * dz + dy * dy) + dx * dx
 }
 
-/// `0x004A66F0` and `0x004A68F0`, the choosing half (`0x4A6777..0x4A6873`): for each light of the visible list, in order:
-/// with queries enabled (bit 4 of the dword at `+0x5E4` of the block at `[0x1176288]`) and a query index, `answer` is asked,
-/// and a light whose query came back `S_OK` with 0 pixels keeps its last visible frame, any other light gets `frame`; a
-/// light last visible more than 3 frames ago (unsigned) is dropped; then `in_range` (`0x4A68F0` only: [`view_light_in_range`];
-/// `0x4A66F0` has none, pass `|_| true`) and `in_frustum` (`0x4A5DC0`) must hold, and a type 2 light joins `points` while there
-/// are fewer than [`VIEW_POINT_LIGHTS`] and a type 3 light joins `spots` while there are fewer than [`VIEW_SPOT_LIGHTS`] (a
-/// passing light of another type, or past a cap, joins nothing).
-pub fn pick_view_lights(
-    lights: &mut [ViewLightCandidate],
+/// `0x004A66F0` and `0x004A68F0`, the choosing half (`0x4A6777..0x4A6873`), run for one draw: for each light of the
+/// visible list, in order: with queries enabled (bit 4 of the dword at `+0x5E4` of the block at `[0x1176288]`) and a
+/// query index, `answer` is asked, and a light whose query came back `S_OK` with 0 pixels (`0x4A67C0..0x4A67D7`)
+/// keeps its last visible frame, any other light gets `frame`; a light last visible more than 3 frames ago (unsigned)
+/// is dropped; then `reaches` (`0x4A68F0` only: [`light_reaches_sphere`]; `0x4A66F0` has none, pass `|_| true`) and
+/// `boxes_meet` (`0x4A5DC0`: a separating-axis test of the light's box against the drawn object's box) must hold, and
+/// a type 2 light joins `points` while there are fewer than [`DRAW_POINT_LIGHTS`] and a type 3 light joins `spots`
+/// while there are fewer than [`DRAW_SPOT_LIGHTS`] (a passing light of another type, or past a cap, joins nothing).
+///
+/// `0x004A66F0`'s caller `0x472A50` runs it once per mesh group, with the group's world matrix and box, for a model
+/// whose `+0x90` is above 10.0.
+pub fn pick_draw_lights(
+    lights: &mut [DrawLightCandidate],
     frame: u32,
     queries_enabled: bool,
     mut answer: impl FnMut(u32) -> QueryAnswer,
-    mut in_range: impl FnMut(usize) -> bool,
-    mut in_frustum: impl FnMut(usize) -> bool,
-) -> ViewLightPick {
-    let mut pick = ViewLightPick::default();
+    mut reaches: impl FnMut(usize) -> bool,
+    mut boxes_meet: impl FnMut(usize) -> bool,
+) -> DrawLightPick {
+    let mut pick = DrawLightPick::default();
     for (i, light) in lights.iter_mut().enumerate() {
         let occluded = match light.query {
             Some(q) if queries_enabled => answer(q) == QueryAnswer::Pixels(0),
@@ -337,12 +346,12 @@ pub fn pick_view_lights(
         if frame.wrapping_sub(light.last_visible_frame) > 3 {
             continue;
         }
-        if !in_range(i) || !in_frustum(i) {
+        if !reaches(i) || !boxes_meet(i) {
             continue;
         }
         match light.kind {
-            2 if pick.points.len() < VIEW_POINT_LIGHTS => pick.points.push(i),
-            3 if pick.spots.len() < VIEW_SPOT_LIGHTS => pick.spots.push(i),
+            2 if pick.points.len() < DRAW_POINT_LIGHTS => pick.points.push(i),
+            3 if pick.spots.len() < DRAW_SPOT_LIGHTS => pick.spots.push(i),
             _ => {}
         }
     }
@@ -351,14 +360,14 @@ pub fn pick_view_lights(
 
 /// `0x004A66F0`, the ring half (`0x4A6873..0x4A68A2`): with nothing picked the result is 1 and the head stays; else the head
 /// (`u16` at `0xFF46D8`) rises by one (wrapping) and the result is the row it was, or 1 when that row is not below
-/// [`VIEW_LIGHT_RING_ROWS`] (no packet is built then). The `bool` says whether a packet is built into the returned row.
-pub fn take_view_light_row(pick: &ViewLightPick, head: &mut u16) -> (u16, bool) {
+/// [`DRAW_LIGHT_RING_ROWS`] (no packet is built then). The `bool` says whether a packet is built into the returned row.
+pub fn take_draw_light_row(pick: &DrawLightPick, head: &mut u16) -> (u16, bool) {
     if pick.points.is_empty() && pick.spots.is_empty() {
         return (1, false);
     }
     let row = *head;
     *head = head.wrapping_add(1);
-    if row >= VIEW_LIGHT_RING_ROWS {
+    if row >= DRAW_LIGHT_RING_ROWS {
         (1, false)
     } else {
         (row, true)
@@ -380,10 +389,10 @@ pub const LIGHT_COUNT_MASKS: [[u32; 4]; 9] = [
     [1, 1, 1, 1],
 ];
 
-/// The `0x2B0`-byte per-view light packet `0x004A66F0` builds (on its stack, then copied into the ring at `0x01815FE0`):
-/// every draw's pixel shader takes its lights from one of these, never from the whole scene.
+/// The `0x2B0`-byte light packet of one draw, which `0x004A66F0` builds on its stack and copies into a row of the ring
+/// at `0x01815FE0`; the draw carries the row number.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LightViewPacket {
+pub struct DrawLightPacket {
     /// `+0x000`: eight point nodes' records (`PointLightNode::record`, the node's `+0x210..+0x240`).
     pub points: [[f32; 12]; 8],
     /// `+0x180`: four spot nodes' records (`SpotLightNode::record`, the node's `+0x220..+0x260`).
@@ -396,12 +405,12 @@ pub struct LightViewPacket {
     pub class: u32,
 }
 
-impl LightViewPacket {
-    /// `0x004A6B60`: copies the records of the eight point and four spot nodes the caller gathered (a slot the view
+impl DrawLightPacket {
+    /// `0x004A6B60`: copies the records of the eight point and four spot nodes the caller gathered (a slot the draw
     /// found no light for holds a placeholder node) and the count masks, and sets the class: with no point light 0 or 2
     /// by whether a spot is counted, with some 1 or 3. Returns `None` when a count is outside the table (`0..=8` points,
     /// `0..=4` spots; `0x004A66F0` caps them there).
-    pub fn pack(points: [[f32; 12]; 8], spots: [[f32; 16]; 4], point_count: i32, spot_count: i32) -> Option<LightViewPacket> {
+    pub fn pack(points: [[f32; 12]; 8], spots: [[f32; 16]; 4], point_count: i32, spot_count: i32) -> Option<DrawLightPacket> {
         let point_mask = *LIGHT_COUNT_MASKS.get(usize::try_from(point_count).ok()?)?;
         if !(0..=4).contains(&spot_count) {
             return None;
@@ -414,7 +423,7 @@ impl LightViewPacket {
         } else {
             1
         };
-        Some(LightViewPacket { points, spots, point_mask, spot_mask, class })
+        Some(DrawLightPacket { points, spots, point_mask, spot_mask, class })
     }
 }
 
