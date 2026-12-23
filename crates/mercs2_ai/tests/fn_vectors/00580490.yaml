@@ -1,0 +1,31 @@
+# 0x580490 mind::Known::stand_from: eax = the eyes, esi = the entry. Writes +0x50..+0x58 (entry +0x08 less the eyes), +0x5C
+#   (the distance) and +0x60 (the distance on the ground); the roots are 0x401740, run as the exe has it.
+# Cases: zero, axis ways, large and seeded ones.
+name: fn_00580490_stand_from
+function: 0x00580490
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: eyes
+    kind: in
+    size: 12
+    reg: eax
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -100, max: 100, default: 0}
+      - {name: y, offset: 4, kind: f32, min: -100, max: 100, default: 0}
+      - {name: z, offset: 8, kind: f32, min: -100, max: 100, default: 0}
+  - name: k
+    kind: inout
+    size: 0x64
+    reg: esi
+    fields:
+      - {name: x, offset: 0x08, kind: f32, min: -100, max: 100, default: 3}
+      - {name: y, offset: 0x0C, kind: f32, min: -100, max: 100, default: 4}
+      - {name: z, offset: 0x10, kind: f32, min: -100, max: 100, default: 12}
+capture: ["out:k"]
+cases:
+  - {}
+  - {k: {x: 0, y: 0, z: 0}}
+  - {k: {x: 1e30, y: 1, z: 1}}
+  - {k: {x: "inf"}}
+generate: {seed: 10, count: 100, edges: true}
