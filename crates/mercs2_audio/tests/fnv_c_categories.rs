@@ -110,48 +110,12 @@ mod support {
 }
 
 use mercs2_audio::categories::{
-    CategoryRecord, CategorySlot, CategoryTable, PendingEntry, PendingQueue, SlotCallees, CATEGORY_SLOT_BYTES, CATEGORY_SLOT_COUNT,
+    CategoryRecord, CategorySlot, CategoryTable, PendingEntry, PendingQueue, CATEGORY_SLOT_BYTES, CATEGORY_SLOT_COUNT,
     PENDING_BUFFER_CAPACITY,
 };
 use mercs2_audio::{CueEntry, SoundDb};
-use support::{decode_calls, floats_agree, is_snan, load, put, returned, stub_decls, word, Call};
-
-/// What the port's items did through the callees the port lacks.
-#[derive(Debug, PartialEq)]
-enum Ev {
-    FadeVolume { record: usize, value: u32 },
-    FadePitch { record: usize, value: u32 },
-    Down { record: usize, guid: u32, level: u32, length: u32 },
-    Up { record: usize, guid: u32, level: u32, length: u32 },
-    SlotLevel { slot: usize, level: u32 },
-    Master,
-}
-
-/// The recording callees: every call is kept.
-struct Recorder {
-    events: Vec<Ev>,
-}
-
-impl SlotCallees for Recorder {
-    fn fade_record_volume(&mut self, record: usize, value: f32) {
-        self.events.push(Ev::FadeVolume { record, value: value.to_bits() });
-    }
-    fn fade_record_pitch(&mut self, record: usize, value: f32) {
-        self.events.push(Ev::FadePitch { record, value: value.to_bits() });
-    }
-    fn fade_down(&mut self, record: usize, guid: u32, level: f32, length: f32) {
-        self.events.push(Ev::Down { record, guid, level: level.to_bits(), length: length.to_bits() });
-    }
-    fn fade_up(&mut self, record: usize, guid: u32, level: f32, length: f32) {
-        self.events.push(Ev::Up { record, guid, level: level.to_bits(), length: length.to_bits() });
-    }
-    fn set_slot_level(&mut self, slot: usize, level: f32) {
-        self.events.push(Ev::SlotLevel { slot, level: level.to_bits() });
-    }
-    fn master_fade(&mut self) {
-        self.events.push(Ev::Master);
-    }
-}
+use mercs2_formats::fn_vectors::Case;
+use support::{decode_calls, floats_agree, is_snan, load, put, returned, stub_decls, word};
 
 /// The port's category table from the exe's captured buffers: `mach` (`+4` slots, `+8` records, `+0xC` count, `+0x10` database
 /// pointer), `recs` (16-byte records), `db` (empty when the pointer was null) and `slots` (empty when the spec has none).
@@ -192,7 +156,7 @@ fn build_table(mach: &[u8], recs: &[u8], db: &[u8], slots: &[u8]) -> CategoryTab
             CategorySlot { words }
         })
         .collect();
-    CategoryTable { db: keys, records, record_base: base, slots }
+    CategoryTable { db: keys, db_table: None, records, record_base: base, slots }
 }
 
 /// The records buffer after the port's work: the input bytes with each record's volume (`+4`) and pitch (`+8`) from the table.
@@ -210,31 +174,50 @@ fn recs_have_snan(recs: &[u8], count: usize) -> bool {
     (0..count.min(recs.len() / 16)).any(|i| is_snan(word(recs, 16 * i + 4)) || is_snan(word(recs, 16 * i + 8)))
 }
 
-/// Check the exe's call list against the port's events. `map` turns one exe call into the event the port should have made;
-/// `None` marks a stub that is not a category callee (the resume stub of a spec).
-fn check_calls(case: u32, calls: &[Call], events: &[Ev], row_has_snan: bool, map: &dyn Fn(&Call) -> Option<Ev>) {
-    let exe: Vec<Ev> = calls.iter().filter_map(map).collect();
-    assert_eq!(exe.len(), events.len(), "case {case}: {} calls in the exe, {} in the port ({events:?})", exe.len(), events.len());
-    for (e, p) in exe.iter().zip(events) {
-        let same = match (e, p) {
-            (Ev::FadeVolume { record: a, value: x }, Ev::FadeVolume { record: b, value: y }) | (Ev::FadePitch { record: a, value: x }, Ev::FadePitch { record: b, value: y }) => {
-                a == b && floats_agree(row_has_snan, *x, *y)
-            }
-            (Ev::Down { record: a, guid: g, level: l, length: n }, Ev::Down { record: b, guid: h, level: m, length: o })
-            | (Ev::Up { record: a, guid: g, level: l, length: n }, Ev::Up { record: b, guid: h, level: m, length: o }) => {
-                a == b && g == h && floats_agree(row_has_snan, *l, *m) && floats_agree(row_has_snan, *n, *o)
-            }
-            (Ev::SlotLevel { slot: a, level: x }, Ev::SlotLevel { slot: b, level: y }) => a == b && floats_agree(row_has_snan, *x, *y),
-            (Ev::Master, Ev::Master) => true,
-            _ => false,
-        };
-        assert!(same, "case {case}: exe {e:?}, port {p:?}");
+/// Words of a slot that hold floats: `+4`, `+8`, `+0x18`, `+0x1C`, `+0x20`, `+0x24`.
+const SLOT_FLOATS: [usize; 6] = [1, 2, 6, 7, 8, 9];
+
+fn float_slot_word(at: usize) -> bool {
+    at >= 4 && SLOT_FLOATS.contains(&((at - 4) % CATEGORY_SLOT_BYTES / 4))
+}
+
+fn float_record_word(at: usize) -> bool {
+    at % 16 == 4 || at % 16 == 8
+}
+
+/// Compare two captured buffers word by word: the offsets `float` names under [`floats_agree`], the rest bit for bit.
+fn same_words(case: u32, what: &str, exe: &[u8], port: &[u8], row_has_snan: bool, float: fn(usize) -> bool) {
+    assert_eq!(exe.len(), port.len(), "case {case}: {what} length");
+    for at in (0..exe.len()).step_by(4) {
+        let (e, p) = (word(exe, at), word(port, at));
+        let agree = if float(at) { floats_agree(row_has_snan, e, p) } else { e == p };
+        assert!(agree, "case {case}: {what}+{at:#X} exe {e:#010X} port {p:#010X}");
     }
 }
 
-/// The record a call's `record` register word names, as an index into the table the exe held at `record_base`.
-fn record_index(word: u32, base: u32) -> usize {
-    (word.wrapping_sub(base) / 16) as usize
+/// Whether the case's slots or records hold a signalling NaN in a float word.
+fn buffers_have_snan(slots: &[u8], recs: &[u8]) -> bool {
+    (0..slots.len() / 4).any(|w| float_slot_word(4 * w) && is_snan(word(slots, 4 * w)))
+        || (0..recs.len() / 4).any(|w| float_record_word(4 * w) && is_snan(word(recs, 4 * w)))
+}
+
+/// The slots buffer and the records buffer the exe left, against the port's table. Returns whether any slot changed.
+fn check_table(c: &Case, table: &CategoryTable, slots: [&[u8]; 2], recs: [&[u8]; 2], scalar_snan: bool) -> bool {
+    let [slots_in, slots_out] = slots;
+    let [recs_in, recs_out] = recs;
+    let snan = scalar_snan || buffers_have_snan(slots_in, recs_in);
+    let mut port_slots = slots_in.to_vec();
+    for (k, slot) in table.slots.iter().enumerate() {
+        for (w, slot_word) in slot.words.iter().enumerate() {
+            put(&mut port_slots, 4 + CATEGORY_SLOT_BYTES * k + 4 * w, *slot_word);
+        }
+    }
+    same_words(c.index, "slots", slots_out, &port_slots, snan, float_slot_word);
+    // A function that leaves the records alone captures none.
+    if !recs_in.is_empty() {
+        same_words(c.index, "records", recs_out, &records_bytes(table, recs_in), snan, float_record_word);
+    }
+    port_slots != slots_in
 }
 
 /// `0x606940` and `0x606990`: the record's volume or pitch times its ancestors', 0.0 or 1.0 when the guid names no record.
@@ -273,50 +256,41 @@ fn fn_00606990_category_pitch() {
     getter_test(include_str!("fn_vectors/00606990.vec"), "0x00606990", true);
 }
 
-/// `0x6069F0` and `0x606A30`: hand the record and the length to the fade start of the volume or the pitch.
-fn start_fade_test(text: &str, function: &str, pitch: bool) {
+/// `0x6069F0` and `0x606A30`: release the named record's volume or pitch fade.
+fn release_test(text: &str, function: &str, pitch: bool) {
     let v = load(text, function);
-    let decls = stub_decls(text);
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
-    let (mut absent, mut called) = (0, 0);
+    let (mut absent, mut released) = (0, 0);
     for c in ok {
-        let table = build_table(&c.inputs[3], &c.inputs[5], &c.inputs[6], &[]);
-        let mut rec = Recorder { events: Vec::new() };
+        let mut table = build_table(&c.inputs[3], &c.inputs[5], &c.inputs[6], &c.inputs[4]);
         let length = c.input_f32(1);
         if pitch {
-            table.start_pitch_fade(c.input_u32(0), length, &mut rec);
+            table.pitch_category_deactivate(c.input_u32(0), length);
         } else {
-            table.start_volume_fade(c.input_u32(0), length, &mut rec);
+            table.category_fade_up(c.input_u32(0), length);
         }
-        let calls = decode_calls(&decls, &c.outputs[1]);
-        let base = table.record_base;
-        let slots = word(&c.inputs[3], 4);
-        check_calls(c.index, &calls, &rec.events, is_snan(length.to_bits()), &|call| {
-            assert_eq!(call.args[1], slots, "case {}: edx is the slots object", c.index);
-            let (record, value) = (record_index(call.args[2], base), call.args[0]);
-            Some(if pitch { Ev::FadePitch { record, value } } else { Ev::FadeVolume { record, value } })
-        });
         assert_eq!(c.outputs[0], c.inputs[3], "case {}: the machine is unchanged", c.index);
-        if calls.is_empty() {
-            absent += 1;
+        let slots = [&c.inputs[4][..], &c.outputs[1][..]];
+        if check_table(c, &table, slots, [&c.inputs[5], &c.outputs[2]], is_snan(length.to_bits())) {
+            released += 1;
         } else {
-            called += 1;
+            absent += 1;
         }
     }
-    assert!(absent > 0 && called > 0, "{absent} without a record, {called} with");
+    assert!(absent > 0 && released > 0, "{absent} with nothing to release, {released} released");
 }
 
-/// `0x6069F0` (`categories.rs`, [`CategoryTable::start_volume_fade`]).
+/// `0x6069F0` (`categories.rs`, [`CategoryTable::category_fade_up`]).
 #[test]
-fn fn_006069f0_start_volume_fade() {
-    start_fade_test(include_str!("fn_vectors/006069f0.vec"), "0x006069f0", false);
+fn fn_006069f0_category_fade_up() {
+    release_test(include_str!("fn_vectors/006069f0.vec"), "0x006069f0", false);
 }
 
-/// `0x606A30` (`categories.rs`, [`CategoryTable::start_pitch_fade`]).
+/// `0x606A30` (`categories.rs`, [`CategoryTable::pitch_category_deactivate`]).
 #[test]
-fn fn_00606a30_start_pitch_fade() {
-    start_fade_test(include_str!("fn_vectors/00606a30.vec"), "0x00606a30", true);
+fn fn_00606a30_pitch_category_deactivate() {
+    release_test(include_str!("fn_vectors/00606a30.vec"), "0x00606a30", true);
 }
 
 /// `0x82E650` (`categories.rs`, [`CategorySlot::init`]): the slot initialiser; the four bytes after the 0x2C-byte slot are untouched.
@@ -341,10 +315,12 @@ fn fn_0082e650_slot_init() {
     }
 }
 
-/// `0x82F770`: the stub of `0x835DA0` answers `remove`; the port's catalog holds one table that [`SoundDb::remove_table`] removes
-/// exactly when `remove` is set. The port resets the slots exactly when the exe does.
+/// The table hash the port's catalog holds in the `0x82F770` tests.
+const TABLE: u32 = 0x1234;
+
+/// `0x82F770` with the stub of `0x835DA0` answering `remove`; the port's catalog holds one table that
+/// [`SoundDb::remove_table`] removes exactly when `remove` is set. The port resets the slots exactly when the exe does.
 fn reset_slots_test(text: &str, remove: bool) {
-    const TABLE: u32 = 0x1234;
     let v = load(text, "0x0082f770");
     let decls = stub_decls(text);
     let (ok, other) = returned(&v);
@@ -352,7 +328,9 @@ fn reset_slots_test(text: &str, remove: bool) {
     let (mut reset, mut kept) = (0, 0);
     for c in ok {
         let mut table = build_table(&c.inputs[0], &[], &[], &c.inputs[1]);
-        table.records = vec![CategoryRecord { parent: None, volume: 0.0, pitch: 0.0, word3: 0 }; word(&c.inputs[0], 0xC) as usize];
+        let count = word(&c.inputs[0], 0xC) as usize;
+        assert!(count <= 2, "case {}: the spec bounds the record count to 2", c.index);
+        table.records = vec![CategoryRecord { parent: None, volume: 0.0, pitch: 0.0, word3: 0 }; count];
         let mut catalog = SoundDb::from_cues(0x1D, vec![CueEntry::routed(7, TABLE, 0)]);
         table.reset_slots(&mut catalog, if remove { TABLE } else { TABLE + 1 });
         assert_eq!(catalog.find_cue(7).is_none(), remove, "case {}: the table is removed exactly when the exe's callee answered AL = 1", c.index);
@@ -381,10 +359,42 @@ fn reset_slots_test(text: &str, remove: bool) {
     }
 }
 
-/// `0x82F770` (`categories.rs`, [`CategoryTable::reset_slots`]): `0x835DA0` removes a table (`AL` = 1).
+/// `0x82F770` (`categories.rs`, [`CategoryTable::reset_slots`]) with the exe's own `0x835DA0`: the machine's `+0xC` and
+/// `+0x10` when the removed table is the category database, and the slots. The destructor and the free are stubbed.
 #[test]
-fn fn_0082f770_reset_slots_table_removed() {
-    reset_slots_test(include_str!("fn_vectors/0082f770.vec"), true);
+fn fn_0082f770_reset_slots_category_database() {
+    let v = load(include_str!("fn_vectors/0082f770.vec"), "0x0082f770");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (v.cases.len(), 0));
+    let (mut not_found, mut database, mut reset, mut kept) = (0, 0, 0, 0);
+    for c in ok {
+        let (mach, data) = (&c.inputs[0], c.input_u32(1));
+        let found = word(&c.inputs[7], 4) == data;
+        let count = word(mach, 0xC) as usize;
+        assert!(count <= 2, "case {}: the spec bounds the record count to 2", c.index);
+        let mut table = build_table(mach, &[], &[], &c.inputs[2]);
+        table.records = vec![CategoryRecord { parent: None, volume: 0.0, pitch: 0.0, word3: 0 }; count];
+        table.db = Some(Vec::new());
+        table.db_table = Some(if word(mach, 0x10) == data { TABLE } else { TABLE + 2 });
+        let mut catalog = SoundDb::from_cues(0x1D, vec![CueEntry::routed(7, TABLE, 0)]);
+        table.reset_slots(&mut catalog, if found { TABLE } else { TABLE + 1 });
+        assert_eq!(catalog.find_cue(7).is_none(), found, "case {}: the table is removed when the exe finds it", c.index);
+        let mut expected_mach = mach.clone();
+        put(&mut expected_mach, 0xC, table.records.len() as u32);
+        if table.db.is_none() {
+            put(&mut expected_mach, 0x10, 0);
+            database += 1;
+        }
+        assert_eq!(c.outputs[0], expected_mach, "case {}: the machine", c.index);
+        not_found += usize::from(!found);
+        let changed = check_table(c, &table, [&c.inputs[2], &c.outputs[1]], [&[], &[]], false);
+        if changed {
+            reset += 1;
+        } else {
+            kept += 1;
+        }
+    }
+    assert!(not_found > 0 && database > 0 && reset > 0 && kept > 0, "{not_found} not found, {database} database, {reset} reset, {kept} kept");
 }
 
 /// `0x82F770` ([`CategoryTable::reset_slots`]): `0x835DA0` removes nothing (`AL` = 0); the slots are left alone.
@@ -394,78 +404,56 @@ fn fn_0082f770_reset_slots_nothing_removed() {
 }
 
 /// `0x82F280` (`categories.rs`, [`CategoryTable::set_volume`]): clamp the level; a record linked from one of the first sixteen
-/// slots hands the level to `0x8303C0`, any other record takes it as its volume.
+/// slots takes the level through `0x8303C0`, any other record takes it as its volume.
 #[test]
 fn fn_0082f280_set_volume() {
-    let text = include_str!("fn_vectors/0082f280.vec");
-    let v = load(text, "0x0082f280");
-    let decls = stub_decls(text);
+    let v = load(include_str!("fn_vectors/0082f280.vec"), "0x0082f280");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
     let (mut absent, mut stored, mut linked) = (0, 0, 0);
-    let mut hit_slots = std::collections::BTreeSet::new();
     for c in ok {
         let mut table = build_table(&c.inputs[0], &c.inputs[4], &c.inputs[5], &c.inputs[3]);
-        let mut rec = Recorder { events: Vec::new() };
         let (guid, level) = (c.input_u32(1), c.input_f32(2));
-        table.set_volume(guid, level, &mut rec);
-        let calls = decode_calls(&decls, &c.outputs[2]);
-        let slots = word(&c.inputs[0], 4);
-        let xmm0 = c.output_u32(3);
-        check_calls(c.index, &calls, &rec.events, false, &|call| {
-            assert_eq!(call.stub, "slotlevel");
-            Some(Ev::SlotLevel { slot: (call.args[0].wrapping_sub(slots).wrapping_sub(4) / CATEGORY_SLOT_BYTES as u32) as usize, level: xmm0 })
+        let slot = table.find_record(guid).map(|i| {
+            let address = table.record_base + 16 * i as u32;
+            table.slots[..16].iter().any(|s| s.words[0] == address)
         });
-        assert_eq!(c.outputs[1], records_bytes(&table, &c.inputs[4]), "case {}: the records", c.index);
+        table.set_volume(guid, level);
         assert_eq!(c.outputs[0], c.inputs[0], "case {}: the machine is unchanged", c.index);
-        match (table.find_record(guid), calls.len()) {
-            (None, _) => absent += 1,
-            (Some(_), 0) => stored += 1,
-            (Some(_), _) => linked += 1,
-        }
-        if let Some(Ev::SlotLevel { slot, .. }) = rec.events.first() {
-            hit_slots.insert(*slot);
+        check_table(c, &table, [&c.inputs[3], &c.outputs[1]], [&c.inputs[4], &c.outputs[2]], is_snan(level.to_bits()));
+        match slot {
+            None => absent += 1,
+            Some(false) => stored += 1,
+            Some(true) => linked += 1,
         }
     }
     assert!(absent > 0 && stored > 0 && linked > 0, "{absent} absent, {stored} stored, {linked} linked");
-    assert_eq!(hit_slots, std::collections::BTreeSet::from([0, 1, 15]), "the slots the tail call was made for (records 1, 3 and 2), slot 15 being the last one searched");
 }
 
-/// `0x82F310` and `0x82F380`: clamp the level, then hand the record, guid, level and length to the fade start.
-fn category_fade_test(text: &str, function: &str, up: bool) {
+/// `0x82F310` and `0x82F380`: clamp the level, then fade the named record's volume or pitch to it.
+fn category_fade_test(text: &str, function: &str, pitch: bool) {
     let v = load(text, function);
-    let decls = stub_decls(text);
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
-    let (mut absent, mut called, mut clamped) = (0, 0, 0);
+    let (mut absent, mut faded, mut clamped) = (0, 0, 0);
     for c in ok {
-        let table = build_table(&c.inputs[0], &c.inputs[5], &c.inputs[6], &[]);
-        let mut rec = Recorder { events: Vec::new() };
+        let mut table = build_table(&c.inputs[0], &c.inputs[5], &c.inputs[6], &c.inputs[4]);
         let (guid, level, length) = (c.input_u32(1), c.input_f32(2), c.input_f32(3));
-        if up {
-            table.category_fade_up(guid, level, length, &mut rec);
+        if pitch {
+            table.pitch_category_activate(guid, level, length);
         } else {
-            table.category_fade_down(guid, level, length, &mut rec);
+            table.category_fade_down(guid, level, length);
         }
-        let calls = decode_calls(&decls, &c.outputs[1]);
-        let (base, slots) = (table.record_base, word(&c.inputs[0], 4));
-        let snan = is_snan(level.to_bits()) || is_snan(length.to_bits());
-        check_calls(c.index, &calls, &rec.events, snan, &|call| {
-            assert_eq!(call.args[4], slots, "case {}: edi is the slots object", c.index);
-            let (record, guid, level, length) = (record_index(call.args[3], base), call.args[0], call.args[1], call.args[2]);
-            Some(if up { Ev::Up { record, guid, level, length } } else { Ev::Down { record, guid, level, length } })
-        });
         assert_eq!(c.outputs[0], c.inputs[0], "case {}: the machine is unchanged", c.index);
-        if calls.is_empty() {
-            absent += 1;
+        let snan = is_snan(level.to_bits()) || is_snan(length.to_bits());
+        if check_table(c, &table, [&c.inputs[4], &c.outputs[1]], [&c.inputs[5], &c.outputs[2]], snan) {
+            faded += 1;
+            clamped += usize::from(!(0.0..=1.0).contains(&level));
         } else {
-            called += 1;
-            if level < 0.0 || level > 1.0 {
-                clamped += 1;
-            }
+            absent += 1;
         }
     }
-    assert!(absent > 0 && called > 0 && clamped > 0, "{absent} without a record, {called} with, {clamped} clamped");
+    assert!(absent > 0 && faded > 0 && clamped > 0, "{absent} without a record, {faded} faded, {clamped} clamped");
 }
 
 /// `0x82F310` (`categories.rs`, [`CategoryTable::category_fade_down`]).
@@ -474,9 +462,9 @@ fn fn_0082f310_category_fade_down() {
     category_fade_test(include_str!("fn_vectors/0082f310.vec"), "0x0082f310", false);
 }
 
-/// `0x82F380` (`categories.rs`, [`CategoryTable::category_fade_up`]).
+/// `0x82F380` (`categories.rs`, [`CategoryTable::pitch_category_activate`]).
 #[test]
-fn fn_0082f380_category_fade_up() {
+fn fn_0082f380_pitch_category_activate() {
     category_fade_test(include_str!("fn_vectors/0082f380.vec"), "0x0082f380", true);
 }
 
@@ -528,17 +516,18 @@ fn fn_00607960_enqueue() {
     assert!(appended > 0 && dropped > 0, "{appended} appended, {dropped} dropped");
 }
 
-/// `0x6079F0` (the per-entry block of `0x6079C0`; `categories.rs`, [`CategoryTable::apply_pending`]): the entry's kind picks the call.
+/// `0x6079F0` (the per-entry block of `0x6079C0`; `categories.rs`, [`CategoryTable::apply_pending`]): the entry's kind picks
+/// what is done.
 #[test]
 fn fn_006079f0_apply_pending() {
-    let text = include_str!("fn_vectors/006079f0.vec");
-    let v = load(text, "0x006079f0");
-    let decls = stub_decls(text);
+    let v = load(include_str!("fn_vectors/006079f0.vec"), "0x006079f0");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
     let mut kinds = [0usize; 9];
     for c in ok {
         let mut table = build_table(&c.inputs[5], &c.inputs[8], &c.inputs[9], &c.inputs[7]);
+        let count = word(&c.inputs[5], 0xC) as usize;
+        assert!(count <= 5, "case {}: the spec bounds the record count", c.index);
         let buf = &c.inputs[10 + (c.input_u32(0) & 1) as usize];
         let off = c.input_u32(1) as usize;
         let entry = PendingEntry {
@@ -547,23 +536,9 @@ fn fn_006079f0_apply_pending() {
             value: f32::from_bits(word(buf, off + 8)),
             length: f32::from_bits(word(buf, off + 12)),
         };
-        let mut rec = Recorder { events: Vec::new() };
-        table.apply_pending(&entry, &mut rec);
-        let calls = decode_calls(&decls, &c.outputs[2]);
-        let (base, slots) = (table.record_base, word(&c.inputs[5], 4));
-        let xmm0 = c.output_u32(3);
+        table.apply_pending(&entry);
         let snan = is_snan(entry.value.to_bits()) || is_snan(entry.length.to_bits());
-        check_calls(c.index, &calls, &rec.events, snan, &|call| match call.stub.as_str() {
-            "resume" => None,
-            "master" => Some(Ev::Master),
-            "slotlevel" => Some(Ev::SlotLevel { slot: (call.args[0].wrapping_sub(slots).wrapping_sub(4) / CATEGORY_SLOT_BYTES as u32) as usize, level: xmm0 }),
-            "fadevol" => Some(Ev::FadeVolume { record: record_index(call.args[2], base), value: call.args[0] }),
-            "fadepitch" => Some(Ev::FadePitch { record: record_index(call.args[2], base), value: call.args[0] }),
-            "down" => Some(Ev::Down { record: record_index(call.args[3], base), guid: call.args[0], level: call.args[1], length: call.args[2] }),
-            "up" => Some(Ev::Up { record: record_index(call.args[3], base), guid: call.args[0], level: call.args[1], length: call.args[2] }),
-            other => panic!("case {}: stub {other}", c.index),
-        });
-        assert_eq!(c.outputs[1], records_bytes(&table, &c.inputs[8]), "case {}: the records", c.index);
+        check_table(c, &table, [&c.inputs[7], &c.outputs[2]], [&c.inputs[8], &c.outputs[1]], snan);
         assert_eq!(c.outputs[0], c.inputs[5], "case {}: the machine is unchanged", c.index);
         kinds[entry.kind.min(8) as usize] += 1;
     }
