@@ -36,6 +36,9 @@ pub struct Part {
     pub paint: Paint,
     pub vertices: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// A line style's triangles (a shape's, a morph's or a drawing's), which the exe draws through a matrix of its own,
+    /// shifted against the fills' (`0x809080`, `0x8092C0`..`0x8092E1`).
+    pub stroke: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -169,7 +172,7 @@ fn fill_part(fill: &Fill, contours: &[Vec<Edge>]) -> Result<Part, String> {
             &mut BuffersBuilder::new(&mut out, |v: FillVertex| v.position().to_array()),
         )
         .map_err(|e| format!("fill tessellation: {e:?}"))?;
-    Ok(Part { paint: paint_of(fill)?, vertices: out.vertices, indices: out.indices })
+    Ok(Part { paint: paint_of(fill)?, vertices: out.vertices, indices: out.indices, stroke: false })
 }
 
 fn stroke_part(line: &Line, runs: &[Vec<Edge>]) -> Result<Part, String> {
@@ -201,7 +204,7 @@ fn stroke_part(line: &Line, runs: &[Vec<Edge>]) -> Result<Part, String> {
         Some(fill) => paint_of(fill)?,
         None => Paint::Solid(line.color),
     };
-    Ok(Part { paint, vertices: out.vertices, indices: out.indices })
+    Ok(Part { paint, vertices: out.vertices, indices: out.indices, stroke: true })
 }
 
 /// The 256 entries of a gradient's color ramp.
@@ -497,6 +500,23 @@ mod tests {
             ],
         };
         assert!((area(&tessellate(&shape).expect("tessellate")[0]) - 2_000.0).abs() < 1.0);
+    }
+
+    /// A shape's and a morph's line parts carry the stroke mark and their fill parts do not (a clip's drawing is a
+    /// shape too, tessellated by the same call).
+    #[test]
+    fn only_line_parts_are_marked_as_strokes() {
+        let line = Line { width: 20, color: [9, 9, 9, 255], start_cap: 0, end_cap: 0, join: 0, miter: 3.0, fill: None, no_close: false };
+        let mut shape = square(None, Some(1));
+        shape.lines = vec![line.clone()];
+        if let Record::Style { line, .. } = &mut shape.records[0] {
+            *line = Some(1);
+        }
+        let marks = |parts: Vec<Part>| parts.iter().map(|p| p.stroke).collect::<Vec<_>>();
+        assert_eq!(marks(tessellate(&shape).expect("tessellate")), [false, true]);
+        let fill = shape.fills[0].clone();
+        let morph = Morph { fills: vec![(fill.clone(), fill)], lines: vec![(line.clone(), line)], start: shape.records.clone(), end: shape.records.clone() };
+        assert_eq!(marks(tessellate_morph(&morph, 30_000).expect("morph")), [false, true]);
     }
 
     #[test]
