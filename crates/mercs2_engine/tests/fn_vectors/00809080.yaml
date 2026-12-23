@@ -1,0 +1,84 @@
+name: "0x809080 GFxMeshSet display: the matrix it hands the renderer for a style group's lines"
+function: 0x00809080
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+max_steps: 20000
+# Reads: edi = the mesh set; arg1 = display context ([0] -> state, [state+0x14] = renderer; +0x20 = viewport pixels per
+# movie pixel, 0x7C921B); arg2 = the shape's matrix (6 f32); arg3 = cxform (+0x18 read when arg4 <= 2); arg4 = int;
+# arg5 = {fill styles, count}; arg6 = -> line styles. Globals: 0xB9B690 (0.0), 0xB9B700 (5.0), 0xBEB53C.
+# 0x807390 (fill group) and 0x807780 (line strip) are stubs; the renderer's +0x1C is SetMatrix, its pointer's 24 bytes
+# recorded. A layer has 0 or 1 fill groups and 0 or 1 line groups: every branch over the matrix is in those four.
+stubs:
+  - {name: set_matrix, convention: thiscall, args: [{name: this}, {name: m, bytes: 24}], returns: 0}
+  - {name: set_cxform, convention: thiscall, args: [{name: this}, {name: cx}], returns: 0}
+  - {name: set_vertex_data, convention: thiscall, args: [{name: this}, {name: a0}, {name: a1}, {name: a2}, {name: a3}], returns: 0}
+  - {name: set_index_data, convention: thiscall, args: [{name: this}, {name: a0}, {name: a1}, {name: a2}, {name: a3}], returns: 0}
+  - {name: fill_group, convention: stdcall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}], returns: 0, at: 0x00807390}
+  - {name: line_group, convention: stdcall, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}], returns: 0, at: 0x00807780}
+args:
+  - {name: ctx, kind: in, size: 0x24, fields: [{name: state, offset: 0, kind: ptr, to: state}, {name: scale, offset: 0x20, kind: f32, min: 0.05, max: 8, default: 1}]}
+  - name: matrix
+    kind: in
+    size: 24
+    fields:
+      - {name: a, offset: 0, kind: f32, min: -4, max: 4, default: 1}
+      - {name: b, offset: 4, kind: f32, min: -4, max: 4, default: 0}
+      - {name: tx, offset: 8, kind: f32, min: -30000, max: 30000, default: 0}
+      - {name: c, offset: 12, kind: f32, min: -4, max: 4, default: 0}
+      - {name: d, offset: 16, kind: f32, min: -4, max: 4, default: 1}
+      - {name: ty, offset: 20, kind: f32, min: -30000, max: 30000, default: 0}
+  - {name: cxform, kind: in, size: 0x20, fields: [{name: alpha_add, offset: 0x18, kind: f32, min: -1, max: 1, default: 0}]}
+  - {name: depth, kind: int, min: 0, max: 4, edges: bounded}
+  - {name: fills, kind: in, size: 8, fields: [{name: base, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: count, offset: 4, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: lines, kind: in, size: 4, fields: [{name: base, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - name: meshset
+    kind: in
+    reg: edi
+    size: 0x54
+    fields:
+      - {name: w0, offset: 0x08, kind: f32, min: 0, max: 100, default: 1}
+      - {name: w1, offset: 0x0C, kind: f32, min: 0, max: 100, default: 1}
+      - {name: unit, offset: 0x10, kind: f32, min: 0.05, max: 40, default: 1}
+      - {name: fill_entries, offset: 0x1C, kind: ptr, to: fill_entries}
+      - {name: fill_total, offset: 0x20, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: strips, offset: 0x28, kind: ptr, to: strips}
+      - {name: strip_total, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: layers, offset: 0x4C, kind: ptr, to: layers}
+      - {name: layer_total, offset: 0x50, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: fill_entries, kind: heap, size: 0x28, fields: [{name: style, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: strips, kind: heap, size: 0x54, fields: [{name: style, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - name: layers
+    kind: heap
+    size: 16
+    fields:
+      - {name: fill_count, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: line_count, offset: 4, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+  - {name: state, kind: heap, size: 0x18, fields: [{name: renderer, offset: 0x14, kind: ptr, to: renderer}]}
+  - {name: renderer, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: set_matrix, offset: 0x1C, kind: stub, to: set_matrix}
+      - {name: set_cxform, offset: 0x24, kind: stub, to: set_cxform}
+      - {name: set_vertex_data, offset: 0x30, kind: stub, to: set_vertex_data}
+      - {name: set_index_data, offset: 0x34, kind: stub, to: set_index_data}
+capture: [calls]
+cases:
+  - {ctx: {scale: "0x3F3B0000"}}
+  - {ctx: {scale: 1}}
+  - {ctx: {scale: 0.5}, matrix: {tx: 100, ty: -100}}
+  - {ctx: {scale: 3}, matrix: {a: 2, b: 0.5, tx: 0.25, c: -0.5, d: -2, ty: -0.25}}
+  - {ctx: {scale: 1.36898398}, matrix: {a: -1, d: -1}}
+  - {ctx: {scale: 1000}, matrix: {tx: 30000, ty: 30000}}
+  - {ctx: {scale: 0.001}}
+  - {ctx: {scale: 0}}
+  - {ctx: {scale: "inf"}, matrix: {tx: "-0", ty: "-0"}}
+  - {ctx: {scale: -1}, matrix: {tx: 5, ty: 5}}
+  - {layers: {fill_count: 1, line_count: 1}, ctx: {scale: 2}, matrix: {tx: 7, ty: 9}}
+  - {layers: {fill_count: 1, line_count: 0}, ctx: {scale: 2}}
+  - {layers: {fill_count: 0, line_count: 0}}
+  - {depth: 0, cxform: {alpha_add: -1}, ctx: {scale: 1.5}}
+  - {depth: 3, meshset: {unit: 20}, ctx: {scale: 1.5}, matrix: {tx: 11, ty: 13}}
+generate: {seed: 809080, count: 60, edges: false}
