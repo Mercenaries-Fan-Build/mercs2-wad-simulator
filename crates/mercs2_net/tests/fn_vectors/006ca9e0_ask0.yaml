@@ -1,0 +1,24 @@
+name: network manager redeem code, 0x6CA9E0, the question box answers 0 (Session::redeem_code)
+function: 0x006ca9e0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# As 006ca9e0_ask1.yaml, the box answering 0: [0x1175FE4] is not written.
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 0, at: 0x00615680}
+  - {name: redeem, convention: stdcall, args: [{name: inner}, {name: code, bytes: 0x80}], returns: 0, at: 0x00846990}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: code, kind: in, size: 0x60}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, min: 0, max: 1, edges: bounded, default: 1}, {name: done, offset: 0x1BD, kind: u8, min: 0, max: 2, edges: bounded, default: 0}]}
+capture: ["mem:0x01175FE4:4", "out:mgr", calls]
+cases:
+  - {mgr: {done: 1}}
+  - {code: "41422d434400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
