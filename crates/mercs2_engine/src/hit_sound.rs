@@ -42,6 +42,9 @@ pub struct SlotEntry {
 /// (and not equal) replaces the entry at the tracked index, and the rescan at the end of `0x5FF9A0` for a new minimum finds no entry below the
 /// old one, so the minimum and its index stay as they were. Read from the decompile; the minimum starts at 0.0 each update, so a
 /// non-negative second float never lowers it: the fourth post in one update replaces entry 0.
+///
+/// The translator holds a second list of the same shape at `+0x10` (minimum `+0x44`, index `+0x48`), which the same reset zeroes:
+/// [`Self::contact`] works on that one.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct HitSoundList {
     entries: Vec<SlotEntry>,
@@ -174,6 +177,9 @@ impl HitSoundList {
     /// (`0x005FDA10`). The sum of the two objects' floats (0.0 for one that is not there)
     /// must be above the list's tracked minimum. A pair with an object of kind 1 (`0x005FD440`) sounds only on its first contact.
     /// The cue the two keys start is posted to the list as `{a, cue, 1 - 5 / (f38 + 5), sum}`. `at` is the port's [`SlotEntry::at`].
+    ///
+    /// `self` is the message block's `+0x10` list, not the `+0x4C` one the runtime holds as `hit_sounds` (the hit ring's posts,
+    /// `0x005FCF61`); `0x005FD920` zeroes both. A caller keeps a separate [`HitSoundList`] for it.
     pub fn contact(&mut self, record: &ContactRecord, at: [f32; 3], source: &mut dyn ContactSource) {
         let a = source.object(record.a);
         let b = source.object(record.b);
