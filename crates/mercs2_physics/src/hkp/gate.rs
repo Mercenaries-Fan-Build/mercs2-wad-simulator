@@ -493,11 +493,15 @@ impl PoweredGates {
     }
 
     /// `0x4101C0`, which `0x4324A0` calls for an entity with a `PoweredGate` row once its bodies are in a world:
-    /// unless the entity has rows already, one for each joint of kind 4 or 7 its instance has. `has_actor` is
-    /// whether the entity has a `PhysicsActor` row (pool `0x17BF888`, a row whose first word is not 0): without one
-    /// the row gets no motor (`0x4108E0`) and no body is woken (`0x410870`).
+    /// unless the entity has rows already, one for each joint of kind 4 or 7 its instance has, with its motor, its
+    /// bodies woken and never to sleep. `has_actor` is whether the entity has a `PhysicsActor` row (pool
+    /// `0x17BF888`, a row whose first word is not 0), whose object is the instance the bodies are read from
+    /// (`0x432740`): without one there are no rows (`0x41020D`–`0x410218`).
+    ///
+    /// `0x432740` also answers nothing for an actor whose vtable `+0xE0` says 1 while the entity's `0x17BF928` row
+    /// has byte `+0x130` set; that is not asked here.
     pub fn create_rows(&mut self, world: &mut HavokWorld, entity: u32, has_actor: bool, model: &ModelPhysics, bodies: &[InstanceBody]) {
-        if self.rows.iter().any(|r| r.entity == entity) {
+        if !has_actor || self.rows.iter().any(|r| r.entity == entity) {
             return;
         }
         // The same walk as the joint loop's, without its test of what body A has (`0x410275`–`0x41031C`).
@@ -510,10 +514,8 @@ impl PoweredGates {
             let mut row = GateRow::new(entity, j.kind, a, b, targets);
             row.joint = Some(joint);
             world.entities.joints[joint].references += 1;
-            if has_actor {
-                self.give_motor(world, key, &mut row);
-                wake_gate(world, a, b);
-            }
+            self.give_motor(world, key, &mut row);
+            wake_gate(world, a, b);
             self.rows.push(row);
             // `0x4102F4`, after each row goes in: `0x5022D0` (body `0x5F86B0`, not read) takes the entity.
             eprintln!("[unported] 0x005022D0: entity 0x{entity:08X} is not registered after its gate row");
