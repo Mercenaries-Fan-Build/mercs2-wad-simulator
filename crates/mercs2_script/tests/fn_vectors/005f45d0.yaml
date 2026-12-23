@@ -1,0 +1,20 @@
+# 0x005F45D0: slot 3 of the Event.TimerRelative vtable 0xBBB4DC, run when the registration fires. thiscall, `ret 8`:
+# the two stack arguments are not read. +0x24 (elapsed) = +0x24 - +0x20 (period), both f32 (SSE `subss`).
+function: 0x005f45d0
+name: fn_005f45d0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: f32, default: 1.0}, {name: f24, offset: 0x24, kind: f32, default: 1.5}]}
+  - {name: a1, kind: int, default: 0}
+  - {name: a2, kind: int, default: 0}
+capture: [this]
+cases:
+  - {}
+  - {ecx: {f20: 0.1, f24: 0.3}}
+  - {ecx: {f20: 0.0, f24: 0.25}}
+  - {ecx: {f20: "-0", f24: "-0"}}
+  - {ecx: {f20: 15.0, f24: 15.016666}}
+  - {ecx: {f20: "inf", f24: "inf"}}
+  - {ecx: {f20: "nan", f24: 1.0}}
+generate: {seed: 13, count: 24, edges: false}
