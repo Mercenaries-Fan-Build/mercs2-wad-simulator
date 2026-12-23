@@ -1,0 +1,59 @@
+# FUN_005C8040 (pc-v10, 0x5C8040..): `Net.SetLastHeroTeleportLocation(x, y, z, yaw)`. With [0xDFBD74] zero it pushes
+# true and reads nothing. Else it reads four numbers (0x59F780; a failed read pushes nil) and calls 0x4B8720 with
+# them. Pushes true. 0x4B8720 is stubbed (it stores the four words and a flag).
+function: 0x005c8040
+name: fn_005c8040
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: set_last_teleport
+    convention: cdecl
+    args:
+      - {name: x}
+      - {name: y}
+      - {name: z}
+      - {name: yaw}
+    returns: 0
+    at: 0x004b8720
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 1
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 1.5}
+      - {name: t1, offset: 4, kind: int, default: 3, edges: none}
+      - {name: y, offset: 8, kind: f32, default: -20.25}
+      - {name: t2, offset: 12, kind: int, default: 3, edges: none}
+      - {name: z, offset: 16, kind: f32, default: 300.0}
+      - {name: t3, offset: 20, kind: int, default: 3, edges: none}
+      - {name: yaw, offset: 24, kind: f32, default: 90.0}
+      - {name: t4, offset: 28, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b74: 1}}
+  - {gate: {b74: 255}, stk: {x: -3800.0, y: 0.0, z: 1e30, yaw: -0.0}}
+  - {gate: {b74: 1}, stk: {t1: 0}}
+  - {gate: {b74: 1}, stk: {t2: 0}}
+  - {gate: {b74: 1}, stk: {t3: 1}}
+  - {gate: {b74: 1}, stk: {t4: 0}}
