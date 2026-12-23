@@ -2,8 +2,12 @@
 
 use mercs2_formats::phy2_wrapper::{JointRecord, Node};
 use mercs2_physics::hkp::body::{instance_body, node_world_matrix, InstanceBody, Matrix};
-use mercs2_physics::hkp::gate::{arrived_event, body_matrix, builder, carried_by_b, command_row, gate_motor, hinge_position, joint_sites, reader_of, row_targets, slider_position, step_row, stuck_event, travel_fraction, unstuck_event, GateRow, JOINT_PRIORITY};
-use mercs2_physics::hkp::Motion;
+use mercs2_physics::hkp::broadphase::Broadphase;
+use mercs2_physics::hkp::gate::{arrived_event, body_matrix, builder, carried_by_b, command_row, gate_motor, hinge_position, joint_sites, reader_of, release_row, row_targets, slider_position, step_row, stuck_event, travel_fraction, unstuck_event, wake_gate, GateRow, JOINT_PRIORITY};
+use mercs2_physics::hkp::input::{CollisionInput, QualityInputs};
+use mercs2_physics::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+use mercs2_physics::hkp::shape::{BoxShape, Convex, RootShape};
+use mercs2_physics::hkp::{Deactivator, HavokWorld, JointData, LimitedHinge, Material, Motion, NoListener, PositionMotor, RigidBody, World, DO_NOT_ACTIVATE};
 
 mod support {
     use mercs2_formats::fn_vectors::{Case, End, Vectors};
@@ -454,6 +458,106 @@ fn fn_005d1a83_closes_a_row() {
         }
         untouched(c.index, (before, after), (inputs(c, 2), data), at);
     }
+}
+
+/// Two free boxes in a world, added asleep, each with spatial deactivation as a built body has (`body.rs`), so
+/// that waking and setting a deactivator both show.
+fn two_bodies() -> (HavokWorld, [usize; 2]) {
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, Broadphase::opening_level());
+    let bodies = [0.0, 10.0].map(|x| {
+        let motion = Motion::new([x, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+        let mut body = RigidBody::new(motion, Material { response_type: 1, friction: 0.5, restitution: 0.0 }, u32::MAX, 0xFFFF);
+        body.set_deactivator(Deactivator::Spatial, None);
+        let e = w.create_entity(body, RootShape::Convex(Convex::Box(BoxShape::new([0.5, 0.5, 0.5, 0.0], 0.0))), 0, 3);
+        w.add_entity(e, DO_NOT_ACTIVATE, &mut NoListener);
+        e
+    });
+    (w, bodies)
+}
+
+/// Whether the body's island is marked active (`activate` `0x8DDA50`, island `+0x26` bits 2-3).
+fn marked(w: &HavokWorld, e: usize) -> bool {
+    let island = w.entities.bodies[e].island().expect("a body in the world has an island");
+    (w.island(island).flags26 >> 2) & 3 != 0
+}
+
+#[test]
+fn fn_00410870_wakes_both_bodies_and_never_lets_body_b_sleep() {
+    let v = load(include_str!("fn_vectors/00410870.vec"), "0x00410870");
+    for c in &v.cases {
+        // The exe's calls on the bodies, in order: (stub, body's tag, argument). Body A's tag is 10, B's 11; 7 is the
+        // stub's answer in place of the protected argument of body A.
+        let exe: Vec<(String, u32, u32)> = v
+            .calls(c.index as usize, 0)
+            .expect("the calls decode")
+            .into_iter()
+            .filter(|k| k.stub == "activate" || k.stub == "deactivator")
+            .map(|k| {
+                let value = if k.stub == "deactivator" { k.args[1].word } else { 0 };
+                (k.stub, word(&k.args[0].bytes, 0), value)
+            })
+            .collect();
+        let want = [("activate", 10, 0), ("deactivator", 10, 7), ("activate", 11, 0), ("deactivator", 11, 1)];
+        assert_eq!(exe, want.map(|(s, b, x)| (s.to_string(), b, x)), "case {}", c.index);
+
+        let (mut w, [a, b]) = two_bodies();
+        assert!(!marked(&w, a) && !marked(&w, b), "both start asleep");
+        assert_ne!(w.entities.bodies[b].motion.deactivation_integrate_counter, 0xFF, "body B can sleep before");
+        wake_gate(&mut w, a, b);
+        assert!(marked(&w, a) && marked(&w, b), "case {}: both woken", c.index);
+        assert_eq!(w.entities.bodies[b].motion.deactivation_integrate_counter, 0xFF, "case {}: body B's deactivator is Never (1)", c.index);
+    }
+}
+
+// OPEN 0x00410870: body A's setDeactivator is missing from the port.
+// The exe (`0x246F9B5`) calls `0x8D52D0` on body A too, between the two activations (the rows above). Its argument
+// comes from a protected call and the harness cannot give it; the dump gives the effect: both live gates' frame bodies
+// (`0x1E427A00`, `0x1D2AEA00`) hold `+0xD9` = 0xFF (Never), while the other fixed bodies beside them (`0x1DF9A600`,
+// `0x1E607000`, `0x1E200400`) hold 0x0F, what spatial deactivation leaves. INFERRED from that: the argument is 1.
+// `wake_gate` leaves body A's deactivator as it was. Body A is fixed in every shipped gate record read, and a fixed
+// body is never put to sleep, so no play effect is known.
+
+#[test]
+fn fn_00410360_drops_the_row_references() {
+    let v = load(include_str!("fn_vectors/00410360.vec"), "0x00410360");
+    let mut freed = [0; 2];
+    for c in &v.cases {
+        let before = inputs(c, 0);
+        assert_ne!(word(before, 4), 0, "every case has an instance");
+        let refs = |i: usize| u16::from_le_bytes([inputs(c, i)[6], inputs(c, i)[7]]);
+        let (instance_refs, motor_refs) = (refs(2), refs(4));
+        assert!((1..=2).contains(&instance_refs) && (1..=3).contains(&motor_refs), "case {}: {instance_refs} {motor_refs}", c.index);
+
+        let (mut w, [a, b]) = two_bodies();
+        let motor = w.entities.create_motor(PositionMotor::new(-1.0, 1.0, 0.6, 1.0, 1.0, 0.1));
+        w.entities.motors[motor].references = motor_refs;
+        let joint = w.entities.create_joint(a, b, JointData::LimitedHinge(LimitedHinge::new()), JOINT_PRIORITY);
+        if instance_refs == 2 {
+            // The world's reference is the second one.
+            w.add_joint(joint, &mut NoListener);
+        }
+        let mut row = GateRow::new(1, 4, a, b, (1.0, 0.0));
+        (row.joint, row.motor) = (Some(joint), Some(motor));
+        release_row(&mut w, &mut row);
+
+        // The exe zeroes the three words and leaves the rest of the row.
+        let after = &c.outputs[0];
+        assert_eq!([word(after, 4), word(after, 8), word(after, 0x14)], [0; 3], "case {}", c.index);
+        assert_eq!(row, GateRow::new(1, 4, a, b, (1.0, 0.0)), "case {}", c.index);
+        // Its destructors, told apart by the object's size word: 0x24 the motor, 0x2C the instance (0xE0 is the data,
+        // which in the port is the record cache's and no row's).
+        let destroyed: Vec<u16> = v.calls(c.index as usize, 1).expect("the calls decode").iter().map(|k| u16::from_le_bytes([k.args[0].bytes[4], k.args[0].bytes[5]])).collect();
+        let motor_left = w.entities.motors.iter().count();
+        assert_eq!(motor_left == 0, destroyed.contains(&0x24), "case {}: motor freed", c.index);
+        if motor_left != 0 {
+            assert_eq!(w.entities.motors[motor].references, motor_refs - 1, "case {}: one reference off the motor", c.index);
+        }
+        let joint_left = w.entities.joints.iter().count();
+        assert_eq!(joint_left == 0, destroyed.contains(&0x2C), "case {}: instance freed", c.index);
+        freed[0] += usize::from(motor_left == 0);
+        freed[1] += usize::from(joint_left == 0);
+    }
+    assert!(freed.iter().all(|&n| n > 0 && n < v.cases.len()), "both arms of both are reached: {freed:?}");
 }
 
 /// The shipped gate models in a world: what the parts do together, on the game's own records.
