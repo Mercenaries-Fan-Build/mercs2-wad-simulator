@@ -1,0 +1,47 @@
+name: the sound command performer's command queue loop, 0x5FD5F0 (part)
+function: 0x005FD5F0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread:
+  tls_array: {0: block}
+# [esp+4] = the performer (+0 its message handle, +4 its command handle), [esp+8] = the gate object; `ret 8`. The function
+# first drains the message queue (0x58C600, stubbed to take nothing: the port runs that half in SoundEvents::perform), then
+# takes commands one at a time (0x58C7C0, run as it is) and hands each to 0x5FD760 (run as it is, with the gate 0x5FD5B0);
+# 0x607510 and 0x5FFF60 are recording stubs. The queue holds up to four commands (0x0122CF20), the reader's bit in the
+# flags deciding which are its own.
+stubs:
+  - {name: messages, convention: stdcall, args: [{name: buffer}], returns: 0, at: 0x0058C600}
+  - {name: request, convention: stdcall, args: [{name: key, reg: eax}, {name: player}, {name: op}, {name: cue}, {name: category}, {name: flag}, {name: param}, {name: value}], returns: 0, at: 0x00607510}
+  - {name: count, convention: stdcall, args: [{name: list}, {name: key}, {name: cue}], returns: 0, at: 0x005FFF60}
+args:
+  - {name: perf, kind: in, size: 0x10, fields: [
+      {name: msg, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none},
+      {name: cmd, offset: 4, kind: int, min: -8, max: 0, default: -1, edges: bounded}]}
+  - {name: gate, kind: in, size: 0x230, fields: [{name: b2, offset: 2, kind: u8, min: 0, max: 1, edges: bounded}, {name: held, offset: 10, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: keep, kind: global, address: 0x0246032C, size: 4, fields: [{name: c, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: none}]}
+  - {name: player, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+  - {name: queue, kind: global, address: 0x0122CEF8, size: 40, fields: [
+      {name: count, offset: 0, kind: int, min: 0, max: 4, default: 3, edges: bounded}, {name: mask, offset: 4, kind: u8, default: 3},
+      {name: p0, offset: 8, kind: int, min: 0, max: 4, default: 3, edges: bounded}, {name: p1, offset: 12, kind: int, min: 0, max: 4, edges: bounded}]}
+  - {name: flags, kind: global, address: 0x0122DD20, size: 4, fields: [
+      {name: f0, offset: 0, kind: u8, default: 1}, {name: f1, offset: 1, kind: u8, default: 3}, {name: f2, offset: 2, kind: u8, default: 1}, {name: f3, offset: 3, kind: u8}]}
+  - {name: slots, kind: global, address: 0x0122CF20, size: 112, fields: [
+      {name: k0, offset: 0x00, kind: int, min: 0, max: 2, default: 0, edges: bounded}, {name: y0, offset: 0x04, kind: int, default: 70}, {name: c0, offset: 0x08, kind: int, min: 0, max: 9, default: 2, edges: bounded}, {name: q0, offset: 0x14, kind: int, default: 9}, {name: f0, offset: 0x18, kind: u8, default: 1},
+      {name: k1, offset: 0x1C, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: y1, offset: 0x20, kind: int, default: 71}, {name: c1, offset: 0x24, kind: int, min: 0, max: 9, default: 6, edges: bounded}, {name: q1, offset: 0x30, kind: int, default: 10}, {name: f1, offset: 0x34, kind: u8},
+      {name: k2, offset: 0x38, kind: int, min: 0, max: 2, default: 0, edges: bounded}, {name: y2, offset: 0x3C, kind: int, default: 72}, {name: c2, offset: 0x40, kind: int, min: 0, max: 9, default: 2, edges: bounded}, {name: q2, offset: 0x4C, kind: int, default: 11},
+      {name: k3, offset: 0x54, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: y3, offset: 0x58, kind: int, default: 73}, {name: c3, offset: 0x5C, kind: int, min: 0, max: 9, default: 2, edges: bounded}, {name: q3, offset: 0x68, kind: int, default: 12}]}
+capture: [calls]
+cases:
+  - {}
+  - {queue: {count: 4, p0: 4}, flags: {f3: 1}}
+  - {queue: {count: 0}}
+  - {perf: {cmd: -2}, queue: {p1: 1}}
+  - {perf: {cmd: -2}, queue: {p1: 0}}
+  - {perf: {cmd: 0}}
+  - {gate: {b2: 1}}
+  - {gate: {held: 1}}
+  - {slots: {q0: 0xBA71C11C, k1: 1}}
+generate: {seed: 6280688, count: 60, edges: true}
