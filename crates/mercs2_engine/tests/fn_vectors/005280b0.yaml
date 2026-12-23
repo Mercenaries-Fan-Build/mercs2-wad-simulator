@@ -1,0 +1,40 @@
+# 0x005280B0 (0x00477820 is `jmp [0x245F040]` to it; called at 0x472B05 for a model whose +0x90 is not above 10.0): the
+# light row of a whole object. ecx = the object, esi = the object + 0x300, [esp+4] = the scene (its light manager at
+# +0x430), ret 4. When the word [esi+0x46] (object +0x346) is not zero it is returned in AX and nothing else happens.
+# Else 0x4A68F0(manager, object + [0x245FF68], object + 0x94) runs with eax = object + 0x84 (the call is made by the
+# push/ret at 0x528103: [0x245A7C8] + [0x6CEB51] = 0x4A68F0, returning to 0x52811D), and its AX is stored in the word
+# (0x52811D: `mov [esi+0x46], ax; ret 4`). 0x4A68F0 is stubbed with a list of answers. [0x245FF68] is 0 in the image and
+# 0x40 in the running game (mid-mission dump): poked. The counter at 0x24F3D60 that the code decrements is SecuROM's own.
+function: 0x005280b0
+name: fn_005280b0
+convention: stdcall
+pops: 4
+fpu_cw: 0x007F
+poke:
+  - {address: 0x0245ff68, bytes: "40000000"}
+  - {address: 0x024f3d60, bytes: "ba010000"}
+stubs:
+  - name: choose
+    convention: stdcall
+    args: [{name: manager}, {name: matrix}, {name: box}, {name: sphere, reg: eax}]
+    # one value, so every call answers it: AX = 1, the row with no light, which is stored like any other; the upper half
+    # of EAX is not part of the answer
+    returns: 0xABCD0001
+    at: 0x004a68f0
+args:
+  - {name: obj, kind: inout, size: 0x400, reg: ecx, fields: [{name: word, offset: 0x346, kind: u16, default: 0}]}
+  - {name: esi, kind: ptr, to: obj, at: 0x300, reg: esi}
+  - {name: scene, kind: int, min: 0x019F0000, max: 0x019F0000, edges: bounded}
+capture: [eax, calls, "out:obj"]
+cases:
+  - {obj: {word: 0}}
+  - {obj: {word: 1}}
+  - {obj: {word: 0}}
+  - {obj: {word: 2}}
+  - {obj: {word: 0x200}}
+  - {obj: {word: 0}}
+  - {obj: {word: 0xffff}}
+  - {obj: {word: 0}}
+  - {obj: {word: 0}}
+  - {obj: {word: 0}}
+generate: {seed: 16, count: 8, edges: true}
