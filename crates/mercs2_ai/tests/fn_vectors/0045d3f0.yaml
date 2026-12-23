@@ -1,0 +1,95 @@
+# 0x45D3F0 ChatterRow::read (post.rs). edi = the stream (position +0x10, data +0x18), two stack words: the row to write
+# and the version (ret 8). Reads six names, the number of lines, then 7 words a line (6 below version 3). Each name is
+# looked up in one of the six tables [0xE8AE00 + 4 * i] (0x100 slots: values from +8, keys from +0x408), which the game's
+# initialiser 0x45B390 fills; here the pointers are poked to the image's addresses of those tables and each table holds
+# only the names of the cases, at key % 0x100 and with the index that name has in the captured game.
+# 0x4F01E0 (a mission's index) is replaced by `mov al,cl; ret 4`, and the allocator 0x84AC20 by one that hands back
+# 0x14D1000. floor (0x407840) is the C runtime's, run from the dump; [0x19F9000] = 1 as captured (cvttsd2si).
+# The data holds eight rows and a case picks one with the stream's position: 0 the first row of the shipped asset
+# 0x741CA6B3 (block 3185 of vz.wad) with three of its lines, 0x70 one line, 0xA8 no line, 0xC4 a count below 0, 0xE0
+# three missions, 0x118 names no table has, 0x150 and 0x1C0 weights and second numbers that are whole, fractions,
+# negative, too large, infinite and NaN. Versions 0 to 3.
+name: fn_0045d3f0
+function: 0x0045d3f0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+poke:
+  - {address: 0x019F9000, bytes: "01000000"}
+  - {address: 0x00E8AE00, bytes: "788F270180972701889F270170872701687F270160772701"}
+  - {address: 0x004F01E0, bytes: "88C8C20400"}
+  - {address: 0x0084AC20, bytes: "B800104D01C3"}
+args:
+  - name: stream
+    kind: in
+    size: 0x20
+    reg: edi
+    fields:
+      - {name: pos, offset: 0x10, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: data, offset: 0x18, kind: ptr, to: data}
+  - {name: data, kind: heap, size: 0x230}
+  - {name: row, kind: out, size: 0x14, fill: 0xCD}
+  - {name: version, kind: int, min: 0, max: 3, default: 3, edges: none}
+  - name: kinds
+    kind: global
+    address: 0x01278F78
+    size: 0x808
+    fields:
+      - {name: v, offset: 0x2FC, kind: int, default: 23, edges: none}
+      - {name: k, offset: 0x6FC, kind: int, default: 0x8AE3D3BD, edges: none}
+  - name: ta
+    kind: global
+    address: 0x01279780
+    size: 0x808
+    fields:
+      - {name: v59, offset: 0x1A4, kind: int, default: 48, edges: none}
+      - {name: k59, offset: 0x5A4, kind: int, default: 0x59409867, edges: none}
+      - {name: v27, offset: 0x0DC, kind: int, default: 60, edges: none}
+      - {name: k27, offset: 0x4DC, kind: int, default: 0x27DE7135, edges: none}
+  - name: tb
+    kind: global
+    address: 0x01279F88
+    size: 0x808
+    fields:
+      - {name: v27, offset: 0x0DC, kind: int, default: 15, edges: none}
+      - {name: k27, offset: 0x4DC, kind: int, default: 0x27DE7135, edges: none}
+  - name: tc
+    kind: global
+    address: 0x01278770
+    size: 0x808
+    fields:
+      - {name: v27, offset: 0x0DC, kind: int, default: 18, edges: none}
+      - {name: k27, offset: 0x4DC, kind: int, default: 0x27DE7135, edges: none}
+  - name: td
+    kind: global
+    address: 0x01277F68
+    size: 0x808
+    fields:
+      - {name: v27, offset: 0x0DC, kind: int, default: 0, edges: none}
+      - {name: k27, offset: 0x4DC, kind: int, default: 0x27DE7135, edges: none}
+  - name: te
+    kind: global
+    address: 0x01277760
+    size: 0x808
+    fields:
+      - {name: v27, offset: 0x0DC, kind: int, default: 0, edges: none}
+      - {name: k27, offset: 0x4DC, kind: int, default: 0x27DE7135, edges: none}
+  - {name: lines, kind: global, address: 0x014D1000, size: 0x40, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: [eax, "out:row", "mem:0x014D1000:0x40"]
+cases:
+  - {stream: {pos: 0}, data: &rows "bdd3e38a679840593571de273571de273571de273571de2703000000bf09e313abaaaa3e000000000000000000000000190000000000c8429838e5098988083e000000000000000000000000190000000000c8424db9e733f0eeee3e000000000000000000000000190000000000c842bdd3e38a679840593571de273571de273571de273571de2701000000bf09e313abaaaa3e000000000000000000000000190000000000c842bdd3e38a679840593571de273571de273571de273571de2700000000bdd3e38a679840593571de273571de273571de273571de27ffffffffbdd3e38a679840593571de273571de273571de273571de270100000011111111cdcccc3d410000004200000043000000010000003333b34278563412000000009999999900000000000000007856341201000000222222220000803f000000000700000000000000000000000000c842bdd3e38a679840593571de273571de273571de273571de270300000001000000000000800000000000000000000000001000000000000080020000000000c0bf0000000000000000000000001000000000004047030000000000807f000000000000000000000000100000000000807fbdd3e38a679840593571de273571de273571de273571de2703000000040000000000c07f00000000000000000000000010000000000000c0050000009a99993e000000000000000000000000100000000100803f06000000f304353f0000000000000000000000001000000000ff7f3f"}
+  - {stream: {pos: 0}, version: 2, data: *rows}
+  - {stream: {pos: 0x70}, data: *rows}
+  - {stream: {pos: 0x70}, version: 2, data: *rows}
+  - {stream: {pos: 0x70}, version: 0, data: *rows}
+  - {stream: {pos: 0xA8}, data: *rows}
+  - {stream: {pos: 0xC4}, data: *rows}
+  - {stream: {pos: 0xE0}, data: *rows}
+  - {stream: {pos: 0x118}, data: *rows}
+  - {stream: {pos: 0x150}, data: *rows}
+  - {stream: {pos: 0x150}, version: 2, data: *rows}
+  - {stream: {pos: 0x1C0}, data: *rows}
+  - {stream: {pos: 0x1C0}, version: 1, data: *rows}
