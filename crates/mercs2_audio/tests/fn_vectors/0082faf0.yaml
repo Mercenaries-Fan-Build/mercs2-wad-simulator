@@ -1,0 +1,21 @@
+name: release a record's volume fade, 0x82FAF0 (FUN_0082faf0, categories::CategoryTable::release_record_volume)
+function: 0x0082FAF0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: edx = the slots object, esi = the record. Stack: [esp+4] = length (f32); `ret 4`. Caller: 0x6069F0. Calls 0x830350.
+# The buffer is filled with 0x11 except the fields: slots 7 and 15 link the record (record 1), slot 23 (the other bank) too.
+# Branches (cases that reach each): the first linked slot: case 0; the later one: case 1; none in the bank: case 2.
+# Control word 0x027F (INFERRED main thread).
+args:
+  - {name: slots, kind: heap, size: 0x584, fill: 0x11, fields: [{name: a7, offset: 0x138, kind: int, min: 0x0E0007A0, max: 0x0E0007A0, edges: none}, {name: v7, offset: 0x13C, kind: f32, min: -1, max: 2, default: 1.0, edges: none}, {name: s7, offset: 0x144, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: k7, offset: 0x148, kind: int, min: 0, max: 0, edges: none}, {name: r7, offset: 0x14C, kind: int, min: -1, max: 3, default: 1, edges: none}, {name: a15, offset: 0x298, kind: int, min: 0x0E0007A0, max: 0x0E0007A0, edges: none}, {name: v15, offset: 0x29C, kind: f32, min: -1, max: 2, default: 0.5, edges: none}, {name: s15, offset: 0x2A4, kind: int, min: 0, max: 3, default: 0, edges: none}, {name: k15, offset: 0x2A8, kind: int, min: 0, max: 0, edges: none}, {name: r15, offset: 0x2AC, kind: int, min: -1, max: 3, default: 1, edges: none}, {name: a23, offset: 0x3F8, kind: ptr, to: recs, at: 0x10}]}
+  - {name: slotp, kind: ptr, to: slots, reg: edx}
+  - {name: record, kind: ptr, to: recs, at: 0x10, reg: esi}
+  - {name: length, kind: f32, min: 0, max: 4}
+  - {name: recs, kind: heap, size: 0x40, fields: [{name: v1, offset: 0x14, kind: f32, min: -1, max: 2}]}
+capture: ["out:slots", "out:recs"]
+cases:
+  - {length: 1.0, recs: {v1: 0.25}}
+  - {length: 1.0, slots: {a7: "0x22222222"}, recs: {v1: 0.25}}
+  - {length: 1.0, slots: {a7: "0x22222222", a15: "0x22222222"}, recs: {v1: 0.25}}
+generate: {seed: 82810, count: 40, edges: true}
