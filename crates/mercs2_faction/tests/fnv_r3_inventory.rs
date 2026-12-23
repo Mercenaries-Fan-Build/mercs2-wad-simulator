@@ -56,9 +56,21 @@ fn fn_006f8ae0_apply_cached_relations_sets_each_pair() {
 
         let mut sets = Vec::new();
         let mut called = None;
-        apply_cached_relations(client, &table, |from, to, value| sets.push((from, to, value)), |module, function| {
-            called = Some((module, function));
-        });
+        // the number of sets the port had made when it asked for the script call: the exe calls after the last one
+        let mut sets_before_call = None;
+        let made = std::cell::Cell::new(0);
+        apply_cached_relations(
+            client,
+            &table,
+            |from, to, value| {
+                sets.push((from, to, value));
+                made.set(made.get() + 1);
+            },
+            |module, function| {
+                called = Some((module, function));
+                sets_before_call = Some(made.get());
+            },
+        );
 
         let calls = &c.outputs[0];
         let n = word(calls, 0) as usize;
@@ -77,6 +89,7 @@ fn fn_006f8ae0_apply_cached_relations_sets_each_pair() {
         }
         clients += 1;
         assert_eq!(sets.len(), RELATION_TABLE_LEN, "case {}: one set per pair", c.index);
+        assert_eq!(sets_before_call, Some(RELATION_TABLE_LEN), "case {}: the script call comes after the last set", c.index);
         assert_eq!(n, 3 * sets.len() + 2, "case {}: two lookups and a set per pair, then the script call", c.index);
         for (k, &(from, to, value)) in sets.iter().enumerate() {
             let key = 4096 + 2 * k as u32;
