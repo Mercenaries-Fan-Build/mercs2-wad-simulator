@@ -287,6 +287,7 @@ fn fn_008332b0_append_pending() {
             None,
         );
         r.append_pending(id);
+        assert_eq!(r.pending.nodes, [tail, id], "case {} the list's order", c.index);
         let new_link = id + PENDING as u32;
         let mut node = r.nodes[&id].as_bytes().to_vec();
         assert_eq!(word(&node, PENDING), 0, "case {} next is the sentinel", c.index);
@@ -391,6 +392,10 @@ fn fn_00833380_release() {
         world.check_node(c, 1, id, &r, &io);
         world.check_node(c, 2, before, &r, &io);
         world.check_node(c, 3, after, &r, &io);
+        // The node is still on the live list when the exe's `before` still names its link as next.
+        let listed = word(&c.outputs[2], LIVE) == id + LIVE as u32;
+        let order = if listed { vec![before, id, after] } else { vec![before, after] };
+        assert_eq!(r.live.nodes, order, "case {} the live list's order", c.index);
         let mut table_want = table_in.clone();
         put(&mut table_want, 0x2C, r.live.count);
         assert_eq!(c.outputs[4], table_want, "case {} table", c.index);
@@ -514,6 +519,50 @@ fn fn_0082d370_request() {
         busy > 0 && older > 0 && newer > 0 && drained > 0 && none > 0,
         "{busy} busy, {older} older, {newer} newer, {drained} drained, {none} none"
     );
+}
+
+/// `0x82D370` on an idle table: both lists empty, the new node linked to each sentinel and read at once.
+#[test]
+fn fn_0082d370_empty_first_request() {
+    let v = load(include_str!("fn_vectors/0082d370_empty.vec"), "0x0082d370");
+    let (mut read, mut none) = (0, 0);
+    for (row, c) in all(&v).into_iter().enumerate() {
+        let (table_in, rec_in, lo, hi, size) = (&c.inputs[0], &c.inputs[1], c.input_u32(2), c.input_u32(3), c.input_u32(4));
+        let (fresh_in, alloc_in, slots_in) = (&c.inputs[5], &c.inputs[6], &c.inputs[7]);
+        let table = word(&c.inputs[9], 0);
+        let fresh = word(slots_in, 0);
+        let world = World::new(table).with(fresh, fresh_in);
+        let mut r = reads(
+            BTreeMap::from([(fresh, world.node(fresh))]),
+            world.list(word(table_in, 0x20), world.live, LIVE, word(table_in, 0x2C)),
+            world.list(word(table_in, 0x30), world.pending, PENDING, word(table_in, 0x3C)),
+            word(table_in, 0x50),
+            allocator(alloc_in, slots_in),
+        );
+        assert!(r.live.nodes.is_empty() && r.pending.nodes.is_empty(), "case {} lists", c.index);
+        let mut io = Io { table, ..Io::default() };
+        let mut refs = u16::from_le_bytes([rec_in[4], rec_in[5]]);
+        let parent = word(&c.inputs[11], 0);
+        let id = r.request(parent, Some(&mut refs), lo, hi, size, &mut io);
+        assert_eq!(id, c.output_u32(0), "case {} node", c.index);
+        assert_eq!(c.outputs[1], world.expect_table(table_in, &r), "case {} table", c.index);
+        let mut rec = rec_in.clone();
+        if id != 0 {
+            rec[4..6].copy_from_slice(&refs.to_le_bytes());
+        }
+        assert_eq!(c.outputs[2], rec, "case {} record", c.index);
+        world.check_node(c, 3, fresh, &r, &io);
+        let (alloc_want, slots_want) = expect_allocator(alloc_in, slots_in, &r.alloc);
+        assert_eq!(c.outputs[4], alloc_want, "case {} allocator", c.index);
+        assert_eq!(c.outputs[5], slots_want, "case {} slots", c.index);
+        assert_calls(&v, row, 6, &io, c.index);
+        if id == 0 {
+            none += 1;
+        } else {
+            read += 1;
+        }
+    }
+    assert!(read > 0 && none > 0, "{read} read, {none} none");
 }
 
 /// `0x82D500`: [`RegionReads::complete`] and the pump it ends in.
