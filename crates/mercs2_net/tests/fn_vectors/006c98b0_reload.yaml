@@ -1,0 +1,30 @@
+name: network manager hosting request, 0x6C98B0, with [0x1176054] changed while 0x841370 runs (Session::host_game)
+function: 0x006c98b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 006c98b0_copy.yaml with the callee 0x841370 replaced, not by a recording stub, but by code that stores the address of a
+# second game block (0x17C0E20) in [0x1176054] and returns 1 popping its six words:
+#   mov dword ptr [0x01176054], 0x017C0E20 ; mov al, 1 ; ret 0x18
+# The first block is filled with 0x33, the second with 0x77, so each word of the block at +0xD9C8 shows which pointer the
+# exe read it through: +0x61 and +0xB5 the old one (esi, edi), +0x2C, +0x30 and +0x28 the reloaded one (0x6C99B1).
+imports: auto
+poke:
+  - {address: 0x00841370, bytes: "C70554601701200E7C01B001C21800"}
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: h}, {name: i}], returns: 0, at: 0x00615680}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: rec, kind: in, size: 0xCC, fill: 0x61, fields: [{name: z7f, offset: 0x7F, kind: u8, default: 0}, {name: zbf, offset: 0xBF, kind: u8, default: 0}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: game, kind: heap, size: 0xC0, fill: 0x33}
+  - {name: game2, kind: global, address: 0x017C0E20, size: 0xC0, fill: 0x77}
+  - {name: g_gp, kind: global, address: 0x01176054, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: game}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_c365, kind: global, address: 0x00DFC365, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0x9C}]}
+  - {name: mgr, kind: inout, size: 0xDA70, reg: edx, fill: 0, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, default: 1}]}
+capture: ["out:mgr", calls]
+cases:
+  - {}
