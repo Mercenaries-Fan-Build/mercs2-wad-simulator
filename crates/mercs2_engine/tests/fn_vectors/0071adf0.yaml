@@ -1,0 +1,39 @@
+# 0x71ADF0 (stack: [esp+4] = the camera, [esp+8] = dt; RET 8): the update of the camera's control points and field of view.
+# This spec is for the field of view (0x71BA63..0x71BAB2): [cam+0x5E8] = 0x714D90(x = [cam+0x5E8], target = w * [0xBEAE2C],
+# k = [0xB9776C] in xmm0, dt in xmm2), where w = [cam+0x9FC] with the byte [cam+0x7DD] set, else [cam+0x9F8].
+# The function runs whole. The pool lookup 0x5857E0 is a stub answering NULL (no actor, no 0x17BF4C8 record), so the control
+# points take the default row and the field of view's instructions follow the common join; its other callees (0x401740,
+# 0x401750, 0x70CCA0, 0x714D90, 0x71F120, the msvcr80 call 0xA74BA6) run as the game's code. Branches of the field of view
+# part: Crouch byte 0 and not 0, both reached. The words the function writes elsewhere (+0x718..+0x75F, +0x7A0..+0x7AF) are
+# captured with the buffer and NOT compared by the test.
+# Main thread, fpu_cw 0x027F (the one caller read: the camera's update 0x71DC40, 0x71DD86).
+function: 0x0071adf0
+name: fn_0071adf0_field_of_view
+convention: stdcall
+fpu_cw: 0x027F
+max_steps: 3000000
+imports: auto
+libraries: [msvcr80.dll]
+stubs:
+  - {name: pool_row, convention: cdecl, args: [], returns: 0, at: 0x005857E0}
+args:
+  - name: camera
+    kind: inout
+    size: 0xA00
+    fields:
+      - {name: handle, offset: 0x20, kind: int, default: 9, edges: none}
+      - {name: fov, offset: 0x5E8, kind: f32, default: 0.95974994, min: 0.2, max: 1.6}
+      - {name: crouch, offset: 0x7DD, kind: u8, min: 0, max: 255, edges: bounded, default: 0}
+      - {name: stand_scale, offset: 0x9F8, kind: f32, default: 1.0, min: 0.3, max: 1.2}
+      - {name: crouch_scale, offset: 0x9FC, kind: f32, default: 0.75, min: 0.3, max: 1.0}
+  - {name: dt, kind: f32, default: 0.016666668, min: 0.001, max: 0.1}
+capture: ["out:camera"]
+cases:
+  - {}
+  - {camera: {crouch: 1}}
+  - {camera: {crouch: 1, crouch_scale: 0.5}, dt: 0.0333333}
+  - {camera: {crouch: 1, crouch_scale: 0.4}, dt: 0.0083333}
+  - {camera: {crouch: 255, crouch_scale: 0.9, fov: 0.4}, dt: 0.1}
+  - {camera: {stand_scale: 1.0, fov: 0.719812}, dt: 0.016666668}
+  - {camera: {crouch: 1, fov: 0.719812}, dt: 20.0}
+generate: {seed: 9, count: 14, edges: true}
