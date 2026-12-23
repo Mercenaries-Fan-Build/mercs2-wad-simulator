@@ -1,0 +1,44 @@
+name: a guided weapon gets its lock row, 0x669190 (FUN_00669190, homing::add_lock_row)
+function: 0x00669190
+convention: stdcall
+fpu_cw: 0x027F
+# Stack: the weapon. Runs as the exe's own bytes: 0x52CAB0.
+# Replaced: 0x5857E0 (ecx = container, eax = key; recorded) answers [0x1100060] for WeaponProjectileBase 0x17BC778 and
+# [0x1100064] otherwise; 0x64A600 (the insert into 0x17BF6C0) adds [0x1100080] to the pool's count [0x17BF6C4] and is
+# recorded with the 0x54 row bytes; 0x665590 (the attach report) recorded.
+# Cases: 1 a guided ammo; 2 no HomingProjectile record: nothing; 3 a new row: the count and report; 4 a new row with
+# [0xCFB58A] clear; 5-8 NaN, infinite and negative words.
+poke:
+  - {address: 0x005857E0, bytes: "81F978C77B01750BE813A8C70CA160001001C3E808A8C70CA164001001C3"}
+  - {address: 0x0064A600, bytes: "A1800010010105C4F67B01E9005ABB0C"}
+stubs:
+  - {name: row, convention: cdecl, args: [{name: container, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: insert, convention: stdcall, args: [{name: key}, {name: row, bytes: 0x54}, {name: pool, reg: edi}], returns: 0}
+  - {name: report, at: 0x00665590, convention: cdecl, args: [{name: guid}, {name: id}], returns: 0}
+args:
+  - {name: weapon, kind: int, min: 0x21, max: 0x80000021, edges: none}
+  - {name: wpb, kind: heap, size: 0x0C, fields: [{name: ammo, offset: 8, kind: int, min: 0x40, max: 0x7000, edges: none}]}
+  - name: rec
+    kind: heap
+    size: 0x0C
+    fields:
+      - {name: turn, offset: 0, kind: f32, min: -720, max: 720, default: 90.0}
+      - {name: angle, offset: 4, kind: f32, min: -360, max: 360, default: 60.0}
+      - {name: radius, offset: 8, kind: f32, min: -30, max: 30, default: 5.0}
+  - {name: found1, kind: global, address: 0x01100060, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: wpb}]}
+  - {name: found2, kind: global, address: 0x01100064, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: rec}]}
+  - {name: added, kind: global, address: 0x01100080, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: listening, kind: global, address: 0x00CFB58A, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, edges: none}]}
+  - {name: gen0, kind: global, address: 0x017BE660, size: 4, fields: [{name: v, offset: 0, kind: int, min: 5, max: 5, edges: none}]}
+  - {name: gen1, kind: global, address: 0x017BEC50, size: 4, fields: [{name: v, offset: 0, kind: int, min: 7, max: 7, edges: none}]}
+capture: [calls]
+cases:
+  - {}
+  - {rec: null}
+  - {rec: null, weapon: 0x55, added: {v: 1}}
+  - {added: {v: 1}}
+  - {added: {v: 1}, listening: {v: 0}}
+  - {rec: {turn: "nan", angle: "inf", radius: "-inf"}}
+  - {rec: {turn: "inf", angle: "nan", radius: "nan"}}
+  - {rec: {turn: "-0", angle: "-0", radius: "-0"}}
+generate: {seed: 19, count: 60, edges: false}
