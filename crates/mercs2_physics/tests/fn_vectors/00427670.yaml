@@ -1,0 +1,75 @@
+# 0x427670 (eax = the entity, ecx = the contact record; [esp+4] actor, +8 impulse out, +0xC position out; ret 0xC): the push of a
+# character on a body with a mass of its own (push_on_massed_body). al = whether there is one.
+# Reads: record +0..+8 position, +0x10..+0x18 normal; entity +0x8 world (gravity +0x10), +0xD0 motion (virtual +0x28 pinned to the
+# sphere's getInertiaInvWorld 0x8F5780), +0x130 centre of mass, +0x19C inverse mass, +0x1A0 / +0x1B0 velocities, +0x74 properties
+# (0x427610 reads property 0x2009); actor +0x2B0 the proxy (velocity +0x10 through 0x94DBC0, mass +0x70); dt [0x1175A90].
+function: 0x00427670
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+args:
+  - {name: body, kind: in, size: 0x200, reg: eax, fields: [
+      {name: world, offset: 0x08, kind: ptr, to: world},
+      {name: props, offset: 0x74, kind: ptr, to: props},
+      {name: nprops, offset: 0x78, kind: int, min: 0, max: 1, edges: none},
+      {name: motion_vt, offset: 0xD0, kind: ptr, to: mvt},
+      {name: cx, offset: 0x130, kind: f32, min: -3, max: 3},
+      {name: cy, offset: 0x134, kind: f32, min: -3, max: 3},
+      {name: cz, offset: 0x138, kind: f32, min: -3, max: 3},
+      {name: inertia, offset: 0x190, kind: f32, min: 0.001, max: 2, default: 0.5},
+      {name: invmass, offset: 0x19C, kind: f32, min: 0.001, max: 2, default: 0.25},
+      {name: vx, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: vy, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: vz, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: wx, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: wy, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: wz, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+  - {name: rec, kind: in, size: 0x20, reg: ecx, fields: [
+      {name: px, offset: 0x00, kind: f32, min: -3, max: 3},
+      {name: py, offset: 0x04, kind: f32, min: -3, max: 3},
+      {name: pz, offset: 0x08, kind: f32, min: -3, max: 3},
+      {name: nx, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: ny, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: nz, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: nw, offset: 0x1C, kind: f32, min: -1, max: 1}]}
+  - {name: actor, kind: in, size: 0x2B4, fields: [{name: proxy, offset: 0x2B0, kind: ptr, to: proxy}]}
+  - {name: impulse, kind: inout, size: 0x10, fields: [
+      {name: a, offset: 0, kind: int}, {name: b, offset: 4, kind: int}, {name: c, offset: 8, kind: int}, {name: d, offset: 12, kind: int}]}
+  - {name: at, kind: inout, size: 0x10, fields: [
+      {name: a, offset: 0, kind: int}, {name: b, offset: 4, kind: int}, {name: c, offset: 8, kind: int}, {name: d, offset: 12, kind: int}]}
+  - {name: world, kind: heap, size: 0x20, fields: [
+      {name: gx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: gy, offset: 0x14, kind: f32, min: -20, max: 0, default: -9.8},
+      {name: gz, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: props, kind: heap, size: 0x10, fields: [
+      {name: k, offset: 0x00, kind: int, min: 0x2009, max: 0x2009, edges: none},
+      {name: v, offset: 0x08, kind: int, min: 0, max: 0x43000000, edges: none}]}
+  - {name: mvt, kind: heap, size: 0x40, fields: [{name: s28, offset: 0x28, kind: int, min: 0x8F5780, max: 0x8F5780, edges: none}]}
+  - {name: proxy, kind: heap, size: 0x80, fields: [
+      {name: vx, offset: 0x10, kind: f32, min: -5, max: 5},
+      {name: vy, offset: 0x14, kind: f32, min: -5, max: 5},
+      {name: vz, offset: 0x18, kind: f32, min: -5, max: 5},
+      {name: mass, offset: 0x70, kind: f32, min: 0, max: 200, default: 100.0}]}
+  - {name: dt, kind: global, address: 0x01175A90, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0.001, max: 0.05, default: 0.016}]}
+  - {name: forced, kind: global, address: 0x00D2D8B4, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -1, max: -1, default: -1.0, edges: none}]}
+capture: [eax, "out:impulse", "out:at"]
+cases:
+  - {dt: {v: 0.0}}
+  - {dt: {v: "-0"}}
+  - {dt: {v: "nan"}, body: {vy: 2.0}, rec: {ny: 1.0}}
+  - {body: {vy: 2.0, cx: 0.5, cz: -0.25, nprops: 0}, rec: {ny: 1.0, px: 1.0}}
+  - {body: {vy: 2.0, nprops: 1, cx: 0.5}, props: {v: 0}, rec: {ny: 1.0}}
+  - {body: {vy: 2.0, nprops: 1, cx: 0.5}, props: {v: 0x3F800000}, rec: {ny: 1.0, nx: 0.3}}
+  - {body: {vy: 2.0, nprops: 1}, props: {v: 0x43000000}, rec: {ny: 1.0}}
+  - {body: {vy: 2.0, nprops: 1}, props: {v: 0xC0000000}, rec: {ny: 1.0}}
+  - {body: {vy: -2.0, nprops: 1}, props: {v: 0x40000000}, rec: {ny: 1.0}}
+  - {body: {vy: -2.0}, rec: {ny: 1.0}}
+  - {body: {vy: 0.0, vx: 0.0, vz: 0.0, wx: 0.0, wy: 0.0, wz: 0.0}, proxy: {vx: 0.0, vy: 0.0, vz: 0.0}, rec: {ny: 1.0}}
+  - {body: {vy: 0.00001, vx: 0.0, vz: 0.0, wx: 0.0, wy: 0.0, wz: 0.0}, proxy: {vx: 0.0, vy: 0.0, vz: 0.0}, rec: {nx: 0.0, ny: 1.0, nz: 0.0}}
+  - {body: {vy: 2.0}, rec: {ny: 1.0}, world: {gy: 9.8}}
+  - {body: {vy: 2.0}, rec: {ny: "nan"}}
+  - {body: {vy: 2.0}, rec: {ny: 1.0, px: "inf"}}
+  - {body: {vy: 2.0, invmass: "0x7F800001"}, rec: {ny: 1.0}}
+generate: {seed: 9, count: 80, edges: false}
