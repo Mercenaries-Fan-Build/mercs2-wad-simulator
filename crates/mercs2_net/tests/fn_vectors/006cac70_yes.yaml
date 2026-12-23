@@ -15,7 +15,8 @@ stubs:
   - {name: text, convention: cdecl, args: [{name: hash}], returns: 0x00ABC123, at: 0x00464230}
   - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
   - {name: invoke, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
-  - {name: start, convention: cdecl, args: [{name: eax, reg: eax}, {name: tr, reg: esi}], returns: 0, at: 0x00847760}
+  # 0x847760 takes eax alone (it overwrites esi with it at 0x847773)
+  - {name: start, convention: cdecl, args: [{name: eax, reg: eax}], returns: 0, at: 0x00847760}
   - {name: leave, convention: cdecl, args: [{name: tr, reg: esi}], returns: 0, at: 0x00841330}
   - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
 args:
