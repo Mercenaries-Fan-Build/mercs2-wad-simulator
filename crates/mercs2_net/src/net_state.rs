@@ -329,7 +329,7 @@ impl TransformCache {
             return;
         }
         let Some(rec) = self.pool.get_mut((value - 1) as usize) else {
-            println!("[unported] 0x006C6760 record handle {value} of key 0x{key:08X} is outside the pool: left alone");
+            println!("net state: 0x6C6760 record handle {value} of key 0x{key:08X} is outside the pool: left alone");
             return;
         };
         rec.key = 0;
@@ -353,7 +353,7 @@ impl TransformCache {
         for i in 0..sends {
             let handle = self.pend[i];
             let Some(rec) = self.pool.get(handle as usize).copied() else {
-                println!("[unported] 0x006C67F0 pending handle {handle} is outside the pool: not sent");
+                println!("net state: 0x6C67F0 pending handle {handle} is outside the pool: not sent");
                 return;
             };
             let source = (rec.flag_18 == 0).then(|| {
@@ -393,7 +393,7 @@ impl TransformCache {
         }
         let row = host.row_word(id);
         let Some(rec) = self.pool.get_mut((value - 1) as usize) else {
-            println!("[unported] 0x006C6910 record handle {value} of id 0x{id:08X} is outside the pool: left alone");
+            println!("net state: 0x6C6910 record handle {value} of id 0x{id:08X} is outside the pool: left alone");
             return;
         };
         let expected = host.expected_words(&rec.body);
@@ -696,7 +696,7 @@ impl NetStateTable {
         }
         let index = self.find_slot(key, cursor);
         let Some(slot) = self.slots.get_mut(usize::from(index)) else {
-            println!("[unported] 0x006C7390 cursor {index} is past the 902 slots: the exe writes beyond the table");
+            println!("net state: 0x6C7390 cursor {index} is past the 902 slots: the exe writes beyond the table");
             return;
         };
         if slot.key == key && slot.flags & 0x7 == 0 && slot.flags & 0x8 != 0 {
@@ -751,12 +751,12 @@ impl NetStateTable {
             return;
         }
         if usize::from(message.id) >= self.slots.len() {
-            println!("[unported] 0x006C77B0 message id {} is past the 902 slots: the exe calls through what lies there", message.id);
+            println!("net state: 0x6C77B0 message id {} is past the 902 slots: the exe calls through what lies there", message.id);
             return;
         }
         host.slot_receive(u32::from(message.id), message);
         let Some(slot) = self.slots.get_mut(usize::from(message.id)) else {
-            println!("[unported] 0x006C77B0 message id {} is past the 902 slots after the call", message.id);
+            println!("net state: 0x6C77B0 message id {} is past the 902 slots after the call", message.id);
             return;
         };
         slot.flags_12 &= !0x20;
