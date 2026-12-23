@@ -1,0 +1,38 @@
+# 0x5734C0 RemarkBoxes::store_urgent (post.rs). ecx = a message (48 bytes), eax = the mind: the 48 bytes go to mind
+# +0x17F4 and the byte +0x1824 becomes 1, whatever was there.
+name: fn_005734c0
+function: 0x005734c0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: message
+    kind: global
+    address: 0x017C9000
+    size: 48
+    fields:
+      - {name: w0, offset: 0, kind: int}
+      - {name: w1, offset: 4, kind: int}
+      - {name: w2, offset: 8, kind: int}
+      - {name: w3, offset: 12, kind: int}
+      - {name: w4, offset: 16, kind: int}
+      - {name: w5, offset: 20, kind: int}
+      - {name: w6, offset: 24, kind: int}
+      - {name: w7, offset: 28, kind: int}
+      - {name: w8, offset: 32, kind: int}
+      - {name: w9, offset: 36, kind: int}
+      - {name: w10, offset: 40, kind: int}
+      - {name: w11, offset: 44, kind: int}
+  - name: box
+    kind: global
+    address: 0x017CB7F4
+    size: 52
+    fields:
+      - {name: b0, offset: 0, kind: int}
+      - {name: waiting, offset: 48, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - {name: record, kind: int, reg: ecx, min: 0x017C9000, max: 0x017C9000, default: 0x017C9000, edges: none}
+  - {name: mind, kind: int, reg: eax, min: 0x017CA000, max: 0x017CA000, default: 0x017CA000, edges: none}
+capture: ["mem:0x017CB7F4:52"]
+cases:
+  - {}
+  - {box: {waiting: 1}}
+generate: {seed: 133, count: 24}
