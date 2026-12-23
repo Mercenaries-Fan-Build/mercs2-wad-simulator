@@ -1,0 +1,34 @@
+name: "The character proxy's phantom remove, 0x42CE30: take the listener in edi out of the +0x8C array of the phantom in eax and shift the rest down"
+function: 0x0042ce30
+convention: stdcall
+pops: 0
+# fpu_cw 0x027F: integer code only.
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x42CE30..0x42CE8B): eax = the phantom; [eax+0x8C] = data, [eax+0x90] = count; edi = the
+# listener. The first equal entry is found from 0 (index -1 when absent), count -= 1, and every entry from the index up to
+# the new count takes its right neighbour. For an absent listener data[-1] = data[0] is written too (the array sits 4 bytes
+# into its buffer). Callers: 0x42CB90 and 0x42E4B0 (main thread).
+args:
+  - {name: this, kind: inout, reg: eax, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: arr, at: 4},
+      {name: count, offset: 0x90, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: listener, kind: int, reg: edi, min: 1, max: 4, edges: bounded}
+  - {name: arr, kind: heap, size: 0x24, fields: [
+      {name: before, offset: 0x00, kind: int, min: 0, max: 0},
+      {name: a0, offset: 0x04, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a1, offset: 0x08, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a2, offset: 0x0C, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a3, offset: 0x10, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a4, offset: 0x14, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a5, offset: 0x18, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a6, offset: 0x1C, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a7, offset: 0x20, kind: int, min: 1, max: 4, edges: bounded}]}
+capture: ["out:this", "out:arr"]
+cases:
+  - {this: {count: 0}, listener: 2}
+  - {this: {count: 1}, listener: 3, arr: {a0: 3}}
+  - {this: {count: 1}, listener: 3, arr: {a0: 4}}
+  - {this: {count: 8}, listener: 4, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 8}, listener: 1, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 5}, listener: 3, arr: {a0: 1, a1: 2, a2: 4, a3: 4, a4: 3, a5: 9, a6: 9, a7: 9}}
+generate: {seed: 3, count: 60, edges: false}
