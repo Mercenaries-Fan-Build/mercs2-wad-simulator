@@ -30,23 +30,30 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "SetUseBriefingLOD", corpus_calls: 4 },
 ];
 
-/// Facial animation driver. The engine doesn't drive face anim in the reimpl, so every cfunc is a
-/// faithful no-op (`GetTranslationForStanceAndAction` returns nil — no translation). The scripts
-/// call it as `Animation.*` from the briefings (`mrxbriefing`, `mrxstarter`) and the hijack scenes
-/// (`mrxactionhijack`).
+/// Facial animation. The scripts call it as `Animation.*` from the briefings (`mrxbriefing`, `mrxstarter`) and the
+/// hijack scenes (`mrxactionhijack`): the sets bound to a speaker's face and the anims played on it
+/// (`GetTranslationForStanceAndAction` returns nil — no translation).
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
-    // Facial anim set binding + current expression → real per-face host state (the facial-anim playback
-    // is a render/anim-channel concern; the bound set + current expression are engine state).
     let h = host.clone();
-    b.real("BindFaceAnimSet", lua.create_function(move |_, (g, set): (Guid, String)| { h.borrow_mut().face_bind_anim_set(g.raw(), Some(&set)); Ok(()) })?)?;
+    // Without a guid or a set name both answer nil (`0x5ADA90`, `0x5ADC10`): `mrxbriefing` passes the guid of an
+    // actor it may not find.
+    b.real("BindFaceAnimSet", lua.create_function(move |_, (g, set): (Option<Guid>, Option<String>)| {
+        Ok(g.zip(set).map(|(g, set)| h.borrow_mut().face_bind_anim_set(g.raw(), &set)))
+    })?)?;
     let h = host.clone();
-    b.real("UnbindFaceAnimSet", lua.create_function(move |_, g: Guid| { h.borrow_mut().face_bind_anim_set(g.raw(), None); Ok(()) })?)?;
+    b.real("UnbindFaceAnimSet", lua.create_function(move |_, (g, set): (Option<Guid>, Option<String>)| {
+        Ok(g.zip(set).map(|(g, set)| h.borrow_mut().face_unbind_anim_set(g.raw(), &set)))
+    })?)?;
     let h = host.clone();
     b.real("PlayFaceAnim", lua.create_function(move |_, (g, name): (Guid, String)| { h.borrow_mut().face_play(g.raw(), &name); Ok(()) })?)?;
-    let h = host.clone();
-    b.real("PlayFacialExpression", lua.create_function(move |_, (g, name): (Guid, String)| { h.borrow_mut().face_play(g.raw(), &name); Ok(()) })?)?;
+    // `0x5ADE80` posts its expression through `0x4F2280`, not to the face component.
+    b.real("PlayFacialExpression", lua.create_function(|_, _: MultiValue| {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| println!("[unported] 0x005ADE80 Animation.PlayFacialExpression: its message through 0x4F2280 is not ported"));
+        Ok(())
+    })?)?;
 
     // Stance/action translation table → nil until the anim DB is wired (faithful getter); briefing-LOD
     // toggle → recorded Face command.
