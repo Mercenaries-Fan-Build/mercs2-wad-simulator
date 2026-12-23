@@ -1,0 +1,32 @@
+name: network manager sign-in result, 0x6CAC70, the box and the text lookup answer 0 (Session::sign_in_result)
+function: 0x006cac70
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# As 006cac70_yes.yaml with 0x464230 and 0x615680 answering 0.
+stubs:
+  - {name: close, convention: cdecl, args: [], returns: 0, at: 0x006158C0}
+  - {name: text, convention: cdecl, args: [{name: hash}], returns: 0, at: 0x00464230}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: invoke, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+  - {name: start, convention: cdecl, args: [{name: eax, reg: eax}, {name: tr, reg: esi}], returns: 0, at: 0x00847760}
+  - {name: leave, convention: cdecl, args: [{name: tr, reg: esi}], returns: 0, at: 0x00841330}
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 0, at: 0x00615680}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: a0, kind: in, size: 0x10, fields: [{name: b, offset: 0, kind: u8, default: 1}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: ph, offset: 0x1C, kind: int, default: 7}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_8a, kind: global, address: 0x00DFBD8A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 3}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_15c, kind: global, address: 0x014CF384, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_f139, kind: global, address: 0x014DE361, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xAA}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x014CF380:1", "mem:0x014CF384:1", "mem:0x014DE361:1", "mem:0x01175FE4:4", "out:trn", "mem:0x0F0EFFE8:0x10", calls]
+cases:
+  - {}
+  - {a0: {b: 0}}
