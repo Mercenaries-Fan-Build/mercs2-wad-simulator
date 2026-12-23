@@ -1,0 +1,10 @@
+name: owed masks cleared, 0x6F8D10 (FactionSync::clear_owed)
+function: 0x006f8d10
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: masks, kind: global, address: 0x00EDAD24, size: 5, fill: 0x5A}
+  - {name: mask_ff, kind: global, address: 0x00ED27FF, size: 1, fill: 0x77}
+capture: ["mem:0x00EDAD24:5", "mem:0x00ED27FF:1"]
+cases:
+  - {}
