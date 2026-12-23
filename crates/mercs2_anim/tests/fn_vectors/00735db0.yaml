@@ -1,0 +1,14 @@
+# 0x735DB0 (ecx = the node, slot +0x18): +0x1C &= 0x87.
+function: 0x00735db0
+name: fn_00735db0_node_clear_pass_marks
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: this, size: 0x20, fields: [{name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255}]}
+capture: ["out:node"]
+cases:
+  - {}
+  - {node: {f: 0}}
+  - {node: {f: "0x78"}}
+  - {node: {f: "0x87"}}
+generate: {seed: 73590, count: 20}
