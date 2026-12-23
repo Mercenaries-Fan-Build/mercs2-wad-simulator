@@ -1,0 +1,55 @@
+# 0x4EFF40 Chatter::health_record (post.rs). One stack word, the guid (cdecl, the caller pops). Reads the pool of 4 records:
+# active list 0xDCEB44, sentinel 0xDCEB54, count 0xDCEB58, capacity 0xDCEB5C, free list 0xDCEB60, sentinel 0xDCEB70, count
+# 0xDCEB74, capacity 0xDCEB78; the records are 8 bytes at 0x17C9400. Returns the record. For a new record writes guid,
+# +4 = +5 = 6 and calls 0x4EFC90 (edi = record), here a recording stub. The case with no free record and no match writes
+# through null in the exe and is not given. Branches: found (first, later), not found with free records, the active list full.
+name: fn_004eff40
+function: 0x004eff40
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: level, convention: cdecl, args: [{name: rec, reg: edi, bytes: 8}], returns: 0, at: 0x004EFC90}
+args:
+  - {name: guid, kind: int, min: 1, max: 6, default: 3, edges: none}
+  - name: pool
+    kind: global
+    address: 0x00DCEB44
+    size: 0x38
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x017C9408, max: 0x017C9408, default: 0x017C9408, edges: none}
+      - {name: a2, offset: 0x08, kind: int, min: 0x017C9410, max: 0x017C9410, default: 0x017C9410, edges: none}
+      - {name: a3, offset: 0x0C, kind: int, min: 0x017C9418, max: 0x017C9418, default: 0x017C9418, edges: none}
+      - {name: asent, offset: 0x10, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: count, offset: 0x14, kind: int, min: 0, max: 4, default: 0, edges: none}
+      - {name: cap, offset: 0x18, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: f0, offset: 0x1C, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}
+      - {name: f1, offset: 0x20, kind: int, min: 0x017C9408, max: 0x017C9408, default: 0x017C9408, edges: none}
+      - {name: f2, offset: 0x24, kind: int, min: 0x017C9410, max: 0x017C9410, default: 0x017C9410, edges: none}
+      - {name: f3, offset: 0x28, kind: int, min: 0x017C9418, max: 0x017C9418, default: 0x017C9418, edges: none}
+      - {name: fsent, offset: 0x2C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: fcount, offset: 0x30, kind: int, min: 1, max: 4, default: 4, edges: none}
+      - {name: fcap, offset: 0x34, kind: int, min: 4, max: 4, default: 4, edges: none}
+  - name: records
+    kind: global
+    address: 0x017C9400
+    size: 32
+    fields:
+      - {name: g0, offset: 0, kind: int, min: 1, max: 6, default: 1, edges: none}
+      - {name: l0, offset: 4, kind: int, default: 0x01020304, edges: none}
+      - {name: g1, offset: 8, kind: int, min: 1, max: 6, default: 2, edges: none}
+      - {name: l1, offset: 12, kind: int, default: 0x05060001, edges: none}
+      - {name: g2, offset: 16, kind: int, min: 1, max: 6, default: 3, edges: none}
+      - {name: l2, offset: 20, kind: int, edges: none}
+      - {name: g3, offset: 24, kind: int, min: 1, max: 6, default: 4, edges: none}
+      - {name: l3, offset: 28, kind: int, edges: none}
+capture: [eax, calls, "mem:0x00DCEB44:0x38", "mem:0x017C9400:32"]
+cases:
+  - {}
+  - {guid: 1, pool: {count: 3, fcount: 1}}
+  - {guid: 3, pool: {count: 3, fcount: 1}}
+  - {guid: 4, pool: {count: 3, fcount: 1}}
+  - {guid: 6, pool: {count: 3, fcount: 1}}
+  - {guid: 6, pool: {count: 4, fcount: 1}}
+  - {guid: 4, pool: {count: 4, fcount: 1}}
+generate: {seed: 83, count: 70, edges: false}
