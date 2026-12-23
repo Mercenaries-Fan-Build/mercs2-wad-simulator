@@ -93,7 +93,7 @@ mod support {
     }
 }
 
-use mercs2_net::session::{Connection, NAME_BUFFER_SIZE, NetArg, NetHost, NetHostFill, Session, TransportFields};
+use mercs2_net::session::{Connection, DATE_TEXT_SIZE, NAME_BUFFER_SIZE, NetArg, NetHost, NetHostDate, NetHostFill, Session, TransportFields};
 use support::{all_returned, calls, input, load, value, word};
 
 /// An argument a method passed, owned.
@@ -138,6 +138,8 @@ struct Host {
     stores: Vec<(u32, u32)>,
     /// What `0x844060` leaves at `[inner+0x140]`.
     field_140: Option<u32>,
+    /// What `0x96D3A0` answers.
+    wide: u64,
 }
 
 impl NetHost for Host {
@@ -443,6 +445,90 @@ fn fn_006caf20_session_result() {
     }
     assert!(joined > 0 && waited > 0 && queued > 0 && full > 0 && silent > 0, "branches {joined} {waited} {queued} {full} {silent}");
     assert_eq!(hashes.len(), 8, "the seven codes' hashes and the other: {hashes:x?}");
+}
+
+impl NetHostDate for Host {
+    fn call_wide(&mut self, target: u32, args: &[NetArg]) -> u64 {
+        self.call(target, args);
+        self.wide
+    }
+    // the code standing at `0x636B60` in the spec writes "DAY"
+    fn call_format(&mut self, target: u32, args: &[NetArg], buffer: &mut [u8; DATE_TEXT_SIZE]) {
+        self.call(target, args);
+        buffer[..4].copy_from_slice(b"DAY\0");
+    }
+}
+
+/// `0x6CBC40`: the names, `+0x1B8`, the date's two words and the invoke's list.
+#[test]
+fn fn_006cbc40_add_leaderboard_row() {
+    let v = load(include_str!("fn_vectors/006cbc40.vec"), "0x006cbc40");
+    let (mut listed, mut shown, mut quiet, mut before) = (0, 0, 0, 0);
+    let mut kinds = std::collections::BTreeSet::new();
+    for c in all_returned(&v, 34) {
+        let manager = input(&v, c, "g_a");
+        // the 0x40 bytes before the names, then the names
+        let array = input(&v, c, "g_arr");
+        let row = input(&v, c, "row");
+        let time = input(&v, c, "g_time");
+        let mut s = Session::new();
+        s.lobby.field_168 = word(manager, 0);
+        s.lobby.field_170 = word(manager, 8);
+        s.lobby.field_174 = word(manager, 0xC);
+        s.lobby.field_1b8 = word(manager, 0x50);
+        s.lobby.field_1bc = manager[0x54];
+        s.lobby.block_da65.copy_from_slice(&array[0x40..]);
+        let row_at = value(&v, c, "prow");
+        assert_eq!(row_at, 0x17C_1100, "the row's address");
+        let mut host = Host {
+            loads: vec![(0x117_5FB0, value(&v, c, "g_ui")), (0x14D_81E8, value(&v, c, "movie"))],
+            answers: vec![(0x609940, 0x014D_8000)],
+            wide: u64::from(word(time, 0)) | u64::from(word(time, 4)) << 32,
+            ..Host::default()
+        };
+        s.add_leaderboard_row(&mut host, row_at, row);
+
+        assert_eq!(s.lobby.field_1b8, word(&c.outputs[0], 0x50), "case {}: +0x1B8", c.index);
+        assert_eq!(s.lobby.block_da65[..], c.outputs[1][0x40..], "case {}: the names", c.index);
+        // only a negative remainder writes before the array, which the port leaves out
+        if c.outputs[1][..0x40] != array[..0x40] {
+            assert!((word(row, 0) as i32) % 0x5A < 0, "case {}: a write before the array", c.index);
+            before += 1;
+        }
+        let exe = calls(&v, &c.outputs[3]);
+        let mine: Vec<&(u32, Vec<Rec>)> = host.calls.iter().filter(|k| k.0 != 0x96D3A0 && k.0 != 0x636B60).collect();
+        assert_eq!(mine.iter().map(|k| k.0).collect::<Vec<_>>(), exe.iter().map(|k| k.0).collect::<Vec<_>>(), "case {}: the calls", c.index);
+        for ((target, e), (_, args)) in exe.iter().zip(mine.iter().copied()) {
+            match *target {
+                // the date object's address, on the exe's stack
+                0x96D1D0 => assert!(args.is_empty() && e.words.len() == 1, "case {}: the constructor", c.index),
+                0x96D200 => assert_eq!(args, &e.words[1..].iter().map(|w| Rec::Word(*w)).collect::<Vec<_>>(), "case {}: the date", c.index),
+                0x61C550 => {
+                    assert_eq!(args[1..5], e.words[1..].iter().map(|w| Rec::Word(*w)).collect::<Vec<_>>()[..], "case {}: invoke", c.index);
+                    let Rec::Record(fields) = &args[0] else { panic!("case {}: the list", c.index) };
+                    for (off, width, val) in fields {
+                        let (o, n) = (*off as usize, *width as usize);
+                        assert_eq!(e.bytes[0][o..o + n], val.to_le_bytes()[..n], "case {}: the list at {off:#x}", c.index);
+                    }
+                    kinds.insert((word(&e.bytes[0], 0x30), if word(&e.bytes[0], 0x30) == 2 { e.bytes[0][0x38] } else { 0 }));
+                    assert_eq!(args[5], Rec::Bytes(b"DAY".to_vec()), "case {}: the text", c.index);
+                }
+                _ => assert_eq!(args, &e.words.iter().map(|w| Rec::Word(*w)).collect::<Vec<_>>(), "case {}: {target:#x}", c.index),
+            }
+        }
+        match host.calls.iter().find(|k| k.0 == 0x636B60) {
+            Some((_, args)) => {
+                assert_eq!(args, &[Rec::Word(word(&c.outputs[2], 0)), Rec::Word(word(&c.outputs[2], 4))], "case {}: the time", c.index);
+                shown += 1;
+            }
+            None => {
+                assert_eq!(c.outputs[2], [0xAA; 8], "case {}: no time", c.index);
+                if host.calls.is_empty() { listed += 1 } else { quiet += 1 }
+            }
+        }
+    }
+    assert!(listed > 0 && shown > 0 && quiet > 0 && before > 0, "branches {listed} {shown} {quiet} {before}");
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), [(0, 0), (2, 0), (2, 1)], "the boolean's three forms");
 }
 
 /// `0x6C9B00` with the exe's own `0x6C8EE0`: the byte `+9` it leaves is what the method tests next.
