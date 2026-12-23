@@ -70,8 +70,8 @@ mod support {
 
 use mercs2_formats::fn_vectors::{Case, RecordedCall, Vectors};
 use mercs2_ui::world_marks::{
-    any_view_within, clamp_to_screen_edge, faction_icon, mark_source_list, objective_box, other_player_mark, player_marks,
-    text_mark_draws, view_points, waypoint_marks, BoxList, BoxMark, BoxSource, IconAnchor, LocalPlayer, MarkDraw,
+    any_view_within, clamp_to_screen_edge, faction_icon, mark_source_list, objective_box, objective_box_draws,
+    other_player_mark, player_marks, text_mark_draws, BoxView, view_points, waypoint_marks, BoxList, BoxMark, BoxSource, IconAnchor, LocalPlayer, MarkDraw,
     MarkTransform, MarkView, MarkedPlayer, ObjectiveRecord, PlayerTextures, TextMark, TextMarks, WaypointPlayer, BOX_CAP,
     TEXT_MARK_CAP,
 };
@@ -110,7 +110,9 @@ fn check_added(c: &Case, calls: &[RecordedCall], list: &TextMarks, start: usize,
         })
         .collect();
     let texts: Vec<String> = list.marks[start..].iter().filter(|m| !m.text.is_empty()).map(|m| m.text.clone()).collect();
-    // A full list or an owner's state refuses a mark after its number was formatted.
+    // A full list or an owner's state refuses a mark after its number was formatted: then the marks that
+    // were taken have the first numbers. Otherwise every number has its mark.
+    assert!(printed.starts_with(&texts), "case {} numbers {texts:?} {printed:?}", c.index);
     if list.marks.len() < TEXT_MARK_CAP && !matches!(c_owner(c, counts_in), Some(1 | 2)) {
         assert_eq!(texts, printed, "case {} numbers", c.index);
     }
@@ -219,7 +221,7 @@ fn check_waypoints(v: &Vectors, has_record: bool) -> usize {
 #[test]
 fn fn_00611d50_waypoint_marks() {
     let added = check_waypoints(&support::load(include_str!("fn_vectors/00611d50.vec"), "0x00611d50"), true);
-    assert!(added >= 20, "{added}");
+    assert!(added > 40, "{added}");
     let none = check_waypoints(&support::load(include_str!("fn_vectors/00611d50z.vec"), "0x00611d50"), false);
     assert_eq!(none, 0);
 }
@@ -330,10 +332,10 @@ fn fn_00610840_faction_icon() {
     let v = support::load(include_str!("fn_vectors/00610840.vec"), "0x00610840");
     let (mut pushed, mut not) = (0, 0);
     for c in &v.cases {
-        // guid, self, row, record, index, xf, n, points
+        // guid, self, row, record, index, xf, n, near, points
         let count = usize::from(u16::from_le_bytes([c.inputs[6][0], c.inputs[6][1]]));
         assert!(count <= 3, "case {}: the spec bounds the count", c.index);
-        let views: Vec<[f32; 3]> = (0..count.saturating_sub(1)).map(|k| vec3(inputs(c, 7), 12 * k)).collect();
+        let views: Vec<[f32; 3]> = (0..count.saturating_sub(1)).map(|k| vec3(inputs(c, 8), 12 * k)).collect();
         let has = c.input_u32(0) != 0;
         let record = inputs(c, 3);
         let icon = faction_icon(
@@ -341,6 +343,7 @@ fn fn_00610840_faction_icon() {
             has.then(|| IconAnchor { point: vec3(record, 0), height: float(record, 12) }),
             transform_at(word(inputs(c, 4), 0), inputs(c, 5)),
             &views,
+            float(inputs(c, 7), 0),
         );
         let calls = calls_of(&v, c);
         let pushes: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "icon").collect();
@@ -359,7 +362,7 @@ fn fn_00610840_faction_icon() {
             }
         }
     }
-    assert!(pushed >= 5 && not > 5, "{pushed}, {not}");
+    assert!(pushed > 10 && not > 5, "{pushed}, {not}");
 }
 
 /// `0x612560` on one vectors file. `answers` is whether the object answers the query; the six floats it
@@ -425,6 +428,50 @@ fn fn_00612560_objective_box_but_bounds() {
     assert!(moved > 10, "{moved}");
 }
 
+/// `0x6128C0` (`objective_box_draws`): every bar's two corners and colour, in order.
+#[test]
+fn fn_006128c0_objective_box_draws() {
+    let v = support::load(include_str!("fn_vectors/006128c0.vec"), "0x006128c0");
+    let (mut bars, mut none, mut all, mut some) = (0, 0, 0, 0);
+    for c in &v.cases {
+        // box, view, ax, ay, colour, lx, ly, lz, hx, hy, hz, context, v0, v1, m0, m1
+        let n = c.input_u32(1) as usize;
+        let calls = calls_of(&v, c);
+        if word(inputs(c, 11), 0) == 0 {
+            assert!(calls.is_empty(), "case {}: no context, no calls", c.index);
+            continue;
+        }
+        let record = inputs(c, 0);
+        let size = inputs(c, 12 + n);
+        let matrix = inputs(c, 14 + n);
+        let colour: [f32; 4] = std::array::from_fn(|k| float(inputs(c, 4), 4 * k));
+        let draws = objective_box_draws(&BoxView {
+            position: vec3(record, 0),
+            rotation: std::array::from_fn(|k| float(record, 16 + 4 * k)),
+            bounds: std::array::from_fn(|k| c.input_f32(5 + k)),
+            size: [word(size, 0) as i32, word(size, 4) as i32],
+            to_clip: std::array::from_fn(|k| float(matrix, 4 * k)),
+            arm: [c.input_f32(2), c.input_f32(3)],
+            colour,
+        });
+        assert_eq!(calls.len(), draws.len(), "case {} number of bars", c.index);
+        for (k, (got, want)) in calls.iter().zip(&draws).enumerate() {
+            let MarkDraw::Bar { from, to, colour } = want else { panic!("case {}: not a bar", c.index) };
+            let at = [got.args[1].word, got.args[2].word, got.args[3].word, got.args[4].word];
+            assert_eq!(at, [from[0], from[1], to[0], to[1]].map(f32::to_bits), "case {} bar {k}", c.index);
+            let constants: Vec<u32> = got.args[5..12].iter().map(|a| a.word).collect();
+            let one = 1.0f32.to_bits();
+            assert_eq!(constants, [0, 0, one, one, 0, one, one], "case {} bar {k}", c.index);
+            assert_eq!(got.args[12].bytes, colour.iter().flat_map(|f| f.to_bits().to_le_bytes()).collect::<Vec<u8>>(), "case {} colour", c.index);
+        }
+        bars += draws.len();
+        none += usize::from(draws.is_empty());
+        all += usize::from(draws.len() == 8);
+        some += usize::from(!draws.is_empty() && draws.len() < 8);
+    }
+    assert!(bars > 200 && none > 5 && all > 10 && some > 0, "{bars}, {none}, {all}, {some}");
+}
+
 /// `0x611860` (`text_mark_draws`): the quads and the texts, in order, with what the two draw helpers are
 /// given.
 #[test]
@@ -436,7 +483,9 @@ fn fn_00611860_text_mark_draws() {
         let n = c.input_u32(1) as usize;
         let b = c.input_u32(2) as usize;
         let cur = usize::from(c.inputs[5][0]);
+        // No draw context: the exe draws nothing (the port's caller has no context to test).
         if word(inputs(c, 4), 0) == 0 {
+            assert!(calls_of(&v, c).is_empty(), "case {}: no context, no calls", c.index);
             continue;
         }
         let count = word(inputs(c, 13), 4 * b) as usize;
@@ -493,6 +542,7 @@ fn fn_00611860_text_mark_draws() {
                     faded += usize::from(colour[3] != 1.0);
                     sprites += 1;
                 }
+                MarkDraw::Bar { .. } => panic!("case {}: a text mark draws no bar", c.index),
                 MarkDraw::Text { position, text: line, colour } => {
                     assert_eq!(got.stub, "text", "case {}", c.index);
                     let cmd = &got.args[1].bytes;
