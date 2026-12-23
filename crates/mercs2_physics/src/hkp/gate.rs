@@ -498,8 +498,10 @@ impl PoweredGates {
     /// `0x17BF888`, a row whose first word is not 0), whose object is the instance the bodies are read from
     /// (`0x432740`): without one there are no rows (`0x41020D`–`0x410218`).
     ///
-    /// `0x432740` also answers nothing for an actor whose vtable `+0xE0` says 1 while the entity's `0x17BF928` row
-    /// has byte `+0x130` set; that is not asked here.
+    /// For an actor whose vtable `+0xE0` says 1 while the object of the entity's `0x17BF928` row has byte `+0x130`
+    /// set, `0x432740` answers that object instead of the actor's (`0x432778`, `jne` `0x432785`): the instance the
+    /// bodies are read from is then another one. The choice is the caller's: `bodies` are those of the instance it
+    /// means.
     pub fn create_rows(&mut self, world: &mut HavokWorld, entity: u32, has_actor: bool, model: &ModelPhysics, bodies: &[InstanceBody]) {
         if !has_actor || self.rows.iter().any(|r| r.entity == entity) {
             return;
