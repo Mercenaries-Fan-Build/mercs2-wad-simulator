@@ -22,7 +22,7 @@ use mercs2_core::event::{Event, EventArg, EventBus};
 use mercs2_core::Transform;
 
 use crate::components::{
-    HomingState, RuntimeHomingProjectile, WeaponFrame, WeaponStatsStandIn, HOMING_NO_DELAY, HOMING_WIRE_GUIDED,
+    HomingState, RuntimeHomingProjectile, WeaponFrame, WeaponStatsStandIn, HOMING_AT_WEAPON_POINT, HOMING_NO_DELAY,
 };
 use mercs2_core::Health;
 use crate::events::{HOMING_LOCK_CLEAR, HOMING_LOCK_START, HOMING_LOCK_UPDATE};
@@ -248,17 +248,19 @@ pub fn aim_point<H: HomingHost + ?Sized>(
 /// `FUN_0052CBB0(row, key, dt)`, the guided missile's step, called for every row by `FUN_00675E50`
 /// (`0x00675FE1`); `key` is the round's guid, the row's key.
 /// 1. The age takes `dt`. Without [`HOMING_NO_DELAY`], nothing more below 0.1 s.
-/// 2. The aim point: wire guided, the launching weapon's row `+0x28` (no row: nothing more); else with a target,
+/// 2. The aim point: with [`HOMING_AT_WEAPON_POINT`], the launching weapon's row `+0x28` (no row: nothing more);
+///    else with a target,
 ///    [`aim_point`] (none: the row is released). With [`HOMING_NO_DELAY`], a target whose `0x017BF748` row has
 ///    `+0x20` bit `0x2` ends the step. Without either the row's point stands.
 /// 3. Within the radius of the point, the round is killed; the step goes on.
 /// 4. At a squared distance below 0.0001, nothing more; nor when the point is dead ahead (the cosine not below 1).
-/// 5. The point more than `lose_angle` off the round's forward: a wire guided row takes 1 off its weapon's
-///    `+0x34`, and the row is released.
+/// 5. The point more than `lose_angle` off the round's forward: a row with [`HOMING_AT_WEAPON_POINT`] takes 1 off
+///    its weapon's `+0x34`, and the row is released.
 /// 6. The round's forward turns toward the point, by at most `turn_rate · dt`, and its frame is rebuilt on the
 ///    new forward and its old up axis.
 ///
-/// The square roots are the x87's at the 53-bit control word.
+/// The square roots are the x87's at the 53-bit control word of the main thread (INFERRED: the thread that runs
+/// this pass, called from `0x004C997D`, has not been read).
 pub fn step_missile<H: HomingHost + ?Sized>(
     row: &mut RuntimeHomingProjectile,
     key: u32,
@@ -269,7 +271,7 @@ pub fn step_missile<H: HomingHost + ?Sized>(
     if row.flags & HOMING_NO_DELAY == 0 && ARM_DELAY > row.age {
         return Ok(());
     }
-    if row.flags & HOMING_WIRE_GUIDED != 0 {
+    if row.flags & HOMING_AT_WEAPON_POINT != 0 {
         let Some(aim) = host.weapon_aim(row.weapon)? else { return Ok(()) };
         row.aim = aim.map(crate::round_spawn::x87);
     } else if row.target as i32 > 0 {
@@ -304,7 +306,7 @@ pub fn step_missile<H: HomingHost + ?Sized>(
     }
     let angle = f64::from(cosine).acos() as f32;
     if angle > row.lose_angle {
-        if row.flags & HOMING_WIRE_GUIDED != 0 {
+        if row.flags & HOMING_AT_WEAPON_POINT != 0 {
             host.weapon_missile_lost(row.weapon)?;
         }
         return host.release(key);
