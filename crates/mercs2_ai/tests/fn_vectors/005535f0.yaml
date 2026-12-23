@@ -1,0 +1,76 @@
+# 0x5535F0: the road driver takes its vehicle's velocity. esi = record; stack: agent; `ret 4`; al = 1.
+# Reads +4; 0x5857E0 (ecx = pool 0x17BF888, eax = +4): a row whose first word is a physics object; its virtual +0xE0
+# (the kind; 2 is the one used) and +0x4C (stack: a 12-byte out; answers its address); else the agent's
+# +0x37C..+0x384; +0xAC..+0xB4 (forward). Writes +0x1C, +0x88..+0x9C. [0xB977F8] = 0.0001.
+# Replaced for the run: 0x5857E0 by bytes that answer [0x17CB000] for the key 0x900, [0x17CB008] (a row without an
+# object) for 0x902 and 0 for any other; the virtuals by bytes at 0x6CD880 (answers
+# [0x17CB004]) and 0x4DE0A0 (copies [0x17CB010..0x1C] to the out; `ret 4`).
+# Branches: no row (case 1), no object (2), another kind (3), kind 2 (4), standing (5), just above and below 0.0001
+# (6, 7); NaN and infinity in the edges.
+function: 0x005535f0
+name: take_velocity
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005857E0, bytes: "3D000900007506A100B07C01C33D020900007506A108B07C01C331C0C3"}
+  - {address: 0x006CD880, bytes: "A104B07C01C3"}
+  - {address: 0x004DE0A0, bytes: "8B4424048B0D10B07C018948008B0D14B07C018948048B0D18B07C01894808C20400"}
+args:
+  - name: agent
+    kind: in
+    size: 0x390
+    fields:
+      - {name: vx, offset: 0x37C, kind: f32, min: -30, max: 30, default: 3}
+      - {name: vy, offset: 0x380, kind: f32, min: -5, max: 5, default: 0.5}
+      - {name: vz, offset: 0x384, kind: f32, min: -30, max: 30, default: -4}
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x100
+    fill: 0xCD
+    fields:
+      - {name: vehicle, offset: 0x04, kind: int, min: 0x900, max: 0x902, default: 0x900, edges: none}
+      - {name: fx, offset: 0xAC, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: fy, offset: 0xB0, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fz, offset: 0xB4, kind: f32, min: -1, max: 1, default: 0.8}
+  - name: log
+    kind: global
+    address: 0x017CB000
+    size: 0x20
+    fields:
+      - {name: row, offset: 0x00, kind: ptr, to: row}
+      - {name: type, offset: 0x04, kind: int, min: 1, max: 3, default: 2, edges: none}
+      - {name: bare, offset: 0x08, kind: ptr, to: bare}
+      - {name: x, offset: 0x10, kind: f32, min: -30, max: 30, default: 7}
+      - {name: y, offset: 0x14, kind: f32, min: -5, max: 5, default: -1}
+      - {name: z, offset: 0x18, kind: f32, min: -30, max: 30, default: 2}
+  - name: row
+    kind: heap
+    size: 8
+    fields: [{name: object, offset: 0, kind: ptr, to: object}]
+  - name: bare
+    kind: heap
+    size: 8
+    fields: [{name: object, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]
+  - name: object
+    kind: heap
+    size: 8
+    fields: [{name: vtable, offset: 0, kind: ptr, to: vtable}]
+  - name: vtable
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: velocity, offset: 0x4C, kind: int, min: 0x4DE0A0, max: 0x4DE0A0, default: 0x4DE0A0, edges: none}
+      - {name: type, offset: 0xE0, kind: int, min: 0x6CD880, max: 0x6CD880, default: 0x6CD880, edges: none}
+capture: [eax, "out:rec"]
+cases:
+  - {rec: {vehicle: 0x901}}
+  - {rec: {vehicle: 0x902}}
+  - {}
+  - {log: {type: 3}}
+  - {log: {type: 1, x: 1, y: 1, z: 1}}
+  - {log: {x: 0, y: 0, z: 0}}
+  - {log: {x: 0.000101, y: 0, z: 0}}
+  - {log: {x: 0.00009, y: 0, z: 0}}
+  - {log: {type: 3}, agent: {vx: 0, vy: 0, vz: 0}}
+generate: {seed: 7, count: 100, edges: true}
