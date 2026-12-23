@@ -1,0 +1,31 @@
+# 0x4EFAC0 score_4efac0 (post.rs); the list names it 0x4EFAC6. The function is `push ecx; jmp 0x4E11D1`, the hop loads
+# ecx = [0x245D754] (0x17BC778 in the capture) and jumps back to 0x4EFAC6: call 0x5857E0 (eax = the guid, the caller's),
+# then the row's word +8, then 0x4F17E0 (eax = that word, al = answer). xmm0 = 0.0, 1.0 ([0xB9B664]) or [0xDFDB5C] = -1.0.
+# 0x5857E0 and 0x4F17E0 are replaced by code that keeps what they were asked and answers from the case's words.
+name: fn_004efac0
+function: 0x004efac0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245D754, bytes: "78C77B01"}
+  - {address: 0x00DFDB5C, bytes: "000080BF"}
+  - {address: 0x005857E0, bytes: "890D14917C01A310917C01A100917C01C3"}
+  - {address: 0x004F17E0, bytes: "A318917C01A004917C01C3"}
+args:
+  - {name: guid, kind: int, reg: eax, edges: none}
+  - {name: row, kind: global, address: 0x017C9100, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}]}
+  - {name: yes, kind: global, address: 0x017C9104, size: 4, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - name: rowdata
+    kind: global
+    address: 0x017C9200
+    size: 12
+    fields:
+      - {name: w8, offset: 8, kind: int, min: 0, max: 3, default: 2, edges: none}
+  - {name: seen, kind: global, address: 0x017C9110, size: 12, fill: 0xEE}
+capture: [xmm0_lo32, "mem:0x017C9110:12"]
+cases:
+  - {row: {p: 0}}
+  - {rowdata: {w8: 0}}
+  - {}
+  - {yes: {v: 0}}
+generate: {seed: 73, count: 30, edges: false}
