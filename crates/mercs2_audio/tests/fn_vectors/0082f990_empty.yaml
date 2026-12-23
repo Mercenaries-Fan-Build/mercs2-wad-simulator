@@ -1,0 +1,12 @@
+name: 0x82F990 over an empty list of instances holding a wave (VoicePool::get_lowest_priority)
+function: 0x0082f990
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# eax = the object at [0x11763FC]; its +0x68 is the first node, whose instance (+8) is 0. Returns eax = 0.
+args:
+  - {name: m, kind: in, reg: eax, size: 0x78, fields: [{name: first, offset: 0x68, kind: ptr, to: n0}]}
+  - {name: n0, kind: heap, size: 0xC}
+capture: [eax]
+cases:
+  - {}
