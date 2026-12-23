@@ -1,0 +1,36 @@
+name: event queue post, kind 1, 0x6C85C0, on a stack that holds a chosen word
+function: 0x006c7190
+convention: stdcall
+fpu_cw: 0x027F
+# The fixture of 006c83d0_residue.yaml, jumping to 0x6C85C0. 0x6D3A10 runs as it is. Arguments and globals as in
+#   006c85c0.yaml; the queue is all zero.
+# Cases: a0c plain (both top bits clear), so the stack word's bit 31 is kept 0; a0c with bit 30 set 1; with bit 31 set 2; 0 3;
+#   a plain a0c on a stack word with bit 31 clear 4; al 0: nothing built 5.
+poke: [{address: 0x006C7190, bytes: "538B1D00324A018D542480891A83C20439E272F75BE916140000"}]
+args:
+  - {name: has, kind: int, reg: eax}
+  - {name: key, kind: int, reg: ecx}
+  - {name: q, kind: int, edges: bounded, min: 0x014FF4A0, max: 0x014FF4A0, default: 0x014FF4A0}
+  - {name: a0c, kind: int, default: 0x11111111}
+  - {name: a10, kind: int, default: 0x22}
+  - {name: a14, kind: int, default: 0x33}
+  - {name: a18, kind: int, default: 0x44}
+  - {name: a1c, kind: int, default: 0x55}
+  - {name: a20, kind: int, default: 0x66}
+  - {name: a24, kind: int, default: 0x77777777}
+  - {name: a28, kind: int, default: 0x88888888}
+  - {name: a2c, kind: int, default: 0x99}
+  - {name: a30, kind: int, default: 0xAAAAAAAA}
+  - {name: a34, kind: int, default: 0xBBBBBBBB}
+  - {name: a38, kind: int, default: 0xCCCCCCCC}
+  - {name: queue, kind: global, address: 0x014FF4A0, size: 0x11020, fields: [{name: use3, offset: 0x1F0, kind: u8, default: 0}]}
+  - {name: cur, kind: global, address: 0x01176198, size: 2, fields: [{name: c, offset: 0, kind: u16, edges: bounded, min: 5, max: 5, default: 5}]}
+  - {name: residue, kind: global, address: 0x014A3200, size: 4, fields: [{name: v, offset: 0, kind: int, default: "0x80000000"}]}
+capture: ["mem:0x014FF760:0x88", eax]
+cases:
+  - {has: 1, key: 0x1234}
+  - {has: 1, key: 0x1234, a0c: 0x77777777}
+  - {has: 1, key: 0x1234, a0c: "0x80000005"}
+  - {has: 1, key: 0x1234, a0c: 0}
+  - {has: 1, key: 0x1234, residue: {v: 0x12345678}}
+  - {has: 0, key: 0x1234}
