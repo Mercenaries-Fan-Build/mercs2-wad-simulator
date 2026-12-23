@@ -389,13 +389,17 @@ fn fn_00604350_tank_new() {
     }
 }
 
-/// The list the exe appends to: `u32 count` at `+4`, then `(name, value)` pairs from `+8`.
+/// The list the exe appends to, which the spec starts as zeros: a word it leaves alone, `u32 count` at `+4`, then
+/// `(name, value)` pairs from `+8`. The whole buffer is compared.
 fn assert_list(list: &[u8], params: &[(u32, f32)], case: u32) {
-    assert_eq!(word(list, 4) as usize, params.len(), "case {case}");
     assert!(8 + 8 * params.len() <= list.len(), "case {case}");
+    let mut want = vec![0u8; list.len()];
+    put(&mut want, 4, params.len() as u32);
     for (i, &(name, value)) in params.iter().enumerate() {
-        assert_eq!((name, value.to_bits()), (word(list, 8 + 8 * i), word(list, 12 + 8 * i)), "case {case}: parameter {i}");
+        put(&mut want, 8 + 8 * i, name);
+        putf(&mut want, 12 + 8 * i, value);
     }
+    assert_bytes(&want, list, case);
 }
 
 #[test]
