@@ -1,0 +1,31 @@
+# 0x005F8390 (pc-v10), the ObjectFilter evaluator: eax = the filter, esi = the candidate, answer in AL. It calls the set
+# test 0x005F87F0 (run as code; its player lookup 0x00648D80 is stubbed to "not a player"), then the label predicate
+# 0x005F8C90 (stubbed to say yes; 005f8390_no.yaml says no). Association (+0xC) and relation (+0x10) are zero: the port
+# has neither and no shipped script sets one. The constant override (flag bit 0x40) is not exercised: only the Lua-value
+# coercion 0x005F79F0 sets it. The test builds the port's filter from the set and the expression and calls matches.
+function: 0x005f8390
+name: fn_005f8390_yes
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: player_slot, at: 0x00648d80, convention: stdcall, args: [{name: guid}], returns: -1}
+  - {name: labels, at: 0x005f8c90, convention: stdcall, args: [{name: filter}], returns: 1}
+args:
+  - {name: obj, kind: this, reg: eax, size: 36, fields: [{name: arr, offset: 0, kind: ptr, to: arr}, {name: mask, offset: 4, kind: int, default: 0}, {name: expr, offset: 8, kind: int, default: 0}, {name: count, offset: 0x1E, kind: u8, default: 0}, {name: tokens, offset: 0x1F, kind: u8, default: 0}, {name: flag, offset: 0x22, kind: u8, default: 0}]}
+  - {name: guid, kind: int, reg: esi, default: 10}
+  - {name: arr, kind: heap, size: 16, fields: [{name: a0, offset: 0, kind: int, default: 10}, {name: a1, offset: 4, kind: int, default: 11}]}
+capture: [eax, calls]
+cases:
+  - {obj: {count: 0}, guid: 10}
+  - {obj: {count: 2, mask: 3}, guid: 10}
+  - {obj: {count: 2, mask: 2}, guid: 10}
+  - {obj: {count: 2, mask: 2}, guid: 11}
+  - {obj: {count: 2, mask: 3}, guid: 12}
+  - {obj: {count: 2, mask: 0, tokens: 0x21, expr: 0x1000}, guid: 10}
+  - {obj: {count: 2, mask: 3, tokens: 0x21, expr: 0x1000}, guid: 12}
+  - {obj: {count: 0, tokens: 0x21, expr: 0x1000}, guid: 10}
+  - {obj: {count: 0, tokens: 0x20, expr: 0x1000}, guid: 10}
+  - {obj: {count: 0, tokens: 0x21, expr: 0}, guid: 10}
+  - {obj: {count: 0, flag: 1, expr: 0x1000}, guid: 10}
+  - {obj: {count: 0, flag: 1, expr: 0}, guid: 10}
+  - {obj: {count: 1, mask: 0, flag: 1, expr: 0x1000}, guid: 10}
