@@ -826,7 +826,11 @@ fn fn_004f1490_rows_of_a_message() {
     for c in &v.cases {
         let (inputs, asset, rows) = (&c.inputs[1], &c.inputs[3], &c.inputs[4]);
         let message = message_of(&c.inputs[0]);
-        assert_eq!((word(&c.outputs[0], 4), word(&c.outputs[0], 8)), (message.voice, CHATTER_TYPE), "case {}", c.index);
+        // The registry's stand-in leaves what it was asked in the block; nothing else of the block changes.
+        let mut asked = inputs.clone();
+        put(&mut asked, 4, message.voice);
+        put(&mut asked, 8, CHATTER_TYPE);
+        assert_eq!(c.outputs[0], asked, "case {}", c.index);
         let count = word(asset, 0x18) as usize;
         assert!(count <= 4, "case {}: {count} rows", c.index);
         let held = ChatterAsset { rows: (0..count).map(|i| row_of(&rows[20 * i..20 * i + 20])).collect() };
@@ -853,7 +857,7 @@ fn fn_004f1490_rows_of_a_message() {
             }
             None => {
                 dropped += 1;
-                assert_eq!(word(exe, 0x1C), 0, "case {}", c.index);
+                assert_eq!(exe, &vec![0u8; 0x20], "case {}: 0x4F1230 was called", c.index);
             }
         }
     }
