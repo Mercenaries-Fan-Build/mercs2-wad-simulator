@@ -504,6 +504,7 @@ mod fn_vectors_agent2 {
             instance.cleanup(&mut mgr);
             let want_removed: Vec<u16> = (0..remove_calls).map(|_| word(sink_out, 0x34) as u16).collect();
             assert!(remove_calls <= 1, "case {}: {remove_calls} removes", c.index);
+            assert_eq!((&sink_out[..8], &c.outputs[1][..8]), (&sink_in[..8], &c.inputs[4][..8]), "case {}: the clean-up writes neither", c.index);
             assert_eq!(mgr.removed, want_removed, "case {}: removes", c.index);
             assert_eq!(instance.contact_point_id(), Some(half(&c.outputs[1], 0xC)), "case {}: id after", c.index);
             assert_eq!((dtor_calls, word(sink_out, 0x40)), (1, 1), "case {}: the delete", c.index);
