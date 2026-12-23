@@ -70,7 +70,7 @@ cases:
   - {lock: {target: 0}}
   - {rec: {kind: 3}, lock: {target: 0}}
   - {lock: {timer: "nan"}}
-  - {found: {p: 0}}
+  - {lock: null}
   - {slots: {s1: -1}}
   - {slots: {s1: -1}, otherg: {v: 2}}
   - {slots: {s3: -1}}
