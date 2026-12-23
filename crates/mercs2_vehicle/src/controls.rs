@@ -402,13 +402,72 @@ pub struct MapperRecord {
     pub zero: [f32; 2],
 }
 
+/// A `ControllerWeapon` record (container `0xDF7D88`, keyed by the mapper's `+4` and the weapon's name): the words the
+/// mapper reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ControllerWeaponRow {
+    /// `+4`: the key announced to the mapper's entity while this weapon is held (`0x697443`); 0 announces none.
+    pub key: u32,
+    /// `+8`: the order [`InputMapper::next_weapon`] steps through, compared signed.
+    pub priority: i32,
+}
+
+/// The words of a rider's `RuntimeInventory` record (container `0x17BF3D8`) the mapper reads and writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RiderInventory {
+    /// `+0x20`: the weapon in use, 0 for none.
+    pub in_use: u32,
+    /// `+0x08`: the seat's weapon the rider holds, 0 for none.
+    pub seat_weapon: u32,
+}
+
+/// The record the attach and the detach put on the door ring `0x4E57D0`: `{kind, vehicle, name, byte 0}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoorCommand {
+    /// `+0`: [`DOOR_ON_ATTACH`] or [`DOOR_ON_DETACH`].
+    pub kind: u32,
+    /// `+4`: the mapper's `+0x14`.
+    pub vehicle: u32,
+    /// `+8`: the weapon's name, which is the door's.
+    pub name: u32,
+}
+
+/// The kind the attach posts (`0x697476`).
+pub const DOOR_ON_ATTACH: u32 = 0;
+/// The kind the detach posts (`0x697341`).
+pub const DOOR_ON_DETACH: u32 = 1;
+
 /// What the vehicle input mapper (`FUN_006AB040`'s product, constructor `0x6971E0`) calls out of itself.
 pub trait MapperHost {
     /// `0x53C7F0`: the record sink.
     fn post_record(&mut self, record: MapperRecord);
-    /// `0x6974A0` (SecuROM slot, native body `0x2488650`): the shared mapper update, called with the mapper and the
-    /// slot's argument. Its body is not ported.
-    fn shared_update(&mut self, mapper: &InputMapper, arg: u32);
+    /// `0x649440` on the `ControllerWeapon` container `0xDF7D88`: the record `(owner, name)`, `None` without one.
+    fn controller_weapon(&mut self, owner: u32, name: u32) -> Option<ControllerWeaponRow>;
+    /// The walk `0x6499F0` / `0x649A80` of `owner`'s records in `0xDF7D88`: each name once with its record, in the
+    /// cursor's order, the template parent's (`0x17C02D8`) after the owner's own.
+    fn controller_weapons(&mut self, owner: u32) -> Vec<(u32, ControllerWeaponRow)>;
+    /// `0x649440` on the `Door` container `0xDF7588`: whether `vehicle` has a door of this name.
+    fn has_door(&mut self, vehicle: u32, name: u32) -> bool;
+    /// `0x538E40` on RuntimePhysicalLink `0xDF9110`: the key linked under `parent` with `name`, 0 for none.
+    fn linked_child(&mut self, parent: u32, name: u32) -> u32;
+    /// `0x51FEE0(weapon, owner)`: the weapon's owner; 0 takes it away.
+    fn set_weapon_owner(&mut self, weapon: u32, owner: u32);
+    /// `0x5857E0` on the `RuntimeInventory` container `0x17BF3D8`: the rider's record, `None` without one.
+    fn rider_inventory(&mut self, rider: u32) -> Option<RiderInventory>;
+    /// The write of the rider's `RuntimeInventory` `+0x08`.
+    fn set_seat_weapon(&mut self, rider: u32, weapon: u32);
+    /// `0x51DFA0(weapon, [0xDFDB5C] = -1.0, 0)`: the trigger release.
+    fn release_trigger(&mut self, weapon: u32);
+    /// `0x4E57D0`: the door ring's post.
+    fn post_door(&mut self, command: DoorCommand);
+    /// `u8 [0xDFBD75]`: whether a network session is on.
+    fn networked(&self) -> bool;
+    /// A weapon's owner: `RuntimeWeapon` (`0x17BEC08`) `+0x18` when the weapon has a record, else
+    /// `RuntimeOwnerGuid` (`0x17BF158`), else 0 (`0x2488774`..`0x2488824`).
+    fn weapon_owner(&mut self, weapon: u32) -> u32;
+    /// The `+0x20` character of the player that the Players relation `0xDF9BE0` names for `character` (`0x6CDBF0` on
+    /// the relation's value), `None` when the relation or the player is missing.
+    fn player_character(&mut self, character: u32) -> Option<u32>;
     /// `0x648D80` on the relation `0xDF9BE0` and its value array `[0xDF9BD4]`: the entity a hint key names, 0 for none.
     fn hint_entity(&mut self, key: u32) -> u32;
     /// `[0x00E90AFC]`: the context-action message object the prompt calls go through (0 before it exists).
@@ -418,9 +477,10 @@ pub trait MapperHost {
     /// `0x648D80` on the relation `0xDF81D8` and its value array `[0xDF81CC]`: the entity the constructor's `eax`
     /// argument names, 0 for none.
     fn owner_entity(&mut self, owner: u32) -> u32;
-    /// The import `[0xB054D4]` the tank's slot 4 calls with `[0xEDBA5C]`, `[0xEDBA68]`, 0 and the record `0xEDB234`
-    /// (`{0, ..., +0x10 = 0x64, +0x14 = address of the mapper's +0x30}`): `mapper_extra` is that address's offset, `0x30`.
-    fn register_debug_value(&mut self, mapper: &InputMapper, offset: u32);
+    /// The import `[0xB054D4]`, `USER32!SendMessageA`, the tank's Enter calls with the window `[0xEDBA5C]`, the message
+    /// `[0xEDBA68]`, 0 and the record `0xEDB234` (`{+0x10 = 0x64, +0x14 = address of the mapper's +0x30}`): `offset` is
+    /// that address's offset in the mapper, `0x30`.
+    fn send_window_message(&mut self, mapper: &InputMapper, offset: u32);
 }
 
 /// The base mapper's vtable (`0xBCDCC8`).
@@ -431,8 +491,9 @@ const HINT_EXPIRY: f32 = 0.0;
 /// The kind the hint's context message has (`push 0xF`, `0x6986CC`).
 const HINT_PROMPT_KIND: u32 = 0xF;
 
-/// The input mapper object: base vtable `0xBCDCC8`, size `0x30` (`0x34` for the car, tank, light weapon and boat
-/// variants, `0x54` for the ladder), built by `0x6971E0` and stored at the vehicle state's `+0x14` by `0x6AABC0`.
+/// The input mapper object: base vtable `0xBCDCC8`, size `0x30` (also the helicopter and boat variants; `0x34` for the
+/// car, tank and light weapon, `0x54` for the ladder), built by `0x6971E0` and stored at the vehicle state's `+0x14` by
+/// `0x6AABC0`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InputMapper {
     /// `+0`: the vtable ([`BASE_VTABLE`] after the base constructor).
@@ -449,14 +510,15 @@ pub struct InputMapper {
     pub entity: u32,
     /// `+0x18`: the key last announced to `entity` through a kind-3 record (0 when none).
     pub key: u32,
-    /// `+0x1C`, `+0x20`: set by the attach `0x6973B0`, cleared by the constructor.
-    pub target_key: u32,
-    pub target_record: u32,
-    /// `+0x24`: byte, cleared by the constructor and by `0x697317`.
+    /// `+0x1C`: the name of the seat weapon the attach `0x6973B0` took, 0 for none.
+    pub weapon_name: u32,
+    /// `+0x20`: that weapon's key, 0 for none.
+    pub weapon: u32,
+    /// `+0x24`: set when the attach posted the weapon's door, cleared when the detach posts it.
     pub byte_24: bool,
-    /// `+0x25`..`+0x27`: bytes the constructor clears (the sound flags of `0x6985D0`, per the round-one review).
+    /// `+0x25`..`+0x27`: bytes the constructor clears. `+0x25` is `0x697790`'s; `+0x26`, `+0x27` are `0x6985D0`'s.
     pub flags_25: [bool; 3],
-    /// `+0x28`: float the constructor clears.
+    /// `+0x28`: float the constructor clears (`0x6985D0`'s).
     pub timer_28: f32,
     /// `+0x2C`: byte the constructor clears.
     pub byte_2c: bool,
@@ -470,12 +532,105 @@ impl InputMapper {
         InputMapper { vtable: BASE_VTABLE, owner, entity: host.owner_entity(owner), ..InputMapper::default() }
     }
 
-    /// Slot 4 of the tank's vtable `0xBCDC88` (`0x699AC0`, `ecx` = this, one stack argument): the shared slot 4
-    /// ([`slot4`](Self::slot4)), then the debug-value registration through the import `[0xB054D4]` for the byte at
+    /// The tank's Enter (vtable `0xBCDC88` byte offset `+4`, `0x699AC0`, `ecx` = this, one stack argument): the shared
+    /// Enter ([`slot4`](Self::slot4)), then the window message through the import `[0xB054D4]` naming the byte at
     /// `+0x30`.
     pub fn slot4_tank(&mut self, arg: u32, host: &mut dyn MapperHost) {
         self.slot4(arg, host);
-        host.register_debug_value(self, 0x30);
+        host.send_window_message(self, 0x30);
+    }
+
+    /// `FUN_00697300`, resumed at `0x697317` past the splice `0x4F2E22` (`edi` = this, one stack argument `rider`,
+    /// `ret 4`): the detach. With a weapon name (`+0x1C`): the key is cleared when it is that weapon's, the door posted
+    /// by the attach is posted again with [`DOOR_ON_DETACH`], and the name is cleared. With a weapon (`+0x20`) that the
+    /// rider's inventory holds at `+0x08`: its trigger is released, its owner and both words are cleared.
+    pub fn detach(&mut self, rider: u32, host: &mut dyn MapperHost) {
+        if self.weapon_name != 0 {
+            if host.controller_weapon(self.owner, self.weapon_name).is_some_and(|row| row.key == self.key) {
+                self.clear_key(host);
+            }
+            if self.byte_24 {
+                self.byte_24 = false;
+                host.post_door(DoorCommand { kind: DOOR_ON_DETACH, vehicle: self.entity, name: self.weapon_name });
+            }
+            self.weapon_name = 0;
+        }
+        if self.weapon != 0 && host.rider_inventory(rider).is_some_and(|i| i.seat_weapon == self.weapon) {
+            host.release_trigger(self.weapon);
+            host.set_weapon_owner(self.weapon, 0);
+            self.weapon = 0;
+            host.set_seat_weapon(rider, 0);
+        }
+    }
+
+    /// `FUN_006973B0` (`eax` = this, stack `rider`, `name`, `ret 8`): the attach. Detaches when a name or a weapon is
+    /// held, takes the weapon linked under the entity with `name`, makes the rider its owner, releases the trigger of
+    /// the weapon the rider has in use, puts the seat weapon in the rider's inventory `+0x08` and announces the
+    /// record's key. The door of that name is posted whether or not a weapon was found.
+    pub fn attach(&mut self, rider: u32, name: u32, host: &mut dyn MapperHost) {
+        if self.weapon_name != 0 || self.weapon != 0 {
+            self.detach(rider, host);
+        }
+        self.weapon_name = name;
+        self.weapon = host.linked_child(self.entity, name);
+        if self.weapon != 0 {
+            host.set_weapon_owner(self.weapon, rider);
+            if let Some(inventory) = host.rider_inventory(rider) {
+                if inventory.in_use != 0 {
+                    host.release_trigger(inventory.in_use);
+                }
+                host.set_seat_weapon(rider, self.weapon);
+            }
+            if let Some(row) = host.controller_weapon(self.owner, self.weapon_name) {
+                if row.key != 0 {
+                    self.set_key(row.key, host);
+                }
+            }
+        }
+        if host.has_door(self.entity, self.weapon_name) {
+            self.byte_24 = true;
+            host.post_door(DoorCommand { kind: DOOR_ON_ATTACH, vehicle: self.entity, name: self.weapon_name });
+        }
+    }
+
+    /// `FUN_006974A0` (slot body `0x2488650`; stack `this`, `rider`, `ret 8`): attaches the seat's next weapon. Over the
+    /// owner's `ControllerWeapon` records, the first with the lowest priority above the held weapon's (0 with none) and
+    /// below 10; else the first with the lowest priority of all; with no record, nothing changes. In a network session a
+    /// record whose weapon is owned by a player's character is passed over.
+    pub fn next_weapon(&mut self, rider: u32, host: &mut dyn MapperHost) {
+        let current = match self.weapon_name {
+            0 => 0,
+            name => host.controller_weapon(self.owner, name).map_or(0, |row| row.priority),
+        };
+        let (mut next, mut next_priority) = (0, 10);
+        let (mut lowest, mut lowest_priority) = (0, i32::MAX);
+        for (name, row) in host.controller_weapons(self.owner) {
+            let weapon = host.linked_child(self.entity, name);
+            if host.networked() {
+                let owner = host.weapon_owner(weapon);
+                if host.player_character(owner) == Some(owner) {
+                    continue;
+                }
+            }
+            if lowest == 0 || row.priority < lowest_priority {
+                (lowest, lowest_priority) = (name, row.priority);
+            }
+            if current < row.priority && row.priority < next_priority {
+                (next, next_priority) = (name, row.priority);
+            }
+        }
+        let chosen = if next != 0 { next } else { lowest };
+        if chosen != 0 {
+            self.attach(rider, chosen, host);
+        }
+    }
+
+    /// `FUN_00697710` (`ecx` = this, one stack argument `rider`, `ret 4`): the leave. Expires the hint record, detaches,
+    /// then clears the announced key (the kind-4 record, `0x697730`..`0x697772`).
+    pub fn leave(&mut self, rider: u32, host: &mut dyn MapperHost) {
+        self.expire_hint(host);
+        self.detach(rider, host);
+        self.clear_key(host);
     }
 
     /// `FUN_00697250` (`esi` = this): when `+0x18` is set, posts the kind-4 record `{+0x14, +0x18, 4, 1.0, 0, 0}` and
@@ -533,18 +688,18 @@ impl InputMapper {
         }
     }
 
-    /// Slot 4 of the vtables `0xBCDC68`, `0xBCDCA8`, `0xBCDCC8`, `0xBCDCE8` and `0xBCDD08` (`0x699A90`, `ecx` = this,
-    /// one stack argument; the tank's `0xBCDC88` holds `0x699AC0`, which does this and then registers a debug value
-    /// through the import `[0xB054D4]`): arms the hint record
-    /// (`+8` timer 0.0, `+0xC` = `arg`) when its active byte (`+0x10`) is clear, sets the byte, then runs the shared
-    /// update `0x6974A0` with `(this, arg)`.
+    /// The mapper's Enter, byte offset `+4` (index 1) of the vtables `0xBCDC68`, `0xBCDCA8`, `0xBCDCC8`, `0xBCDCE8` and
+    /// `0xBCDD08` (`0x699A90`, `ecx` = this, one stack argument, the rider; the tank's `0xBCDC88` holds `0x699AC0`,
+    /// which does this and then sends a window message): arms the hint record (`+8` timer 0.0, `+0xC` = `arg`) when its
+    /// active byte (`+0x10`) is clear, sets the byte, then takes the seat's next weapon
+    /// ([`next_weapon`](Self::next_weapon), `0x6974A0`).
     pub fn slot4(&mut self, arg: u32, host: &mut dyn MapperHost) {
         if !self.hint_active {
             self.hint_active = true;
             self.hint_timer = 0.0;
             self.hint_key = arg;
         }
-        host.shared_update(self, arg);
+        self.next_weapon(arg, host);
     }
 }
 
