@@ -850,7 +850,7 @@ impl Store {
             }
             self.system.start();
         }
-        log_once!("[unported] 0x00589470 runs down the table at 0x17C05C8; 0x0058D320 holds the budget of the lists");
+        log_once!("[unported] 0x00589470 (`run_down_suspects`) is not called here; 0x0058D320 holds the budget of the lists");
         self.frames = self.frames.wrapping_add(0x100);
         makers(self, dt == 0.0);
         for list in 0..4 {
@@ -903,7 +903,7 @@ pub trait BlameWorld: Places {
     /// `0x6499F0` on `0xDF8108`: whether one of `guid`'s labels is `label`.
     fn has_label(&self, guid: u32, label: u32) -> bool;
     /// The rows of the `Suspect` container (`0x17C05C0`) in its order: a guid and its eight countdowns, one for each kind of
-    /// thing it did (`0x589560` sets one, `0x589470` runs them down; neither is ported).
+    /// thing it did (a [`Deed`]; [`accuse`] sets one, [`run_down_suspects`] runs them down).
     fn suspects(&self) -> Vec<(u32, [f32; 8])>;
     /// `0x5880D0`: how `of` feels about `toward`, -100 to 100.
     fn relation(&self, of: u32, toward: u32) -> f32;
@@ -1247,6 +1247,100 @@ impl Store {
             self.blamed.put(hit.instigator, who, &mut self.frames);
         }
         who
+    }
+}
+
+// ─── who has just done something hostile ────────────────────────────────────────────────────────────────────────────────
+
+/// What a guid did: the countdown of its `Suspect` row that is set, by its index (`0x589560`'s `eax`, and the melee's own
+/// write at `0x4CD746`). [`pick_suspect`] weighs the countdowns that still run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deed {
+    /// 0: fired a gun whose ammunition's `DamageKey` is none of the two below, or missing (`0x519705`, `0x51B3B3`,
+    /// `0x51EEAC`, `0x51EFF3`, `0x69E96C`, `0x6F76E2`: the six ask the weapon's row alike).
+    FiredGun = 0,
+    /// 1: fired a gun of `DamageKey` `BulletLarge`.
+    FiredLargeCalibre = 1,
+    /// 2: fired a gun of `DamageKey` `Rocket` or `RocketLarge`.
+    FiredRocket = 2,
+    /// 3: used a weapon of type 1 (`RuntimeWeapon +0x26 & 3`), a thrown one.
+    Threw = 3,
+    /// 4: used a weapon of type 2, a trigger.
+    Triggered = 4,
+    /// 5: called in airstrike ordnance (`0x62945C`, in `0x6291A0`, when it has an owner).
+    CalledAirstrike = 5,
+    /// 6: struck in melee (`0x4CD746`, inline: 1 second).
+    Melee = 6,
+    /// 7: the source of a record with `flags & 0x1F == 4` that moves faster than 4 (`0x58C01F`, in `0x58B880`; a vehicle's
+    /// source is taken from `0x5362E0` there).
+    DroveFast = 7,
+}
+
+/// `0xB9B694`: the seconds a countdown is set to, by [`Deed`].
+const DEED_SECONDS: [f32; 8] = [1.0, 2.0, 6.0, 6.0, 2.0, 15.0, 1.0, 3.0];
+
+/// The `Suspect` container as `0x589560` and `0x589470` use it: a key table whose held slots each have a row of eight
+/// countdowns (`0x17C05C0`, the generic component map of probe `0x64A090`, insert `0x64A600` and remove `0x64A0D0`).
+pub trait SuspectRows {
+    /// `[0x17C05C8]`: how many slots there are.
+    fn slots(&self) -> usize;
+    /// The guid and row of slot `i`, none for an empty slot.
+    fn slot(&self, i: usize) -> Option<(u32, [f32; 8])>;
+    /// `0x5857E0`: the row of `guid`.
+    fn find(&self, guid: u32) -> Option<[f32; 8]>;
+    /// `0x64A600`: a held guid's row is overwritten, else the guid is added with it.
+    fn put(&mut self, guid: u32, row: [f32; 8]);
+    /// `0x64A0D0` on the slot of `guid`: the slot is emptied and the keys of the run after it are placed again.
+    fn remove(&mut self, guid: u32);
+}
+
+/// `0x589560` (`eax` = the deed, -1 for none; the guid on the stack): the guid's countdown for the deed is set to its
+/// seconds. A guid without a row gets one, zero but for that; with no deed it gets a row of zeros, which the next run down
+/// removes.
+pub fn accuse(rows: &mut dyn SuspectRows, guid: u32, deed: Option<Deed>) {
+    let set = |row: &mut [f32; 8], d: Deed| row[d as usize] = DEED_SECONDS[d as usize];
+    match rows.find(guid) {
+        Some(mut row) => {
+            if let Some(d) = deed {
+                set(&mut row, d);
+                rows.put(guid, row);
+            }
+        }
+        None => {
+            let mut row = [0.0; 8];
+            if let Some(d) = deed {
+                set(&mut row, d);
+            }
+            rows.put(guid, row);
+            log_once!("[unported] 0x00665590 is told of a new Suspect row (with [0x00CFB58A] set)");
+        }
+    }
+}
+
+/// `0x589470` (`dt` on the stack): every countdown above `dt` loses it and every other one, a NaN too, is 0; a row with no
+/// countdown above `dt` is removed, and the same slot is looked at again, as the removal may have moved a row into it.
+pub fn run_down_suspects(rows: &mut dyn SuspectRows, dt: f32) {
+    let mut i = 0;
+    while i < rows.slots() {
+        let Some((guid, mut row)) = rows.slot(i) else {
+            i += 1;
+            continue;
+        };
+        let mut runs = false;
+        for t in &mut row {
+            if *t > dt {
+                *t -= dt;
+                runs = true;
+            } else {
+                *t = 0.0;
+            }
+        }
+        rows.put(guid, row);
+        if runs {
+            i += 1;
+        } else {
+            rows.remove(guid);
+        }
     }
 }
 
