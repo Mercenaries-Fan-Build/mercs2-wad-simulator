@@ -1,0 +1,258 @@
+name: the weapons' lock state machine, 0x52DCE0 (FUN_0052DCE0, homing::run_lock_machine)
+function: 0x0052dce0
+convention: cdecl
+# The main thread's x87 control word, INFERRED: the lock pass's thread has not been read.
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# EAX = the 0x2C weapon records; stack: (dt, their count, the 0x4C target records, their count). Runs as the exe's own
+# bytes: 0x52EFC0 with 0x4097B0 on the job system [0x01175034] (here 0x01200000; slot n at [sys+0x20004] + 0x80 (n-1)),
+# 0x52E8C0, 0x52D350 with 0x401740, 0x824D90 and D3DX. Every row handle is current, so no lookup is made for one.
+# Replaced: 0x648D80 and 0x5362E0 as in 0052e8c0.yaml (target guid 1 has player 40, guid 2 player 41 through
+# `slots`); 0x423DC0 (eax = the view key, esi = the pool; recorded) answers [0x01100074], the view object's slot;
+# 0x46A730 writes the words at 0x01100080 to its out pointer, then is recorded (eax = the point); 0x52F0D0 (the event,
+# recorded); 0x409640 (the ray submit, recorded) answers 0x00050001.
+# Cases: 1 the held target seen: update and reticle; 2 no ray: only a cast (Start needs a seen target); 3 a new target
+# seen: start, player of the old target; 4 the new one with no player of the old; 5 the lock time over the minimum;
+# 6 minimum 0; 7 minimum infinite; 8 minimum NaN; 9 a blocked ray: lost; 10 a seen guid not listed; 11 seen 0 with no
+# target (no player lookup); 12 no candidate with a ray: cleared; 13 no candidate with no ray; 14 the timer out: 1;
+# 15 lock time 0: 1; 16 NaN timer; 17 view 0: no reticle, the 60 degree cone; 18 cone above 60 without a view;
+# 19 NaN cone without a view; 20 the view object empty; 21 its +0x58 set; 22 its +0x30 negative; 23 dt 0 with a ray
+# (read, ray dropped); 24 dt 0 without a ray; 25 dt NaN; 26 a stale ray; 27-30 two weapons of one owner: the later
+# start does not replace the earlier update, an update replaces a start, the player of the first weapon carries to the
+# second's cast (cleared), an update's percent is kept from the first; 31 two owners; 32 owners interleaved; 33 a
+# record already handled; 34 a vehicle: the ray ignores it; 35 the player through the other key; 36 the world byte.
+poke:
+  - {address: 0x00648D80, bytes: "FF742404E87772BB0C8B44240483E00F8B048500001001C20400"}
+  - {address: 0x005362E0, bytes: "E82B9DCC0CA140001001C3"}
+  - {address: 0x00DF9BF4, bytes: "00011001"}
+  - {address: 0x00DF9BD4, bytes: "00021001"}
+  - {address: 0x01100100, bytes: "000000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f000000"}
+  - {address: 0x00423DC0, bytes: "E85BC2DD0CA174001001C3"}
+  - {address: 0x0046A730, bytes: "8B5424048B0D80001001890A8B0D84001001894A04E9E658D90C"}
+  - {address: 0x01175034, bytes: "00002001"}
+  - {address: 0x01176018, bytes: "00002101"}
+  - {address: 0x01220004, bytes: "00003001"}
+stubs:
+  - {name: find, convention: stdcall, args: [{name: key}, {name: table, reg: esi}], returns: 0}
+  - {name: other, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0}
+  - {name: view, convention: cdecl, args: [{name: key, reg: eax}, {name: pool, reg: esi}], returns: 0}
+  - {name: screen, convention: stdcall, args: [{name: out, bytes: 8}, {name: viewport}, {name: point, reg: eax, bytes: 12}], returns: 0}
+  - {name: event, at: 0x0052F0D0, convention: cdecl, args: [{name: name}, {name: owner}, {name: vehicle}, {name: weapon}, {name: ammo}, {name: percent}, {name: block, bytes: 8}, {name: player, reg: eax}], returns: 0}
+  - {name: submit, at: 0x00409640, convention: stdcall, args: [{name: tag}, {name: request, bytes: 48}, {name: word}], returns: 0x00050001}
+args:
+  - name: weapons
+    kind: inout
+    reg: eax
+    size: 0x84
+    fields:
+      - {name: guid0, offset: 0x00, kind: int, min: 0x21, max: 0x21, edges: none}
+      - {name: owner0, offset: 0x04, kind: int, min: 0x501, max: 0x501, edges: none}
+      - {name: veh0, offset: 0x08, kind: int, min: 0, max: 0, edges: none}
+      - {name: px0, offset: 0x0C, kind: f32, min: -5, max: 5, default: 0.0}
+      - {name: pz0, offset: 0x14, kind: f32, min: -5, max: 5, default: 0.0}
+      - {name: dx0, offset: 0x18, kind: f32, min: -0.1, max: 0.1, default: 0.0}
+      - {name: dz0, offset: 0x20, kind: f32, min: 0.9, max: 1, default: 1.0}
+      - {name: row0, offset: 0x24, kind: ptr, to: r0}
+      - {name: done0, offset: 0x28, kind: u8, min: 0, max: 0, edges: none}
+      - {name: guid1, offset: 0x2C, kind: int, min: 0x22, max: 0x22, edges: none}
+      - {name: owner1, offset: 0x30, kind: int, min: 0x501, max: 0x502, default: 0x501, edges: none}
+      - {name: veh1, offset: 0x34, kind: int, min: 0, max: 0, edges: none}
+      - {name: dz1, offset: 0x4C, kind: f32, min: 0.9, max: 1, default: 1.0}
+      - {name: row1, offset: 0x50, kind: ptr, to: r1}
+      - {name: done1, offset: 0x54, kind: u8, min: 0, max: 0, edges: none}
+      - {name: guid2, offset: 0x58, kind: int, min: 0x23, max: 0x23, edges: none}
+      - {name: owner2, offset: 0x5C, kind: int, min: 0x501, max: 0x502, default: 0x502, edges: none}
+      - {name: veh2, offset: 0x60, kind: int, min: 0, max: 0, edges: none}
+      - {name: dz2, offset: 0x78, kind: f32, min: 0.9, max: 1, default: 1.0}
+      - {name: row2, offset: 0x7C, kind: ptr, to: r2}
+      - {name: done2, offset: 0x80, kind: u8, min: 0, max: 0, edges: none}
+  - {name: dt, kind: f32, min: 0.001, max: 0.5, default: 0.1}
+  - {name: n, kind: int, min: 1, max: 3, default: 1, edges: bounded}
+  - name: targets
+    kind: in
+    size: 0x98
+    fields:
+      - {name: g0, offset: 0x00, kind: int, min: 1, max: 1, edges: none}
+      - {name: q0w, offset: 0x20, kind: f32, min: 1, max: 1, default: 1.0, edges: none}
+      - {name: h0x, offset: 0x24, kind: f32, min: 2, max: 2, default: 2.0, edges: none}
+      - {name: h0y, offset: 0x28, kind: f32, min: 2, max: 2, default: 2.0, edges: none}
+      - {name: h0z, offset: 0x2C, kind: f32, min: 2, max: 2, default: 2.0, edges: none}
+      - {name: p0x, offset: 0x04, kind: f32, min: -10, max: 10, default: -3.0}
+      - {name: p0z, offset: 0x0C, kind: f32, min: -200, max: 0, default: -100.0}
+      - {name: c0x, offset: 0x3C, kind: f32, min: -10, max: 10, default: 3.0}
+      - {name: c0z, offset: 0x44, kind: f32, min: 1, max: 300, default: 100.0}
+      - {name: trow0, offset: 0x48, kind: ptr, to: trows}
+      - {name: g1, offset: 0x4C, kind: int, min: 2, max: 2, edges: none}
+      - {name: q1w, offset: 0x6C, kind: f32, min: 1, max: 1, default: 1.0, edges: none}
+      - {name: h1x, offset: 0x70, kind: f32, min: 3, max: 3, default: 3.0, edges: none}
+      - {name: h1y, offset: 0x74, kind: f32, min: 3, max: 3, default: 3.0, edges: none}
+      - {name: h1z, offset: 0x78, kind: f32, min: 3, max: 3, default: 3.0, edges: none}
+      - {name: p1x, offset: 0x50, kind: f32, min: -10, max: 10, default: 2.0}
+      - {name: p1z, offset: 0x58, kind: f32, min: -200, max: 0, default: -120.0}
+      - {name: c1x, offset: 0x88, kind: f32, min: -10, max: 10, default: -2.0}
+      - {name: c1z, offset: 0x90, kind: f32, min: 1, max: 300, default: 120.0}
+      - {name: trow1, offset: 0x94, kind: ptr, to: trows, at: 0x30}
+  - {name: count, kind: int, min: 2, max: 2, edges: none}
+  - name: trows
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: h0, offset: 0x24, kind: f32, min: 0, max: 1, default: 0.9}
+      - {name: a0, offset: 0x28, kind: f32, min: 0, max: 1, default: 0.6}
+      - {name: h1, offset: 0x54, kind: f32, min: 0, max: 1, default: 0.3}
+      - {name: a1, offset: 0x58, kind: f32, min: 0, max: 1, default: 0.8}
+  - name: r0
+    kind: inout
+    size: 0x54
+    fields:
+      - {name: a, offset: 0x00, kind: ptr, to: cont}
+      - {name: akey, offset: 0x04, kind: int, min: 0x31, max: 0x31, edges: none}
+      - {name: ag, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar, offset: 0x0C, kind: ptr, to: rec0}
+      - {name: b, offset: 0x10, kind: ptr, to: cont}
+      - {name: bkey, offset: 0x14, kind: int, min: 0x21, max: 0x21, edges: none}
+      - {name: bg, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: br, offset: 0x1C, kind: ptr, to: h0}
+      - {name: timer, offset: 0x20, kind: f32, min: -0.5, max: 2, default: 0.5}
+      - {name: target, offset: 0x24, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+      - {name: ray, offset: 0x38, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+      - {name: told, offset: 0x50, kind: int, min: 7, max: 7, edges: none}
+  - name: r1
+    kind: inout
+    size: 0x54
+    fields:
+      - {name: a, offset: 0x00, kind: ptr, to: cont}
+      - {name: akey, offset: 0x04, kind: int, min: 0x32, max: 0x32, edges: none}
+      - {name: ag, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar, offset: 0x0C, kind: ptr, to: rec1}
+      - {name: b, offset: 0x10, kind: ptr, to: cont}
+      - {name: bkey, offset: 0x14, kind: int, min: 0x22, max: 0x22, edges: none}
+      - {name: bg, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: br, offset: 0x1C, kind: ptr, to: h1}
+      - {name: timer, offset: 0x20, kind: f32, min: -0.5, max: 2, default: 0.5}
+      - {name: target, offset: 0x24, kind: int, min: 0, max: 3, default: 2, edges: bounded}
+      - {name: ray, offset: 0x38, kind: int, min: 0, max: 2, default: 2, edges: bounded}
+      - {name: told, offset: 0x50, kind: int, min: 8, max: 8, edges: none}
+  - name: r2
+    kind: inout
+    size: 0x54
+    fields:
+      - {name: a, offset: 0x00, kind: ptr, to: cont}
+      - {name: akey, offset: 0x04, kind: int, min: 0x33, max: 0x33, edges: none}
+      - {name: ag, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar, offset: 0x0C, kind: ptr, to: rec2}
+      - {name: b, offset: 0x10, kind: ptr, to: cont}
+      - {name: bkey, offset: 0x14, kind: int, min: 0x23, max: 0x23, edges: none}
+      - {name: bg, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: br, offset: 0x1C, kind: ptr, to: h2}
+      - {name: timer, offset: 0x20, kind: f32, min: -0.5, max: 2, default: 0.5}
+      - {name: target, offset: 0x24, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+      - {name: ray, offset: 0x38, kind: int, min: 0, max: 3, default: 3, edges: bounded}
+      - {name: told, offset: 0x50, kind: int, min: 9, max: 9, edges: none}
+  - {name: cont, kind: heap, size: 0x4C, fields: [{name: g48, offset: 0x48, kind: int, min: 5, max: 5, edges: none}]}
+  - name: rec0
+    kind: heap
+    size: 0x18
+    fields:
+      - {name: kind, offset: 0x00, kind: int, min: 1, max: 2, default: 1, edges: bounded}
+      - {name: min, offset: 0x04, kind: f32, min: 0, max: 0.6, default: 0.1}
+      - {name: cone, offset: 0x08, kind: f32, min: 1, max: 90, default: 10.0}
+      - {name: range, offset: 0x0C, kind: f32, min: 50, max: 500, default: 300.0}
+      - {name: time, offset: 0x10, kind: f32, min: 0, max: 3, default: 1.5}
+  - name: rec1
+    kind: heap
+    size: 0x18
+    fields:
+      - {name: kind, offset: 0x00, kind: int, min: 1, max: 2, default: 2, edges: bounded}
+      - {name: min, offset: 0x04, kind: f32, min: 0, max: 0.6, default: 0.1}
+      - {name: cone, offset: 0x08, kind: f32, min: 1, max: 90, default: 10.0}
+      - {name: range, offset: 0x0C, kind: f32, min: 50, max: 500, default: 300.0}
+      - {name: time, offset: 0x10, kind: f32, min: 0, max: 3, default: 2.0}
+  - name: rec2
+    kind: heap
+    size: 0x18
+    fields:
+      - {name: kind, offset: 0x00, kind: int, min: 1, max: 2, default: 1, edges: bounded}
+      - {name: min, offset: 0x04, kind: f32, min: 0, max: 0.6, default: 0.1}
+      - {name: cone, offset: 0x08, kind: f32, min: 1, max: 90, default: 20.0}
+      - {name: range, offset: 0x0C, kind: f32, min: 50, max: 500, default: 300.0}
+      - {name: time, offset: 0x10, kind: f32, min: 0, max: 3, default: 1.0}
+  - {name: h0, kind: heap, size: 0x20, fields: [{name: view, offset: 0x1C, kind: int, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: h1, kind: heap, size: 0x20, fields: [{name: view, offset: 0x1C, kind: int, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: h2, kind: heap, size: 0x20, fields: [{name: view, offset: 0x1C, kind: int, min: 0, max: 1, default: 0, edges: bounded}]}
+  - name: obj
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: w30, offset: 0x30, kind: int, min: -1, max: 1, default: 0, edges: bounded}
+      - {name: b58, offset: 0x58, kind: u8, min: 0, max: 1, default: 0, edges: bounded}
+  - {name: objp, kind: heap, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: obj}]}
+  - {name: found, kind: global, address: 0x01100074, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: objp}]}
+  - {name: sx, kind: global, address: 0x01100080, size: 8, fields: [{name: x, offset: 0, kind: f32, min: -500, max: 500, default: 320.0}, {name: y, offset: 4, kind: f32, min: -500, max: 500, default: 240.0}]}
+  - name: slots
+    kind: global
+    address: 0x01100000
+    size: 0x10
+    fields:
+      - {name: s1, offset: 0x04, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: s2, offset: 0x08, kind: int, min: -1, max: 2, default: 2, edges: bounded}
+      - {name: s3, offset: 0x0C, kind: int, min: -1, max: -1, default: -1, edges: none}
+  - {name: otherg, kind: global, address: 0x01100040, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: values, kind: global, address: 0x01100200, size: 0x10, fields: [{name: v1, offset: 4, kind: int, min: 40, max: 40, edges: none}, {name: v2, offset: 8, kind: int, min: 41, max: 41, edges: none}]}
+  - {name: gen, kind: global, address: 0x0125C860, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 1, max: 1, edges: none}]}
+  - {name: closed, kind: global, address: 0x0125C89C, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - {name: world, kind: global, address: 0x012100CD, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - name: ray
+    kind: global
+    address: 0x01300000
+    size: 0x180
+    fields:
+      - {name: f1, offset: 0x60, kind: f32, min: 0, max: 2, default: 1.0}
+      - {name: w1, offset: 0x78, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+      - {name: f2, offset: 0xE0, kind: f32, min: 0, max: 2, default: 1.0}
+      - {name: w2, offset: 0xF8, kind: int, min: 0, max: 3, default: 2, edges: bounded}
+      - {name: f3, offset: 0x160, kind: f32, min: 0, max: 2, default: 1.0}
+      - {name: w3, offset: 0x178, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+capture: [calls, "out:r0", "out:r1", "out:r2", "out:weapons"]
+cases:
+  - {}
+  - {r0: {ray: 0}}
+  - {ray: {w1: 2}}
+  - {ray: {w1: 2}, slots: {s1: -1}}
+  - {ray: {w1: 2}, rec0: {time: 2.5}}
+  - {ray: {w1: 2}, rec0: {min: 0.0}}
+  - {ray: {w1: 2}, rec0: {min: "inf"}}
+  - {ray: {w1: 2}, rec0: {min: "nan"}}
+  - {ray: {f1: 0.5}}
+  - {ray: {w1: 3}}
+  - {ray: {w1: 0}, r0: {target: 0}}
+  - {rec0: {range: 10.0}}
+  - {rec0: {range: 10.0}, r0: {ray: 0}}
+  - {r0: {timer: 0.05}}
+  - {rec0: {time: 0.0}}
+  - {r0: {timer: "nan"}}
+  - {h0: {view: 0}}
+  - {h0: {view: 0}, rec0: {cone: 75.0}}
+  - {h0: {view: 0}, rec0: {cone: "nan"}}
+  - {obj: null}
+  - {obj: {b58: 1}}
+  - {obj: {w30: -1}}
+  - {dt: 0.0}
+  - {dt: 0.0, r0: {ray: 0}}
+  - {dt: "nan"}
+  - {r0: {ray: 0x00050001}}
+  - {n: 2, ray: {w2: 1}}
+  - {n: 2, ray: {w1: 2}}
+  - {n: 2, rec1: {range: 10.0}}
+  - {n: 2, r0: {timer: 1.4}, r1: {target: 2, timer: 0.1}}
+  - {n: 3}
+  - {n: 3, weapons: {owner1: 0x502, owner2: 0x501}}
+  - {n: 2, weapons: {done0: 1}}
+  - {weapons: {veh0: 0x701}}
+  - {slots: {s1: -1}, otherg: {v: 2}}
+  - {world: {v: 1}}
+  - {dt: -1.0}
+  - {rec0: {kind: 2}, trows: {a0: 0.05}}
+generate: {seed: 71, count: 120, edges: false}
