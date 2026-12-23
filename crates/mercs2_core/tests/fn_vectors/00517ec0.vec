@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x00517ec0
 # name: the hibernation grid slot removal, 0x517EC0 (FUN_00517ec0), the swap-with-last of HibernationGrid::remove / ::moved
-# spec_sha256: 888b0baa5e553bb0c1bd7ad36af252b3f439b4708582ffef5c67536065836d1d
+# spec_sha256: 999c2b4026d274acaadf9955f088834ac73837c83a17c6ac021c9d1f51288b83
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
