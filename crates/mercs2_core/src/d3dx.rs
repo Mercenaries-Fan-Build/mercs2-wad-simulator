@@ -6,7 +6,8 @@
 //! (`FUN_00822390`) are here too, in the operation order of the SSE bodies the captures run, and the
 //! exe's normalise (`FUN_00401630`) and look-at frame (`FUN_005211A0`), which the fire path and the
 //! projectile flight share, and the look-from-to frame (`FUN_00825540`), which the AI's way repair and
-//! wandering aim point share.
+//! wandering aim point share. The library's three axis rotations (`D3DXMatrixRotationX` / `Y` / `Z`) are here as
+//! well.
 //!
 //! Matrices are D3D row-major `[f32; 16]`: element (row r, column c) at `4·r + c`, rows 0–2 the
 //! basis, row 3 the translation.
@@ -246,6 +247,55 @@ pub fn rotate_by(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
         v,
         &[m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 1.0],
     )
+}
+
+/// `fld dword` of the angle, `fsincos`, the two results each stored as a float (`[ebp-4]` the sine, `[ebp-8]` the
+/// cosine), as the three rotation builders below open (`0x6CAB5A13..0x6CAB5A1A` and the same in the other two): `(sine,
+/// cosine)`. The host's `f64` sine and cosine stand for the x87's, so their last bits are not evidence of the exe; an
+/// infinite or NaN angle, and a magnitude of 2⁶³ or more (where `fsincos` leaves the stack as it is), are not modelled.
+fn sine_cosine(angle: f32) -> (f32, f32) {
+    let (s, c) = ld(angle).sin_cos();
+    (st(s), st(c))
+}
+
+/// The matrix `D3DXMatrixRotationX` writes from its stored sine `s` and cosine `c` (`0x6CAB5A1C..0x6CAB5A5D`): rows
+/// `(1, 0, 0, 0)`, `(0, c, s, 0)`, `(0, −s, c, 0)` (`fchs`), `(0, 0, 0, 1)`.
+pub fn rotation_x_from_sine_cosine(s: f32, c: f32) -> [f32; 16] {
+    [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// The matrix `D3DXMatrixRotationY` writes from its stored sine and cosine (`0x6CAB5ABC..0x6CAB5AFF`): rows
+/// `(c, 0, −s, 0)` (`fchs`), `(0, 1, 0, 0)`, `(s, 0, c, 0)`, `(0, 0, 0, 1)`.
+pub fn rotation_y_from_sine_cosine(s: f32, c: f32) -> [f32; 16] {
+    [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// The matrix `D3DXMatrixRotationZ` writes from its stored sine and cosine (`0x6CAB5B5E..0x6CAB5B9F`): rows
+/// `(c, s, 0, 0)`, `(−s, c, 0, 0)` (`fchs`), `(0, 0, 1, 0)`, `(0, 0, 0, 1)`.
+pub fn rotation_z_from_sine_cosine(s: f32, c: f32) -> [f32; 16] {
+    [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// `D3DXMatrixRotationX(out, angle)` (`d3dx9_36.dll`; thunk `0x96BC88`, IAT `0xB0564C`; the library's body
+/// `0x6CAB59F9` as the captured process mapped it, through its dispatch slot `0x6CCAF0C4`): the rotation of `angle`
+/// radians about X for row vectors.
+pub fn matrix_rotation_x(angle: f32) -> [f32; 16] {
+    let (s, c) = sine_cosine(angle);
+    rotation_x_from_sine_cosine(s, c)
+}
+
+/// `D3DXMatrixRotationY(out, angle)` (thunk `0x96BC8E`, IAT `0xB05628`; body `0x6CAB5A99`, slot `0x6CCAF0C8`): the
+/// rotation of `angle` radians about Y for row vectors.
+pub fn matrix_rotation_y(angle: f32) -> [f32; 16] {
+    let (s, c) = sine_cosine(angle);
+    rotation_y_from_sine_cosine(s, c)
+}
+
+/// `D3DXMatrixRotationZ(out, angle)` (thunk `0x96BC9A`, IAT `0xB05630`; body `0x6CAB5B3B`, slot `0x6CCAF0CC`): the
+/// rotation of `angle` radians about Z for row vectors.
+pub fn matrix_rotation_z(angle: f32) -> [f32; 16] {
+    let (s, c) = sine_cosine(angle);
+    rotation_z_from_sine_cosine(s, c)
 }
 
 /// `D3DXMatrixScaling` (`d3dx9_36.dll`, import thunk `0x96BCA6`): the identity
