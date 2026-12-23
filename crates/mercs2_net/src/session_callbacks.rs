@@ -378,7 +378,7 @@ impl Session {
         if let Some(movie) = shell_movie(host) {
             invoke(host, movie, 0xBB_C688, &[(0, 4, 2), (8, 1, 1)], 1);
         }
-        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport);
+        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport, &mut self.records);
         let logs = host.load(0xDF_BD8A, 1) & 0xFF != 0;
         for address in [0xED_B198, 0xED_B158, 0x117_5FBF] {
             host.store_byte(address, 0);
