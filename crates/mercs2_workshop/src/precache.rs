@@ -18,7 +18,8 @@
 //!
 //! [`read`] takes only what `Save` lays out. `Load`, which checks the magic alone, also takes a file whose kind word
 //! or record header size is another's, whose offsets are elsewhere, whose padding does not start with [`PAD_MARK`],
-//! which has bytes after its last record or a table data entry on a record with [`NO_DATA`]; `read` refuses these.
+//! which has bytes after its last record or a table data entry on a record with [`NO_DATA`], or which ends inside its
+//! padding with no data byte missing (`Load` never reads padding); `read` refuses these.
 
 /// The first word of every file (`CERP` as bytes), which `Load` compares at `0x75940E`.
 pub const MAGIC: u32 = 0x5052_4543;
@@ -600,7 +601,8 @@ impl Resource {
     /// The eight kinds' `InitResource` (index `0x756DD0`, vertex `0x757300`, pixel shader `0x757800`, declaration
     /// `0x757A80`, surface `0x757EB0`, vertex shader `0x7583E0`, texture `0x758660`, display list `0x758C80`): the
     /// base's fields and a copy of the header. True where the exe then makes the Direct3D object, the header having
-    /// none (never for a declaration or a list, whose `ReadData` makes what they hold); the caller makes it. The
+    /// none (never for a declaration or a list, whose `ReadData` makes what they hold); the caller makes it, and sets
+    /// it as both `object` (`+0x14`) and `header.object` (`+0x20`), as the exe does (`0x756E92..0x756E99`). The
     /// references on the old and new object are Direct3D's.
     pub fn init(&mut self, header: Header) -> bool {
         self.init_base(&header);
@@ -1005,7 +1007,7 @@ mod fn_vectors_precache_formats {
                     }
                 };
                 assert!(data.bytes.len() <= 0x40, "case {case}: {} bytes", data.bytes.len());
-                // A buffer takes its header's length of the table's bytes (`0x756F85`).
+                // A buffer takes its header's length of the table's bytes (`0x756F84`).
                 let copied = match r.body {
                     Body::IndexBuffer { length, .. } | Body::VertexBuffer { length, .. } => {
                         data.bytes.len().min(length as usize)
