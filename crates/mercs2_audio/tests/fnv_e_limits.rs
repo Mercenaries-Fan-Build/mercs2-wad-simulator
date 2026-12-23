@@ -167,6 +167,7 @@ fn a_refused_loop_waits_and_is_heard_when_a_wave_is_free() {
     let other = cue(&mut eng, "quiet", None);
     frames(&mut eng, 8);
     assert!(!eng.cue_is_playing(other), "a sound that does not loop is over");
+    assert!(eng.unplayed().iter().any(|u| u.cue == m2("quiet") && u.reason.contains("refused a wave")), "{:?}", eng.unplayed());
     assert!(eng.cue_is_playing(waiting) && !heard(&eng, waiting));
     let v = voice(&eng, waiting).expect("it keeps its instance");
     assert!(!eng.mixer.is_attached(v), "a sound with no wave has no source");
