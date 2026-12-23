@@ -6086,7 +6086,7 @@ impl Mercs2Game {
             let rng = self.script_host.borrow().game_rng();
             let players = self.script_host.borrow().player().roster.iter().filter(|p| p.character != 0).map(|p| (p.character as u32, self.player.gait as u8)).collect();
             let drop_zones = ai.drop_zones.clone();
-            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default(), throw_wait: 0.0, vehicles: Default::default(), players, drop_zones };
+            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default(), throw_wait: 0.0, vehicles: Default::default(), players, drop_zones, viewers: self.script_host.borrow().viewers() };
             let orders = mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &shots, &mut asks);
             self.script_host.borrow_mut().orders_over(mercs2_engine::minds::orders_over(&mut ai));
             orders
