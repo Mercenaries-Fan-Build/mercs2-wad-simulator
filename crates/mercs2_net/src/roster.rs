@@ -372,7 +372,9 @@ pub fn claim_bit16(set: &mut u32) -> i32 {
 pub trait Bit16Host {
     /// `0x1A54030(0x245D140, esp)` (stdcall): answers the address of the array of 16-bit words, `[0x17C3C38]` of them.
     fn words_1a54030(&mut self) -> &mut [u16];
-    /// `0x6CE210` (a jump through `[0x245E8F8]`), no arguments.
+    /// `0x6CE210` (a jump through `[0x245E8F8]` to `0x2914000`), no arguments: drops every zero word of the word array
+    /// `[0x245FDE8]`, moving the later words and their 8-byte records at `0x17C3C80` down, and stores the number kept in
+    /// `[0x17C3C38]`.
     fn compact_6ce210(&mut self);
 }
 
@@ -552,11 +554,12 @@ pub struct SupportPlayer {
     pub character: u32,
 }
 
-/// The local `0x514F10` fills for `0x6CE690`: `ok` its first byte, `count` the word after it.
+/// The local `0x514F10` fills for `0x6CE690`: `ok` its first byte, `reference` the word at `+4`, the table's registry
+/// reference (`0x59DBE0` releases it when it is positive and stores -2 there).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScriptTable {
     pub ok: bool,
-    pub count: i32,
+    pub reference: i32,
 }
 
 /// What [`send_support_message`] and [`receive_support_message`] call, one method per callee at the callee's address.
@@ -601,11 +604,11 @@ pub trait SupportHost {
     fn push_nil_4b2a50(&mut self);
     /// `0x56A640(value)` (`esi` = the frame, `ret 4`): pushes a number.
     fn push_float_56a640(&mut self, value: f32);
-    /// `0x514F10(&local, count)` (`ecx` = the frame, `eax` = 4): makes the event's table.
-    fn table_new_514f10(&mut self, count: u32) -> ScriptTable;
+    /// `0x514F10(&local, size)` (`ecx` = the frame, `eax` = 4): makes the event's table of `size` entries.
+    fn table_new_514f10(&mut self, size: u32) -> ScriptTable;
     /// `0x59F300(key, value)` (`edi` = the table local): sets `table[key]` to the boolean `value`.
     fn table_set_bool_59f300(&mut self, table: &ScriptTable, key_address: u32, value: bool);
-    /// `0x59DBE0` (`esi` = the local's count word, `eax` = the word after it): releases the table.
+    /// `0x59DBE0` (`esi` = the local's reference, `eax` = the word after it, the Lua state): releases the reference.
     fn table_release_59dbe0(&mut self, table: &ScriptTable);
     /// `0x5A0CC0(&frame, count, 0, 0)` with `eax` = `hash` and `ecx` = `table`: posts the event with `count` pushed values.
     fn post_event_5a0cc0(&mut self, hash: u32, table: u32, count: u32);
@@ -731,7 +734,7 @@ fn receive_support_roster(host: &mut impl SupportHost, message: &SupportMessage)
         host.table_set_bool_59f300(&table, key, (bits >> bit) & 1 != 0);
     }
     host.post_event_5a0cc0(0xDA4C_2151, 0x00BD_02B4, 1);
-    if table.ok && table.count > 0 {
+    if table.ok && table.reference > 0 {
         host.table_release_59dbe0(&table);
     }
 }
