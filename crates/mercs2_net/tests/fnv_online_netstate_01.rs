@@ -2009,8 +2009,9 @@ fn post0(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYL
         a38: a[11] as u8,
         a3c: a[12],
         a40: a[13] as u8,
+        residue: 0,
     };
-    q.post_kind0(key, has, &p, local, 0, cur, host)
+    q.post_kind0(key, has, &p, local, cur, host)
 }
 
 fn post1(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYLOAD_BYTES], cur: &mut u16, host: &mut QueueRec) -> u16 {
@@ -2027,8 +2028,9 @@ fn post1(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYL
         a30: a[9],
         a34: a[10],
         a38: a[11],
+        residue: 0,
     };
-    q.post_kind1(key, has, &p, local, 0, cur, host)
+    q.post_kind1(key, has, &p, local, cur, host)
 }
 
 /// `0x6C83D0`, the kind-0 post on a zero stack: the entry found by key or at the cursor, whole.
@@ -2165,8 +2167,9 @@ fn fn_006c85c0_post_kind1_defined_bits() {
                 a30: a[9],
                 a34: a[10],
                 a38: a[11],
+                residue: 0,
             };
-            q.post_kind1(key, has, &p, local, 0, cur, host)
+            q.post_kind1(key, has, &p, local, cur, host)
         },
     );
 }
