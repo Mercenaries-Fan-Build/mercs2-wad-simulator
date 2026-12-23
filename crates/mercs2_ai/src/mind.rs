@@ -4471,7 +4471,7 @@ mod fn_vectors_r7_react {
         let at = |line: &str, name: &str| {
             v.header(line).and_then(|l| l.split(',').position(|c| c.split(':').next() == Some(name) || c == name)).expect("named in the header")
         };
-        let (value, out) = (at("args", "value"), at("captures", "out:k"));
+        let (entry, value, out) = (at("args", "k"), at("args", "value"), at("captures", "out:k"));
         let own = own();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
@@ -4483,8 +4483,10 @@ mod fn_vectors_r7_react {
             assert!(told.learn_of(&own, &[person], person.guid));
             for mind in [&seen, &told] {
                 let k = mind.known()[0];
-                assert_eq!(k.relation.to_le_bytes()[..], c.outputs[out][0xA0..0xA4], "case {}", c.index);
-                assert_eq!(k.at_e4.to_le_bytes()[..], c.outputs[out][0xE4..0xE8], "case {}", c.index);
+                let mut want = c.inputs[entry].clone();
+                want[0xA0..0xA4].copy_from_slice(&k.relation.to_le_bytes());
+                want[0xE4..0xE8].copy_from_slice(&k.at_e4.to_le_bytes());
+                assert_eq!(c.outputs[out], want, "case {}", c.index);
             }
         }
     }
