@@ -807,6 +807,12 @@ fn fn_006c7390_claim_slot() {
             let server = c.inputs[10][0] != 0;
             t.claim_slot(c.input_u32(3), c.input_u32(0) as u8, c.input_u32(1) as u8, server, residue, &mut cursor);
             assert_eq!(t.word_1c, word(&c.outputs[0], 0), "case {} +0x1C", c.index);
+            // the exe's window-message call and its block, which the port does not make
+            let sent = calls(&c.outputs[7], &[&[0, 0, 0, 0]]);
+            assert_eq!(sent.len(), 1, "case {} one SendMessageA", c.index);
+            assert_eq!(sent[0].words, [0x0002_0002, 0xC123, 0, 0x00ED_B234], "case {} its arguments", c.index);
+            let block = &c.outputs[6];
+            assert_eq!([word(block, 0), word(block, 0x10), word(block, 0x14)], [0, 0x64, 0x014F_9F64], "case {} its block", c.index);
             assert_eq!(cursor, u16::from_le_bytes([c.outputs[5][0], c.outputs[5][1]]), "case {} cursor", c.index);
             for (out, (index, input)) in mapped.iter().enumerate() {
                 let slot = &t.slots[*index];
@@ -1382,6 +1388,34 @@ fn fn_006c6640_send_priority() {
     assert!(own > 0 && scored > 0 && zero > 0, "own {own}, scored {scored}, zero {zero}");
 }
 
+/// A host whose `0x424770` answers what the exe's own does for a viewer list with no viewer.
+struct NoViewers;
+
+impl PriorityHost for NoViewers {
+    fn row_object(&mut self, _guid: u32) -> Option<u32> {
+        None
+    }
+    fn object_guid(&mut self, _object: u32) -> Option<u32> {
+        None
+    }
+    fn position(&mut self, _guid: u32) -> Option<[f32; 3]> {
+        Some([12.5, -3.25, 1000.5])
+    }
+    fn score(&mut self, _viewers: u32, _position: [f32; 3], _radius: f32) -> f32 {
+        0.0
+    }
+}
+
+/// `0x6C6640` with `0x424770` run as it is: `xmm0` after it is the answer (`0.0` for no viewer, not the point's radius).
+#[test]
+fn fn_006c6640_send_priority_real_score() {
+    let v = load(include_str!("fn_vectors/006c6640_real.vec"), "0x006c6640");
+    for c in returned(&v) {
+        let got = send_priority(c.input_u32(1), c.input_u32(0), &mut NoViewers);
+        assert_eq!(got.to_bits(), c.output_u32(0), "case {} xmm0", c.index);
+    }
+}
+
 /// `0x6C6640` when `0x6CDBF0` answers 0.
 #[test]
 fn fn_006c6640_send_priority_no_owner() {
@@ -1394,16 +1428,23 @@ struct DrainRec {
     built: bool,
     players: i32,
     peer: Option<u32>,
+    /// Words `0x6654B0` has answered so far: its `n`th answer is `RESOLVED + n`, as the spec's list.
     resolved: u32,
+    filled: bool,
     events: Vec<(&'static str, Vec<u32>)>,
 }
+
+/// The first word of the `0x6654B0` list in the drain specs.
+const RESOLVED: u32 = 0x0050_0000;
 
 impl UpdateHost for DrainRec {
     fn build_update(&mut self, guid: u32) -> Option<[u32; 7]> {
         self.events.push(("build", vec![guid]));
+        self.filled = false;
         self.built.then_some([0; 7])
     }
     fn fill_update(&mut self, s: &[u32; 5], _update: &mut [u32; 7]) {
+        self.filled = true;
         self.events.push(("fill", vec![s[1], s[2], s[0], s[3], s[4]]));
     }
     fn player_count(&mut self) -> i32 {
@@ -1414,15 +1455,18 @@ impl UpdateHost for DrainRec {
         self.peer
     }
     fn queue_update(&mut self, server: bool, peer: u32, update: &[u32; 7]) {
-        // the two bytes of the local the function itself writes; the fill stub of the exe writes neither
-        self.events.push(("queue", vec![u32::from(server), peer, update[1] & 0xFF00]));
+        // the bytes of the local the function itself writes: +5 always, +4 when no source was given (the exe's fill stub
+        // writes nothing)
+        let own = if self.filled { 0xFF00 } else { 0xFFFF };
+        self.events.push(("queue", vec![u32::from(server), peer, update[1] & own]));
     }
 }
 
 impl DrainHost for DrainRec {
     fn resolve_id(&mut self, id: u32) -> u32 {
         self.events.push(("resolve", vec![id]));
-        self.resolved
+        self.resolved += 1;
+        RESOLVED + self.resolved - 1
     }
     fn index_remove(&mut self, key: u32) {
         self.events.push(("forget", vec![key]));
@@ -1430,7 +1474,7 @@ impl DrainHost for DrainRec {
 }
 
 /// The exe's recorded calls in the port's form. `names[stub]` is the stub's name; a queue call keeps `+5` of the local, and
-/// `+4` is checked apart (it is the function's only when no source was given).
+/// `+4` with it when no source was given.
 fn exe_events(out: &[u8], names: &[&'static str], source: &mut Vec<bool>) -> Vec<(&'static str, Vec<u32>)> {
     let layout: Vec<&[usize]> = names
         .iter()
@@ -1452,10 +1496,8 @@ fn exe_events(out: &[u8], names: &[&'static str], source: &mut Vec<bool>) -> Vec
             let words = match name {
                 "build" | "forget" => vec![s.words[0]],
                 "queue" => {
-                    if !filled {
-                        assert_eq!(s.bytes[2][4], 1, "+4 of an update with no source");
-                    }
-                    vec![s.words[0], s.words[1], u32::from(s.bytes[2][5]) << 8]
+                    let plus_4 = if filled { 0 } else { u32::from(s.bytes[2][4]) };
+                    vec![s.words[0], s.words[1], (u32::from(s.bytes[2][5]) << 8) | plus_4]
                 }
                 _ => s.words.clone(),
             };
@@ -1577,7 +1619,7 @@ fn drain_case(text: &str, players: i32) -> (usize, usize, usize) {
         };
         let index = index_handles(idx_in, base);
         let priority = |h: u32| f32::from_bits(word(pool_in, h as usize * 0x28 + 0x1C));
-        let mut host = DrainRec { built: true, players, peer: Some(word(&c.inputs[7], 0x94)), resolved: 0x0BAD_F00D, events: Vec::new() };
+        let mut host = DrainRec { built: true, players, peer: Some(word(&c.inputs[7], 0x94)), ..DrainRec::default() };
         cache.drain_pending(&priority, &index, c.inputs[8][0] != 0, &mut host);
         let mut fills = Vec::new();
         let names = ["resolve", "build", "fill", "players", "queue", "forget"];
@@ -1623,6 +1665,7 @@ fn fn_006c67f0_drain_pending_one_player() {
 struct ReceiveRec {
     row: u32,
     expected: [u32; 5],
+    refuse: bool,
     events: Vec<(u32, Vec<u32>)>,
 }
 
@@ -1635,7 +1678,7 @@ impl TransformHost for ReceiveRec {
     }
     fn entry_expired(&mut self, entry: &[u32; 7]) -> bool {
         self.events.push((1, entry.to_vec()));
-        false
+        self.refuse
     }
 }
 
@@ -1657,7 +1700,7 @@ impl ReceiveHost for ReceiveRec {
 #[test]
 fn fn_006c6910_receive_update() {
     let v = load(include_str!("fn_vectors/006c6910.vec"), "0x006c6910");
-    let (mut appended, mut marked, mut left, mut with_row) = (0, 0, 0, 0);
+    let (mut appended, mut marked, mut left, mut with_row, mut with_table) = (0, 0, 0, 0, 0);
     for c in returned(&v) {
         let words = |b: &[u8], at: usize| -> [u32; 7] { std::array::from_fn(|k| word(b, at + 4 * k)) };
         let update = words(&c.inputs[1], 0);
@@ -1676,11 +1719,15 @@ fn fn_006c6910_receive_update() {
             ..TransformCache::default()
         };
         // the spec's row table: one row, under 0x1234 in bucket 0
-        let has_row = word(&c.inputs[9], 0x0C) != 0 && word(&c.inputs[11], 0) != u32::MAX && update[0] == 0x1234;
-        let row = if has_row { word(&c.inputs[12], 8) } else { 0 };
+        let has_row = word(&c.inputs[11], 0x0C) != 0 && word(&c.inputs[13], 0) != u32::MAX && update[0] == 0x1234;
+        let row = if has_row { word(&c.inputs[14], 8) } else { 0 };
         let expected = std::array::from_fn(|k| word(&c.inputs[7], 4 * k));
-        let mut host = ReceiveRec { row, expected, events: Vec::new() };
-        cache.receive_update(&update, None, &index_handles(idx_in, 0x014A_3000), &mut host);
+        // element k of the table behind `[0x1176140]` is the array's word at `+4 + k*4`; the spec's array has element 3
+        let table = [0, 0, 0, word(&c.inputs[9], 0x10)];
+        let table = (word(&c.inputs[10], 0) != 0).then_some(&table[..]);
+        let mut host = ReceiveRec { row, expected, refuse: false, events: Vec::new() };
+        cache.receive_update(&update, table, &index_handles(idx_in, 0x014A_3000), &mut host);
+        with_table += usize::from(table.is_some());
         let exe: Vec<(u32, Vec<u32>)> = calls(&c.outputs[3], &[&[0], &[28], &[20], &[0, 0]])
             .iter()
             .map(|s| match s.stub {
@@ -1704,7 +1751,39 @@ fn fn_006c6910_receive_update() {
         left += usize::from(update[1] & 0xFF00 == 0 && cache.pool[0].flag_24 == 0);
         with_row += usize::from(host.events.iter().any(|e| e.0 == 3 && e.1[0] != 0));
     }
-    assert!(appended > 0 && marked > 0 && left > 0 && with_row > 0, "{appended} {marked} {left} {with_row}");
+    assert!(appended > 0 && marked > 0 && left > 0 && with_row > 0 && with_table > 0, "{appended} {marked} {left} {with_row} {with_table}");
+}
+
+/// `0x6C6910` when `0x6F9260` answers true for a tagged update: the id's entry goes and nothing is appended.
+#[test]
+fn fn_006c6910_receive_update_refused() {
+    let v = load(include_str!("fn_vectors/006c6910_refused.vec"), "0x006c6910");
+    let mut removed = 0;
+    for c in returned(&v) {
+        let words = |b: &[u8], at: usize| -> [u32; 7] { std::array::from_fn(|k| word(b, at + 4 * k)) };
+        let update = words(&c.inputs[1], 0);
+        let (cache_in, entries_in) = (&c.inputs[2], &c.inputs[3]);
+        let count = word(cache_in, 0x30) as usize;
+        assert!(count <= 3, "case {} count {count}: the entry array holds three", c.index);
+        let mut cache = TransformCache {
+            entries: (0..count).map(|i| words(entries_in, i * 28)).collect(),
+            entries_cap: word(cache_in, 0x34) as i32,
+            ..TransformCache::default()
+        };
+        let mut host = ReceiveRec { row: 0, expected: [0; 5], refuse: true, events: Vec::new() };
+        cache.receive_update(&update, None, &IndexPool::default(), &mut host);
+        assert_eq!(cache.entries.len() as u32, word(&c.outputs[1], 0x30), "case {} +0x30", c.index);
+        for (i, e) in cache.entries.iter().enumerate() {
+            assert_eq!(*e, words(&c.outputs[0], i * 28), "case {} entry {i}", c.index);
+        }
+        let exe: Vec<(u32, Vec<u32>)> = calls(&c.outputs[2], &[&[0], &[28], &[20], &[0, 0]])
+            .iter()
+            .map(|s| (s.stub, words(&s.bytes[0], 0).to_vec()))
+            .collect();
+        assert_eq!(host.events, exe, "case {} calls", c.index);
+        removed += usize::from(cache.entries.len() < count);
+    }
+    assert!(removed > 0, "a case removes an entry");
 }
 
 /// The queue's input slot and `0x6D3A10` argument of each post, and the port's item behind the vectors' words.
