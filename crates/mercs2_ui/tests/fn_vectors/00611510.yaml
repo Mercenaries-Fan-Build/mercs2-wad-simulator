@@ -1,0 +1,52 @@
+# 0x611510: the mark over another player. EAX = the object, stack: overlay, viewer*, texture; ret 0xC.
+# GetTransform (0x665AF0) runs as it is: its lookup 0x6496B0 is a stub answering slot 0 of the table at 0xDF9CD8
+# (index word at 0x01980000, pages at 0x01980100, transform at 0x01980200); index 0x100 names the empty page, so
+# the lookup fails and the pool fallback 0x5857E0 (a stub) finds nothing. 0x6CDB70 is a stub (owner record at
+# 0x01940000, state +0x5C). _snprintf and strncpy are stubs: the number and the count are compared, the digits are
+# the C runtime's. 0x401740 and 0x9EE780 run. Branches: no transform; squared XZ distance above 2500 or not.
+function: 0x00611510
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DF9CD8, bytes: "00009801"}
+  - {address: 0x00DF9D00, bytes: "00019801"}
+  - {address: 0x00DF9CB0, bytes: "00010000"}
+  - {address: 0x00DF9CB4, bytes: "20000800"}
+  - {address: 0x01980100, bytes: "0002980100000000"}
+  - {address: 0x00B05304, bytes: "3000200D"}
+  - {address: 0x00B052EC, bytes: "4000200D"}
+stubs:
+  - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: 0}
+  - {name: fallback, at: 0x005857e0, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: owner, at: 0x006cdb70, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0x01940000}
+  - {name: snprintf, convention: cdecl, args: [{name: buf}, {name: count}, {name: fmt, bytes: 3}, {name: n}], returns: 0}
+  - {name: strncpy, convention: cdecl, args: [{name: dst}, {name: src}, {name: n}], returns: 0}
+args:
+  - {name: guid, kind: int, reg: eax}
+  - {name: self, kind: int, min: 0x01900000, max: 0x01900000, edges: bounded}
+  - {name: viewer, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -80, max: 80}, {name: y, offset: 4, kind: f32, min: -80, max: 80}, {name: z, offset: 8, kind: f32, min: -80, max: 80}]}
+  - {name: texture, kind: int}
+  - {name: index, kind: global, address: 0x01980000, size: 4, fields: [{name: i, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - name: xf
+    kind: global
+    address: 0x01980200
+    size: 32
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -80, max: 80}
+      - {name: y, offset: 4, kind: f32, min: -80, max: 80}
+      - {name: z, offset: 8, kind: f32, min: -80, max: 80}
+  - {name: buffer, kind: global, address: 0x01900004, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: c1, offset: 4, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: owner, kind: global, address: 0x0194005C, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
+cases:
+  - {guid: 5, self: 0x01900000, viewer: {x: 0, y: 0, z: 0}, texture: 9, xf: {x: 50, y: 1, z: 0}, counts: {c0: 0, c1: 0}}
+  - {guid: 5, self: 0x01900000, viewer: {x: 0, y: 0, z: 0}, texture: 9, xf: {x: 50.01, y: 1, z: 0}, counts: {c0: 0, c1: 0}}
+  - {guid: 5, self: 0x01900000, viewer: {x: 0, y: 500, z: 0}, texture: 9, xf: {x: 0, y: 1, z: 1234.9}, counts: {c0: 2, c1: 0}}
+  - {guid: 5, self: 0x01900000, texture: 9, xf: {x: 1e10, y: 1, z: 0}, counts: {c0: 0, c1: 0}}
+  - {guid: 5, self: 0x01900000, texture: 9, xf: {x: "inf", y: 1, z: 0}, counts: {c0: 0, c1: 0}}
+  - {guid: 5, self: 0x01900000, texture: 9, xf: {x: "nan", y: 1, z: 0}, counts: {c0: 0, c1: 0}}
+  - {guid: 5, self: 0x01900000, texture: 9, index: {i: 0x100}, counts: {c0: 0, c1: 0}}
+  - {guid: 5, self: 0x01900000, texture: 9, counts: {c0: 8, c1: 0}}
+generate: {seed: 65, count: 60, edges: false}
