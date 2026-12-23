@@ -1,0 +1,28 @@
+name: unlock result, 0x6CC920, the question box answers 1 (Session::unlock_result)
+function: 0x006cc920
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ecx = manager + 0x1C (0x14CF244), a0 = the result. a0 == 0: byte ecx+0x1A1 (+0x1BD) = 1, 0x615680 ("unlockSuccess"); else
+# 0x615680 ("unlockFailed"); AL: [0x1175FE4] = 0x24. 0x401860 (one 0x10-byte element), 0x609940([0x1175FB0]) = p (0x14D8000,
+# [p+0x1E8] = g_obj); state 3: list (boolean a0 == 0), 0x61C550(list, 1, 0; esi p, edi 0xBCFE54). The list is read back with
+# `mem:0x0F0EFFF0:0x10` (its address is the word the 0x401860 stub records).
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
+  - {name: ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: fn}], returns: 0, at: 0x00401860}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: invoke, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF244, max: 0x014CF244, default: 0x014CF244}
+  - {name: a0, kind: int, default: 0}
+  - {name: g_byte, kind: global, address: 0x014CF3E5, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xAA}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x014CF3E5:1", "mem:0x01175FE4:4", "mem:0x0F0EFFF0:0x10", calls]
+cases:
+  - {}
+  - {a0: 1}
+  - {a0: -1}
+  - {g_obj: {v: 2}}
+  - {g_obj: {v: 2}, a0: 1}
