@@ -20,9 +20,9 @@
 //! - the car camera's `+0x61C` flag that `0x70AA10` tests on the old camera;
 //! - the snapshot into `+0x520` on the first frame (written, never read by these three functions).
 //!
-//! Departures: `asin` is MSVCR80's (`mercs2_core::math::libm_sse2_asin`), `atan2` is Rust's (`0xA74B6C` is not
-//! ported), the x87 steps (`fmul` / `fsubr` of the wrapped yaw) run in `f64`, and D3DX's matrix routines are the
-//! textbook formulas in `f32`.
+//! `asin` and `atan2` are MSVCR80's (`mercs2_core::math::libm_sse2_asin`, `libm_sse2_atan2`). Departures: the x87
+//! steps (`fmul` / `fsubr` of the wrapped yaw) run in `f64`, and D3DX's matrix routines are the textbook formulas in
+//! `f32`.
 
 use mercs2_core::{math, sine};
 
@@ -213,13 +213,13 @@ fn asin_f(x: f32) -> f32 {
     math::libm_sse2_asin(f64::from(x)) as f32
 }
 
-/// The heading `atan2(-x, z)` of a direction, 0 when both are zero (`0x714680`..`0x7146E7`).
+/// The heading `atan2(-x, z)` of a direction, 0 when both are zero (`0x714680`..`0x7146E7`; the CRT call is `0xA74B6C`).
 fn heading(x: f32, z: f32) -> f32 {
     let nx = -0.0f32 - x;
     if z == 0.0 && nx == 0.0 {
         return 0.0;
     }
-    f64::from(nx).atan2(f64::from(z)) as f32
+    math::libm_sse2_atan2(f64::from(nx), f64::from(z)) as f32
 }
 
 /// `FUN_0070CCA0(t)` with `edx` = `a`, `esi` = `control`, `ecx` = `end`: the quadratic Bezier of the three points
