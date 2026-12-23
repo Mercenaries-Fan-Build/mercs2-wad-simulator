@@ -535,7 +535,7 @@ mod fn_vectors_agent2 {
     /// The instance getClosestPoints vectors of a sphere against another shape (arguments as [`closest_points_case`]
     /// with `first` = 8): one addCdPoint call exactly when the port finds a point, and its 0x20 bytes. Answers the
     /// cases whose bits differ only in the signs of NaNs; any other difference fails.
-    fn instance_closest_points(text: &str, function: &str, hit: impl Fn(&SphereShape, &[u8], &Transform, &Transform, f32) -> Option<CastPoint>) -> Vec<u32> {
+    fn instance_closest_points(text: &str, function: &str, hit: impl Fn(&[u8], &[u8], &Transform, &Transform, f32) -> Option<CastPoint>) -> Vec<u32> {
         let v = Vectors::parse(text).expect("vectors file parses");
         assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
@@ -548,7 +548,7 @@ mod fn_vectors_agent2 {
             let snan_row = snan_rows.contains(&c.index);
             let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
             let calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
-            let got = hit(&sphere(&c.inputs[1]), &c.inputs[2], &ta, &tb, f32::from_bits(word(&c.inputs[10], 4)));
+            let got = hit(&c.inputs[1], &c.inputs[2], &ta, &tb, f32::from_bits(word(&c.inputs[10], 4)));
             match (calls, got) {
                 (0, None) => none += 1,
                 (1, Some(p)) => {
@@ -582,9 +582,23 @@ mod fn_vectors_agent2 {
     #[test]
     fn fn_008b2f00_sphere_capsule_closest_points() {
         let signs = instance_closest_points(include_str!("../../tests/fn_vectors/008b2f00.vec"), "0x008b2f00", |a, b, ta, tb, tol| {
-            sphere_capsule_hit(a, &CapsuleShape { radius: f32::from_bits(word(b, 0x10)), vertex_a: lanes(b, 0x20), vertex_b: lanes(b, 0x30) }, ta, tb, tol)
+            sphere_capsule_hit(&sphere(a), &capsule(b), ta, tb, tol)
         });
         assert_eq!(signs, Vec::<u32>::new(), "the rows whose NaN signs differ");
+    }
+
+    fn capsule(b: &[u8]) -> CapsuleShape {
+        CapsuleShape { radius: f32::from_bits(word(b, 0x10)), vertex_a: lanes(b, 0x20), vertex_b: lanes(b, 0x30) }
+    }
+
+    /// `0x8B6E00`, agent2 #38's instance getClosestPoints: the port's item for its record `0x8B7130`. Every bit but the
+    /// signs of NaNs: [`crate::hkp::capsule_agent`] computes in plain `f64`, whose NaN signs Rust does not fix, so the
+    /// signs are not compared.
+    #[test]
+    fn fn_008b6e00_capsule_capsule_closest_points_all_but_nan_signs() {
+        instance_closest_points(include_str!("../../tests/fn_vectors/008b6e00.vec"), "0x008b6e00", |a, b, ta, tb, tol| {
+            crate::hkp::capsule_agent::capsule_capsule_closest_points(&capsule(a), &capsule(b), ta, tb, tol)
+        });
     }
 
     /// `0x8B58A0`, agent2 #37's instance getClosestPoints. The inside path's unwritten word is the harness's zeroed stack.
@@ -593,7 +607,7 @@ mod fn_vectors_agent2 {
     #[test]
     fn fn_008b58a0_sphere_box_closest_points_all_but_nan_signs() {
         let signs = instance_closest_points(include_str!("../../tests/fn_vectors/008b58a0.vec"), "0x008b58a0", |a, b, ta, tb, tol| {
-            sphere_box_hit(a, &BoxShape { radius: f32::from_bits(word(b, 0x10)), half_extents: lanes(b, 0x20) }, ta, tb, tol, 0.0)
+            sphere_box_hit(&sphere(a), &BoxShape { radius: f32::from_bits(word(b, 0x10)), half_extents: lanes(b, 0x20) }, ta, tb, tol, 0.0)
         });
         assert_eq!(signs, [26, 103, 117, 131, 231, 243, 255, 340], "the rows whose NaN signs differ");
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/008b58a0.vec")).expect("vectors file parses");
