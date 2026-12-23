@@ -1,0 +1,17 @@
+name: the words of an update from its source, the callee 0x6F8FD0 of 0x6C6D90 (test input of send_update's fill)
+function: 0x006f8fd0
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: ecx, edx and three stack words (words 0, 3 and 4; word 4 = 0: no row lookup); writes the local at edi.
+#   The cases are the source words of 006c6d90_fill.yaml, case for case.
+args:
+  - {name: w1, kind: int, reg: ecx, default: 0xA1, edges: none}
+  - {name: w2, kind: int, reg: edx, default: 0xA2, edges: none}
+  - {name: w0, kind: int, default: 0xA0, edges: none}
+  - {name: w3, kind: int, default: 0xA3, edges: none}
+  - {name: w4, kind: int, default: 0, edges: none}
+  - {name: out, kind: out, size: 28, fill: 0xCD, reg: edi}
+capture: ["out:out"]
+cases:
+  - {}
+  - {w0: -1, w1: 0x400000B1, w2: 0, w3: -2147483643}
