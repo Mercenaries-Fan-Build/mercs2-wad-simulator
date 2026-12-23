@@ -1,0 +1,55 @@
+# FUN_006ABF00 with 0x6CDB70 finding no player record for the vehicle's character: nothing is mirrored. The other
+# branches are in 006abf00.yaml.
+function: 0x006abf00
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: first_id, convention: cdecl, args: [{name: n}], returns: 7, at: 0x006cd960}
+  - {name: by_id, convention: cdecl, args: [{name: id}], returns: 0x01582200, at: 0x006cdaf0}
+  - {name: other, convention: cdecl, args: [], returns: 5, at: 0x005362e0}
+  - {name: by_character, convention: cdecl, args: [], returns: 0, at: 0x006cdb70}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}], returns: 0, at: 0x006b9f90}
+args:
+  - {name: edi, kind: int, reg: edi, default: 0x01582000, min: 0x01582000, max: 0x01582000, edges: none}
+  - {name: dt, kind: f32}
+  - name: obj
+    kind: global
+    address: 0x01582000
+    size: 0xA4
+    fields:
+      - {name: base, offset: 0x00, kind: int, default: 3, min: 3, max: 3, edges: none}
+      - {name: level, offset: 0x14, kind: f32}
+      - {name: rate, offset: 0x80, kind: f32}
+      - {name: flags, offset: 0x90, kind: u8, min: 0, max: 7, edges: bounded}
+      - {name: slevel, offset: 0x94, kind: f32}
+      - {name: srate, offset: 0x98, kind: f32}
+      - {name: son, offset: 0x9C, kind: u8, min: 0, max: 1, edges: bounded}
+  - {name: first, kind: global, address: 0x01582220, size: 4, fields: [{name: c, offset: 0, kind: int, default: 9, min: 9, max: 9, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x00DF9160
+    size: 0x18
+    fields:
+      - {name: count, offset: 0x00, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: size, offset: 0x08, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: mult, offset: 0x0C, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: keys, offset: 0x10, kind: int, default: 0x01582380, min: 0x01582380, max: 0x01582380, edges: none}
+      - {name: slots, offset: 0x14, kind: int, default: 0x01582300, min: 0x01582300, max: 0x01582300, edges: none}
+  - {name: key0, kind: global, address: 0x01582380, size: 4, fields: [{name: k, offset: 0, kind: int, default: 3, min: 3, max: 3, edges: none}]}
+  - {name: owners, kind: global, address: 0x00DF9154, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x01582340, min: 0x01582340, max: 0x01582340, edges: none}]}
+  - {name: row0, kind: global, address: 0x01582300, size: 4, fields: [{name: i, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: vehicle, kind: global, address: 0x01582340, size: 4, fields: [{name: v, offset: 0, kind: int, default: 11, min: 11, max: 11, edges: none}]}
+  - name: drv
+    kind: global
+    address: 0x01582800
+    size: 0x440
+    fields:
+      - {name: level, offset: 0x3BC, kind: f32}
+      - {name: rate, offset: 0x428, kind: f32}
+      - {name: flags, offset: 0x438, kind: u8, min: 0, max: 7, edges: bounded}
+capture: ["mem:0x01582000:0xA4", calls]
+cases:
+  - {dt: 0.1, obj: {level: 50.0, rate: 10.0, flags: 2}, drv: {level: 80.0, rate: 5.0, flags: 0}}
+generate: {seed: 28, count: 3, edges: false}
