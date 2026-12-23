@@ -2715,8 +2715,11 @@ impl AudioEngine {
         let start = choice.instance.start(&mut self.rng);
         let clip_rate = match self.clip(wave.wavebank, wave.index) {
             Ok(clip) => clip.sample_rate,
+            // The bank was released after the cue started. A loop takes its instance all the same and waits for the
+            // bank (`0x00837C30`, `0x00837759`); its rate is read when the bank is back.
+            Err(_) if choice.loop_byte == 0xFF => 0,
             Err(e) => {
-                // The wave's bank was released after the cue started: this sound finishes without playing.
+                // This sound finishes without playing.
                 self.unplayed.note(pb.req.cue_guid, format_args!("sound {s} does not play: {e}"));
                 return inst;
             }
@@ -2774,12 +2777,18 @@ impl AudioEngine {
             *c *= b;
         }
         inst.elapsed_s += dt;
-        let (Some(id), Some(wave)) = (inst.voice, inst.wave) else {
+        let (Some(id), Some(mut wave)) = (inst.voice, inst.wave) else {
             if inst.elapsed_s >= inst.delay_s {
                 inst.finished = true;
             }
             return;
         };
+        if wave.clip_rate == 0 {
+            if let Ok(clip) = self.clip(wave.wavebank, wave.index) {
+                wave.clip_rate = clip.sample_rate;
+                inst.wave = Some(wave);
+            }
+        }
         // The exe drops the cached distance volume after every update (0x0082F0A4), so it is this frame's.
         let volume = self.wave_volume(inst);
         self.pool.set_wave_priority(id, inst.priority, volume);
@@ -2823,7 +2832,8 @@ impl AudioEngine {
     }
 
     /// Give voice `id` a new source for `wave`, from the instance's start. `false` when none can be made (the
-    /// stream table is full, or the bank is gone): the voice is over, and nothing tries again.
+    /// stream table is full, or the bank is gone): a looping voice waits and tries again, any other is over
+    /// ([`VoicePool::fail_wave`]).
     fn attach_wave(&mut self, id: VoiceId, inst: &Instance, wave: InstanceWave, cue: u32) -> bool {
         match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
             Ok(Some(mut src)) => {
@@ -2841,7 +2851,7 @@ impl AudioEngine {
                 self.unplayed.note(cue, e);
             }
         }
-        self.pool.mark_finished(id);
+        self.pool.fail_wave(id);
         false
     }
 
@@ -2878,7 +2888,7 @@ impl AudioEngine {
                     if !self.mixer.is_attached(id) && self.voice_live(id) {
                         if self.attach_wave(id, inst, wave, pb.req.cue_guid) {
                             self.submit_values(id, inst);
-                        } else {
+                        } else if inst.loop_count != 0xFF {
                             inst.voice = None;
                         }
                     }
