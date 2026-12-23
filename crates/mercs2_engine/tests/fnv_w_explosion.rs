@@ -71,7 +71,9 @@ mod support {
 /// and one word per declared argument (`words[i]` is the argument count of stub `i`). Each call is `(stub, its words)`.
 fn stub_calls(b: &[u8], words: &[usize]) -> Vec<(u32, Vec<u32>)> {
     let mut at = 4;
-    (0..support::word(b, 0))
+    let count = support::word(b, 0);
+    assert!(count <= 2, "the functions make at most two calls, the capture says {count}");
+    (0..count)
         .map(|_| {
             let stub = support::word(b, at);
             let args = (0..words[stub as usize]).map(|i| support::word(b, at + 8 + 4 * i)).collect();
@@ -123,7 +125,11 @@ fn fn_0040be70_fade_voice() {
             let mut rec = Recorder { found, calls: Vec::new(), volume: None };
             fade_voice(&mut handle, age, length, &mut rec);
             // The exe's calls: the stop's handle is its first word, the lookup's its second.
-            let exe: Vec<(u32, i32)> = stub_calls(&c.outputs[0], &[2, 2]).into_iter().map(|(s, w)| (s, w[s as usize] as i32)).collect();
+            let made = stub_calls(&c.outputs[0], &[2, 2]);
+            // Both callees take the voice table `[[[0x00E7ADFC]+0x104]+0x178]`: the word the spec put at `ctx + 0x178`.
+            let table = support::word(&c.inputs[3], 0x178);
+            assert!(made.iter().all(|(s, w)| w[1 - *s as usize] == table), "case {} (found {found}): the table", c.index);
+            let exe: Vec<(u32, i32)> = made.into_iter().map(|(s, w)| (s, w[s as usize] as i32)).collect();
             assert_eq!(exe, rec.calls, "case {} (found {found}): calls", c.index);
             let mut after = before.clone();
             after[0x234..0x238].copy_from_slice(&handle.to_le_bytes());
@@ -132,6 +138,10 @@ fn fn_0040be70_fade_voice() {
                 let stored = support::word(&c.outputs[2], 0xC);
                 let want = rec.volume.map_or(UNTOUCHED, f32::to_bits);
                 assert!(same_with_invalid_nan(stored, want), "case {}: the volume stored at voice + 0xC: exe 0x{stored:08X}, port 0x{want:08X} (age {age}, length {length}, handle {handle}, calls {:?})", c.index, rec.calls);
+                // Nothing else of the answered voice's page is written: outside `+0xC` it is the same on every row (the
+                // page is the dump's, and the first row, with no handle, calls nothing).
+                let (first, page) = (&v.cases[0].outputs[2], &c.outputs[2]);
+                assert_eq!((&page[..0xC], &page[0x10..]), (&first[..0xC], &first[0x10..]), "case {}: the rest of the voice", c.index);
             }
             match (exe.first().map(|c| c.0), handle) {
                 (None, _) if support::word(before, 0x234) as i32 == -1 => early += 1,
@@ -166,7 +176,11 @@ fn fn_0040b860_destroy_voice() {
         if free {
             rec.calls.push((2, 0));
         }
-        let exe: Vec<(u32, i32)> = stub_calls(&c.outputs[1], &[2, 1]).into_iter().map(|(s, w)| (if s == 0 { 0 } else { 2 }, if s == 0 { w[0] as i32 } else { 0 })).collect();
+        let made = stub_calls(&c.outputs[1], &[2, 1]);
+        // The stop takes the voice table (the word at `ctx + 0x178`); the free takes the object, which is what `eax` holds.
+        let (table, this) = (support::word(&c.inputs[4], 0x178), support::word(&c.outputs[0], 0));
+        assert!(made.iter().all(|(s, w)| if *s == 0 { w[1] == table } else { w[0] == this }), "case {}: table and block", c.index);
+        let exe: Vec<(u32, i32)> = made.into_iter().map(|(s, w)| (if s == 0 { 0 } else { 2 }, if s == 0 { w[0] as i32 } else { 0 })).collect();
         assert_eq!(exe, rec.calls, "case {}: calls", c.index);
         let mut after = before.clone();
         after[0..4].copy_from_slice(&0x00BA_8918u32.to_le_bytes());
