@@ -1,0 +1,71 @@
+name: net state table per-frame pump, 0x6C78E0, client with every send taken
+function: 0x006c78e0
+convention: cdecl
+fpu_cw: 0x027F
+# As 006c78e0_srv.yaml for the globals and the table. The client path's callees:
+#   0x6CD960 one stack word; 0x6CDAF0 one stack word; 0x5A4440 reads nothing of its caller's; 0x700590 / 0x700650 one stack
+#   word (ret 4); 0x6CDAC0; 0x6BA070 (edi = channel, the message); 0x59DD70 eax = the address of a local holding
+#   [[0x1175F30]+0x18]; 0x5A0CC0 eax = hash, ecx = name, four stack words; 0x6D3A10 (ecx, esi); the peer's vtable +0x1C
+#   thiscall with one stack word; 0x6BB730 eax = channel, the peer and the message (the caller cleans nothing: it pops 8);
+#   0x6C7740 eax = the queued word, esi = the table (no stack word; no dump holds its body, so what else it reads is unknown).
+# 0x85D5D0 runs as it is on the Lua state at 0x14A7600 (top +8, base +0xC, ci +0x14, stack_last +0x1C).
+# Peer: [[[[0x1176184]+0x24]+0x5EC4]+0x70] = 0x14A6900, its vtable 0x14A6920.
+# Slot 7 (0x14FA010) has the element vtable 0xBB0A34, so its +0x1C is 0x6F9DF0 itself: with the fill 0x01 and +0x14 = 5 it
+#   clears bit 2 of +0x14 (0x6F9E89). Slot 9 can be given a vtable whose +0x1C is a FIXTURE at 0x6C7190 that sets [0xDFBD78]
+#   (mov byte [0xDFBD78], 1 ; ret), the one way to reach the server arm at 0x6C7BF4.
+# Cases: client clear 0; [0x1176190] clear, nothing queued 1; set, the local player marked, +0x450 not 0x9B7AD367 2, equal 3;
+#   +0x5551 set with +0x5552 0: the flagged kind 6, then the restart ends and the event is posted 4; the same with +0x5550
+#   set 5; with a slot holding +0x14 bit 2 and +0x12 bit 7 (0x700590 asked, the restart does not end) 6; bit 2 without bit 7 7;
+#   +0x5553 already set and still wanted 8, no longer wanted 9 (0x700650). The live slot, the full Lua stack, the server flag
+#   fixture and the queued words are in 006c78e0_clitail.yaml.
+poke: [{address: 0x006C7190, bytes: "C60578BDDF0001C3"}]
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: 2, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: channel, reg: edi}, {name: message, bytes: 8}], returns: 1, at: 0x006BA070}
+  - {name: word, convention: cdecl, args: [{name: arg, reg: ecx}, {name: local, reg: esi}], returns: [0x014A6700, 0x014A6704, 0x014A6708, 0x014A670C], at: 0x006D3A10}
+  - {name: serve, convention: thiscall, args: [{name: slot}], returns: 0}
+  - {name: apply, convention: thiscall, args: [{name: slot}], returns: 0}
+  - {name: slot, convention: cdecl, args: [{name: local}], returns: 0, at: 0x006CD960}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A7000, 0x014A7000, 0x014A7000, 0x014A7000, 0x014A7000, 0x014A7000, 0x014A7000, 0x014A7000, 0x014A7000], at: 0x006CDAF0}
+  - {name: mark, convention: cdecl, args: [], returns: 0, at: 0x005A4440}
+  - {name: begin, convention: stdcall, args: [{name: arg}], returns: 1, at: 0x00700590}
+  - {name: end, convention: stdcall, args: [{name: arg}], returns: 1, at: 0x00700650}
+  - {name: open, convention: cdecl, args: [{name: local, reg: eax, bytes: 4}], returns: 0, at: 0x0059DD70}
+  - {name: core, convention: stdcall, args: [{name: hash, reg: eax}, {name: name, reg: ecx}, {name: event}, {name: n}, {name: a}, {name: b}], returns: 0, at: 0x005A0CC0}
+  - {name: busy, convention: thiscall, args: [{name: peer}, {name: arg}], returns: 0}
+  - {name: transmit, convention: stdcall, args: [{name: channel, reg: eax}, {name: peer}, {name: message, bytes: 8}], returns: 1, at: 0x006BB730}
+  - {name: delivered, convention: cdecl, args: [{name: word, reg: eax}, {name: table, reg: esi}], returns: 0, at: 0x006C7740}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 5, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 1}, {name: server, offset: 4, kind: u8, default: 0}]}
+  - {name: f190, kind: global, address: 0x01176190, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: slots, kind: global, address: 0x014F9F68, size: 0x5490, fill: 0x01, fields: [{name: a12, offset: 0x8A, kind: u16, default: 0x0101}, {name: a14, offset: 0x8C, kind: u8, default: 1}, {name: live_vt, offset: 0xA8, kind: int, edges: none, default: 0x01010101}, {name: live14, offset: 0xBC, kind: u8, default: 1}, {name: flip_vt, offset: 0xD8, kind: int, edges: none, default: 0x01010101}, {name: c12, offset: 0x5472, kind: u16, default: 0x0101}, {name: c14, offset: 0x5474, kind: u8, default: 1}, {name: d12, offset: 0x548A, kind: u16, default: 0x0101}, {name: d14, offset: 0x548C, kind: u8, default: 1}]}
+  - {name: queued, kind: global, address: 0x014FF3F8, size: 0x80, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w1, offset: 4, kind: int, default: 0}, {name: w31, offset: 124, kind: int, default: 0}]}
+  - {name: sent, kind: global, address: 0x014FF478, size: 0x20, fields: [{name: s0, offset: 0, kind: u8, default: 0}, {name: s1, offset: 1, kind: u8, default: 0}]}
+  - {name: state, kind: global, address: 0x014FF498, size: 4, fields: [{name: f0, offset: 0, kind: u8, default: 0}, {name: f1, offset: 1, kind: u8, default: 0}, {name: f2, offset: 2, kind: u8, default: 1}, {name: f3, offset: 3, kind: u8, default: 0}]}
+  - {name: words, kind: global, address: 0x014A6700, size: 0x10, fields: [{name: a, offset: 0, kind: int, default: 0x900}, {name: b, offset: 4, kind: int, default: 0x901}, {name: c, offset: 8, kind: int, default: 0x902}, {name: d, offset: 12, kind: int, default: 0x903}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: serve, offset: 0x18, kind: stub, to: serve}, {name: apply, offset: 0x1C, kind: stub, to: apply}]}
+  - {name: flipvt, kind: global, address: 0x01010141, size: 0x20, fields: [{name: serve, offset: 0x18, kind: stub, to: serve}, {name: apply, offset: 0x1C, kind: int, edges: none, default: 0x006C7190}]}
+  - {name: me, kind: global, address: 0x014A7000, size: 0x464, fields: [{name: w30, offset: 0x30, kind: int, default: 0}, {name: w450, offset: 0x450, kind: int, default: 0}]}
+  - {name: sess, kind: global, address: 0x01176184, size: 4, fields: [{name: s, offset: 0, kind: int, default: 0x014A6300}]}
+  - {name: sobj, kind: global, address: 0x014A6300, size: 0x28, fields: [{name: q, offset: 0x24, kind: int, default: 0x014A063C}]}
+  - {name: qobj, kind: global, address: 0x014A6500, size: 4, fields: [{name: a, offset: 0, kind: int, default: 0x014A6400}]}
+  - {name: aobj, kind: global, address: 0x014A6400, size: 0x74, fields: [{name: peer, offset: 0x70, kind: int, default: 0x014A6900}]}
+  - {name: peerobj, kind: global, address: 0x014A6900, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x014A6920}]}
+  - {name: peervt, kind: global, address: 0x014A6920, size: 0x20, fields: [{name: busy, offset: 0x1C, kind: stub, to: busy}]}
+  - {name: game, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014A7500}]}
+  - {name: gobj, kind: global, address: 0x014A7500, size: 0x1C, fields: [{name: w18, offset: 0x18, kind: int, default: 0x014A7600}]}
+  - {name: lua, kind: global, address: 0x014A7600, size: 0x30, fields: [{name: top, offset: 8, kind: int, default: 0x014A7700}, {name: base, offset: 0x0C, kind: int, default: 0x014A7700}, {name: ci, offset: 0x14, kind: int, default: 0x014A7680}, {name: last, offset: 0x1C, kind: int, default: 0x014A7800}]}
+  - {name: ci, kind: global, address: 0x014A7680, size: 0x0C, fields: [{name: top, offset: 8, kind: int, default: 0x014A7700}]}
+  - {name: cell, kind: global, address: 0x014A7700, size: 0x10, fields: [{name: a, offset: 0, kind: int, default: 0}]}
+capture: ["mem:0x014FF3F8:0xA4", "mem:0x014A7460:4", "out:lua", "out:ci", "out:cell", calls]
+cases:
+  - {gates: {client: 0}}
+  - {}
+  - {f190: {v: 1}}
+  - {f190: {v: 1}, me: {w450: 0x9B7AD367}}
+  - {state: {f1: 1, f2: 0}}
+  - {state: {f0: 1, f1: 1, f2: 0}}
+  - {state: {f1: 1, f2: 0}, slots: {a14: 5, a12: 0x80}}
+  - {slots: {a14: 5, a12: 0x7F}}
+  - {state: {f3: 1}, slots: {a14: 5, a12: 0x80}}
+  - {state: {f3: 1}}
