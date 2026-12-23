@@ -207,6 +207,13 @@ pub fn bounds(rec: &mut RuntimeProjectile, viewers: &[Option<Viewer>; MAX_VIEWER
     inside
 }
 
+/// `FUN_0052F320` (`eax` = the point, stack: the radius): whether a point is inside the world box and, for a
+/// radius above 0 (`comiss; jbe`, so a NaN skips it), some active viewer is within the radius (`0x00517150`).
+/// The exe calls it from the flight-noise setup of `FUN_00531CC0` (`0x005325AA`).
+pub fn point_in_play(p: [f32; 3], radius: f32, viewers: &[Option<Viewer>; MAX_VIEWERS]) -> bool {
+    inside_box(p) && (radius.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || any_viewer_within(viewers, p, radius))
+}
+
 /// One world-ray request as `FUN_00409560` builds it: `+0x00` from, `+0x0C` to, `+0x18` layer mask,
 /// `+0x1C` the guid to ignore, `+0x29` the ignore flag (1 = the guid is expanded to the shooter's linked
 /// set, 0 = that guid alone), and the job tag `FUN_00409640` stores at slot `+0x7C`. `FUN_00409560`
