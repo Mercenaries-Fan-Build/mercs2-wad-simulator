@@ -1,0 +1,47 @@
+# 0x42C3B0 (eax = the impulse, edx = the body; [esp+4] position, [esp+8] the report byte; cdecl): body_impulse_messages.
+# [body+0xC] the actor: +0x10 its object, +0x4C the parts (an array of pointers when +0x54 != 0, else the one part), +0x50 the
+# count; a part's +0x38 is its body, +0x60 its word. 0x401740 runs as the exe's code; 0x42BD90 and 0x42BEF0 record.
+function: 0x0042c3b0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: impulse, at: 0x0042BD90, convention: cdecl, args: [{name: record, reg: esi, bytes: 40}], returns: 0}
+  - {name: message, at: 0x0042BEF0, convention: cdecl, args: [{name: message, reg: esi, bytes: 16}], returns: 0}
+args:
+  - {name: imp, kind: in, size: 0x10, reg: eax, fields: [
+      {name: x, offset: 0, kind: f32, min: -100, max: 100},
+      {name: y, offset: 4, kind: f32, min: -100, max: 100},
+      {name: z, offset: 8, kind: f32, min: -100, max: 100}]}
+  - {name: body, kind: in, size: 0x10, reg: edx, fields: [{name: actor, offset: 0x0C, kind: ptr, to: actor}]}
+  - {name: pos, kind: in, size: 0x10, fields: [
+      {name: x, offset: 0, kind: f32, min: -100, max: 100},
+      {name: y, offset: 4, kind: f32, min: -100, max: 100},
+      {name: z, offset: 8, kind: f32, min: -100, max: 100}]}
+  - {name: report, kind: int, min: 0, max: 1}
+  - {name: actor, kind: heap, size: 0x60, fields: [
+      {name: object, offset: 0x10, kind: int},
+      {name: parts, offset: 0x4C, kind: ptr, to: list},
+      {name: count, offset: 0x50, kind: int, min: 0, max: 3, edges: bounded},
+      {name: many, offset: 0x54, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: list, kind: heap, size: 0x10, fields: [
+      {name: p0, offset: 0x00, kind: ptr, to: q0},
+      {name: p1, offset: 0x04, kind: ptr, to: q1},
+      {name: p2, offset: 0x08, kind: ptr, to: q2}]}
+  - {name: q0, kind: heap, size: 0x80, fields: [{name: body, offset: 0x38, kind: ptr, to: body}, {name: w, offset: 0x60, kind: int}]}
+  - {name: q1, kind: heap, size: 0x80, fields: [{name: body, offset: 0x38, kind: int, min: 0, max: 0, edges: none}, {name: w, offset: 0x60, kind: int}]}
+  - {name: q2, kind: heap, size: 0x80, fields: [{name: body, offset: 0x38, kind: ptr, to: body}, {name: w, offset: 0x60, kind: int}]}
+capture: [calls]
+cases:
+  - {body: {actor: 0}, actor: {count: 1}}
+  - {actor: {count: 0}}
+  - {actor: {count: 1}, imp: {x: 3.0, y: 4.0, z: 0.0}, report: 1}
+  - {actor: {count: 1}, imp: {x: 3.0, y: 4.0, z: 12.0}, report: 0}
+  - {actor: {count: 1}, q0: {body: 0}}
+  - {actor: {count: 2}, imp: {x: 1.0}, report: 1}
+  - {actor: {count: 3}, imp: {x: 1.0, y: -1.0, z: 1.0}, report: 1}
+  - {actor: {count: 1}, imp: {x: 0.0, y: 0.0, z: 0.0}, report: 1}
+  - {actor: {count: 1}, imp: {x: "nan", y: 1.0}, report: 1}
+  - {actor: {count: 1}, imp: {x: "0x7F800001", y: 1.0}, report: 1}
+  - {actor: {count: 1}, imp: {x: "inf"}, pos: {x: "0x7F800001"}, report: 0x100}
+  - {actor: {count: 1}, imp: {x: 1.0e-30, y: 2.0e-30}, report: 0xFFFFFF01}
+generate: {seed: 12, count: 40, edges: false}
