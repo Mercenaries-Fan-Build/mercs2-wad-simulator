@@ -1,0 +1,57 @@
+# 0x004EC400 (stdcall, one stack f32 dt, `ret 4`; eax = the live params P): the atmosphere regions' blend step.
+# The manager is the static object 0x14B7E7C: +0x10 duration (0x14B7E8C), +0x14 elapsed, +0x18 interpolating (u8), +0x1A immediate (u8),
+# +0x1C / +0x20 region key and setting name.
+#   not interpolating: straight to the cloud feed. Else `comiss elapsed, duration ; jc` (unordered takes it too):
+#     below: `comiss duration, 0 ; jbe` skips; immediate writes elapsed = duration and t = 1; else t = elapsed / duration when duration >
+#     [0xB92B3C] = 1e-5, else 0; 0x4EB2C0(t).
+#     else: interpolating = 0; 0x4ED630 copies the target buffer 0xDCDFB0 over the start buffer 0xDCD420 (+0xB80 included); 0x4EB2C0(1.0);
+#     when [0xDCEB30] (target +0xB80) >= 0: 0x4EC3C0([0xDCEB30]), then [0xDCEB30] = [0xDFDB5C] = -1.0.
+#     Then elapsed = elapsed (read again) + dt.
+# The cloud feed (0x4EC4F4..) reads [0xE7ADFC] -> M -> [M+0x104], poked 0 here: it is skipped.
+# 0x4EC3C0 runs as the exe has it; the change it calls (0x4EBF90, `ret 8`, esi = the manager) is a recording stub. 0x4EB2C0 (`ret 4`) is a
+# recording stub. 0x4ED630 and its callee 0x4ECB90 run.
+# Branches: interpolating 0 / 1, duration <= 0, immediate, t = 0, completion with and without a restore (to_b80 >= 0, < 0, NaN): the edge
+# values of each field and the draws.
+function: 0x004EC400
+name: fn_004ec400
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+poke: [{address: 0x00dfdb5c, bytes: "000080bf"}]
+stubs:
+  - {name: blend, at: 0x004EB2C0, convention: stdcall, args: [{name: t}], returns: 0}
+  - {name: change, at: 0x004EBF90, convention: stdcall, args: [{name: key}, {name: setting}], returns: 0}
+args:
+  - {name: dt, kind: f32, min: 0, max: 1, default: 0.25}
+  - name: mgr
+    kind: global
+    address: 0x014B7E8C
+    size: 0x18
+    fields:
+      - {name: duration, offset: 0, kind: f32, min: -1, max: 4, default: 2}
+      - {name: elapsed, offset: 4, kind: f32, min: -1, max: 4, default: 0.5}
+      - {name: interp, offset: 8, kind: u8, min: 0, max: 1, default: 1}
+      - {name: immediate, offset: 0xA, kind: u8, min: 0, max: 1, default: 0}
+      - {name: key, offset: 0xC, kind: int, min: 1, max: 1000000, default: 0x000CC774}
+      - {name: setting, offset: 0x10, kind: int, min: 1, max: 1000000, default: 0x0001C11C}
+  - {name: to_b80, kind: global, address: 0x00DCEB30, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 6, default: -1}]}
+  - {name: from_b80, kind: global, address: 0x00DCDFA0, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 6, default: 2.5}]}
+  - {name: g_mgr, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: m}]}
+  - {name: m, kind: heap, size: 0x110, fields: [{name: m_l, offset: 0x104, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: [calls, "mem:0x014B7E8C:0x18", "mem:0x00DCEB30:4", "mem:0x00DCDFA0:4"]
+cases:
+  - {}
+  - {mgr: {interp: 0}}
+  - {mgr: {immediate: 1}}
+  - {mgr: {immediate: 1, duration: 0}}
+  - {mgr: {duration: 0.000001, elapsed: 0}}
+  - {mgr: {elapsed: 2}}
+  - {mgr: {elapsed: 2}, to_b80: {v: 0.6}}
+  - {mgr: {elapsed: 3, immediate: 1}, to_b80: {v: 5.5}}
+  - {mgr: {elapsed: 2}, to_b80: {v: 0}}
+  - {mgr: {elapsed: 2}, to_b80: {v: "-0"}}
+  - {mgr: {elapsed: 2}, to_b80: {v: "nan"}}
+  - {mgr: {elapsed: "nan"}, to_b80: {v: 1}}
+  - {mgr: {duration: "nan"}, to_b80: {v: 1}}
+  - {mgr: {duration: 0, elapsed: 0}, to_b80: {v: 0.6}}
+generate: {seed: 11, count: 150, edges: true}
