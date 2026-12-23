@@ -1,0 +1,125 @@
+name: "0x6974A0 (input mapper: take the seat's next weapon), no network session"
+function: 0x006974a0
+# Entry: stack this, rider; ret 8 (SecuROM slot, body 0x2488650). The walk 0x6499F0 / 0x649A80 / 0x648D80 / 0x649970 runs
+# as it is over a ControllerWeapon container built at 0xDF7D88 (header +0x18 slot bound, +0x20 page size, +0x24 stride 12,
+# +0x26 shift 4, +0x2C bucket count; owner index at +0x34: +0 count, +8 buckets, +0xC multiplier 0, +0x10 keys by slot,
+# +0x14 bucket -> slot; +0x6C names by slot; +0x70 pages) and a cursor node from the free list [0xEDBAC0] (+4 capacity,
+# +0xC, +0x10 the seen-name set). Four rows in slots 0..3; a row is the owner's when its key is 7. Row i: +4 the key,
+# +8 the priority.
+# 0x6973B0 and everything it calls runs as in 006973b0.yaml, stubs as there. 0x649440 answers one record (the held
+# weapon's priority at +8, the announced key at +4). 0x5857E0 also answers the walk's template lookup (0x17C02D8): its
+# +0x14 is 0, no parent. [0xDFBD75] = 0 (006974a0_net.yaml: 1).
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x0245d7c0, bytes: "887ddf00"}
+  - {address: 0x00dfbd75, bytes: "00"}
+  - {address: 0x00edbac0, bytes: "00127c01"}
+stubs:
+  - name: lookup
+    at: 0x00649440
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: key, reg: ecx}, {name: sub}]
+    returns: 0x017C0000
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args: [{name: record, bytes: 24}]
+    returns: 0
+  - name: door
+    at: 0x004e57d0
+    convention: cdecl
+    args: [{name: record, reg: esi, bytes: 13}]
+    returns: 0
+  - name: inventory
+    at: 0x005857e0
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: table, reg: ecx}]
+    returns: 0x017C0100
+  - name: release
+    at: 0x0051dfa0
+    convention: cdecl
+    args: [{name: weapon}, {name: speed}, {name: third}]
+    returns: 0
+  - name: owner
+    at: 0x0051fee0
+    convention: cdecl
+    args: [{name: weapon}, {name: who}]
+    returns: 0
+  - name: link
+    at: 0x00538e40
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: name, reg: edi}, {name: parent}]
+    returns: 0x2222
+args:
+  - {name: this, kind: inout, size: 0x30, fields: [
+      {name: owner, offset: 4, kind: int, default: 7},
+      {name: entity, offset: 0x14, kind: int, default: 8},
+      {name: key, offset: 0x18, kind: int, default: 0},
+      {name: name, offset: 0x1C, kind: int, default: 0},
+      {name: weapon, offset: 0x20, kind: int, default: 0},
+      {name: door, offset: 0x24, kind: int, default: 0}]}
+  - {name: rider, kind: int, default: 12}
+  - {name: cur, kind: global, address: 0x017C0000, size: 12, fields: [
+      {name: key, offset: 4, kind: int, default: 0x55}, {name: pri, offset: 8, kind: int, default: 0}]}
+  - {name: inv, kind: global, address: 0x017C0100, size: 0x28, fields: [
+      {name: weapon, offset: 8, kind: int, default: 0}, {name: inuse, offset: 0x20, kind: int, default: 0}]}
+  - {name: head, kind: global, address: 0x00DF7D88, size: 0x80, fields: [
+      {name: bound, offset: 0x18, kind: int, default: 16},
+      {name: page, offset: 0x20, kind: int, default: 16},
+      {name: stride, offset: 0x24, kind: int, default: 0x0004000C},
+      {name: cap, offset: 0x2C, kind: int, default: 8},
+      {name: count, offset: 0x34, kind: int, default: 4},
+      {name: buckets, offset: 0x3C, kind: int, default: 8},
+      {name: mult, offset: 0x40, kind: int, default: 0},
+      {name: keys, offset: 0x44, kind: int, default: 0x017C1000},
+      {name: slots, offset: 0x48, kind: int, default: 0x017C1040},
+      {name: names, offset: 0x6C, kind: int, default: 0x017C1080},
+      {name: pages, offset: 0x70, kind: int, default: 0x017C10A0}]}
+  - {name: keys, kind: global, address: 0x017C1000, size: 32, fields: [
+      {name: k0, offset: 0, kind: int, default: 7}, {name: k1, offset: 4, kind: int, default: 7},
+      {name: k2, offset: 8, kind: int, default: 7}, {name: k3, offset: 12, kind: int, default: 7}]}
+  - {name: slots, kind: global, address: 0x017C1040, size: 32, fields: [
+      {name: s0, offset: 0, kind: int, default: 0}, {name: s1, offset: 4, kind: int, default: 1},
+      {name: s2, offset: 8, kind: int, default: 2}, {name: s3, offset: 12, kind: int, default: 3},
+      {name: s4, offset: 16, kind: int, default: 0xFFFFFFFF}, {name: s5, offset: 20, kind: int, default: 0xFFFFFFFF},
+      {name: s6, offset: 24, kind: int, default: 0xFFFFFFFF}, {name: s7, offset: 28, kind: int, default: 0xFFFFFFFF}]}
+  - {name: names, kind: global, address: 0x017C1080, size: 16, fields: [
+      {name: n0, offset: 0, kind: int, default: 0x100}, {name: n1, offset: 4, kind: int, default: 0x101},
+      {name: n2, offset: 8, kind: int, default: 0x102}, {name: n3, offset: 12, kind: int, default: 0x103}]}
+  - {name: pages, kind: global, address: 0x017C10A0, size: 4, fields: [{name: p0, offset: 0, kind: int, default: 0x017C1100}]}
+  - {name: rows, kind: global, address: 0x017C1100, size: 48, fields: [
+      {name: p0, offset: 8, kind: int, default: 3}, {name: p1, offset: 20, kind: int, default: 1},
+      {name: p2, offset: 32, kind: int, default: 2}, {name: p3, offset: 44, kind: int, default: 1}]}
+  - {name: node, kind: global, address: 0x017C1200, size: 0x20, fields: [
+      {name: cap, offset: 4, kind: int, default: 8}, {name: gens, offset: 0xC, kind: int, default: 0x017C1240},
+      {name: values, offset: 0x10, kind: int, default: 0x017C1280}]}
+  - {name: seen_gen, kind: global, address: 0x017C1240, size: 64}
+  - {name: seen_values, kind: global, address: 0x017C1280, size: 64}
+capture: [calls, "out:this", "out:inv"]
+cases:
+  # nothing held: the lowest priority above 0 and below 10, the first of the two 1s
+  - {}
+  # from 1: the next is 2
+  - {this: {name: 0x101, weapon: 0x2222}, cur: {pri: 1}, inv: {weapon: 0x2222}}
+  - {this: {name: 0x102, weapon: 0x2222}, cur: {pri: 2}, inv: {weapon: 0x2222}}
+  # from 3, the highest: back to the lowest
+  - {this: {name: 0x100, weapon: 0x2222}, cur: {pri: 3}, inv: {weapon: 0x2222}}
+  # a priority of 0 is not above 0: taken only when no row qualifies
+  - {rows: {p0: 5, p1: 0, p2: 4, p3: 9}}
+  - {rows: {p0: 0, p1: 0, p2: 0, p3: 0}}
+  # 10 and above never qualify as the next; signed
+  - {rows: {p0: 10, p1: 11, p2: 0x7FFFFFFF, p3: 10}}
+  - {rows: {p0: 10, p1: 0xFFFFFFFF, p2: 0x80000000, p3: 9}}
+  - {rows: {p0: 0x7FFFFFFF, p1: 0x7FFFFFFF, p2: 0x7FFFFFFF, p3: 0x7FFFFFFF}}
+  - {cur: {pri: 0xFFFFFFFF}, this: {name: 0x100}, rows: {p0: 3, p1: 0, p2: 2, p3: 1}}
+  - {cur: {pri: 20}, this: {name: 0x100}}
+  # rows of another owner are not walked; none of its own: nothing changes
+  - {keys: {k0: 9, k1: 9}}
+  - {keys: {k0: 9, k1: 9, k2: 9, k3: 9}}
+  - {keys: {k0: 9, k1: 9, k2: 9, k3: 9}, this: {name: 0x100, weapon: 0x2222}, cur: {pri: 1}}
+  # a name twice is walked once
+  - {names: {n0: 0x200, n1: 0x200}, rows: {p0: 5, p1: 1}}
