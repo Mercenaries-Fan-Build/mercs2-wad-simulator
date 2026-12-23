@@ -1,0 +1,53 @@
+# 0x00834770: destroy the region node pool (RegionReads::destroy_pool).
+#
+# Registers: ESI = the allocator. Stack: the callback and its context; `ret 8`.
+# Reads: the ring at +0x7C, u16 +0x130, +0x12C; [0x00CF1324] frees the block (stubbed); each node's vtable slot 0 (stubbed).
+# Writes: +0x134, +0x138, +0x128 = 1; per popped node its destructor and +0x130 -= 1; at 0: free(+0x12C), +0x12C = 0,
+# +0x128 = 0, the callback when not null.
+# Branches: ring empty (0x8347B8) and not (0x8347AA full byte); a null slot (0x8347E5); nodes still out (0x834801) = alive
+# above the drained count; callback null (0x834827) = done 0.
+function: 0x00834770
+name: stream region node pool destroy
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x00CF1324, bytes: "1000200d"}
+stubs:
+  - {name: destroy, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+  - {name: free_block, convention: cdecl, args: [{name: block}], returns: 0}
+  - {name: done, convention: cdecl, args: [{name: context}], returns: 0}
+args:
+  - {name: done, kind: int, min: 0x0D200020, max: 0x0D200020, edges: none}
+  - {name: context, kind: int}
+  - {name: alloc, kind: inout, reg: esi, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: 0, max: 4, edges: bounded},
+      {name: cap, offset: 0x80, kind: int, min: 4, max: 4, edges: bounded},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 3, edges: bounded, default: 0},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 3, edges: bounded, default: 2},
+      {name: data, offset: 0x90, kind: ptr, to: slots},
+      {name: pooling, offset: 0x128, kind: u8},
+      {name: block, offset: 0x12C, kind: int},
+      {name: alive, offset: 0x130, kind: u16, min: 0, max: 6, edges: bounded, default: 2}]}
+  - {name: slots, kind: heap, size: 0x10, fields: [
+      {name: s0, offset: 0, kind: ptr, to: n0},
+      {name: s1, offset: 4, kind: ptr, to: n1},
+      {name: s2, offset: 8, kind: ptr, to: n2},
+      {name: s3, offset: 12, kind: ptr, to: n3}]}
+  - {name: n0, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: n1, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: n2, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: n3, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 8, fields: [{name: slot0, offset: 0, kind: stub, to: destroy}]}
+capture: ["out:alloc", "out:slots", calls]
+cases:
+  - {alloc: {alive: 2}}
+  - {alloc: {alive: 3}}
+  - {done: 0, alloc: {alive: 2}}
+  - {alloc: {alive: 0, head: 1, tail: 1}}
+  - {alloc: {alive: 4, full: 1, head: 1, tail: 1}}
+  - {alloc: {alive: 4, full: 1, head: 0, tail: 0}, n2: null}
+  - {alloc: {alive: 1}}
+generate: {seed: 83477, count: 40}
