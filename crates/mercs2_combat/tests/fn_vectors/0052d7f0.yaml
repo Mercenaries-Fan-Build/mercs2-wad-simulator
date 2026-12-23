@@ -28,7 +28,7 @@ stubs:
   - {name: answers, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0}
   - {name: vehicle, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0}
   - {name: vlocks, convention: cdecl, args: [{name: owner, reg: eax}, {name: weapon, reg: edi}], returns: 0}
-  - {name: flocks, convention: cdecl, args: [{name: word, reg: ecx}, {name: weapon, reg: edi}], returns: 0}
+  - {name: flocks, convention: cdecl, args: [{name: owner, reg: eax}, {name: word, reg: ecx}, {name: weapon, reg: edi}], returns: 0}
   - {name: blocked, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0}
   - {name: aim, convention: stdcall, args: [{name: weapon}, {name: row, reg: eax}], returns: 0}
   - {name: wire, at: 0x0052E580, convention: cdecl, args: [{name: record}, {name: row}, {name: owner, reg: eax}, {name: weapon, reg: edx}], returns: 0}
@@ -136,9 +136,9 @@ capture: ["out:records", "out:count", "out:heat", "out:radar", calls, "out:rows"
 cases:
   - {}
   - {w2: {owner: 0x502}}
-  - {rows: {br0: 0}}
+  - {w0: null}
   - {w0: {owner: 0}}
-  - {healthg: {p: 0}}
+  - {hrow: null}
   - {hrow: {hp: 0.0099}}
   - {w0: {flags: 1}, w2: {flags: 2}, w3: {flags: 4}}
   - {rows: {m0: 0, m2: -1, m3: 0}, answersg: {v: 0}}
