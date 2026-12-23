@@ -1,0 +1,30 @@
+name: the cue report queue's post, 0x5FADF0
+function: 0x005FADF0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_array: {0: block}
+# esi = the 0x14-byte report. Reads the gate byte 0x0122E868, the count 0x0122DDC0 (signed, `jge` at 0x80), the mask byte
+# 0x0122DDC4, the counts 0x0122DDC8[8]; writes as the command queue's post does, into slot `count` at 0x0122DDE8, its flag at
+# 0x0122E7E8. The window is four slots. The word stored at [0x0122E86C] from the thread block is not captured.
+args:
+  - {name: record, kind: in, reg: esi, size: 20}
+  - {name: gate, kind: global, address: 0x0122E868, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: queue, kind: global, address: 0x0122DDC0, size: 40, fields: [
+      {name: count, offset: 0, kind: int, min: 0, max: 3, edges: bounded}, {name: mask, offset: 4, kind: u8},
+      {name: p0, offset: 8, kind: int, min: -2, max: 4, edges: bounded}, {name: p1, offset: 12, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p2, offset: 16, kind: int, min: -2, max: 4, edges: bounded}, {name: p3, offset: 20, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p4, offset: 24, kind: int, min: -2, max: 4, edges: bounded}, {name: p5, offset: 28, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p6, offset: 32, kind: int, min: -2, max: 4, edges: bounded}, {name: p7, offset: 36, kind: int, min: -2, max: 4, edges: bounded}]}
+  - {name: flags, kind: global, address: 0x0122E7E8, size: 4}
+  - {name: slots, kind: global, address: 0x0122DDE8, size: 80}
+capture: ["mem:0x0122DDC0:40", "mem:0x0122E7E8:4", "mem:0x0122DDE8:80"]
+cases:
+  - {queue: {count: 0, mask: 3, p0: 0, p1: 1}}
+  - {queue: {count: 2, mask: 0xFF}}
+  - {queue: {count: 1, mask: 0}}
+  - {queue: {count: 1, mask: 3}, gate: {v: 1}}
+  - {queue: {count: 128, mask: 3}}
+  - {queue: {count: 200, mask: 3}}
+generate: {seed: 6270448, count: 80, edges: true}
