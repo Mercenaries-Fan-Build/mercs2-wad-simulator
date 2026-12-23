@@ -1,0 +1,114 @@
+# 0x573940 mind::mind_at: thiscall (ecx = outer), eax = the killer's entry or 0; stack: a place; ret 4.
+# 0x56AF60, 0x567AB0, 0x570420, 0x56F7A0 and 0x401740 run as the exe has them. Stubbed: 0x4F10D0 (the record 0x56AF60
+#   builds) and 0x568C30 (the goal list in ecx, the record in eax, four words). Poked over: 0x54B370 (al = the byte
+#   [0x17CB000]: the orders rule; the goals' kind is at outer+0x10, the orders' at outer+0x2A4) and 0x563C40 (al = the byte
+#   [0x17CB001]: he may look round), each `mov al,[byte]; ret`.
+# Cases: bit 1 of +0xC; no entry at +0x174C; no killer; a killer below, at and above the least threat, NaN, bit 9 of +0xE8 around
+#   -38; felt about at -10 and on both sides, NaN; +0xC6C 0 or not and 0x563C40 either way; the alert below 0, past 100, NaN;
+#   the orders ruling or not, an attack or not; +0xB4 around 0.0001, +0xC0 around 0; the report taken or not; the far and the
+#   near.
+name: fn_00573940_mind_at
+function: 0x00573940
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+max_steps: 20000
+poke:
+  - {address: 0x0054B370, bytes: "a000b07c01c3"}
+  - {address: 0x00563C40, bytes: "a001b07c01c3"}
+stubs:
+  - {name: post, convention: cdecl, args: [{name: event, bytes: 48}], returns: 0, at: 0x004F10D0}
+  - {name: push, convention: stdcall, args: [{name: list, reg: ecx}, {name: goal, reg: eax, bytes: 54}, {name: aside}, {name: b}, {name: c}, {name: d}], returns: 0, at: 0x00568C30}
+args:
+  - name: agent
+    kind: this
+    size: 0x1800
+    fields:
+      - {name: own, offset: 0x008, kind: int, default: 0x900, edges: none}
+      - {name: flags_c, offset: 0x00C, kind: int, default: 0}
+      - {name: goal_kind, offset: 0x010, kind: int, default: 4}
+      - {name: order_kind, offset: 0x2A4, kind: int, default: 4}
+      - {name: t, offset: 0x7BC, kind: f32, default: 0}
+      - {name: bits, offset: 0x7C4, kind: u8, default: 0}
+      - {name: ex, offset: 0x7E0, kind: f32, default: 1}
+      - {name: ey, offset: 0x7E4, kind: f32, default: 2}
+      - {name: ez, offset: 0x7E8, kind: f32, default: 3}
+      - {name: c6c, offset: 0xC6C, kind: u8, default: 0}
+      - {name: held, offset: 0x1668, kind: f32, default: 0}
+      - {name: taken, offset: 0x1671, kind: u8, default: 0}
+      - {name: alert, offset: 0x1730, kind: f32, default: 1}
+      - {name: mp, offset: 0x174C, kind: ptr, to: mark}
+  - name: killer
+    kind: inout
+    size: 0xF0
+    reg: eax
+    fields:
+      - {name: x, offset: 0x08, kind: f32, default: 10}
+      - {name: y, offset: 0x0C, kind: f32, default: 20}
+      - {name: z, offset: 0x10, kind: f32, default: 30}
+      - {name: threat, offset: 0xC4, kind: f32, default: 0.1}
+      - {name: d4, offset: 0xD4, kind: f32, default: 0}
+      - {name: e4, offset: 0xE4, kind: f32, default: -50}
+      - {name: e8, offset: 0xE8, kind: int, default: 0x20}
+  - name: at
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 4}
+      - {name: y, offset: 4, kind: f32, default: 6}
+      - {name: z, offset: 8, kind: f32, default: 8}
+  - name: mark
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: thinks, offset: 0x14, kind: int, default: 7}
+      - {name: id, offset: 0x40, kind: int, default: 0x201, edges: none}
+      - {name: b4, offset: 0xB4, kind: f32, default: 2}
+      - {name: c0, offset: 0xC0, kind: f32, default: 0}
+  - name: g
+    kind: global
+    address: 0x017CB000
+    size: 4
+    fields:
+      - {name: rules, offset: 0, kind: u8, default: 0}
+      - {name: may, offset: 1, kind: u8, default: 1}
+capture: [calls, this, "out:killer", "out:mark"]
+cases:
+  - {}
+  - {killer: null}
+  - {agent: {flags_c: 2}}
+  - {agent: {flags_c: 0xFFFFFFFD}}
+  - {agent: {mp: 0}}
+  - {killer: null, agent: {c6c: 1}}
+  - {killer: {e4: -10}}
+  - {killer: {e4: -9.999999}}
+  - {killer: {e4: "nan"}}
+  - {killer: {e4: 50}}
+  - {killer: {e4: 50, e8: 0x200}}
+  - {killer: {e4: -38, e8: 0x220}}
+  - {killer: {threat: 0.2}}
+  - {killer: {threat: 0.19999}}
+  - {killer: {threat: 0.9}}
+  - {killer: {threat: "nan"}}
+  - {agent: {alert: -5}}
+  - {agent: {alert: 99.5}}
+  - {agent: {alert: "nan"}}
+  - {killer: {e4: 50}, agent: {alert: 99.9}}
+  - {killer: {e4: 50}, agent: {alert: -1}}
+  - {killer: {e4: 50}, agent: {c6c: 1}}
+  - {killer: {e4: 50}, agent: {goal_kind: 0x15}}
+  - {killer: {e4: 50}, agent: {order_kind: 0x15}}
+  - {killer: {e4: 50}, agent: {order_kind: 0x15}, g: {rules: 1}}
+  - {killer: {e4: 50}, agent: {goal_kind: 0x15}, g: {rules: 1}}
+  - {killer: null, agent: {c6c: 1}, g: {may: 0}}
+  - {killer: {e4: 50}, mark: {b4: 0.0001}}
+  - {killer: {e4: 50}, mark: {b4: 0.00011}}
+  - {killer: {e4: 50}, mark: {b4: "nan"}}
+  - {killer: {e4: 50}, mark: {c0: 0.001}}
+  - {killer: {e4: 50}, mark: {c0: -3}}
+  - {killer: {e4: 50}, mark: {c0: "nan"}}
+  - {killer: {e4: 50}, agent: {taken: 1, held: 100}}
+  - {killer: {e4: 50}, agent: {taken: 1, held: 0.001}}
+  - {killer: {e4: 50, x: 1e19, y: -3e19, z: 2}}
+  - {agent: {t: 1}}
+  - {agent: {c6c: 7}}
