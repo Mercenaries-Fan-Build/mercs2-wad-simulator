@@ -1,0 +1,35 @@
+name: "0x6AFB20 (the removal's broadphase part): nothing at all for an entity without a shape"
+function: 0x006afb20
+convention: cdecl
+fpu_cw: 0x027F
+# Stack: world, entity. `cmp [entity+0x10], 0; je` to the epilogue (0x6AFB32). With a shape: the call of the object
+# [world+8] through its vtable +0x20 on (&entity, 1, world, {1}), then the broadphase's removal (world +0x54, vtable
+# +0x1C) of the handle entity+0x24, and removePairs only when the pair count it leaves is above 0.
+# Cases: shape present and null.
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+poke:
+  - {address: 0x00DFE750, bytes: "01000000"}
+thread: {tls_slots: {1: tmem}}
+stubs:
+  - {name: sim_reset, convention: thiscall, args: [{name: sim}, {name: entities}, {name: count}, {name: world}, {name: flag}], returns: 0}
+  - {name: bp_remove, convention: thiscall, args: [{name: broadphase}, {name: handle}, {name: pairs}], returns: 0}
+  - {name: remove_pairs, at: 0x008CD810, convention: thiscall, args: [{name: dispatcher}, {name: pairs}, {name: count}], returns: 0}
+args:
+  - {name: world, kind: in, size: 0x300, fields: [
+      {name: simulation, offset: 0x08, kind: ptr, to: sim},
+      {name: broadphase, offset: 0x54, kind: ptr, to: broadphase}]}
+  - {name: entity, kind: in, size: 0x60, fields: [{name: shape, offset: 0x10, kind: ptr, to: shape}]}
+  - {name: shape, kind: heap, size: 0x20}
+  - {name: sim, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: sim_vt}]}
+  - {name: sim_vt, kind: heap, size: 0x40, fields: [{name: reset, offset: 0x20, kind: stub, to: sim_reset}]}
+  - {name: broadphase, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: broadphase_vt}]}
+  - {name: broadphase_vt, kind: heap, size: 0x40, fields: [{name: remove, offset: 0x1C, kind: stub, to: bp_remove}]}
+  - {name: tmem, kind: heap, size: 0x40, fields: [
+      {name: next, offset: 0x20, kind: ptr, to: arena},
+      {name: end, offset: 0x2C, kind: int, default: -1}]}
+  - {name: arena, kind: heap, size: 0x400}
+capture: [calls]
+cases:
+  - {}
+  - {shape: null}
