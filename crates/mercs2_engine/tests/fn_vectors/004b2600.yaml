@@ -1,0 +1,36 @@
+# 0x4B2600(esi = request): the queue's post. state = count, mask byte, eight pending counts (0x1236A80..0x1236AA8).
+# Slots and flag bytes: the first 24. count 0x400 reaches the full queue (nothing written); gate != 0 the gate.
+function: 0x004B2600
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread: {tls_array: {0: tls}}
+args:
+  - {name: tls, kind: heap, size: 16}
+  - {name: request, kind: in, size: 16, reg: esi}
+  - name: state
+    kind: global
+    address: 0x01236A80
+    size: 0x28
+    fields:
+      - {name: count, offset: 0, kind: int, min: 0, max: 20, edges: bounded}
+      - {name: mask, offset: 4, kind: u8}
+      - {name: p0, offset: 0x08, kind: int, min: -2, max: 20}
+      - {name: p1, offset: 0x0C, kind: int, min: -2, max: 20}
+      - {name: p2, offset: 0x10, kind: int, min: -2, max: 20}
+      - {name: p3, offset: 0x14, kind: int, min: -2, max: 20}
+      - {name: p4, offset: 0x18, kind: int, min: -2, max: 20}
+      - {name: p5, offset: 0x1C, kind: int, min: -2, max: 20}
+      - {name: p6, offset: 0x20, kind: int, min: -2, max: 20}
+      - {name: p7, offset: 0x24, kind: int, min: -2, max: 20}
+  - {name: slots, kind: global, address: 0x01236AA8, size: 0x180}
+  - {name: flags, kind: global, address: 0x0123AAA8, size: 24}
+  - {name: gate, kind: global, address: 0x0123AEA8, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0, edges: none, min: 0, max: 0}]}
+capture: ["mem:0x01236A80:0x28", "mem:0x01236AA8:0x180", "mem:0x0123AAA8:24"]
+cases:
+  - {state: {count: 0x400, mask: 0x1F}}
+  - {state: {count: 3, mask: 0xFF}, gate: {b: 1}}
+  - {state: {count: 0, mask: 0}}
+  - {state: {count: 0, mask: 1}}
+  - {state: {count: 20, mask: 0xFF}}
+generate: {seed: 4, count: 40, edges: true}
