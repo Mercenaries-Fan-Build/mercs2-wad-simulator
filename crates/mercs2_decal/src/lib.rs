@@ -42,7 +42,7 @@ pub use components::{
 };
 pub use pool::{Anchor, DecalInstance, Mark, MarkTri, DecalPool, DEFAULT_POOL_CAP, FADE_FRACTION};
 pub use table::{
-    effect_for, hash_probe, DecalMatrix, EffectRow, EffectTable,
+    effect_for, effect_set_size, hash_probe, DecalMatrix, EffectRow, EffectTable, MarkRow,
     DecalDef, DecalRowLayout, DecalTable, DecalType, DECALTABLE_RESIDENT_ALLOC,
     DECALTABLE_RESIDENT_FLAG, DECALTABLE_TYPE_HASH,
 };
