@@ -1,0 +1,25 @@
+name: "0x6CD120 roster teardown: the entries the drain writes reach the dispatch"
+function: 0x006cd120
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# As 006cd120_n3.yaml, but 0x60CE20 is `poke` code (stdcall (buffer, 0x100, handle), ret 12) that writes [N] entries of 0x120
+# bytes (word 0 and word +0x11C of entry i = i) and answers [N] the first time, 0 after it. The dispatch stub records the whole
+# entry (eax), ecx and edi. [N] <= 3 in every case, so the calls stay small.
+poke:
+  - {address: 0x0060CE20, bytes: "A150017F01C70550017F01000000008B54240431C985C07E13890A898A1C01000081C2200100004139C17CEDC20C00"}
+stubs:
+  - {name: dispatch, convention: cdecl, args: [{name: c, reg: ecx}, {name: e, reg: eax, bytes: 288}, {name: n, reg: edi}], returns: 0, at: 0x006B3CF0}
+  - {name: release, convention: stdcall, args: [{name: slot, bytes: 4}], returns: 0, at: 0x0060CFC0}
+  - {name: rel5ed, convention: cdecl, args: [{name: p, reg: edi, bytes: 4}], returns: 0, at: 0x005ED390}
+  - {name: getp, convention: cdecl, args: [{name: idx}], returns: 0, at: 0x006CDAF0}
+args:
+  - {name: self, kind: this, size: 0xCC}
+  - {name: g_n, kind: global, address: 0x017F0150, size: 4, fields: [{name: v, offset: 0, kind: int, default: 3}]}
+capture: [this, calls]
+cases:
+  - {g_n: {v: 0}}
+  - {g_n: {v: 1}}
+  - {g_n: {v: 2}}
+  - {g_n: {v: 3}}
+  - {g_n: {v: "0xFFFFFFFF"}}
