@@ -1,0 +1,33 @@
+# 0x841CA0: vtable 0xBE2718 +0x4C. ecx = the object +4, three words (ok, refused, code), ret 0xC. Nothing without a handler at
+# object +0x34. Else +0x20 = 6; with the low byte of ok set and that of refused clear +0x20 = 0; otherwise +0x1C = 10 and,
+# for code 0..4 (jump table 0x841DA4), +0x20 = code + 1. The handler's virtual +0x64 gets ok, refused and +0x20.
+# Branches: ok 0; ok set refused set; ok set refused clear; codes 0..4, 5, 0xFFFFFFFF; null handler.
+function: 0x00841CA0
+name: fn_00841ca0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}, {name: c}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, at: 4, reg: ecx}
+  - {name: ok, kind: int, default: 0}
+  - {name: refused, kind: int, default: 0}
+  - {name: code, kind: int, default: 0}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [
+      {name: phase, offset: 0x1C, kind: int, default: 9}, {name: result, offset: 0x20, kind: int, default: 9}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x64, kind: stub, to: h}]}
+capture: ["out:obj", calls]
+cases:
+  - {ok: 1}
+  - {ok: 0x100}
+  - {ok: 1, refused: 1, code: 0}
+  - {ok: 1, refused: 0x100, code: 1}
+  - {code: 0}
+  - {code: 1}
+  - {code: 2}
+  - {code: 3}
+  - {code: 4}
+  - {code: 5}
+  - {code: 0xFFFFFFFF}
+  - {obj: {h: 0}}
