@@ -1,0 +1,23 @@
+# 0x005FCF80 (see 005fcf80.yaml) where the lookup finds neither object: the sum is 0.0, so it sounds only under a negative minimum.
+function: 0x005FCF80
+name: fn_005fcf80_none
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: lookup, convention: cdecl, at: 0x00432740, args: [{name: guid, reg: edi}], returns: 0}
+  - {name: key, convention: stdcall, at: 0x005FD210, args: [{name: obj, reg: eax}, {name: tr, reg: esi}, {name: guid}, {name: low}, {name: high}, {name: word}], returns: [0x4B455941, 0x4B455942]}
+  - {name: table, convention: stdcall, at: 0x00632360, args: [{name: row, reg: esi}, {name: col}], returns: 0x0122D300}
+  - {name: filter, convention: stdcall, at: 0x005FCD80, args: [{name: set}, {name: a}, {name: b}], returns: 1}
+  - {name: start, convention: stdcall, at: 0x005FD360, args: [{name: tr}, {name: a}, {name: b}, {name: flag}], returns: 0x43554531}
+args:
+  - {name: tr, kind: int, default: 0x7EA50001}
+  - {name: rec, kind: in, size: 0x44, fields: [{name: a, offset: 0x04, kind: int, default: 0x000A0001}, {name: b, offset: 0x08, kind: int, default: 0x000B0002}, {name: f38, offset: 0x38, kind: f32, default: 3.0}]}
+  - {name: block, kind: int, default: 0x0122D400}
+  - {name: value, kind: global, address: 0x0122D300, size: 4, fields: [{name: v, offset: 0, kind: f32, default: 2.0}]}
+  - {name: cols, kind: global, address: 0x017BBD30, size: 4, fields: [{name: n, offset: 0, kind: int, default: 1}]}
+  - {name: rows, kind: global, address: 0x017BBD34, size: 4, fields: [{name: n, offset: 0, kind: int, default: 1}]}
+  - {name: list, kind: global, address: 0x0122D400, size: 0x50, fields: [{name: count, offset: 0x10, kind: int, default: 0}, {name: min, offset: 0x44, kind: f32, default: 0.0}]}
+capture: [calls, "mem:0x0122D400:0x50"]
+cases:
+  - {}
+  - {list: {min: -1.0}}
