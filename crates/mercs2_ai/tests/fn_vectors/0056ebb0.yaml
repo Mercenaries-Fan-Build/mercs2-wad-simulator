@@ -1,0 +1,35 @@
+# 0x56EBB0 mind::Known::set_feeling: esi = the entry; stack: who, value; ret 8. 0x56B1E0 runs as the exe has it (the byte
+#   [0xDFBD77] clear or set); 0x56DDF0 is stubbed.
+# Cases: a player or not; unchanged (and -0 against 0), changed within a standing and across, NaN, the byte set.
+name: fn_0056ebb0_set_feeling
+function: 0x0056ebb0
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: told, convention: stdcall, args: [{name: who, bytes: 4}], returns: 0, at: 0x0056DDF0}
+args:
+  - name: k
+    kind: inout
+    size: 0xF0
+    reg: esi
+    fields:
+      - {name: flags2, offset: 0x04, kind: int, default: 0x40}
+      - {name: a0, offset: 0xA0, kind: f32, default: 5}
+      - {name: e4, offset: 0xE4, kind: f32, default: 0}
+  - {name: who, kind: int, edges: none, default: 0x201}
+  - {name: value, kind: f32, min: -100, max: 100}
+  - {name: quiet, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0, edges: none}]}
+capture: [calls, "out:k"]
+cases:
+  - [{}, 0x201, 0]
+  - [{e4: "-0"}, 0x201, 0]
+  - [{}, 0x201, "-0"]
+  - [{}, 0x201, 20]
+  - [{}, 0x201, -50]
+  - [{e4: 50}, 0x202, -50]
+  - [{e4: "nan"}, 0x201, -50]
+  - [{e4: -50}, 0x201, "nan"]
+  - [{e4: "nan"}, 0x201, "nan"]
+  - [{flags2: 0}, 0x201, -50]
+  - {value: -50, quiet: {b: 1}}
+generate: {seed: 15, count: 60, edges: true}
