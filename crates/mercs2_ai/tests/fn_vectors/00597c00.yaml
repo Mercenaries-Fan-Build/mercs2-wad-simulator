@@ -1,0 +1,136 @@
+# 0x597C00: `Actor::flee_from`. `eax` = the velocity, stack: the "Flee" node, the threat's position; `ret 8`.
+# The node's children are Cower, RunInPanic, RunInDir (siblings in that order, found by name hash at +0x24 through 0x5927B0).
+# The actor (the node's +0x68) has guid 1, whose position is read by the exe's own 0x665AF0 over the world of `0059b3f0.yaml`
+# (guid 1 of `recs`). 0x401740 is the exe's fsqrt. Captures the four nodes.
+function: 0x00597C00
+name: fn_00597c00
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: velocity, kind: in, size: 12, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -30, max: 30, default: 0.0}, {name: y, offset: 4, kind: f32, min: -30, max: 30, default: 0.0}, {name: z, offset: 8, kind: f32, min: -30, max: 30, default: 0.0}]}
+  - {name: node, kind: ptr, to: flee}
+  - {name: threat, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -30, max: 30, default: 0.0}, {name: y, offset: 4, kind: f32, min: -30, max: 30, default: 0.0}, {name: z, offset: 8, kind: f32, min: -30, max: 30, default: 0.0}]}
+  - name: flee
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 177, max: 177, default: 177}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 198, max: 198, default: 198}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 31, max: 31, default: 31}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 153, max: 153, default: 153}
+      - {name: child, offset: 0x64, kind: ptr, to: cower}
+      - {name: root, offset: 0x68, kind: ptr, to: root}
+      - {name: at_70, offset: 0x70, kind: int, edges: none, min: 0, max: 0, default: 0}
+  - name: cower
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 247, max: 247, default: 247}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 51, max: 51, default: 51}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 91, max: 91, default: 91}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 30, max: 30, default: 30}
+      - {name: next, offset: 0x60, kind: ptr, to: panic}
+      - {name: at_70, offset: 0x70, kind: f32, min: 0, max: 200, edges: none, default: 0.0}
+  - name: panic
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 106, max: 106, default: 106}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 108, max: 108, default: 108}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 87, max: 87, default: 87}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 229, max: 229, default: 229}
+      - {name: next, offset: 0x60, kind: ptr, to: rundir}
+      - {name: at_84, offset: 0x84, kind: f32, min: 0, max: 200, edges: none, default: 0.0}
+  - name: rundir
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: h0, offset: 0x24, kind: u8, edges: none, min: 202, max: 202, default: 202}
+      - {name: h1, offset: 0x25, kind: u8, edges: none, min: 231, max: 231, default: 231}
+      - {name: h2, offset: 0x26, kind: u8, edges: none, min: 237, max: 237, default: 237}
+      - {name: h3, offset: 0x27, kind: u8, edges: none, min: 133, max: 133, default: 133}
+      - {name: at_70, offset: 0x70, kind: int, edges: none, min: 0, max: 0, default: 0}
+  - name: clock
+    kind: global
+    address: 0x01175E6C
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 200, edges: none, default: 50.0}]
+  - name: root
+    kind: heap
+    size: 0x98
+    fields: [{name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1, default: 1}]
+  - name: map
+    kind: global
+    address: 0x00DF9C90
+    size: 0x4C
+    fields:
+      - {name: bits, offset: 8, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: flag, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: slots, offset: 0x3C, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: mult, offset: 0x40, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: keys, offset: 0x44, kind: ptr, to: wkeys}
+      - {name: idx, offset: 0x48, kind: ptr, to: widx}
+  - name: g_b0
+    kind: global
+    address: 0x00DF9CB0
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 256, max: 256, default: 256}]
+  - name: g_b4
+    kind: global
+    address: 0x00DF9CB4
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 524320, max: 524320, default: 524320}]
+  - name: g_d00
+    kind: global
+    address: 0x00DF9D00
+    size: 4
+    fields: [{name: v, offset: 0, kind: ptr, to: pages}]
+  - name: wkeys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: k2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: k3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: k4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: widx
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: i1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: i2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: i3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: i4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: pages
+    kind: heap
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: recs}]
+  - name: recs
+    kind: heap
+    size: 0xA0
+    fields:
+      - {name: g1x, offset: 0x20, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g1y, offset: 0x24, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g1z, offset: 0x28, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2x, offset: 0x40, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2y, offset: 0x44, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2z, offset: 0x48, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3x, offset: 0x60, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3y, offset: 0x64, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3z, offset: 0x68, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4x, offset: 0x80, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4y, offset: 0x84, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4z, offset: 0x88, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+
+capture: ["out:flee", "out:cower", "out:panic", "out:rundir"]
+cases:
+  - {velocity: {x: 10.0}, threat: {x: -5.0, z: 1.0}}
+  - {velocity: {x: 10.0}, threat: {x: 5.0, z: -1.0}}
+  - {velocity: {x: 3.0, z: 4.0}, threat: {x: 1.0}}
+  - {velocity: {y: 4.0}, threat: {x: 1.0}}
+  - {velocity: {x: 10.0}, threat: {x: -5.0, z: 1.0}, cower: {at_70: 100.0}, panic: {at_84: 100.0}}
+  - {velocity: {x: 10.0}, threat: {x: -5.0, z: 1.0}, cower: {at_70: "nan"}, panic: {at_84: "nan"}}
+  - {velocity: {x: "inf"}, threat: {x: 1.0}}
+generate: {seed: 17, count: 150, edges: true}
