@@ -49,6 +49,7 @@ mod support {
     }
 }
 
+use mercs2_formats::fn_vectors::MarkKind;
 use mercs2_formats::spawner_record::SpawnerRecord;
 use mercs2_core::random::Lcg;
 use mercs2_population::adjust::{bucket_records, SpawnerAdjust, SpawnerBuckets, BUCKET_CAP};
@@ -139,13 +140,22 @@ impl SpawnOwner for Owner<'_> {
     }
 }
 
+/// The three `mulps` of the library's `D3DXVec3TransformNormal` (y, x, z terms) on its aligned-matrix path, which
+/// `0x824C00` takes: the destination of each is the vector's component.
+const TRANSFORM_MULPS: [u32; 3] = [0x6CC9_F638, 0x6CC9_F645, 0x6CC9_F658];
+
 /// `FUN_004E3CD0` with `0x665AF0` and `0x6886A0` answered from the case: `RuntimeSpawner::spawn_transform` on every row of
 /// `004e3cd0.vec`: `al`, the whole transform block, and which of the two callees were asked with what.
+///
+/// A row the vectors file marks `sse-two-nans` at one of [`TRANSFORM_MULPS`] is not the processor's answer there: the
+/// emulator keeps the larger significand, SSE keeps the destination's NaN. On such a row, with the local y NaN, each
+/// position word is compared with the listing's answer instead: the local y, quieted (the y term is the destination of
+/// both `addps`, and `0x824C64` / `0x4E3D97` keep it through the two later sums).
 #[test]
 fn fn_004e3cd0_spawn_transform() {
     let v = load(include_str!("fn_vectors/004e3cd0.vec"), "0x004e3cd0");
     let (mut no_owner, mut path, mut ignore, mut missing, mut built) = (0, 0, 0, 0, 0);
-    let mut payloads = 0;
+    let mut by_listing = 0;
     for c in rows(&v) {
         let (out, block, base, hp) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
         let s = spawner_of(block);
@@ -162,13 +172,11 @@ fn fn_004e3cd0_spawn_transform() {
             let exe = word(&c.outputs[1], 4 * i);
             // the word at +0x0C is an integer
             let same = if i == 3 { exe == *w } else { same_f32(exe, *w, quiet) };
-            // Not compared bit for bit: a signalling NaN in the local position times a matrix of NaNs. The exe's
-            // `D3DXVec3TransformNormal` keeps the matrix's NaN, `mercs2_core::d3dx::vec3_transform_normal` the
-            // vector's (seen on arm64; an x86 build was not run). Both sides must still be NaN, and only the position
-            // words take this path.
-            if !same && i < 3 && block[..12].chunks(4).any(|b| signalling(word(b, 0))) && f32::from_bits(exe).is_nan() {
-                assert!(f32::from_bits(*w).is_nan(), "case {}: transform word {i}: exe {exe:#010x} port {w:#010x}", c.index);
-                payloads += 1;
+            let marked = v.marks(c.index).iter().any(|m| m.kind == MarkKind::SseTwoNans && TRANSFORM_MULPS.contains(&m.at));
+            let y = word(block, 4);
+            if !same && i < 3 && marked && f32::from_bits(y).is_nan() {
+                assert_eq!(*w, y | 0x0040_0000, "case {}: transform word {i}: the listing's NaN, port {w:#010x}", c.index);
+                by_listing += 1;
                 continue;
             }
             assert!(same, "case {}: transform word {i}: exe {exe:#010x} port {w:#010x}", c.index);
@@ -185,7 +193,7 @@ fn fn_004e3cd0_spawn_transform() {
             SpawnTransform::Built(_) => built += 1,
         }
     }
-    assert!(payloads <= 3, "NaN words compared by NaN-ness only: {payloads}");
+    assert!(by_listing <= 3, "position words compared with the listing's answer: {by_listing}");
     assert!(no_owner > 0 && path > 0 && ignore > 0 && missing > 0 && built > 0, "{no_owner} {path} {ignore} {missing} {built}");
 }
 
@@ -496,6 +504,8 @@ fn fn_004e2c10_post_released() {
 fn fn_004e0eb0_release_unit() {
     let v = load(include_str!("fn_vectors/004e0eb0.vec"), "0x004e0eb0");
     let (mut released, mut skipped, mut no_unit, mut queued, mut full, mut traffic, mut array) = (0, 0, 0, 0, 0, 0, 0);
+    // every row's spawner is the same buffer, so the address the exe queues is one value
+    let mut address = None;
     for c in rows(&v) {
         // inputs: spawner, unit slots, count, cap, items, the two table pointers, t1, t2, ...
         let (block, slots) = (&c.inputs[0], &c.inputs[1]);
@@ -504,6 +514,10 @@ fn fn_004e0eb0_release_unit() {
         assert!(count <= 7, "case {}: the count of the spec's eight-word array", c.index);
         let want_count = word(&c.outputs[2], 0);
         let id = if want_count > count { word(&c.outputs[3], 4 * count as usize) } else { 0 };
+        if want_count > count {
+            assert_eq!(*address.get_or_insert(id), id, "case {}: the queued word is the spawner's address", c.index);
+            assert_ne!(id, 0, "case {}: the queued word is the spawner's address", c.index);
+        }
         let mut respawn = RespawnArray { items: held[..count as usize].to_vec(), cap: cap as i32 };
         let seat = word(&c.inputs[8], 4 * word(&c.inputs[7], 8) as usize) as i32;
         let mut units = Release { seat, entrance: 0x00AB_C123, ids: [0, 1, 2, 3, 4], calls: Vec::new() };
