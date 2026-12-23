@@ -1,0 +1,74 @@
+# FUN_005C8C20 (pc-v10, 0x5C8C20..0x5C8DE8): `Net.SendEvent_SetObjectiveTraySlotImage(guid, slot, name, w, h)`. With
+# [0xDFBD74] zero it pushes true and reads nothing. Else a failed read pushes nil. For the guid's object, when it takes
+# messages, it builds {0x18, hash of the name (0x824270, run as code), w, h, ..., +0x38 = slot & 7 | 8} (0x3C bytes) and,
+# with more than one player (0x6CDAC0, run as code over the player table), calls 0x6BA020 (edi = object +0x2C). True is
+# pushed. 0x423DC0 and 0x6BA020 are stubbed.
+function: 0x005c8c20
+name: fn_005c8c20
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: find_object
+    convention: cdecl
+    args:
+      - {name: guid, reg: eax}
+    returns: 0x00DF9B90
+    at: 0x00423dc0
+  - name: send
+    convention: stdcall
+    args:
+      - {name: owner, reg: edi}
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006ba020
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 1, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: slot, kind: global, address: 0x00df9b90, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0x60, fields: [{name: owner, offset: 0x2c, kind: int, default: 0x0DD0B0B}, {name: id, offset: 0x30, kind: int, default: 5}, {name: live, offset: 0x58, kind: u8, default: 1}]}
+  - {name: pcount, kind: global, address: 0x00df9ba8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 2, edges: none}]}
+  - {name: pmask, kind: global, address: 0x00df9bb0, size: 8, fields: [{name: m, offset: 0, kind: int, default: 4, edges: none}, {name: stride, offset: 4, kind: u16, default: 4, edges: none}, {name: shift, offset: 6, kind: u8, default: 8, edges: none}]}
+  - {name: pages, kind: global, address: 0x00df9c00, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: page}]}
+  - {name: page, kind: heap, size: 0x10, fields: [{name: p, offset: 0, kind: ptr, to: ents}]}
+  - {name: ents, kind: heap, size: 0x10, fields: [{name: a, offset: 0, kind: ptr, to: p0}, {name: b, offset: 4, kind: ptr, to: p1}]}
+  - {name: p0, kind: heap, size: 0x60, fields: [{name: num, offset: 0x2c, kind: int, default: 0, edges: none}, {name: id, offset: 0x30, kind: int, default: 1, edges: none}]}
+  - {name: p1, kind: heap, size: 0x60, fields: [{name: num, offset: 0x2c, kind: int, default: 1, edges: none}, {name: id, offset: 0x30, kind: int, default: 1, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: int, default: 0x00120034, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 8, kind: f32, default: 2.0}
+      - {name: t2, offset: 12, kind: int, default: 3, edges: none}
+      - {name: v3, offset: 16, kind: ptr, to: s}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+      - {name: v4, offset: 24, kind: f32, default: 64.0}
+      - {name: t4, offset: 28, kind: int, default: 3, edges: none}
+      - {name: v5, offset: 32, kind: f32, default: 33.0}
+      - {name: t5, offset: 36, kind: int, default: 3, edges: none}
+  - {name: s, kind: heap, size: 0x40, fill: 0x41, fields: [{name: e, offset: 0x17, kind: u8, default: 0, edges: none}]}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {}
+  - {gate: {b74: 255}, stk: {v2: 9.0, v4: 511.0, v5: -1.0}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t3: 0}}
+  - {stk: {t4: 1}}
+  - {stk: {t5: 1}}
+  - {slot: {p: 0}}
+  - {obj: {id: -1}}
+  - {obj: {live: 0}}
+  - {p1: {id: -1}}
+  - {pcount: {v: 0}}
