@@ -599,7 +599,7 @@ mod fn_vectors_agent2 {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/008b58a0.vec")).expect("vectors file parses");
         for c in v.cases.iter().filter(|c| signs.contains(&c.index)) {
             let signalling = |w: u32| w & 0x7FC0_0000 == 0x7F80_0000 && w & 0x003F_FFFF != 0;
-            assert!([1, 2, 3, 4].iter().any(|&k| c.inputs[k].chunks_exact(4).any(|b| signalling(word(b, 0)))), "case {} has no signalling NaN", c.index);
+            assert!([1, 2, 3, 4].iter().any(|&k| c.inputs[k].as_chunks::<4>().0.iter().any(|b| signalling(u32::from_le_bytes(*b)))), "case {} has no signalling NaN", c.index);
         }
     }
 }
