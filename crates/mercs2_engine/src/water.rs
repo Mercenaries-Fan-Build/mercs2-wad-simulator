@@ -666,6 +666,214 @@ pub fn build_wake_quads(sources: &[WakeSource], now: f32, quads: &mut [WakeQuad]
     written
 }
 
+/// `[0xD6B39C]`: pi / 2 as the exe's single.
+const WAKE_PROFILE_HALF_PI: f32 = f32::from_bits(0x3FC9_0FDB);
+/// `[0xB9B688]`: 0.3, the width of the profile's falling end below pi / 2.
+const WAKE_PROFILE_TAIL: f32 = f32::from_bits(0x3E99_999A);
+/// `[0xBEB55C]`: the profile's first parameter value.
+const WAKE_PROFILE_FIRST: f32 = f32::from_bits(0x3CCA_A525);
+/// `[0xBEB558]`: the parameter's step, summed into it entry by entry.
+const WAKE_PROFILE_STEP: f32 = f32::from_bits(0x3D4A_A525);
+
+/// `FUN_00482590` (called by `FUN_00482350`): the 128 x 1 texels of the `WaterWakeProfile` texture it builds, each a
+/// pair of IEEE half floats (`G16R16F`). Entries `64 + i` and `63 - i` share their first half; the second is `h` and
+/// `-0 - h`. With `t` the summed parameter and `a = pi/2 - 0.3`: while `t < a`, `q = t * (pi/2) / a`, the pair is
+/// (`cos q * (pi/2) / a`, `h = sin q`); from there, `r = t * m + p` with `m = (pi/2) / (pi - a)` and
+/// `p = (pi - 2a) * m`, the pair is (`cos r * sin r * m * 2`, `h = sin^2 r`). The sines are the x87's `fsin`
+/// (`0x423E60`), the cosines the C runtime's (`0xA74BB2`), the halves `0x4A4530`'s.
+pub fn wake_profile() -> [[u16; 2]; 128] {
+    let half = |v: f32| mercs2_formats::foliage::f32_bits_to_half(v.to_bits());
+    let a = WAKE_PROFILE_HALF_PI - WAKE_PROFILE_TAIL;
+    let m = WAKE_PROFILE_HALF_PI / (WAKE_PI - a);
+    let p = (WAKE_PI - a * 2.0) * m;
+    let mut t = WAKE_PROFILE_FIRST;
+    let mut texels = [[0_u16; 2]; 128];
+    for i in 0..64 {
+        let (first, h) = if a > t {
+            let inverse = 1.0_f32 / a;
+            let q = inverse * WAKE_PROFILE_HALF_PI * t;
+            let cos = f64::from(q).cos() as f32;
+            (cos * inverse * WAKE_PROFILE_HALF_PI, f64::from(q).sin() as f32)
+        } else {
+            let r = t * m + p;
+            let sin = f64::from(r).sin();
+            let cos = f64::from(r).cos() as f32;
+            // The square is taken of the unrounded sine (`fmul st0`), the product of the sine stored as a single.
+            (cos * sin as f32 * m * 2.0, (sin * sin) as f32)
+        };
+        texels[64 + i] = [half(first), half(h)];
+        texels[63 - i] = [half(first), half(-0.0 - h)];
+        t += WAKE_PROFILE_STEP;
+    }
+    texels
+}
+
+/// `FUN_004820F0` (called by `FUN_00485940`): the index buffer of the wake quads, two triangles per quad over the
+/// quad's four corners `b..b + 3`: `(b, b + 1, b + 2)` and `(b + 1, b + 2, b + 3)`, for [`WAKE_QUAD_MAX`] quads.
+pub fn wake_indices() -> [u16; WAKE_QUAD_MAX * 6] {
+    let mut indices = [0_u16; WAKE_QUAD_MAX * 6];
+    for (b, quad) in (0_u16..).step_by(4).zip(indices.chunks_exact_mut(6)) {
+        quad.copy_from_slice(&[b, b + 1, b + 2, b + 1, b + 2, b + 3]);
+    }
+    indices
+}
+
+/// A texture the water code looks up by name: the object keeps `pandemic_hash_m2(name)` at `hash_at` and the pool
+/// entry at `entry_at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaterNamedTexture {
+    pub name: &'static str,
+    pub hash_at: usize,
+    pub entry_at: usize,
+}
+
+/// The wake profile texture `0x482590` makes (name at `0xBAB6EC`), offsets in the wake object.
+pub const WAKE_PROFILE_TEXTURE: WaterNamedTexture = WaterNamedTexture { name: "WaterWakeProfile", hash_at: 0x3C, entry_at: 0x38 };
+
+/// The textures of the wake object (`0x482350`; the last one in `0x482510`), in the order they are looked up; the
+/// names are at `0xBAB6B4`, `0xBAB6C0`, `0xBAB6D0` and `0xBAB6DC`. The object is the water object's `+0xA30`.
+pub const WAKE_OBJECT_TEXTURES: [WaterNamedTexture; 4] = [
+    WaterNamedTexture { name: "WaterHeight", hash_at: 0x08, entry_at: 0x0C },
+    WaterNamedTexture { name: "WaterHeight2", hash_at: 0x2C, entry_at: 0x30 },
+    WaterNamedTexture { name: "WaterNormal", hash_at: 0x14, entry_at: 0x18 },
+    WaterNamedTexture { name: "WaterFoamMask", hash_at: 0x20, entry_at: 0x24 },
+];
+
+/// The textures the water object makes (`0x485B90`), names at `0xBAC018`, `0xBAC028` and `0xBAAE20`: the reflection
+/// target, the depth copy and the colour gradient.
+pub const WATER_OBJECT_TEXTURES: [WaterNamedTexture; 3] = [
+    WaterNamedTexture { name: "WaterReflection", hash_at: 0x000, entry_at: 0x010 },
+    WaterNamedTexture { name: "WaterDepthCopy", hash_at: 0x9A0, entry_at: 0x9AC },
+    WaterNamedTexture { name: "WaterGradiant", hash_at: 0x9CC, entry_at: 0x9C8 },
+];
+
+/// Texels of the `WaterGradiant` texture (256 x 1, `A8R8G8B8`, `0x485B90`).
+pub const WATER_GRADIENT_TEXELS: usize = 256;
+
+/// `FUN_00485B90`: the size of the water's reflection target from the view's size (`+0x2B98`, `+0x2B9C`) and its
+/// scale (`+0x2BD4`): each side times the scale in single precision, truncated (`cvttss2si`), then divided by 3.
+pub fn reflection_target_size(width: i32, height: i32, scale: f32) -> (i32, i32) {
+    let side = |n: i32| {
+        let v = n as f32 * scale;
+        // `cvttss2si`: a NaN and a value outside the i32 range give `i32::MIN`.
+        let whole = if v >= -2_147_483_648.0 && v < 2_147_483_648.0 { v as i32 } else { i32::MIN };
+        whole / 3
+    };
+    (side(width), side(height))
+}
+
+/// `FUN_00486240` (called by `FUN_0046A3C0`): while the water settings' byte `+0x608` is set, writes the 256 texels
+/// of the settings' table (`+0x208`) into the gradient texture, bytes 0 and 2 of each exchanged. A clear byte leaves
+/// the texture as it is.
+pub fn write_water_gradient(enabled: u8, table: &[[u8; 4]; WATER_GRADIENT_TEXELS], texels: &mut [[u8; 4]; WATER_GRADIENT_TEXELS]) {
+    if enabled == 0 {
+        return;
+    }
+    for (texel, &[b0, b1, b2, b3]) in texels.iter_mut().zip(table) {
+        *texel = [b2, b1, b0, b3];
+    }
+}
+
+/// A texture one of the water materials binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterTexture {
+    /// `WaterReflection` (the water object's `+0x0`).
+    Reflection,
+    /// The texture of name hash [`WATER_SEAFOAM_HASH`].
+    Seafoam,
+    /// `WaterDepthCopy` (`+0x9A0`).
+    DepthCopy,
+    /// `WaterGradiant` (`+0x9CC`).
+    Gradient,
+    /// The render view's texture (`[[0xDFC2F8] + 0x2CF0]`).
+    View,
+    /// `WaterNormal` (the wake object's `+0x14`).
+    Normal,
+    /// `WaterFoamMask` (the wake object's `+0x20`).
+    FoamMask,
+}
+
+/// `global_seafoam01`'s name hash (the immediate at `0x484AE9`, `0x484C83`).
+pub const WATER_SEAFOAM_HASH: u32 = 0x2873_D252;
+
+/// `[0xBEB774]`: `(1.33 - 1) / (1.33 + 1)`, squared by `0x466010` (`pow(x, [0xB92874] = 2)` in double) into each
+/// material's `+0x2C`.
+const WATER_REFLECTANCE_ROOT: f32 = f32::from_bits(0x3E11_07B2);
+
+/// One material block of the water object as its constructor writes it: shader constants and texture slots. The
+/// offsets in the field docs are within the block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterMaterial {
+    /// The block's offset in the water object.
+    pub block: usize,
+    /// `+0x00`: ones, or `(0.8, 0.8, 1, 1)`.
+    pub constant_00: [f32; 4],
+    /// `+0x10` (`[0xB9C174]` three times, then `[0xB9B664]`).
+    pub constant_10: [f32; 4],
+    /// `+0x20` (`[0xB9852C]`).
+    pub constant_20: [f32; 3],
+    /// `+0x2C`: [`WATER_REFLECTANCE_ROOT`] squared, the reflectance at normal incidence for index 1.33.
+    pub reflectance: f32,
+    /// `+0x30`.
+    pub constant_30: [f32; 4],
+    /// `+0x50` (`[0xBBC7EC]`).
+    pub constant_50: f32,
+    /// `+0x54` (`[0xBEB778]`).
+    pub constant_54: f32,
+    /// `+0x58` (`[0xB92A7C]`).
+    pub constant_58: f32,
+    /// `+0x5C` (`[0xB9B664]`).
+    pub constant_5c: f32,
+    /// `+0x60`, cleared.
+    pub word_60: u32,
+    /// `+0xA0`: the block's flags (cleared by `0x84E180`, then or-ed with this).
+    pub flags: u16,
+    /// The textures bound by `0x84EAB0`, the index being the slot; their number is the word `+0xA2`.
+    pub textures: &'static [WaterTexture],
+}
+
+/// The textures of the blocks `+0x30` and `+0x1C0`.
+const WATER_SURFACE_TEXTURES: [WaterTexture; 7] = [
+    WaterTexture::Reflection,
+    WaterTexture::Seafoam,
+    WaterTexture::DepthCopy,
+    WaterTexture::Gradient,
+    WaterTexture::View,
+    WaterTexture::Normal,
+    WaterTexture::FoamMask,
+];
+
+/// The five material blocks `FUN_00484840` (called by `FUN_00480290`) fills with constants and textures. They differ
+/// in `+0x00`, their flags and their textures.
+pub fn water_materials() -> [WaterMaterial; 5] {
+    let white = [1.0; 4];
+    // Blocks `+0x350` and `+0x810`: `[0xB9852C]` twice, then `[0xB9B664]` twice.
+    let c80 = f32::from_bits(0x3F4C_CCCD);
+    let tinted = [c80, c80, 1.0, 1.0];
+    let block = |block: usize, constant_00: [f32; 4], flags: u16, textures: &'static [WaterTexture]| WaterMaterial {
+        block,
+        constant_00,
+        constant_10: [10.0, 10.0, 10.0, 1.0],
+        constant_20: [c80; 3],
+        reflectance: f64::from(WATER_REFLECTANCE_ROOT).powf(2.0) as f32,
+        constant_30: [0.0, 0.0, 0.0, 1.0],
+        constant_50: 0.25,
+        constant_54: f32::from_bits(0x3FAA_3D71),
+        constant_58: 70.0,
+        constant_5c: 1.0,
+        word_60: 0,
+        flags,
+        textures,
+    };
+    [
+        block(0x030, white, 0x40, &WATER_SURFACE_TEXTURES),
+        block(0x1C0, white, 0x40, &WATER_SURFACE_TEXTURES),
+        block(0x350, tinted, 0x81, &[WaterTexture::View, WaterTexture::Normal]),
+        block(0x680, white, 0x40, &[WaterTexture::DepthCopy]),
+        block(0x810, tinted, 0x81, &[WaterTexture::DepthCopy]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
