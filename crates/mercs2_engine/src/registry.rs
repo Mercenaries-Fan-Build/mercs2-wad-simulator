@@ -15,7 +15,7 @@
 //! 2. **The WAD overlay stack is a different layer, and it IS last-wins.** Which *block* to read for an
 //!    asset is found by walking `base + vz-patch.wad + …` in reverse (`0x874A80`, `0x874990`).
 //! 3. **A block's entry is created only from the archive and block the stack names for it.** `0x875D80` asks
-//!    `0x874C70` ([`mount_blocks_match`]) of every entry: the last-mounted archive that carries the entry's
+//!    `0x874C70` ([`crate::asset::mount_blocks_match`]) of every entry: the last-mounted archive that carries the entry's
 //!    `[name_hash, type_hash]` must be the one the block was read from, and its ASET row must name that block at
 //!    the load's priority. So a copy a patch overrides is never created, whichever block is resident first, and
 //!    neither is an entry no row names.
@@ -29,7 +29,6 @@
 //!
 //! See `docs/modernization/model_render_gate_spec.md` §2b.
 
-use crate::asset::{mount_blocks_match, MountCatalog};
 use crate::wad::{self, Wad};
 use mercs2_formats::ucfx::block_chunk_spans;
 use std::collections::hash_map::Entry;
@@ -214,11 +213,9 @@ impl AssetRegistry {
         }
         let w = wads.get_mut(src).ok_or_else(|| format!("no wad at src {src}"))?;
         let dec = wad::decompress_block_index(w, block)?;
-        let mut readers: Vec<Reader> = wads.iter().enumerate().map(|(i, wad)| Reader { wad, src: i as u32 }).collect();
-        let mut stack: Vec<&mut Reader> = readers.iter_mut().collect();
+        let stack: Vec<&Wad> = wads.iter().collect();
         self.register_created(src, block, Arc::new(dec), |type_hash, name_hash| {
-            let key = [name_hash, type_hash];
-            mount_blocks_match(&mut stack, 0, key, src as u32, u32::from(block), LOAD_PRIORITY as u32) & 0xFF != 0
+            wad::stack_creates(&stack, src, block, [name_hash, type_hash])
         })
     }
 
@@ -235,9 +232,8 @@ impl AssetRegistry {
 
     /// Resolve `(type_hash, name_hash)` to a chunk, streaming its block in on demand.
     ///
-    /// Resident → return the registered chunk. Not resident → ask the stack, last-mounted first, for
-    /// `[name_hash, type_hash]` ([`wad::key_lookup`]), make the `_P000` block the first carrying archive's row
-    /// names resident, and look up again. Absent → `Ok(None)` (retail: null sentinel). A block an ASET row names
+    /// Resident → return the registered chunk. Not resident → ask the stack for `[name_hash, type_hash]`
+    /// ([`wad::stack_winner`]), make the `_P000` block it names resident, and look up again. Absent → `Ok(None)` (retail: null sentinel). A block an ASET row names
     /// that does not decompress is an error naming the archive and the block, never a reason to try a lower
     /// archive.
     ///
@@ -252,22 +248,12 @@ impl AssetRegistry {
         if let Some(c) = self.lookup(type_hash, name_hash) {
             return Ok(Some(c));
         }
-        let key = [name_hash, type_hash];
-        for src in (0..wads.len()).rev() {
-            // `0x874A80` / `0x874990`: the first archive whose lookup is not zero ends the walk, and a -2 (a row
-            // naming no `_P000` block) ends it with nothing.
-            let block = match wad::key_lookup(&wads[src], key) {
-                0 => continue,
-                1 => wad::key_row(&wads[src], key).map(|row| wad::row_block(row, LOAD_PRIORITY)),
-                _ => None,
-            };
-            let Some(block) = block else { return Ok(None) };
-            self.make_resident(wads, src, block).map_err(|e| {
-                format!("0x{type_hash:08X}/0x{name_hash:08X}: block {block} of {}: {e}", wad::wad_path(&wads[src]))
-            })?;
-            return Ok(self.lookup(type_hash, name_hash));
-        }
-        Ok(None)
+        let stack: Vec<&Wad> = wads.iter().collect();
+        let Some((src, block)) = wad::stack_winner(&stack, [name_hash, type_hash]) else { return Ok(None) };
+        self.make_resident(wads, src, block).map_err(|e| {
+            format!("0x{type_hash:08X}/0x{name_hash:08X}: block {block} of {}: {e}", wad::wad_path(&wads[src]))
+        })?;
+        Ok(self.lookup(type_hash, name_hash))
     }
 
     /// Resolve a **singleton** asset class by `type_hash` alone, streaming its block in on demand.
@@ -360,34 +346,12 @@ impl AssetRegistry {
     }
 }
 
-/// The priority of the port's one load of a block: 3, the last of [`ASSET_PRIORITIES`], whose block is `_P000`.
-const LOAD_PRIORITY: usize = ASSET_PRIORITIES - 1;
-
-/// A mounted archive as the mount stack's creation test ([`mount_blocks_match`]) reads it; its id is its place
-/// in the stack (retail's is the reader's file handle, `[reader+0x59C]`).
-struct Reader<'a> {
-    wad: &'a Wad,
-    src: u32,
-}
-
-impl MountCatalog for Reader<'_> {
-    fn reader_id(&mut self) -> u32 {
-        self.src
-    }
-    fn carries(&mut self, key: [u32; 2]) -> i32 {
-        wad::key_lookup(self.wad, key)
-    }
-    fn names_block(&mut self, key: [u32; 2], block: u32, priority: u32) -> u32 {
-        u32::from(wad::key_row(self.wad, key).is_some_and(|row| u32::from(wad::row_block(row, priority as usize)) == block))
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Build a synthetic decompressed block: `u32 count` + `count × 16B` entry rows + chunk payloads.
-    fn block(chunks: &[(u32, u32, &[u8])]) -> Arc<Vec<u8>> {
+    pub(crate) fn block(chunks: &[(u32, u32, &[u8])]) -> Arc<Vec<u8>> {
         let mut b = Vec::new();
         b.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
         for (name, ty, data) in chunks {
@@ -562,22 +526,22 @@ mod tests {
     }
 
     /// A block of an archive built for a test: its decompressed bytes and the ASET rows that name it.
-    type TestBlock = (Arc<Vec<u8>>, Vec<mercs2_formats::patch_wad::AsetEntry>);
+    pub(crate) type TestBlock = (Arc<Vec<u8>>, Vec<mercs2_formats::patch_wad::AsetEntry>);
 
     /// An ASET row of `name` as a `type_hash` asset, its finer rung `_P001` in block `p001` (`0xFFFF`: none). The
     /// block that holds the row in [`stack`] is its `_P000`.
-    fn row(name: u32, type_hash: u32, p001: u16) -> mercs2_formats::patch_wad::AsetEntry {
+    pub(crate) fn row(name: u32, type_hash: u32, p001: u16) -> mercs2_formats::patch_wad::AsetEntry {
         let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash).expect("a known type");
         mercs2_formats::patch_wad::AsetEntry::new(name, 0xFFFF_FFFF, u32::from(p001), type_id)
     }
 
     /// Write `blocks` as an archive and open it.
-    fn archive(tag: &str, blocks: &[TestBlock]) -> Wad {
+    pub(crate) fn archive(tag: &str, blocks: &[TestBlock]) -> Wad {
         archive_edited(tag, blocks, |_| {})
     }
 
     /// [`archive`] with its bytes changed by `edit` before it is opened.
-    fn archive_edited(tag: &str, blocks: &[TestBlock], edit: impl FnOnce(&mut [u8])) -> Wad {
+    pub(crate) fn archive_edited(tag: &str, blocks: &[TestBlock], edit: impl FnOnce(&mut [u8])) -> Wad {
         use mercs2_formats::patch_wad::{build_patch_wad_multi, PatchBlock, FFCS_CERT_BLOB};
         let built: Vec<PatchBlock> = blocks
             .iter()
