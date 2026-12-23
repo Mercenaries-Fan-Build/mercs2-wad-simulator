@@ -1,0 +1,32 @@
+# 0x00842580: Endpoint::submit, the variant with [+0x7424] == 0: a loopback slot queues on the endpoint's own +0x7440. See
+# 00842580.yaml.
+function: 0x00842580
+name: fn_00842580_nopeer
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245ACD0, bytes: "20BB08A0"}]
+stubs:
+  - {name: send, convention: stdcall, at: 0x00846010, args: [{name: lobby}, {name: byte}, {name: data, bytes: 8}, {name: len}], returns: 1}
+args:
+  - {name: self, kind: this, size: 0x745C, fields: [
+      {name: role, offset: 0xC, kind: int, default: 1},
+      {name: s1lo, offset: 0x84, kind: int, default: 0x11223344}, {name: s1hi, offset: 0x88, kind: int, default: 0x55670000},
+      {name: s1route, offset: 0xEC, kind: int, default: 0x1234AB07}, {name: s1open, offset: 0xF5, kind: u8, default: 1},
+      {name: count, offset: 0x7410, kind: int, default: 2}, {name: peer, offset: 0x7424, kind: int, default: 0},
+      {name: lobby, offset: 0x7428, kind: int, default: 0x0BADF00D}, {name: now, offset: 0x743C, kind: int, default: 0x41200000},
+      {name: qh, offset: 0x7440, kind: int, default: -1}, {name: qt, offset: 0x7444, kind: int, default: -1}, {name: qc, offset: 0x7448, kind: int, default: 0}]}
+  - {name: node, kind: ptr, to: nodes, at: 0x48}
+  - {name: index, kind: int, min: 0, max: 1, edges: none, default: 1}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x00, fields: [
+      {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n2next,offset: 0x48, kind: int, default: -1}, {name: n2prev, offset: 0x4C, kind: int, default: -1}, {name: n2len, offset: 0x52, kind: u16, default: 8}, {name: n2data, offset: 0x64, kind: ptr, to: blk}]}
+  - {name: blk, kind: heap, size: 8, fill: 0x30, fields: [{name: a, offset: 0, kind: int, default: 0x44332211}]}
+  - {name: free, kind: heap, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: stk, kind: global, address: 0x0F0EFE00, size: 0x200, fill: 0xA5, fields: [{name: last, offset: 0x1FC, kind: int, default: -1515870811}]}
+capture: ["mem:0x0E007540:0x0C", "out:nodes", "out:free", calls]
+cases:
+  - {}
