@@ -270,7 +270,7 @@ impl Hardpoint<'_> {
     }
 }
 
-impl mercs2_population::placer::HardpointNodes for Hardpoint<'_> {
+impl mercs2_population::runtime_spawner::HardpointNodes for Hardpoint<'_> {
     fn scene_head(&mut self, owner: u32) -> Option<u32> {
         self.calls.push((0, vec![owner]));
         let p0 = word(&self.case[2], 0);
@@ -309,7 +309,7 @@ impl mercs2_population::placer::HardpointNodes for Hardpoint<'_> {
 }
 
 /// `FUN_004DF5D0` with `0x649F00`, `0x423DC0`, `0x4352B0`, `0x470520`, `0x6657D0` and `0x435140` stubbed, in the seven
-/// specs: `placer::hardpoint_node_key` on every row. Each spec fixes what the stubs answer (see its comments); the case's
+/// specs: `runtime_spawner::hardpoint_node_key` on every row. Each spec fixes what the stubs answer (see its comments); the case's
 /// buffers hold the scene pointer, the posed-node count, the model's kind word and the model's nodes.
 #[test]
 fn fn_004df5d0_hardpoint_node_key() {
@@ -341,7 +341,7 @@ fn fn_004df5d0_hardpoint_node_key() {
         assert!(!rows.is_empty());
         for c in rows {
             let mut world = Hardpoint { case: &c.inputs, scene: s.scene, model: s.model, find: s.find, health: s.health, keys: s.keys, asked: 0, calls: Vec::new() };
-            let got = mercs2_population::placer::hardpoint_node_key(&mut world, c.input_u32(0), c.input_u32(1)).expect("a result");
+            let got = mercs2_population::runtime_spawner::hardpoint_node_key(&mut world, c.input_u32(0), c.input_u32(1)).expect("a result");
             assert_eq!(got, c.output_u32(0), "{} case {}: eax", s.name, c.index);
             let exe = calls(&c.outputs[1], &[1, 2, 1, 2, 1, 2]);
             assert_eq!(world.calls, exe, "{} case {}: the calls", s.name, c.index);
