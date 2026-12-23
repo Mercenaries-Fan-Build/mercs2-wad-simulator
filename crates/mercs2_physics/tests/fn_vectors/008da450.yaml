@@ -1,0 +1,82 @@
+name: "0x8DA450 (hkpWorld::addEntityBatch): which entities of a batch get a box, a broadphase place and 0x8DD7D0"
+function: 0x008da450
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# ECX = world, stack: entities, n, activation. The body is a SecuROM slot jump (0x8DA463, [0x24559D0]), so `slots: auto`.
+# Per entity (0x8DA640): uid = ++[world+0xE0], addReference 0x8DC740 (runs as it is), the motion state words
+# (0x896A20, stubbed), the island (0x8EB610, stubbed), then `cmp [entity+0x10], 0` (0x8DA736): with a shape, the
+# shape's getAabb (vtable +0x1C), the entity's handle and box appended and 0x8DD7D0; for every entity the invalid
+# record +0x30 = 1, +0x40 = 0 (0x8DA78C). Then the broadphase's batch add (vtable +0x18, called with whatever was
+# appended, also nothing) and addPairs 0x8CD7A0, and per entity 0x8E9FF0 and 0x8F4930.
+# The world's +0xB8 is 0 (no island is made for the batch), its lock count +0x84 and pending flags 0.
+# Cases: all shaped, each shapeless position, all shapeless, both motion types, n = 0 to 3.
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+slots: auto
+imports: auto
+poke:
+  - {address: 0x00DFE750, bytes: "01000000"}
+  - {address: 0x00DFE754, bytes: "02000000"}
+thread: {tls_slots: {1: tmem, 2: mon}}
+max_steps: 200000
+stubs:
+  - {name: timewords, at: 0x00896A20, convention: cdecl, args: [{name: t0}, {name: t1}, {name: state}], returns: 0}
+  - {name: island_add, at: 0x008EB610, convention: thiscall, args: [{name: island}, {name: entity}], returns: 0}
+  - {name: child_boxes, at: 0x008DD7D0, convention: thiscall, args: [{name: entity}, {name: world}, {name: shape}], returns: 0}
+  - {name: get_aabb, convention: thiscall, args: [{name: shape}, {name: transform}, {name: tolerance}, {name: out}], returns: 0}
+  - {name: batch_add, convention: thiscall, args: [{name: broadphase}, {name: handles, bytes: 12}, {name: boxes, bytes: 12}, {name: pairs}], returns: 0}
+  - {name: add_pairs, at: 0x008CD7A0, convention: thiscall, args: [{name: dispatcher}, {name: pairs}, {name: count}, {name: filter}], returns: 0}
+  - {name: added_listeners, at: 0x008E9FF0, convention: cdecl, args: [{name: world}, {name: entity}], returns: 0}
+  - {name: entity_added, at: 0x008F4930, convention: cdecl, args: [{name: entity}], returns: 0}
+args:
+  - {name: world, kind: this, size: 0x300, fields: [
+      {name: active, offset: 0x28, kind: ptr, to: islands},
+      {name: broadphase, offset: 0x54, kind: ptr, to: broadphase},
+      {name: collision_input, offset: 0x6C, kind: ptr, to: input},
+      {name: uid, offset: 0xE0, kind: int, min: 0, max: 1000, default: 7}]}
+  - {name: entities, kind: in, size: 12, fields: [
+      {name: p0, offset: 0, kind: ptr, to: e0},
+      {name: p1, offset: 4, kind: ptr, to: e1},
+      {name: p2, offset: 8, kind: ptr, to: e2}]}
+  - {name: n, kind: int, min: 0, max: 3, default: 3, edges: none}
+  - {name: activation, kind: int, min: 0, max: 1, default: 1, edges: none}
+  - {name: islands, kind: heap, size: 4, fields: [{name: first, offset: 0, kind: ptr, to: island}]}
+  - {name: island, kind: heap, size: 0x60, fields: [{name: cap, offset: 0x50, kind: int, default: -2147483632}]}
+  - {name: input, kind: heap, size: 0x10, fields: [{name: tolerance, offset: 4, kind: f32, min: 0, max: 1, default: 0.1}]}
+  - {name: e0, kind: heap, size: 0x100, fields: [
+      {name: shape, offset: 0x10, kind: ptr, to: s0},
+      {name: motion, offset: 0x18, kind: ptr, to: motion},
+      {name: kind, offset: 0xD8, kind: u8, min: 0, max: 7, default: 7}]}
+  - {name: e1, kind: heap, size: 0x100, fields: [
+      {name: shape, offset: 0x10, kind: ptr, to: s1},
+      {name: motion, offset: 0x18, kind: ptr, to: motion},
+      {name: kind, offset: 0xD8, kind: u8, min: 0, max: 7, default: 4}]}
+  - {name: e2, kind: heap, size: 0x100, fields: [
+      {name: shape, offset: 0x10, kind: ptr, to: s2},
+      {name: motion, offset: 0x18, kind: ptr, to: motion},
+      {name: kind, offset: 0xD8, kind: u8, min: 0, max: 7, default: 7}]}
+  - {name: motion, kind: heap, size: 0x20}
+  - {name: s0, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: shape_vt}]}
+  - {name: s1, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: shape_vt}]}
+  - {name: s2, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: shape_vt}]}
+  - {name: shape_vt, kind: heap, size: 0x20, fields: [{name: get_aabb, offset: 0x1C, kind: stub, to: get_aabb}]}
+  - {name: broadphase, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: broadphase_vt}]}
+  - {name: broadphase_vt, kind: heap, size: 0x40, fields: [{name: batch_add, offset: 0x18, kind: stub, to: batch_add}]}
+  - {name: tmem, kind: heap, size: 0x40, fields: [
+      {name: next, offset: 0x20, kind: ptr, to: arena},
+      {name: end, offset: 0x2C, kind: int, default: -1}]}
+  - {name: mon, kind: heap, size: 0x10, fields: [{name: cursor, offset: 4, kind: int, default: 1}]}
+  - {name: arena, kind: heap, size: 0x4000}
+capture: [calls, "out:e0", "out:e1", "out:e2"]
+cases:
+  - {}
+  - {s0: null}
+  - {s1: null}
+  - {s2: null}
+  - {s0: null, s1: null, s2: null}
+  - {s0: null, s1: null, activation: 0}
+  - {n: 1, s0: null}
+  - {n: 1}
+  - {n: 2, s1: null, activation: 0}
+  - {n: 0}
+  - {s0: null, s2: null, e0: {kind: 4}, e2: {kind: 4}}
