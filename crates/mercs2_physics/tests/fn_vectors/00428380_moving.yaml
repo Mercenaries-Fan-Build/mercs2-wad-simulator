@@ -1,0 +1,102 @@
+# 0x428380 over manifolds on things that move: keyframed (6) and moving (3..5) bodies, with magnitudes of play (steps
+# under 0.3 m, turns under 0.03 rad, 1/dt 20..120, speeds under 10 m/s). Otherwise the spec of 00428380.yaml.
+function: 0x00428380
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [msvcr80.dll]
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+# slots 15 and 6: the C runtime's error path (_CIsqrt of a NaN)
+thread: {tls_slots: {1: frame, 2: prof, 15: fls_get_value}, fls: {6: block}}
+args:
+  - {name: actor, kind: inout, size: 0x410, reg: eax, fields: [{name: proxy, offset: 0x2B0, kind: ptr, to: proxy}]}
+  - {name: down, kind: global, address: 0x00DFDB5C, size: 4, fields: [{name: y, offset: 0, kind: f32, min: -2, max: 1, default: -1.0, edges: none}]}
+  - {name: proxy, kind: heap, size: 0xF0, fields: [
+      {name: vt, offset: 0x00, kind: ptr, to: vt},
+      {name: dynf, offset: 0x34, kind: f32, min: 0, max: 1, default: 1.0},
+      {name: statf, offset: 0x38, kind: f32, min: 0, max: 1, default: 0.0},
+      {name: upx, offset: 0x40, kind: f32, min: 0, max: 0, default: 0.0, edges: none},
+      {name: upy, offset: 0x44, kind: f32, min: 1, max: 1, default: 1.0, edges: none},
+      {name: upz, offset: 0x48, kind: f32, min: 0, max: 0, default: 0.0, edges: none},
+      {name: eup, offset: 0x50, kind: f32, min: 0, max: 1, default: 0.0},
+      {name: edown, offset: 0x54, kind: f32, min: 0, max: 1, default: 0.0},
+      {name: keep, offset: 0x58, kind: f32, min: 0, max: 0.1, default: 0.05},
+      {name: speed, offset: 0x68, kind: f32, min: 1, max: 20, default: 10.0},
+      {name: data, offset: 0x74, kind: ptr, to: man},
+      {name: count, offset: 0x78, kind: int, min: 0, max: 3, default: 1, edges: none},
+      {name: cap, offset: 0x7C, kind: int, min: 0x80000004, max: 0x80000004, edges: none},
+      {name: slope, offset: 0xA4, kind: f32, min: 0, max: 1, default: 0.5},
+      {name: recovery, offset: 0xA8, kind: f32, min: 0, max: 2, default: 1.0}]}
+  - {name: man, kind: heap, size: 0x90, fields: [
+      {name: ax, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: ay, offset: 0x14, kind: f32, min: -0.2, max: 1, default: 1.0},
+      {name: az, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: aw, offset: 0x1C, kind: f32, min: -0.1, max: 0.2, default: 0.05},
+      {name: ac, offset: 0x28, kind: ptr, to: col0},
+      {name: bx, offset: 0x40, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: by, offset: 0x44, kind: f32, min: -0.2, max: 1, default: 1.0},
+      {name: bz, offset: 0x48, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: bw, offset: 0x4C, kind: f32, min: -0.1, max: 0.2, default: 0.05},
+      {name: bc, offset: 0x58, kind: ptr, to: col1},
+      {name: cx, offset: 0x70, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: cy, offset: 0x74, kind: f32, min: -0.2, max: 1, default: 1.0},
+      {name: cz, offset: 0x78, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: cw, offset: 0x7C, kind: f32, min: -0.1, max: 0.2, default: 0.05},
+      {name: cc, offset: 0x88, kind: ptr, to: col0}]}
+  - {name: col0, kind: heap, size: 0x1C0, fields: [
+      {name: type0, offset: 0x18, kind: u8, min: 1, max: 1, default: 1, edges: none},
+      {name: motion0, offset: 0xD8, kind: u8, min: 3, max: 6, default: 3, edges: none},
+      {name: c0x0, offset: 0x120, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c0y0, offset: 0x124, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c0z0, offset: 0x128, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c0w0, offset: 0x12C, kind: f32, min: 0, max: 100, default: 0.0},
+      {name: c1x0, offset: 0x130, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c1y0, offset: 0x134, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c1z0, offset: 0x138, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: iv0, offset: 0x13C, kind: f32, min: 20, max: 120, default: 30.0},
+      {name: ax0, offset: 0x170, kind: f32, min: -0.03, max: 0.03, default: 0.0},
+      {name: ay0, offset: 0x174, kind: f32, min: -0.03, max: 0.03, default: 0.0},
+      {name: az0, offset: 0x178, kind: f32, min: -0.03, max: 0.03, default: 0.0},
+      {name: vx0, offset: 0x1A0, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: vy0, offset: 0x1A4, kind: f32, min: -3, max: 3, default: 0.0},
+      {name: vz0, offset: 0x1A8, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: wx0, offset: 0x1B0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: wy0, offset: 0x1B4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: wz0, offset: 0x1B8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: col1, kind: heap, size: 0x1C0, fields: [
+      {name: type1, offset: 0x18, kind: u8, min: 1, max: 1, default: 1, edges: none},
+      {name: motion1, offset: 0xD8, kind: u8, min: 3, max: 6, default: 3, edges: none},
+      {name: c0x1, offset: 0x120, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c0y1, offset: 0x124, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c0z1, offset: 0x128, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c0w1, offset: 0x12C, kind: f32, min: 0, max: 100, default: 0.0},
+      {name: c1x1, offset: 0x130, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c1y1, offset: 0x134, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c1z1, offset: 0x138, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: iv1, offset: 0x13C, kind: f32, min: 20, max: 120, default: 30.0},
+      {name: ax1, offset: 0x170, kind: f32, min: -0.03, max: 0.03, default: 0.0},
+      {name: ay1, offset: 0x174, kind: f32, min: -0.03, max: 0.03, default: 0.0},
+      {name: az1, offset: 0x178, kind: f32, min: -0.03, max: 0.03, default: 0.0},
+      {name: vx1, offset: 0x1A0, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: vy1, offset: 0x1A4, kind: f32, min: -3, max: 3, default: 0.0},
+      {name: vz1, offset: 0x1A8, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: wx1, offset: 0x1B0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: wy1, offset: 0x1B4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: wz1, offset: 0x1B8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: extract, offset: 0x10, kind: int, min: 0x94E1B0, max: 0x94E1B0, edges: none}]}
+  - {name: frame, kind: heap, size: 0x40, fields: [
+      {name: next, offset: 0x20, kind: ptr, to: mem},
+      {name: end, offset: 0x2C, kind: ptr, to: mem, at: 0x600}]}
+  - {name: mem, kind: heap, size: 0x600}
+  - {name: prof, kind: heap, size: 0x20, fields: [{name: cur, offset: 4, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: tlsframe, kind: global, address: 0x00DFE750, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: tlsprof, kind: global, address: 0x00DFE754, size: 4, fields: [{name: v, offset: 0, kind: int, min: 2, max: 2, edges: none}]}
+capture: ["out:actor"]
+cases:
+  - {}
+  - {col0: {motion0: 6, vx0: 5.0}}
+  - {col0: {motion0: 3, c1x0: 0.1}}
+  - {col0: {motion0: 4, c1y0: 0.05}, man: {aw: -0.02}}
+  - {proxy: {count: 2}, col0: {motion0: 6, vx0: 3.0}, col1: {motion1: 3, c1z1: 0.1}, man: {ax: 0.6, ay: 0.8, bx: -0.6, by: 0.8}}
+generate: {seed: 21, count: 300, edges: false}
