@@ -336,6 +336,304 @@ pub fn health_walk(players: &[PlayerCharacter], dt: f32, steps: &mut impl PassSt
     }
 }
 
+/// The 22 chatter assets the manager asks for (`0xD28548`), all of type [`CHATTER_TYPE`].
+pub const CHATTER_ASSETS: [u32; 22] = [
+    0x9C41_7637, 0x741C_A6B3, 0x7EB1_7B9E, 0x6D8A_40BB, 0x60B0_5133, 0xCD50_171A, 0x1AAF_8C7D, 0x7F94_810B, 0x974B_A750,
+    0xA912_EDD6, 0x1E47_F13E, 0xD15A_33FE, 0x8423_A914, 0x62CA_3BDD, 0x905E_C065, 0xFDBB_0F5D, 0x0DE5_821B, 0xB92A_A32E,
+    0xD397_9BDE, 0xC9B1_B953, 0x9CF2_6DD2, 0x8081_BC21,
+];
+
+/// The asset type `chatter` (`0x4F0D61`).
+pub const CHATTER_TYPE: u32 = 0xFA0B_8DBC;
+
+/// The slots of the duration table's key index (`push 0x80` at `0x4F0EEB`).
+pub const DURATION_SLOTS: usize = 0x80;
+
+/// The table of seconds each kind is held back once said (`0x16E930C`: the value of a miss, then the values from
+/// `0x16E9310`, keys at `0x16E9510`). The miss is [`Chatter::duration_miss`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Durations {
+    /// [`DURATION_SLOTS`] keys.
+    pub keys: Vec<u32>,
+    /// The seconds of each slot.
+    pub seconds: Vec<f32>,
+}
+
+impl Default for Durations {
+    fn default() -> Durations {
+        Durations { keys: vec![0; DURATION_SLOTS], seconds: vec![0.0; DURATION_SLOTS] }
+    }
+}
+
+/// What the manager sends to a speaker's object about a line (`0x58FB10`): the words of its stack record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cue {
+    /// `+0x00`: the speaker.
+    pub speaker: u32,
+    /// `+0x04`: the message's kind.
+    pub kind: u32,
+    /// `+0x08`: the message's `+0x08`.
+    pub a08: u32,
+    /// `+0x0C`: 0.
+    pub seconds: f32,
+    /// `+0x10` (byte): 1.
+    pub flag: u8,
+    /// `+0x14`: the message's `+0x24`, or the record's `+0x18`.
+    pub a14: u32,
+}
+
+impl Cue {
+    /// The record `0x4F0F90(eax = message)` sends.
+    pub fn of_message(m: &Message) -> Cue {
+        Cue { speaker: m.sender, kind: m.kind, a08: m.a08, seconds: 0.0, flag: 1, a14: m.a24 }
+    }
+}
+
+/// The manager's callees outside this module's data.
+pub trait ChatterEngine {
+    /// `0x5150D0([0x1175DBC], speaker, line)`: stops the line's sound.
+    fn stop_line(&mut self, speaker: u32, line: u32);
+    /// `0x58FB10`.
+    fn cue(&mut self, cue: &Cue);
+    /// `0x873F20`: asks for a chatter asset.
+    fn request_asset(&mut self, hash: u32);
+    /// `0x872FC0`: gives a chatter asset back.
+    fn release_asset(&mut self, hash: u32);
+    /// `0x4B2370`, `0x4B6E30`, `0x4F2460`: opens the three event channels the manager reads, giving their handles.
+    fn open_channels(&mut self) -> [u32; 3];
+    /// `0x4B23A0`, `0x4B6E70`, `0x4F2490`: closes them.
+    fn close_channels(&mut self, channels: [u32; 3]);
+}
+
+/// The calls `0x4F1520` makes, in its order.
+pub trait ReadSteps {
+    /// Whether the start-up silence still runs (`[+0xF24C] > [+0xF248]`).
+    fn silent_start(&self) -> bool;
+    /// The messages in queue 0.
+    fn queued(&self) -> usize;
+    /// `0x4F13F0` on queue 0: the urgent messages.
+    fn say_urgent(&mut self);
+    /// The lines being said (`+0xBC00`).
+    fn speaking(&self) -> usize;
+    /// `0x4F1440(queue 0, priority)`.
+    fn say_priority(&mut self, priority: u8);
+    /// Sets queue 0's count to 0.
+    fn empty_queue(&mut self);
+}
+
+/// `0x4F1520`: during the start-up silence queue 0 is emptied unread. After it, when the queue holds something: the
+/// urgent messages; then, while nothing is being said, priority 2, 1 and 0; then the queue is emptied. Queue 1 is not
+/// read.
+pub fn read_walk(steps: &mut impl ReadSteps) {
+    if !steps.silent_start() {
+        if steps.queued() == 0 {
+            return;
+        }
+        steps.say_urgent();
+        for priority in [2, 1, 0] {
+            if steps.speaking() > 0 {
+                break;
+            }
+            steps.say_priority(priority);
+        }
+    }
+    steps.empty_queue();
+}
+
+/// The calls `0x4F06C0` makes, in its order.
+pub trait UpdateSteps {
+    /// `0x4F07E0(primary)`: the first event channel.
+    fn events_a(&mut self, primary: bool);
+    /// `0x4F09F0`: the second.
+    fn events_b(&mut self);
+    /// `0x4F0AB0`: the third.
+    fn events_c(&mut self);
+    /// `0x4F1520`.
+    fn read_queue(&mut self);
+    /// `0x4F2560` on the lines' cooldowns (`+0xBF34`).
+    fn age_lines(&mut self, dt: f32);
+    /// `0x4F2560` on the kinds' cooldowns (`+0xD758`).
+    fn age_kinds(&mut self, dt: f32);
+    /// `0x4F1180(dt)`.
+    fn age_playing(&mut self, dt: f32);
+    /// `0x4F0070(dt)`.
+    fn health_pass(&mut self, dt: f32);
+}
+
+/// `0x4F06C0(dt)`, the manager's frame: counts the start-up silence, reads the three event channels, and, for a `dt`
+/// above 0.0001 (`[0xB977F8]`), reads the queue and ages the cooldowns and the lines; the health pass last. `primary` is
+/// `[0x1175D28] == 0`.
+pub fn update_walk(quiet: &mut f32, quiet_for: f32, dt: f32, primary: bool, steps: &mut impl UpdateSteps) {
+    if quiet_for > *quiet {
+        *quiet += dt;
+    }
+    steps.events_a(primary);
+    steps.events_b();
+    steps.events_c();
+    if dt > 0.0001 {
+        steps.read_queue();
+        steps.age_lines(dt);
+        steps.age_kinds(dt);
+        steps.age_playing(dt);
+    }
+    steps.health_pass(dt);
+}
+
+/// The weight `0x4F1790(eax = a, edi = b)` gives, with `side_of` for `0x6654B0` and `vehicle_of` for `0x672F60`: -1 for
+/// no `a`; 1 when they are the same; 2 (`[0xB92874]`) when what `a` stands for (itself when negative as a signed word,
+/// else `0x6654B0(a)`) is the non-zero word `0x672F60` answers for `b`; else -1.
+pub fn weight_4f1790(a: u32, b: u32, side_of: impl FnOnce(u32) -> u32, vehicle_of: impl FnOnce(u32) -> u32) -> f32 {
+    if a == 0 {
+        return -1.0;
+    }
+    if b == a {
+        return 1.0;
+    }
+    let of_a = if (a as i32) < 0 { a } else { side_of(a) };
+    let of_b = vehicle_of(b);
+    if of_b != 0 && of_a == of_b {
+        2.0
+    } else {
+        -1.0
+    }
+}
+
+impl Chatter {
+    /// `0x4F1590(edi = guid)`: the record of the line `guid` is saying; none for a guid not above 0 as a signed word.
+    pub fn line_of(&self, guid: u32) -> Option<usize> {
+        self.speaking_index(guid).map(|i| self.speaking[i])
+    }
+
+    /// `0x4F15E0(edi = guid)` (the slot body `0x593FC0`): where in the list of lines being said `guid`'s is.
+    pub fn speaking_index(&self, guid: u32) -> Option<usize> {
+        if guid as i32 <= 0 {
+            return None;
+        }
+        self.speaking.iter().position(|&r| self.playing[r].speaker == guid)
+    }
+
+    /// `0x4F1670(eax = manager, ecx = index)` (its slot body `0x56F126`): ends the line at `index` of the list. Its
+    /// record's speaker, seconds and `+0x10` are cleared, the list's last takes its place and the record goes to the
+    /// free list. An index outside the list does nothing.
+    pub fn release(&mut self, index: i32) {
+        let Some(index) = usize::try_from(index).ok().filter(|&i| i < self.speaking.len()) else {
+            return;
+        };
+        let record = self.speaking[index];
+        let line = &mut self.playing[record];
+        line.speaker = 0;
+        line.seconds = 0.0;
+        line.a10 = 0;
+        self.speaking.swap_remove(index);
+        if self.silent.len() < PLAYING_LINES {
+            self.silent.push(record);
+        }
+    }
+
+    /// `0x4F1180(dt)`: takes `dt` off every line being said; one that reaches 0 sends its cue when its `+0x18` is not 0,
+    /// and is ended.
+    pub fn age_playing(&mut self, dt: f32, engine: &mut impl ChatterEngine) {
+        let mut i = 0;
+        while i < self.speaking.len() {
+            let line = &mut self.playing[self.speaking[i]];
+            line.seconds -= dt;
+            if 0.0 >= line.seconds {
+                if line.a18 != 0 {
+                    engine.cue(&Cue { speaker: line.speaker, kind: line.kind, a08: line.a1c, seconds: 0.0, flag: 1, a14: line.a18 });
+                }
+                self.release(i as i32);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// `0x4F0770(manager, line filter; edi = guid)`: stops the line `guid` is saying, when there is one and, for a
+    /// `filter` that is not 0, its `+0x10` is the filter. Tells whether it did.
+    pub fn stop_speaker(&mut self, guid: u32, filter: u32, engine: &mut impl ChatterEngine) -> bool {
+        let Some(index) = self.speaking_index(guid) else {
+            return false;
+        };
+        let line = &mut self.playing[self.speaking[index]];
+        if filter != 0 && line.a10 != filter {
+            return false;
+        }
+        line.seconds = 0.0;
+        engine.stop_line(line.speaker, line.line);
+        self.release(index as i32);
+        true
+    }
+
+    /// `0x4F09F0`: the second event channel's records, each naming a speaker whose line is stopped. `speakers` are the
+    /// guids `0x4B6CF0` gives, in order.
+    pub fn stop_speakers(&mut self, speakers: &[u32], engine: &mut impl ChatterEngine) {
+        for &guid in speakers {
+            self.stop_speaker(guid, 0, engine);
+        }
+    }
+
+    /// `0x4F0F90(eax = message)`: sends the message's cue.
+    pub fn cue_message(&self, message: &Message, engine: &mut impl ChatterEngine) {
+        engine.cue(&Cue::of_message(message));
+    }
+
+    /// The seconds the duration table gives `kind`.
+    pub fn duration_of(&self, kind: u32) -> f32 {
+        slot_of(&self.durations.keys, kind)
+            .and_then(|slot| self.durations.seconds.get(slot).copied())
+            .unwrap_or(self.duration_miss)
+    }
+
+    /// `0x4F0EE0(ecx = kind)`: the seconds to hold `kind` back now that a line of it starts: its duration, when the
+    /// cooldowns are on and it is above 0. The exe then puts it in the kinds' table with `0x4F25C0`.
+    pub fn kind_cooldown_to_start(&self, kind: u32) -> Option<f32> {
+        if !self.kind_cooldowns_on {
+            return None;
+        }
+        Some(self.duration_of(kind)).filter(|&s| s > 0.0)
+    }
+
+    /// `0x4F0BD0`, after it has reset its base: opens the three event channels, empties the list of lines being said and
+    /// frees the 20 records, the first to be taken being record 0.
+    pub fn start(&mut self, engine: &mut impl ChatterEngine) {
+        self.channels = engine.open_channels();
+        self.speaking.clear();
+        self.silent = (0..PLAYING_LINES).rev().collect();
+    }
+
+    /// `0x4F0CF0`: closes the three event channels.
+    pub fn stop(&mut self, engine: &mut impl ChatterEngine) {
+        engine.close_channels(self.channels);
+    }
+
+    /// `0x4F0D20`: unless the byte `+0x60` of `[0x1175CDC]` is set (`skip_assets`), asks for the 22 chatter assets; then
+    /// clears the mission poll and starts the silence again.
+    pub fn load(&mut self, skip_assets: bool, engine: &mut impl ChatterEngine) {
+        if !skip_assets {
+            for hash in CHATTER_ASSETS {
+                engine.request_asset(hash);
+            }
+        }
+        self.clear_poll();
+    }
+
+    /// `0x4F0DC0`: gives the 22 chatter assets back and clears the same members.
+    pub fn unload(&mut self, engine: &mut impl ChatterEngine) {
+        for hash in CHATTER_ASSETS {
+            engine.release_asset(hash);
+        }
+        self.clear_poll();
+    }
+
+    /// The members both `0x4F0D20` and `0x4F0DC0` end with.
+    fn clear_poll(&mut self) {
+        self.missions.fill(0);
+        self.at_ef7c = 0;
+        self.at_f244 = 0;
+        self.quiet = 0.0;
+    }
+}
+
 /// The manager and the world as [`health_walk`]'s callees.
 struct Pass<'a, W> {
     chatter: &'a mut Chatter,
@@ -442,9 +740,9 @@ pub struct Chatter {
     pub at_f244: u8,
     /// `+0xF245`: set while `MrxState.IsLocked` answered true at the last poll.
     pub locked: bool,
-    /// `+0xF248`: seconds since the queues may be read again.
+    /// `+0xF248`: seconds counted since the manager started, up to `quiet_for`.
     pub quiet: f32,
-    /// `+0xF24C`: the seconds `quiet` counts to (`[0xBAAFA4]`).
+    /// `+0xF24C`: while `quiet` is below it, queue 0 is emptied unread (`[0xBAAFA4]`).
     pub quiet_for: f32,
     /// `0x16E930C`: the seconds of a kind that the duration table does not have.
     pub duration_miss: f32,
@@ -454,6 +752,10 @@ pub struct Chatter {
     pub class5_wait: f32,
     /// `0x198D8D4`: the same for class 3.
     pub class3_wait: f32,
+    /// `+0xBBA0`, `+0xBBA4`, `+0xBBA8`: the handles of the three event channels.
+    pub channels: [u32; 3],
+    /// The seconds each kind is held back once said (`0x16E930C`).
+    pub durations: Durations,
 }
 
 impl Default for Chatter {
@@ -484,6 +786,8 @@ impl Default for Chatter {
             levels: HealthLevels::default(),
             class5_wait: 0.0,
             class3_wait: 0.0,
+            channels: [0; 3],
+            durations: Durations::default(),
         }
     }
 }
