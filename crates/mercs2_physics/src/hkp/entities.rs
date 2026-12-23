@@ -152,8 +152,8 @@ impl Entities {
         Some((c.entities, c.action))
     }
 
-    /// setMotor (`0x8DFB20` of the hinge, whose one slot is 0; `0x8E22A0(slot, motor)` of the ragdoll): the new
-    /// motor's reference taken, the old one's dropped.
+    /// setMotor (`0x8DFB20` of the hinge, whose one slot is 0; `0x8E22A0(slot, motor)` of the ragdoll; `0x8E0430` of
+    /// the slider, one slot too): the new motor's reference taken, the old one's dropped.
     pub fn set_joint_motor(&mut self, joint: usize, slot: usize, motor: Option<usize>) {
         // The limits data has no motor slot (its vtable has no setMotor): nothing to set.
         if let JointData::RagdollLimits(_) = self.joints[joint].data {
@@ -163,6 +163,7 @@ impl Entities {
             self.motors[m].references += 1;
         }
         let place = match &mut self.joints[joint].data {
+            JointData::Prismatic(p) => &mut p.motor,
             JointData::LimitedHinge(h) => &mut h.motor,
             JointData::Ragdoll(r) => &mut r.motors[slot],
             JointData::RagdollLimits(_) => return,
@@ -185,7 +186,8 @@ impl Entities {
             match &mut joint.data {
                 JointData::LimitedHinge(h) => h.target_angle = 0.0,
                 JointData::Ragdoll(r) => r.set_target_orientation(&IDENTITY),
-                JointData::RagdollLimits(_) => {}
+                // Neither the limits nor a slider is a ragdoll's joint.
+                JointData::RagdollLimits(_) | JointData::Prismatic(_) => {}
             }
         }
     }
