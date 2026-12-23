@@ -1,0 +1,32 @@
+# 0x006024F0 (pc-v10), the ObjectFilter remove primitive (the slot behind 0x005F85D0). eax = the filter, one stack word:
+# the guid; `ret 4`. Array form (flag bit 2 clear at +0x22): the count is +0x1E & 0x1F, the guids at [+0], the include
+# bits at +4. A hit moves the last entry and its bit into the hole. The test builds the port's set from the case's
+# inputs, removes, and compares the order and the include bits with the exe's arrays.
+# The inline form (flag bit 2 set) is 006024f0_inline.yaml.
+function: 0x006024f0
+name: fn_006024f0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# 0x0245FF8C is a constant the exe writes before the function first runs: -1 in the two dumps that have this slot
+# resolved (chris-jacobs-flying-winch, mattias-nilson-jacket-skin), 0 in the image and in dumps that never ran it.
+poke:
+  - {address: 0x0245ff8c, bytes: "ffffffff"}
+args:
+  - {name: obj, kind: this, reg: eax, size: 36, fields: [{name: arr, offset: 0, kind: ptr, to: arr}, {name: mask, offset: 4, kind: int, default: 0}, {name: count, offset: 0x1E, kind: u8, default: 0}, {name: flag, offset: 0x22, kind: u8, default: 0}]}
+  - {name: guid, kind: int, default: 0}
+  - {name: arr, kind: heap, size: 32, fields: [{name: a0, offset: 0, kind: int, default: 10}, {name: a1, offset: 4, kind: int, default: 11}, {name: a2, offset: 8, kind: int, default: 12}, {name: a3, offset: 12, kind: int, default: 13}, {name: a4, offset: 16, kind: int, default: 14}]}
+capture: ["this", "out:arr"]
+cases:
+  - {obj: {count: 0, mask: 0}, guid: 10}
+  - {obj: {count: 1, mask: 1}, guid: 10}
+  - {obj: {count: 3, mask: 0x1F}, guid: 10}
+  - {obj: {count: 3, mask: 0}, guid: 11}
+  - {obj: {count: 3, mask: 4}, guid: 10}
+  - {obj: {count: 3, mask: 3}, guid: 10}
+  - {obj: {count: 3, mask: 1}, guid: 12}
+  - {obj: {count: 3, mask: 5}, guid: 99}
+  - {obj: {count: 3, mask: 5}, guid: 13}
+  - {obj: {count: 5, mask: 0x10}, guid: 11}
+  - {obj: {count: 5, mask: 0x0F}, guid: 11}
+  - {obj: {count: 0x23, mask: 6}, guid: 10}
