@@ -453,6 +453,96 @@ fn fn_006cb3c0_no_server_created() {
     assert!(early > 0 && made > 0 && failed > 0, "branches {early} {made} {failed}");
 }
 
+/// `0x6C8A20`: the reset zeroes `+0xF140` and `+0xF144`.
+#[test]
+fn fn_006c8a20_reset_words_f140() {
+    let v = load(include_str!("fn_vectors/006c8a20_f140.vec"), "0x006c8a20");
+    for c in all_returned(&v, 2) {
+        let before = input(&v, c, "g_f140");
+        let mut s = Session::new();
+        s.lobby.field_f140 = word(before, 0);
+        s.lobby.field_f144 = word(before, 4);
+        s.reset();
+        let after = [s.lobby.field_f140.to_le_bytes(), s.lobby.field_f144.to_le_bytes()].concat();
+        assert_eq!(after, c.outputs[0], "case {}: +0xF140, +0xF144", c.index);
+    }
+}
+
+/// `0x6CBEC0` over one vectors file: `answers` are the spec's stubs' `returns`.
+fn controller_input_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> std::collections::BTreeSet<usize> {
+    let v = load(text, "0x006cbec0");
+    let mut lengths = std::collections::BTreeSet::new();
+    for c in all_returned(&v, rows) {
+        let mut s = Session::new();
+        s.net_mode = value(&v, c, "g_mode");
+        let pointer = value(&v, c, "g_tr");
+        let inner = word(input(&v, c, "trn"), 0x3C);
+        s.connection = Some(Connection { up: true, state: word(input(&v, c, "stt"), 0x24) });
+        let before = input(&v, c, "g_words");
+        s.lobby.field_f140 = word(before, 0);
+        s.lobby.field_f144 = word(before, 4);
+        let (cdc, ui) = (value(&v, c, "g_cdc"), value(&v, c, "g_ui"));
+        let screen = value(&v, c, "g_scr");
+        let ui_bytes = input(&v, c, "ui");
+        let list = word(ui_bytes, 0x5C);
+        let mut loads = vec![
+            (0x117_5A6C, value(&v, c, "g_pad")),
+            (0x17C_0BBF, value(&v, c, "g_bbf")),
+            (0x117_5CDC, cdc),
+            (cdc + 0x61, u32::from(input(&v, c, "cdc")[0x61])),
+            (0x117_5FDC, value(&v, c, "g_fdc")),
+            (0x117_5C7C, screen),
+            (0xD1_E50C, value(&v, c, "g_num")),
+            (0x117_5FB0, ui),
+            (ui + 4, u32::from(ui_bytes[4])),
+            (ui + 0xC, u32::from(ui_bytes[0xC])),
+            (ui + 0x5C, list),
+            (list.wrapping_add(8), word(input(&v, c, "list"), 8)),
+        ];
+        if screen != 0 {
+            loads.push((screen + 4, word(input(&v, c, "scr"), 4)));
+        }
+        let mut host = Host { loads, answers: answers.to_vec(), ..Host::default() };
+        let words = input(&v, c, "words");
+        s.controller_input(&mut host, value(&v, c, "pad"), [word(words, 0), word(words, 4)]);
+        // the post's record: the two words it writes, the others are not read
+        let exe = calls(&v, &c.outputs[4]);
+        let mut mine = host.calls.clone();
+        assert_eq!(mine.iter().map(|k| k.0).collect::<Vec<_>>(), exe.iter().map(|k| k.0).collect::<Vec<_>>(), "case {}: the calls", c.index);
+        for ((target, e), (_, args)) in exe.iter().zip(&mine) {
+            if *target == 0x4BDDA0 {
+                assert_eq!(args, &[Rec::Record(vec![(0, 4, 0x14), (8, 4, 1)])], "case {}: the event", c.index);
+                assert_eq!((word(&e.bytes[0], 0), word(&e.bytes[0], 8)), (0x14, 1), "case {}: the exe's event", c.index);
+            }
+        }
+        let rest: Vec<(u32, Call)> = exe.into_iter().filter(|k| k.0 != 0x4BDDA0).collect();
+        mine.retain(|k| k.0 != 0x4BDDA0);
+        same_calls(c.index, &rest, &mine, &Bases { manager: 0, transport: pointer, inner }, &[]);
+        let result = apply(input(&v, c, "g_res"), 0x117_5FE4, &host);
+        assert_eq!(result, c.outputs[0], "case {}: [0x1175FE4]", c.index);
+        let after = [s.lobby.field_f140.to_le_bytes(), s.lobby.field_f144.to_le_bytes()].concat();
+        assert_eq!(after, c.outputs[1], "case {}: +0xF140, +0xF144", c.index);
+        assert_eq!(apply(input(&v, c, "g_node"), 0x014D_8000, &host), c.outputs[2], "case {}: the node", c.index);
+        assert_eq!(apply(input(&v, c, "g_entry"), 0x014D_9000, &host), c.outputs[3], "case {}: the entry", c.index);
+        lengths.insert(host.calls.len());
+    }
+    lengths
+}
+
+/// `0x6CBEC0`: the box answering 1, the node allocated.
+#[test]
+fn fn_006cbec0_controller_input() {
+    let lengths = controller_input_rows(include_str!("fn_vectors/006cbec0.vec"), 18, &[(0x615680, 1), (0x8445B0, 0x014D_8000), (0x60D4C0, 0x014D_9000)]);
+    assert!(lengths.len() >= 4, "paths of different lengths: {lengths:?}");
+}
+
+/// `0x6CBEC0` with no memory for the node and the box answering 0.
+#[test]
+fn fn_006cbec0_null_controller_input() {
+    let lengths = controller_input_rows(include_str!("fn_vectors/006cbec0_null.vec"), 18, &[(0x60D4C0, 0x014D_9000)]);
+    assert!(lengths.len() >= 4, "paths of different lengths: {lengths:?}");
+}
+
 /// `strncpy` of `0x3F` bytes: the bytes up to the NUL, then zeros.
 fn strncpy_3f(source: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; 0x3F];
