@@ -22,12 +22,12 @@ slots: auto
 #   whose +0x20 is the case's `owner`. The local player 0x6CDAF0(0) answers has the character `own` at +0x20.
 # 0x665AF0 (edi = the guid, esi = a local it fills) is stubbed to answer false, so a key that is no player's character is
 # scored 0; run as it is, its fallback would call 0x5857E0, which the stub above answers for.
-# Cases: gates 0..2; no rows 3; a player's character new with a 0x3000 bit 4, without 5, with no row 6; another key new 7, on a
+# Cases: gates 0..2; no rows 3, 6; a player's character new with a 0x3000 bit 4, without 5; another key new 7, on a
 #   client 8; a 0x4 key not in the table 9, in it 10; another player's character on a server 11, not on a server 12; the own
 #   character on a client 13; a key with a record: unchanged 14, a word differs 15 (each word 15..19), +0x24 set 20, value from
 #   word 2 zero 21, word 3 zero 22; three rows with holes, one at slot 0, 23; the sweep: stale and tagged 24, stale and
-#   untagged 25, stale and current 26, pending full 27; an expired entry 28. An empty free list and a record that comes from
-#   the pool's absent slot are in 006c6280_empty.yaml.
+#   untagged 25, stale and current 26, pending full 27; an expired entry 28; an unchanged record with +0x38 all ones before the
+#   call 29. An empty free list and a record that comes from the pool's absent slot are in 006c6280_empty.yaml.
 stubs:
   - {name: viewers, convention: cdecl, args: [{name: out, reg: esi}], returns: 0, at: 0x0070F640}
   - {name: slot, convention: cdecl, args: [{name: local}], returns: 0, at: 0x006CD960}
