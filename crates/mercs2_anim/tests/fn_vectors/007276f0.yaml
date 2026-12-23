@@ -1,0 +1,87 @@
+name: "FaceFX actor instance writes its node words, 0x7276F0 (port FxActorInstance::write_node_words)"
+function: 0x007276f0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# thiscall(ecx = instance), ret. Entries: +0x50 data, +0x58 count (signed for the unrolled loop's guard, unsigned after); each
+# {node, value}: value -> node+0x50 (fld/fstp), four a pass while 4 <= count, then the tail. Registers: +0x5C data, +0x64 count,
+# 0x28 bytes each: +0 node; +0x14 -> node+0x1C (fld/fstp), +0x24 -> node+0x20; the same unrolled shape.
+# Cases: counts 0, 1..3 (tail only), 4..7 (one pass and a tail), 8, 9 (two passes); two entries or registers naming one node, so
+# that the order shows.
+args:
+  - name: self
+    kind: this
+    size: 104
+    fields:
+      - {name: ents, offset: 80, kind: ptr, to: ents}
+      - {name: ncount, offset: 88, kind: int, min: 0, max: 9, edges: bounded}
+      - {name: regs, offset: 92, kind: ptr, to: regs}
+      - {name: rcount, offset: 100, kind: int, min: 0, max: 9, edges: bounded}
+  - name: ents
+    kind: inout
+    size: 72
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n0}
+      - {name: v0, offset: 4, kind: f32}
+      - {name: p1, offset: 8, kind: ptr, to: n1}
+      - {name: v1, offset: 12, kind: f32}
+      - {name: p2, offset: 16, kind: ptr, to: n2}
+      - {name: v2, offset: 20, kind: f32}
+      - {name: p3, offset: 24, kind: ptr, to: n3}
+      - {name: v3, offset: 28, kind: f32}
+      - {name: p4, offset: 32, kind: ptr, to: n0}
+      - {name: v4, offset: 36, kind: f32}
+      - {name: p5, offset: 40, kind: ptr, to: n1}
+      - {name: v5, offset: 44, kind: f32}
+      - {name: p6, offset: 48, kind: ptr, to: n2}
+      - {name: v6, offset: 52, kind: f32}
+      - {name: p7, offset: 56, kind: ptr, to: n3}
+      - {name: v7, offset: 60, kind: f32}
+      - {name: p8, offset: 64, kind: ptr, to: n0}
+      - {name: v8, offset: 68, kind: f32}
+  - name: regs
+    kind: inout
+    size: 360
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n1}
+      - {name: o0, offset: 20, kind: f32}
+      - {name: w0, offset: 36, kind: int}
+      - {name: p1, offset: 40, kind: ptr, to: n2}
+      - {name: o1, offset: 60, kind: f32}
+      - {name: w1, offset: 76, kind: int}
+      - {name: p2, offset: 80, kind: ptr, to: n3}
+      - {name: o2, offset: 100, kind: f32}
+      - {name: w2, offset: 116, kind: int}
+      - {name: p3, offset: 120, kind: ptr, to: n0}
+      - {name: o3, offset: 140, kind: f32}
+      - {name: w3, offset: 156, kind: int}
+      - {name: p4, offset: 160, kind: ptr, to: n1}
+      - {name: o4, offset: 180, kind: f32}
+      - {name: w4, offset: 196, kind: int}
+      - {name: p5, offset: 200, kind: ptr, to: n2}
+      - {name: o5, offset: 220, kind: f32}
+      - {name: w5, offset: 236, kind: int}
+      - {name: p6, offset: 240, kind: ptr, to: n3}
+      - {name: o6, offset: 260, kind: f32}
+      - {name: w6, offset: 276, kind: int}
+      - {name: p7, offset: 280, kind: ptr, to: n0}
+      - {name: o7, offset: 300, kind: f32}
+      - {name: w7, offset: 316, kind: int}
+      - {name: p8, offset: 320, kind: ptr, to: n1}
+      - {name: o8, offset: 340, kind: f32}
+      - {name: w8, offset: 356, kind: int}
+  - {name: n0, kind: inout, size: 84}
+  - {name: n1, kind: inout, size: 84}
+  - {name: n2, kind: inout, size: 84}
+  - {name: n3, kind: inout, size: 84}
+capture: ["out:self", "out:n0", "out:n1", "out:n2", "out:n3"]
+cases:
+  - {self: {ncount: 0, rcount: 0}}
+  - {self: {ncount: 1, rcount: 1}}
+  - {self: {ncount: 3, rcount: 3}}
+  - {self: {ncount: 4, rcount: 4}}
+  - {self: {ncount: 5, rcount: 5}}
+  - {self: {ncount: 7, rcount: 7}}
+  - {self: {ncount: 8, rcount: 8}}
+  - {self: {ncount: 9, rcount: 9}}
+generate: {seed: 7276, count: 40, edges: true}
