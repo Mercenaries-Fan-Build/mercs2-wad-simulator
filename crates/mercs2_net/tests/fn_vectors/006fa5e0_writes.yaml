@@ -1,0 +1,34 @@
+name: 64-byte record apply, 0x6FA5E0, with the two callees' writes to the record
+function: 0x006fa5e0
+convention: thiscall
+fpu_cw: 0x027F
+# 0x6FAF60 ends by clearing bit 0 of the outgoing half's +0x36 (`and byte [edi+0x36],0xFE` at 0x6FAFE3 / 0x6FAFF9).
+# 0x6FA8A0 sets bit 0 of the incoming half's +0x36 (`*(param_1+0x36) |= 1`, 0x6FAF48) and for form 1 writes its +4,
+# before 0x6FA5E0 copies the incoming half over the outgoing one. Both are replaced here by those writes alone:
+# 0x6FAF60 by `and byte [edi+0x36],0xFE; ret`, 0x6FA8A0 by `mov eax,[esp+4]; or byte [eax+0x36],1;
+# mov ecx,[eax+0x38]; and ecx,3; cmp ecx,1; jne +7; mov dword [eax+4],0x11223344; ret 4` (0x11223344 stands for the
+# word the two form-1 spawns return). Stubbed: 0x665AF0, 0x8732D0, 0x441810.
+poke:
+  - {address: 0x006FAF60, bytes: "806736FEC3"}
+  - {address: 0x006FA8A0, bytes: "8B442404804836018B483883E10383F9017507C7400444332211C20400"}
+stubs:
+  - {name: transform, convention: cdecl, args: [{name: object, reg: edi}], returns: 1, at: 0x00665AF0}
+  - {name: known, convention: stdcall, args: [{name: name, bytes: 8}], returns: 0x00A01234, at: 0x008732D0}
+  - {name: ready, convention: cdecl, args: [{name: resource, reg: eax}], returns: 1, at: 0x00441810}
+args:
+  - {name: rec, kind: this, size: 0x88, fields: [
+      {name: w04, offset: 0x04, kind: int, default: 0, edges: none}, {name: w38, offset: 0x38, kind: int, default: 0, edges: none},
+      {name: w74, offset: 0x74, kind: int, default: 0, edges: none}, {name: w7c, offset: 0x7C, kind: int, default: 0, edges: none},
+      {name: w80, offset: 0x80, kind: int, default: 0, edges: none}, {name: pend, offset: 0x84, kind: u8, default: 0xFF, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: refs, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: reftable}]}
+  - {name: reftable, kind: heap, size: 0x24, fields: [{name: arr, offset: 0x20, kind: ptr, to: refarr}]}
+  - {name: refarr, kind: heap, size: 0x808, fields: [{name: e3, offset: 16, kind: int, default: 0x5555, edges: none}]}
+capture: [this, calls]
+cases:
+  # built: the exe's outgoing half ends with +0x36 bit 0 set
+  - {rec: {w04: 1, w74: 7, w7c: 2, w80: 1}}
+  # form 1 built: the exe's outgoing half also holds what 0x6FA8A0 wrote at +4
+  - {rec: {w74: 7, w7c: 1, w80: 1}}
+  # removed, then not placed (handle 0): the exe's outgoing half has lost +0x36 bit 0
+  - {rec: {w04: 1, w38: 0x10000, w80: 1}}
