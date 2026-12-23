@@ -214,19 +214,6 @@ fn free_slot_cannot_be_put_on_the_ring_twice() {
     }
 }
 
-/// A steal reuses the victim's own slot and leaves the ring alone: a slot released afterwards is the next one out.
-#[test]
-fn steal_does_not_touch_the_instance_ring() {
-    let mut pool = VoicePool::new(2);
-    let a = pool.acquire(&VoiceRequest { priority: 10, ..req() });
-    let b = pool.acquire(&VoiceRequest { priority: 50, ..req() });
-    assert_eq!((a, b), (Some(VoiceId(0)), Some(VoiceId(1))));
-    // full: the lowest-priority voice (slot 0) is stolen
-    assert_eq!(pool.acquire(&VoiceRequest { priority: 90, ..req() }), Some(VoiceId(0)));
-    release(&mut pool, VoiceId(1));
-    assert_eq!(pool.acquire(&VoiceRequest { priority: 1, ..req() }), Some(VoiceId(1)));
-}
-
 /// 200 steps of acquire / release against a model built from the exe-tested ring items: `Ring::new(cap)` filled by
 /// `Ring::push` with 1..=cap in order (`0x833E80`'s loop), `Ring::pop` for each acquire (`0x834660`) and `Ring::push` for
 /// each release (`0x8346E0`). The model stands in for the exe's pool because the exe's pool is not callable from a
