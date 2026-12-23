@@ -313,12 +313,13 @@ mod retail {
             let mut bodies = Vec::new();
             for b in built {
                 let node = b.node;
-                if let Some(w) = b.into_world_body().unwrap_or_else(|e| panic!("{e}")) {
-                    let body = self.world.create_entity(w.body, w.shape.clone(), w.collision_filter_info, w.quality_type);
-                    self.world.add_entity(body, DO_NOT_ACTIVATE, &mut NoListener);
-                    self.shapes.push((body, w.shape, w.collision_filter_info));
-                    bodies.push(InstanceBody { node, body });
+                let w = b.into_world_body().unwrap_or_else(|e| panic!("{e}"));
+                let body = self.world.create_entity(w.body, w.shape.clone(), w.collision_filter_info, w.quality_type);
+                self.world.add_entity(body, DO_NOT_ACTIVATE, &mut NoListener);
+                if let Some(shape) = w.shape {
+                    self.shapes.push((body, shape, w.collision_filter_info));
                 }
+                bodies.push(InstanceBody { node, body });
             }
             self.gates.make_prop_joints(&mut self.world, &self.model, &args, &bodies, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
             self.gates.create_rows(&mut self.world, entity, true, &self.model, &bodies);
