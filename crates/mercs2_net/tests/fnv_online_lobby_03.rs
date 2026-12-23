@@ -47,10 +47,20 @@ mod support {
     pub struct Host {
         pub made: Vec<Made>,
         answers: Vec<(Callee, Vec<u32>, bool, usize)>,
+        /// Answers the test gives for callees the spec replaces with code of its own (a `poke:`), which the exe's run does
+        /// not record: the port's call is answered and left out of the comparison.
+        pub poked: Vec<(Callee, u32)>,
+        /// The 64-bit answers of those, by the object in `ecx`.
+        pub wide: Vec<(u32, u64)>,
+        /// What a callee writes through its pointer argument, by callee address.
+        pub fills: Vec<(u32, Vec<(usize, u32)>)>,
     }
 
     impl Host {
         fn record(&mut self, callee: Callee, args: &[u32], buf: &[u8]) -> u32 {
+            if let Some((_, v)) = self.poked.iter().find(|p| p.0 == callee) {
+                return *v;
+            }
             self.made.push(Made { callee, args: args.to_vec(), buf: buf.to_vec() });
             let entry = self.answers.iter_mut().find(|a| a.0 == callee);
             let (_, values, listed, next) = entry.unwrap_or_else(|| panic!("the spec has no stub for {callee:x?}"));
@@ -81,6 +91,24 @@ mod support {
             let mut a = args.to_vec();
             a[buf_at] = 0;
             Some(self.record(Callee::Slot(object, slot), &a, &[]))
+        }
+
+        fn ext_fill(&mut self, address: u32, args: &[u32], buf_at: usize, buf: &mut [u8]) -> Option<u32> {
+            let mut a = args.to_vec();
+            a[buf_at] = 0;
+            let answer = self.record(Callee::Ext(address), &a, &[]);
+            for (at, word) in self.fills.iter().filter(|f| f.0 == address).flat_map(|f| &f.1) {
+                buf[*at..*at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            Some(answer)
+        }
+
+        fn vcall64(&mut self, object: u32, _slot: u32, _args: &[u32]) -> Option<u64> {
+            self.wide.iter().find(|w| w.0 == object).map(|w| w.1)
+        }
+
+        fn ext64(&mut self, _address: u32, args: &[u32]) -> Option<u64> {
+            self.wide.iter().find(|w| w.0 == args[0]).map(|w| w.1)
         }
     }
 
@@ -138,12 +166,15 @@ mod support {
                 let at = number(parts.next().and_then(|p| p.strip_prefix("at=")).expect("stub address"));
                 let layout = parts.next().and_then(|p| p.strip_prefix("args=")).expect("stub arguments");
                 let layout = layout.split(',').filter(|a| !a.is_empty()).map(|a| a.split(':').nth(1).map_or(0, |n| n.parse().unwrap_or(0))).collect();
-                let callee = if at < 0x0D00_0000 {
-                    Callee::Ext(at)
-                } else {
-                    let (slot, object) = name.strip_prefix('s').and_then(|n| n.split_once('_')).unwrap_or_else(|| panic!("slot stub name {name}"));
-                    let hex = |s: &str| u32::from_str_radix(s, 16).expect("hex in a stub name");
+                let hex = |s: &str| u32::from_str_radix(s, 16).expect("hex in a stub name");
+                // `t<address>`: a stub that a `poke:` at `address` jumps to, so it sits elsewhere.
+                let callee = if let Some((slot, object)) = name.strip_prefix('s').and_then(|n| n.split_once('_')) {
                     Callee::Slot(0x017D_0000 | hex(object), hex(slot))
+                } else if let Some(target) = name.strip_prefix('t') {
+                    Callee::Ext(hex(target))
+                } else {
+                    assert!(at < 0x0D00_0000, "stub {name} is neither a slot nor at an address of the exe");
+                    Callee::Ext(at)
                 };
                 stubs.push(Stub { callee, layout });
                 names.push(name.to_string());
@@ -192,7 +223,23 @@ mod support {
                     (s.callee, r.1.clone(), r.2, 0)
                 })
                 .collect();
-            Host { made: Vec::new(), answers }
+            Host { made: Vec::new(), answers, poked: Vec::new(), wide: Vec::new(), fills: Vec::new() }
+        }
+
+        /// The first word (`ecx`, the object) of the exe's first call of `address` in this case: where the exe's function
+        /// keeps a stack object.
+        pub fn exe_object(&self, c: &Case, address: u32) -> Option<u32> {
+            self.expected(c).iter().find(|m| m.callee == Callee::Ext(address)).map(|m| m.args[0])
+        }
+
+        /// As [`Rig::assert_calls_with`], leaving out the exe's calls of `without`, which the port only logs. Returns how many
+        /// of those the exe made.
+        pub fn assert_calls_without(&self, c: &Case, host: &Host, without: u32) -> usize {
+            let mut want = self.expected(c);
+            let n = want.len();
+            want.retain(|m| m.callee != Callee::Ext(without));
+            assert_eq!(host.made, want, "case {}: the calls into the SDK", c.index);
+            n - want.len()
         }
 
         /// The exe's calls of this case as the port's host would have seen them.
@@ -250,7 +297,10 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::Case;
-use mercs2_net::lobby::{CreateGame, Lobby, LobbyRecord, SocketGlobals, UpdateGame, LOBBY_RECORD_SIZE};
+use mercs2_net::lobby::{
+    connection_failure_8474a0, request_846440, request_846590, request_846760, request_846990, request_846a50, CreateGame, Lobby, LobbyRecord, SocketGlobals, UpdateGame,
+    FAILURE_BLOCK_SIZE, LOBBY_RECORD_SIZE,
+};
 use support::{Callee, Rig, LOBBY_AT};
 
 macro_rules! rig {
@@ -266,6 +316,179 @@ fn record(r: &Rig, c: &Case) -> LobbyRecord {
     let mut record = LobbyRecord { addr: RECORD_AT, bytes: [0; LOBBY_RECORD_SIZE] };
     record.bytes.copy_from_slice(r.input(c, "record"));
     record
+}
+
+/// `0x844B60` (`eax` = the lobby, stack: the name), with and without the core's slot `0x40` object. The spec replaces the
+/// 64-bit slot `0x38` with code answering `0x1122334455667788`.
+#[test]
+fn fn_00844b60_send() {
+    for r in [rig!("00844b60", "0x00844b60", 2), rig!("00844b60_nosession", "0x00844b60", 1)] {
+        for c in &r.v.cases {
+            let (mut lob, mut host) = (r.lobby(c), r.host());
+            host.wide.push((0x017D_0E00, 0x1122_3344_5566_7788));
+            lob.send_844b60(&mut host, r.input_word(c, "name"));
+            r.assert_lobby(c, &lob);
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x846550` (`ecx` = the lobby): a failed request, a good one, and no object at `+0x120`.
+#[test]
+fn fn_00846550_callback() {
+    for r in [rig!("00846550_fail", "0x00846550", 1), rig!("00846550_ok", "0x00846550", 1), rig!("00846550_none", "0x00846550", 1)] {
+        for c in &r.v.cases {
+            let (lob, mut host) = (r.lobby(c), r.host());
+            lob.on_846550(&mut host, r.input_word(c, "req"));
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x846C30` (`ecx` = the lobby): a failed request and a good one.
+#[test]
+fn fn_00846c30_callback() {
+    for r in [rig!("00846c30_fail", "0x00846c30", 1), rig!("00846c30_ok", "0x00846c30", 1)] {
+        for c in &r.v.cases {
+            let (lob, mut host) = (r.lobby(c), r.host());
+            lob.on_846c30(&mut host, r.input_word(c, "req"));
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x846850` (`ecx` = the lobby): a failed request, an entry, no entry, no object at `+0x120`. The spec's code at
+/// `0x973560` writes the text `"ABCD"`, the float 1.5 and the word `0x1234` into the record before the stub answers.
+#[test]
+fn fn_00846850_callback() {
+    for r in [
+        rig!("00846850_fail", "0x00846850", 1),
+        rig!("00846850_entry", "0x00846850", 1),
+        rig!("00846850_noentry", "0x00846850", 1),
+        rig!("00846850_none", "0x00846850", 1),
+    ] {
+        for c in &r.v.cases {
+            let (lob, mut host) = (r.lobby(c), r.host());
+            host.fills.push((0x0097_3560, vec![(0, 0x4443_4241), (0x40, 1.5f32.to_bits()), (0x144, 0x1234)]));
+            let reader = r.exe_object(c, 0x0097_35C0).unwrap_or(0);
+            lob.on_846850(&mut host, r.input_word(c, "req"), reader);
+            r.assert_calls_with(c, &host, |i, got, want| {
+                // The record's address on the exe's stack.
+                if got.callee == Callee::Ext(0x0097_3560) {
+                    want.args[2] = 0;
+                }
+                if let Callee::Slot(_, 0x58) = got.callee {
+                    assert_eq!(got.buf.len(), 0x148, "call {i}");
+                    got.buf.truncate(4);
+                }
+            });
+        }
+    }
+}
+
+/// The exe's request object in this case.
+fn request_of(r: &Rig, c: &Case) -> u32 {
+    r.exe_object(c, 0x0097_5650).unwrap_or(0)
+}
+
+/// The exe's game-request block: the pointer and the unset word cleared, followed by the records the spec's code copied out.
+fn game_block(r: &Rig, c: &Case, got: &mut support::Made, want: &mut support::Made, records: &str) {
+    if let Callee::Slot(_, 0x0C) = got.callee {
+        want.buf[0x0C..0x10].fill(0);
+        want.buf[0x14..0x18].fill(0);
+        want.buf.extend_from_slice(r.output(c, records));
+    }
+}
+
+/// `0x846440`: the record for levels 0, -0, 1.5 and NaN, a failed request, and no object.
+#[test]
+fn fn_00846440_request() {
+    for r in [rig!("00846440", "0x00846440", 4), rig!("00846440_fail", "0x00846440", 1), rig!("00846440_none", "0x00846440", 1)] {
+        for c in &r.v.cases {
+            let mut host = r.host();
+            request_846440(&mut host, r.input_word(c, "user"), r.input_word(c, "value"), r.input_word(c, "level"), request_of(&r, c));
+            r.assert_calls_with(c, &host, |_, got, want| game_block(&r, c, got, want, "mem:0x017D6000:20"));
+        }
+    }
+}
+
+/// `0x846590`: the two records with a positive, a zero and a negative age, a failed request, and no object. The spec's code
+/// gives the clock (`0x017D6100`) and the date (`0x96D200`) the 64-bit values below.
+#[test]
+fn fn_00846590_request() {
+    let cases: [(Rig, u64); 4] = [
+        (rig!("00846590", "0x00846590", 3), 0x0000_0001_0000_0003),
+        (rig!("00846590_ago", "0x00846590", 1), 0x01D0_0000_0000_0001),
+        (rig!("00846590_fail", "0x00846590", 1), 0x0000_0001_0000_0003),
+        (rig!("00846590_none", "0x00846590", 1), 0x0000_0001_0000_0003),
+    ];
+    for (r, date) in &cases {
+        for c in &r.v.cases {
+            let time = r.exe_object(c, 0x0096_D1D0).unwrap_or(0);
+            let mut host = r.host();
+            if time != 0 {
+                let clock = r.input(c, "clock");
+                let now = u64::from_le_bytes(clock[..8].try_into().expect("eight bytes"));
+                host.wide.push((0x017D_6100, now));
+                host.wide.push((time, *date));
+            }
+            request_846590(&mut host, r.input_word(c, "user"), r.input_word(c, "value"), request_of(r, c), time);
+            r.assert_calls_with(c, &host, |_, got, want| game_block(r, c, got, want, "mem:0x017D6000:40"));
+        }
+    }
+}
+
+/// `0x846760`: both callbacks (the byte, not the word), a failed request, and no object.
+#[test]
+fn fn_00846760_request() {
+    for r in [rig!("00846760", "0x00846760", 3), rig!("00846760_fail", "0x00846760", 1), rig!("00846760_none", "0x00846760", 1)] {
+        for c in &r.v.cases {
+            let mut host = r.host();
+            let quiet = r.input_word(c, "quiet") as u8;
+            request_846760(&mut host, r.input_word(c, "user"), r.input_word(c, "value"), quiet, request_of(&r, c));
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x846990` and `0x846A50`, with and without the core's slot `0x10` object.
+#[test]
+fn fn_00846990_request() {
+    for r in [rig!("00846990", "0x00846990", 1), rig!("00846990_none", "0x00846990", 1)] {
+        for c in &r.v.cases {
+            let mut host = r.host();
+            request_846990(&mut host, r.input_word(c, "user"), r.input_word(c, "value"), request_of(&r, c));
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+#[test]
+fn fn_00846a50_request() {
+    for r in [rig!("00846a50", "0x00846a50", 1), rig!("00846a50_none", "0x00846a50", 1)] {
+        for c in &r.v.cases {
+            let mut host = r.host();
+            request_846a50(&mut host, r.input_word(c, "user"), request_of(&r, c));
+            r.assert_calls(c, &host);
+        }
+    }
+}
+
+/// `0x8474A0` (`eax` = the block): every state answer against every first flag, with and without an owner. The exe's post
+/// (`0x61C550`) is the one call the port logs instead.
+#[test]
+fn fn_008474a0_connection_failure() {
+    let r = rig!("008474a0", "0x008474a0", 36);
+    for c in &r.v.cases {
+        let mut host = r.host();
+        host.poked.push((Callee::Slot(0x017D_0C80, 0x0C), r.input_word(c, "state")));
+        let mut block = [0u8; FAILURE_BLOCK_SIZE];
+        block.copy_from_slice(r.input(c, "block"));
+        let posted = connection_failure_8474a0(&mut host, &mut block, r.input_word(c, "owner"));
+        assert_eq!(block.as_slice(), r.output(c, "mem:0x017D7000:0x1C"), "case {}: the block", c.index);
+        let exe_posts = r.assert_calls_without(c, &host, 0x0061_C550);
+        assert_eq!(usize::from(posted), exe_posts, "case {}: whether the event is posted", c.index);
+    }
 }
 
 /// `0x844F90` (`eax` = the lobby, `esi` = the record).
