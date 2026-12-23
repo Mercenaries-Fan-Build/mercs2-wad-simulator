@@ -32,9 +32,9 @@ cases:
   - {coll: {filter: 0x13}, parent: {filter: 0x13}}
   - {coll: {filter: 0x13}, parent: {filter: 0x12}, shape: {index: 0}, m: {m0: 0}}
   - {coll: {filter: 0x01}, parent: {filter: 0x33}}
-  - {coll: {filter: 0x01, parent: 0}}
-  - {coll: {filter: 0x13, parent: 0}}
-  - {parent: {shape: 0}}
+  - {coll: {filter: 0x01}, parent: null}
+  - {coll: {filter: 0x13}, parent: null}
+  - {shape: null}
   - {shape: {index: 0}, m: {m0: 0x400}}
   - {shape: {index: 1}, m: {m1: 0x400}, vt: {slot4: 0x0D200000}, coll: {key: 0x12345678}}
   - {shape: {index: 2}, m: {m2: 0xFFFFFBFF}}
