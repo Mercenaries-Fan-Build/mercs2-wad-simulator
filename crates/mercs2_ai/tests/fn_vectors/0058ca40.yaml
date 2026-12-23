@@ -1,0 +1,88 @@
+# 0x58CA40 BlameMemo::put (stimulus.rs): keeps a value under a key. Read before writing: [esp+4] key, [esp+8] pointer to the value
+#   (ret 8). Globals: keys 0x17BA0A0 (256 u32), {value, stamp} 0x17B98A0, clock [0x17BA4A0], filled count [0x17BA4A4]. The slot mask is
+#   the constant 0xFF here. Writes: one slot's key, value, stamp; clock += 1; count += 1 when an empty slot is taken. Calls: none.
+# The table given: a run of full slots 0x10..0x1F (keys 0x1000 + slot, never the key put unless a case says), and slots 0xFE, 0xFF, 0, 1.
+# Cases: first slot empty; first slot holds the key; the key further on; an empty slot further on; a run long enough that the search stops
+#   (ESI + EDX > 0x4000, at the 15th step) and takes the oldest, the oldest first, in the middle, ties, all stamps above the clock (every age
+#   below -2: the first slot is taken); a stamp that makes the age huge ends the search early; wrap over 0xFF.
+name: fn_0058ca40
+function: 0x0058ca40
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: key, kind: int, default: 0x5510, edges: none}
+  - {name: value, kind: in, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x77, edges: all}]}
+  - name: kmid
+    kind: global
+    address: 0x017BA0E0
+    size: 0x40
+    fields:
+      - {name: k0, offset: 0, kind: int, default: 0x1010, edges: none}
+      - {name: k1, offset: 4, kind: int, default: 0x1011, edges: none}
+      - {name: k2, offset: 8, kind: int, default: 0x1012, edges: none}
+      - {name: k3, offset: 12, kind: int, default: 0x1013, edges: none}
+      - {name: k4, offset: 16, kind: int, default: 0x1014, edges: none}
+      - {name: k5, offset: 20, kind: int, default: 0x1015, edges: none}
+      - {name: k6, offset: 24, kind: int, default: 0x1016, edges: none}
+      - {name: k7, offset: 28, kind: int, default: 0x1017, edges: none}
+      - {name: k8, offset: 32, kind: int, default: 0x1018, edges: none}
+      - {name: k9, offset: 36, kind: int, default: 0x1019, edges: none}
+      - {name: k10, offset: 40, kind: int, default: 0x101A, edges: none}
+      - {name: k11, offset: 44, kind: int, default: 0x101B, edges: none}
+      - {name: k12, offset: 48, kind: int, default: 0x101C, edges: none}
+      - {name: k13, offset: 52, kind: int, default: 0x101D, edges: none}
+      - {name: k14, offset: 56, kind: int, default: 0x101E, edges: none}
+      - {name: k15, offset: 60, kind: int, default: 0x101F, edges: none}
+  - name: vmid
+    kind: global
+    address: 0x017B9920
+    size: 0x80
+    fields:
+      - {name: s0, offset: 4, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s1, offset: 12, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s2, offset: 20, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s3, offset: 28, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s4, offset: 36, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s5, offset: 44, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s6, offset: 52, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s7, offset: 60, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s8, offset: 68, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s9, offset: 76, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s10, offset: 84, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s11, offset: 92, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s12, offset: 100, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s13, offset: 108, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s14, offset: 116, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+      - {name: s15, offset: 124, kind: int, min: 0, max: 0x10000, default: 0x9000, edges: none}
+  - {name: khigh, kind: global, address: 0x017BA490, size: 0x10, fields: [{name: kfe, offset: 8, kind: int, default: 0, edges: none}, {name: kff, offset: 12, kind: int, default: 0, edges: none}]}
+  - {name: klow, kind: global, address: 0x017BA0A0, size: 0x10, fields: [{name: k0, offset: 0, kind: int, default: 0, edges: none}, {name: k1, offset: 4, kind: int, default: 0, edges: none}]}
+  - {name: vhigh, kind: global, address: 0x017BA080, size: 0x20, fields: [{name: sfe, offset: 20, kind: int, default: 6, edges: none}, {name: sff, offset: 28, kind: int, default: 7, edges: none}]}
+  - {name: vlow, kind: global, address: 0x017B98A0, size: 0x20, fields: [{name: s0, offset: 4, kind: int, default: 8, edges: none}]}
+  - {name: clock, kind: global, address: 0x017BA4A0, size: 8, fields: [{name: v, offset: 0, kind: int, default: 0xA000, edges: all}, {name: n, offset: 4, kind: int, default: 12, edges: all}]}
+capture: ["mem:0x017BA0A0:0x10", "mem:0x017BA0E0:0x40", "mem:0x017BA490:0x10", "mem:0x017B98A0:0x20", "mem:0x017B9920:0x80", "mem:0x017BA080:0x20", "mem:0x017BA4A0:8"]
+cases:
+  - {}
+  - {key: 0x5530}
+  - {key: 0x1010}
+  - {key: 0x5510, kmid: {k3: 0x5510}}
+  - {key: 0x5510, kmid: {k5: 0}}
+  - {key: 0x5510, vmid: {s0: 0x100}}
+  - {key: 0x5510, vmid: {s6: 0x100}}
+  - {key: 0x5510, vmid: {s6: 0x100, s9: 0x100}}
+  - {key: 0x5510, vmid: {s14: 0}}
+  - {key: 0x5510, vmid: {s15: 0}}
+  - {key: 0x5510, clock: {v: 0}}
+  - {key: 0x5510, clock: {v: 0x9000}}
+  - {key: 0x5510, clock: {v: 0x9001}}
+  - {key: 0x5510, clock: {v: 0x20000}}
+  - {key: 0x5510, clock: {v: 0x20000}, vmid: {s12: 0x1F000}}
+  - {key: 0x5510, clock: {v: 0xD003}}
+  - {key: 0x5510, clock: {v: 0xD002}, vmid: {s2: 0}}
+  - {key: 0x5510, clock: {v: 0x7FFFFFFF}, vmid: {s4: 0}}
+  - {key: 0x5510, clock: {v: 0x80000000}}
+  - {key: 0x5510, clock: {v: 0xFFFFFFFF}}
+  - {key: 0xAAFF}
+  - {key: 0xAAFE, khigh: {kfe: 0x1FE}}
+  - {key: 0xAAFE, khigh: {kfe: 0x1FE, kff: 0x1FF}}
+  - {key: 0xAAFE, khigh: {kfe: 0x1FE, kff: 0x1FF}, klow: {k0: 0xAAFE}}
+generate: {seed: 3, count: 60, edges: false}
