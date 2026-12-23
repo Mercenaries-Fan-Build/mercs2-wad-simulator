@@ -1,0 +1,55 @@
+# 0x4F09F0 Chatter::stop_speakers (post.rs). No arguments. 0x4B6CF0(out, 1, [0x14C6AAC]) takes the next record of the
+# second event channel (out +0 = a guid), 0 when there is none; for a guid above 0 that is saying a line the line is
+# stopped and released (as 0x4F0770 with filter 0). 0x4B6CF0 is replaced by code that gives the guids at 0x17C9000.. one
+# by one ([0x17C9100] of them, cursor 0x17C9104) and pops nothing; 0x5150D0 is a recording stub.
+name: fn_004f09f0
+function: 0x004f09f0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0244F410, bytes: "26F15600"}
+  - {address: 0x01175DBC, bytes: "0DF0AD0B"}
+  - {address: 0x004B6CF0, bytes: "A104917C013B0500917C017D1B8B0C8500907C018B542404890AFF0504917C01B801000000C20C0033C0C20C00"}
+stubs:
+  - {name: stop, convention: stdcall, args: [{name: mgr}, {name: speaker}, {name: line}], returns: 0, at: 0x005150D0}
+args:
+  - name: guids
+    kind: global
+    address: 0x017C9000
+    size: 16
+    fields:
+      - {name: q0, offset: 0, kind: int, min: -1, max: 5, default: 1, edges: none}
+      - {name: q1, offset: 4, kind: int, min: -1, max: 5, default: 3, edges: none}
+      - {name: q2, offset: 8, kind: int, min: -1, max: 5, default: 3, edges: none}
+      - {name: q3, offset: 12, kind: int, min: -1, max: 5, default: 0, edges: none}
+  - {name: waiting, kind: global, address: 0x017C9100, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 4, default: 2, edges: none}]}
+  - {name: cursor, kind: global, address: 0x017C9104, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB8
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x014C6B6C, max: 0x014C6B6C, default: 0x014C6B6C, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x014C6B90, max: 0x014C6B90, default: 0x014C6B90, edges: none}
+      - {name: a2, offset: 0x08, kind: int, min: 0x014C6BB4, max: 0x014C6BB4, default: 0x014C6BB4, edges: none}
+      - {name: a3, offset: 0x0C, kind: int, min: 0x014C6BD8, max: 0x014C6BD8, default: 0x014C6BD8, edges: none}
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 16, default: 0, edges: none}
+      - {name: fcap, offset: 0xB4, kind: int, min: 20, max: 20, default: 20, edges: none}
+  - name: records
+    kind: global
+    address: 0x014C6B6C
+    size: 0x90
+    fields:
+      - {name: g0, offset: 0x00, kind: int, min: 1, max: 5, default: 1, edges: none}
+      - {name: l0, offset: 0x08, kind: int, default: 0x51, edges: none}
+      - {name: g1, offset: 0x24, kind: int, min: 1, max: 5, default: 2, edges: none}
+      - {name: g2, offset: 0x48, kind: int, min: 1, max: 5, default: 3, edges: none}
+      - {name: g3, offset: 0x6C, kind: int, min: 1, max: 5, default: 3, edges: none}
+capture: [calls, "mem:0x014C6AB4:0xB8", "mem:0x014C6B6C:0x90"]
+cases:
+  - {}
+  - {waiting: {n: 0}}
+  - {waiting: {n: 4}}
+generate: {seed: 127, count: 90, edges: false}
