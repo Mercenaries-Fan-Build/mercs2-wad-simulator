@@ -27,7 +27,8 @@
 //! island a split made right after its parent; the finish `FUN_008F7B60`.
 //!
 //! **Listeners.** The entity listeners the game hangs on every body (`[entity + 0xCC]`) are the
-//! caller's [`EntityListener`], handed to every call that can reach one. The world's own listener
+//! caller's [`EntityListener`], handed to every call that can reach one; the character proxies that registered
+//! on a body are ids in its own [`RigidBody::entity_listeners`] ([`HavokWorld::register_proxy`]). The world's own listener
 //! arrays (`+0xFC`, `+0x12C`, `+0xF0`, `+0x114`) are empty in both captures and are not kept.
 //!
 //! **The flush block** `world + 0x8C` is set by the constraint add `FUN_008DBFC0`, whose own end flushes what
@@ -252,6 +253,11 @@ pub struct HavokWorld {
     /// Simulation `+0xF4`: the active array's size at stepBegin.
     active_at_step_begin: usize,
     pub(crate) actions: Slab<Action>,
+    /// The removals the character proxies have not heard yet, in the order they happened: the proxy's listener id and
+    /// the body or phantom that was removed ([`HavokWorld::take_proxy_removals`]). The exe calls the proxy's
+    /// entity-removed or phantom-removed callback inside the removal; the port's proxy is its actor's, which the world
+    /// does not hold, so the callback's work on the proxy is done the next time the proxy reads its manifold.
+    proxy_removals: Vec<(u32, BroadphaseHandle)>,
 }
 
 impl Default for HavokWorld {
@@ -295,6 +301,7 @@ impl HavokWorld {
             deferred_removes: Vec::new(),
             active_at_step_begin: 0,
             actions: Slab::default(),
+            proxy_removals: Vec::new(),
         }
     }
 
@@ -1591,6 +1598,14 @@ impl HavokWorld {
         if !pairs.is_empty() {
             self.remove_pairs(&pairs, l);
         }
+        // 0x8F49EF: slot +8 of the listeners of +0xCC. A character proxy's is 0x94EB20, which first takes itself out
+        // of the block (0x8DDEB0); the rest of its work is the proxy's (`take_proxy_removals`).
+        let mut heard = Vec::new();
+        self.entities.bodies[e].each_entity_listener(|proxy| heard.push(proxy));
+        for proxy in heard {
+            self.entities.bodies[e].remove_entity_listener(proxy);
+            self.proxy_removals.push((proxy, BroadphaseHandle::Entity(e)));
+        }
         l.entity_removed(self, e);
         loop {
             let body = &self.entities.bodies[e];
@@ -1698,6 +1713,18 @@ impl HavokWorld {
         }
     }
 
+    /// Takes the removals the proxy of listener id `listener` has not heard, oldest first.
+    pub fn take_proxy_removals(&mut self, listener: u32) -> Vec<BroadphaseHandle> {
+        let mut heard = Vec::new();
+        self.proxy_removals.retain(|&(l, removed)| {
+            if l == listener {
+                heard.push(removed);
+            }
+            l != listener
+        });
+        heard
+    }
+
     /// Whether handle `p` names a phantom: false once its last removeReference (`0x8DC750`) deleted it.
     pub fn phantom_exists(&self, p: usize) -> bool {
         self.phantoms.get(p).is_some()
@@ -1739,7 +1766,8 @@ impl HavokWorld {
     /// state), the world's reference (`FUN_008DC740`), the push onto `+0xE4`; `FUN_006AF880`: the
     /// phantom's calcAabb (slot 6) and the broadphase's float add (`+0x10`, [`Broadphase::add_f32`]) of
     /// its handle, then addPairs when it reported any; the phantom-added listeners (`FUN_008EA200` of
-    /// the world, `FUN_008F9CC0` of the phantom), which are empty; the unlock.
+    /// the world, empty; `FUN_008F9CC0` of the phantom, whose listeners are the character proxies, their slot
+    /// `+4` empty, `0x848E30`); the unlock.
     pub fn add_phantom(&mut self, p: usize, l: &mut dyn EntityListener) -> bool {
         if self.phantoms_locked() {
             self.queue(Operation::AddPhantom { phantom: p });
@@ -1763,8 +1791,8 @@ impl HavokWorld {
     }
 
     /// removePhantom `FUN_008D66D0(world; phantom)`. Locked, it is queued (operation 0x0E) and answers
-    /// false. Else, under the lock: the phantom-removed listeners (`FUN_008EA2B0`, `FUN_008F9C80`),
-    /// empty; `FUN_006AFC40`: the broadphase's removal (`+0x1C`) and removePairs of its pairs, which
+    /// false. Else, under the lock: the phantom-removed listeners (`FUN_008EA2B0` of the world, empty;
+    /// `FUN_008F9C80` of the phantom, the character proxies); `FUN_006AFC40`: the broadphase's removal (`+0x1C`) and removePairs of its pairs, which
     /// empties the phantom's cached agents; the phantom leaves `+0xE4` by swap-with-last
     /// (`0x8D673B`..`0x8D6768`; a phantom not found is a hard error where the exe writes index −1);
     /// its world cleared; the world's reference dropped; the unlock.
@@ -1777,6 +1805,16 @@ impl HavokWorld {
             panic!("FUN_008D66D0: phantom {p} is not in the world");
         }
         self.lock_count += 1;
+        // 0x8F9C80: slot +8 of the phantom listeners. A character proxy's is 0x94EE80, which first takes itself out of
+        // the array (0x8F9D40); the rest of its work is the proxy's (`take_proxy_removals`).
+        if let WorldPhantom::CachingShape(ph) = &mut self.phantoms[p] {
+            let mut heard = Vec::new();
+            ph.removed_from_world(|proxy| heard.push(proxy));
+            for proxy in heard {
+                ph.remove_phantom_listener(proxy);
+                self.proxy_removals.push((proxy, BroadphaseHandle::Phantom(p)));
+            }
+        }
         let pairs = self.broadphase.remove(BroadphaseHandle::Phantom(p));
         if !pairs.is_empty() {
             self.remove_pairs(&pairs, l);
@@ -2842,6 +2880,26 @@ mod fn_vectors_listeners_g1 {
     /// and the two buffers. For a phantom listener that is not there the exe writes the word before the array, which the
     /// port does not hold. An object that is neither an entity nor a phantom has no handle in the port: its rows check
     /// that the exe wrote nothing.
+    /// A removal made while the world is locked tells the proxy when it runs, at the unlock.
+    #[test]
+    fn a_queued_removal_tells_the_proxy_when_it_runs() {
+        let mut w = HavokWorld::default();
+        let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+        let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+        let shape = RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] }));
+        let e = w.create_entity(body, shape, 0x1, 1);
+        assert!(w.add_entity(e, DO_NOT_ACTIVATE, &mut NoListener));
+        w.register_proxy(BroadphaseHandle::Entity(e), 7, true);
+        w.lock_count = 1;
+        assert!(!w.remove_entity(e, &mut NoListener), "queued");
+        assert_eq!(w.take_proxy_removals(7), vec![]);
+        w.unlock(&mut NoListener);
+        assert_eq!(w.take_proxy_removals(8), vec![], "another proxy's id");
+        assert_eq!(w.take_proxy_removals(7), vec![BroadphaseHandle::Entity(e)]);
+        assert_eq!(w.take_proxy_removals(7), vec![], "heard once");
+        assert_eq!(w.entities.bodies[e].entity_listeners, Some(vec![0]));
+    }
+
     #[test]
     fn fn_0042cb90_register_proxy() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/0042cb90.vec")).expect("vectors file parses");
