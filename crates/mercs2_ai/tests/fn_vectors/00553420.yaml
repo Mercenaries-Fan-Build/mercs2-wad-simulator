@@ -1,0 +1,39 @@
+# 0x553420: the road driver takes its vehicle's pose. Stack: record; `ret 4`; al = 1.
+# Reads +4 (the key, in edi), +0x48; calls 0x665AF0 (esi = a 0x20-byte out record), replaced for the run by bytes that
+# copy the eight words at 0x17CB000 into it (position, stamp, rotation) and answer 1. The real function answers the
+# stamp one past the larger of the record's and the transform's; here the case gives it.
+# Writes +0x3C..+0x58, +0xA0..+0xC0. No branch in the arithmetic; the stamp takes the larger (cases 1, 2).
+function: 0x00553420
+name: take_pose
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00665AF0, bytes: "A100B07C01894600A104B07C01894604A108B07C01894608A10CB07C0189460CA110B07C01894610A114B07C01894614A118B07C01894618A11CB07C0189461CB001C3"}
+args:
+  - name: rec
+    kind: inout
+    size: 0x100
+    fill: 0xCD
+    fields:
+      - {name: vehicle, offset: 0x04, kind: int, default: 0x900}
+      - {name: stamp, offset: 0x48, kind: int, default: 5}
+  - name: xform
+    kind: global
+    address: 0x017CB000
+    size: 0x20
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -3000, max: 3000, default: 1}
+      - {name: py, offset: 0x04, kind: f32, min: -100, max: 300, default: 2}
+      - {name: pz, offset: 0x08, kind: f32, min: -3000, max: 3000, default: 3}
+      - {name: stamp, offset: 0x0C, kind: int, default: 9}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.1}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.7}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, default: -0.2}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.6}
+capture: [eax, "out:rec"]
+cases:
+  - {rec: {stamp: 20}, xform: {stamp: 3}}
+  - {rec: {stamp: 3}, xform: {stamp: 20}}
+  - {xform: {qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {xform: {qx: 0, qy: 0, qz: 0, qw: 1}}
+generate: {seed: 7, count: 200, edges: true}
