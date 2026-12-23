@@ -25,6 +25,8 @@ args:
       {name: tprev, offset: 0xC, kind: ptr, to: table, at: 0x20},
       {name: tnode, offset: 0x10, kind: ptr, to: tail}]}
   - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  # Not read by the function: the node's and the record's addresses, for the test.
+  - {name: addrs, kind: heap, size: 8, fields: [{name: node, offset: 0, kind: ptr, to: node}, {name: rec, offset: 4, kind: ptr, to: rec}]}
 capture: ["out:node", "out:rec", "out:table", "out:tail"]
 cases:
   - {lo: 0, hi: 0, size: 0, rec: {refs: 0}}
