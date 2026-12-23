@@ -1,0 +1,24 @@
+name: "0x67B320 with an object that has no model: nothing happens"
+function: 0x0067b320
+convention: stdcall
+pops: 28
+fpu_cw: 0x027F
+# 0x649F00 answers 0 (0x67B346): AL = 0, the controller untouched.
+stubs:
+  - name: model
+    at: 0x00649f00
+    convention: cdecl
+    args: [{name: object, reg: eax}]
+    returns: 0
+args:
+  - {name: controller, kind: ptr, to: ctl}
+  - {name: object, kind: int, min: 1, max: 100, default: 77}
+  - {name: hash, kind: int, min: 1, max: 100, default: 88}
+  - {name: hold, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: token, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: blend, kind: f32, min: 0, max: 1, default: 0.5}
+  - {name: start, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: ctl, kind: heap, size: 0x18}
+capture: [eax, "out:ctl"]
+cases:
+  - {}
