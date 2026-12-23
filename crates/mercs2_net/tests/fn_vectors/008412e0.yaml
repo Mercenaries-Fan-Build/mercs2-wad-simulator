@@ -1,0 +1,25 @@
+# 0x8412E0: leave the session. edi = the object. al = 0 when the byte inner +8 is clear (nothing written) or +0x1C is 1.
+# Else +0x1C = 1; the state word inner +0x24 == 1 also calls 0x96DAD0 (`mov eax,[0x00E74EFC]`) 's object's virtual +0x30
+# (no argument), clears the byte inner +0x18 and answers al = 1; any other state answers 0. inner is the fixed 0x017D2000.
+# Branches: up clear; phase 1; state 0, 1, 2.
+function: 0x008412E0
+name: fn_008412e0
+convention: cdecl
+fpu_cw: 0x027F
+stubs: [{name: reset, convention: thiscall, args: [{name: self}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, reg: edi}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: phase, offset: 0x1C, kind: int, default: 4}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: b18, offset: 0x18, kind: u8, default: 7}, {name: state, offset: 0x24, kind: int, default: 1}]}
+  - {name: sdk, kind: global, address: 0x00E74EFC, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D0C00}]}
+  - {name: sobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x30, kind: stub, to: reset}]}
+capture: [eax, "out:obj", "out:inner", calls]
+cases:
+  - {}
+  - {inner: {state: 0}}
+  - {inner: {state: 2}}
+  - {inner: {state: 0xFFFFFFFF}}
+  - {inner: {up: 0}}
+  - {obj: {phase: 1}}
+  - {obj: {phase: 0}}
