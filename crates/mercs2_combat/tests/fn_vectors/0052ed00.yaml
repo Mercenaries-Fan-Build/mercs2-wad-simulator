@@ -1,0 +1,120 @@
+name: where a launcher aims from and along, 0x52ED00 (FUN_0052ED00, homing::aim_source)
+function: 0x0052ed00
+convention: cdecl
+# The main thread's x87 control word: its callers are the launch 0x52D120 and the aim segment 0x52E580 of the
+# homing pass. The only x87 here is fld/fstp.
+fpu_cw: 0x027F
+# eax = the launcher's row; stack: (weapon, out position, out direction). Runs as the exe's own bytes: 0x52ED00,
+# 0x4350E0 (the handle's generation matches, so no lookup).
+# Replaced by stand-ins poked over the callee:
+#   0x5857E0 (0x17BEC58, the weapon's record): answers [0x1100000].
+#   0x6496B0 (the 0xDF9B90 probe, `ret 4`): answers [0x110000C].
+#   0x688770 (cdecl, [esp+4] = out matrix): copies the 32 bytes at 0x1100200 to the matrix's rows 2 and 3 and
+#     answers [0x1100010].
+#   0x665AF0 (edi = guid, esi = out): copies the 32 bytes at 0x1100220 to the out and answers [0x1100014].
+poke:
+  - {address: 0x005857E0, bytes: "A100001001C3"}
+  - {address: 0x006496B0, bytes: "A10C001001C20400"}
+  - {address: 0x00688770, bytes: "565751BE000210018B7C241083C720B908000000F3A5595F5EA110001001C3"}
+  - {address: 0x00665AF0, bytes: "565751BF000000008BFEBE20021001B908000000F3A5595F5EA114001001C3"}
+# Reaching the branches: the view object with and without a probe hit and with an empty entry; the hardpoint node
+# answering and not; no hardpoint; the transform present and absent; NaN and zero quaternions.
+args:
+  - {name: launcher, kind: in, size: 0x20, reg: eax, fields: [
+      {name: container, offset: 0x10, kind: int, min: 0x01100100, max: 0x01100100},
+      {name: key, offset: 0x14, kind: int, min: 0x6003, max: 0x6003},
+      {name: gen, offset: 0x18, kind: int, min: 5, max: 5},
+      {name: cached, offset: 0x1C, kind: int, min: 0x01100180, max: 0x01100180}]}
+  - {name: weapon, kind: int, min: 0x5001, max: 0x5001}
+  - {name: pos, kind: out, size: 12}
+  - {name: dir, kind: out, size: 12}
+  - name: rwpp
+    kind: global
+    address: 0x01100000
+    size: 4
+    fields: [{name: p, offset: 0, kind: int, min: 0x01100300, max: 0x01100300}]
+  - name: answers
+    kind: global
+    address: 0x0110000C
+    size: 12
+    fields:
+      - {name: idx, offset: 0, kind: int, min: 0, max: 0}
+      - {name: node_ok, offset: 4, kind: int, min: 0, max: 0}
+      - {name: xform_ok, offset: 8, kind: int, min: 1, max: 1}
+  - {name: pool_gen, kind: global, address: 0x01100100, size: 0x50, fields: [{name: g, offset: 0x48, kind: int, min: 5, max: 5}]}
+  - {name: record, kind: global, address: 0x01100180, size: 0x20, fields: [{name: view, offset: 0x1C, kind: int, min: 0, max: 0}]}
+  - name: node
+    kind: global
+    address: 0x01100200
+    size: 0x20
+    fields:
+      - {name: fx, offset: 0x00, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: fy, offset: 0x04, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: fz, offset: 0x08, kind: f32, min: -1, max: 1, default: 0.8}
+      - {name: px, offset: 0x10, kind: f32, min: -80, max: 80, default: 4.0}
+      - {name: py, offset: 0x14, kind: f32, min: -80, max: 80, default: 5.0}
+      - {name: pz, offset: 0x18, kind: f32, min: -80, max: 80, default: 6.0}
+  - name: xform
+    kind: global
+    address: 0x01100220
+    size: 0x20
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -80, max: 80, default: 1.0}
+      - {name: py, offset: 0x04, kind: f32, min: -80, max: 80, default: 2.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -80, max: 80, default: 3.0}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 1.0}
+  - name: rwp
+    kind: global
+    address: 0x01100300
+    size: 0x40
+    fields:
+      - {name: container, offset: 0x00, kind: int, min: 0x01100380, max: 0x01100380}
+      - {name: handle, offset: 0x04, kind: int, min: 0x6004, max: 0x6004}
+      - {name: gen, offset: 0x08, kind: int, min: 5, max: 5}
+      - {name: cached, offset: 0x0C, kind: int, min: 0x01100400, max: 0x01100400}
+      - {name: part, offset: 0x34, kind: int, min: 0x1234, max: 0x1234}
+  - {name: model_gen, kind: global, address: 0x01100380, size: 0x40, fields: [{name: g, offset: 0x30, kind: int, min: 5, max: 5}]}
+  - {name: scene, kind: global, address: 0x01100400, size: 0x40, fields: [{name: model, offset: 0x30, kind: int, min: 0, max: 0}]}
+  # The 0xDF9B90 pool's tables: one row, at the pointer word below.
+  - {name: stride, kind: global, address: 0x00DF9BB0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 1}]}
+  - {name: shift, kind: global, address: 0x00DF9BB4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0}]}
+  - {name: rows, kind: global, address: 0x00DF9BD8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x01100500, max: 0x01100500}]}
+  - {name: pages, kind: global, address: 0x00DF9C00, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x01100504, max: 0x01100504}]}
+  - name: tables
+    kind: global
+    address: 0x01100500
+    size: 8
+    fields:
+      - {name: row0, offset: 0, kind: int, min: 0, max: 0}
+      - {name: page0, offset: 4, kind: int, min: 0x01100510, max: 0x01100510}
+  - {name: entry, kind: global, address: 0x01100510, size: 4, fields: [{name: obj, offset: 0, kind: int, min: 0x01100600, max: 0x01100600}]}
+  - {name: fallback, kind: global, address: 0x00DF9C0C, size: 4, fields: [{name: obj, offset: 0, kind: int, min: 0, max: 0}]}
+  - name: object
+    kind: global
+    address: 0x01100600
+    size: 0x150
+    fields:
+      - {name: px, offset: 0x130, kind: f32, min: -80, max: 80, default: 7.0}
+      - {name: py, offset: 0x134, kind: f32, min: -80, max: 80, default: 8.0}
+      - {name: pz, offset: 0x138, kind: f32, min: -80, max: 80, default: 9.0}
+      - {name: dx, offset: 0x13C, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: dy, offset: 0x140, kind: f32, min: -1, max: 1, default: 1.0}
+      - {name: dz, offset: 0x144, kind: f32, min: -1, max: 1, default: 0.0}
+capture: ["out:pos", "out:dir"]
+cases:
+  - {record: {view: 0x77}}
+  - {record: {view: 0x77}, answers: {idx: -1}}
+  - {record: {view: 0x77}, answers: {idx: -1}, fallback: {obj: 0x01100600}}
+  - {record: {view: 0x77}, entry: {obj: 0}}
+  - {record: {view: 0x77}, object: {px: "nan"}}
+  - {answers: {node_ok: 1}}
+  - {answers: {node_ok: 0}}
+  - {rwp: {part: 0}, answers: {node_ok: 1}}
+  - {answers: {xform_ok: 0}}
+  - {rwp: {part: 0}, xform: {qw: 0.0}}
+  - {rwp: {part: 0}, xform: {qx: "nan"}}
+  - {rwp: {part: 0}, xform: {qx: 0.3, qy: -0.5, qz: 0.2, qw: 0.6}}
+generate: {seed: 3, count: 80, edges: false}
