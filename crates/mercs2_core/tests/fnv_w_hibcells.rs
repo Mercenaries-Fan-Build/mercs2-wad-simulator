@@ -203,10 +203,13 @@ fn chain_slots(pool: &[u8]) -> Vec<SlotFields> {
 /// blocks and the container the moved entry's row comes from. The port keeps a cell's entries in a `Vec` in the chain's
 /// order, and removes with `swap_remove`: the test registers the chain's slots in order (each under its ordinal as key),
 /// removes the entry of the exe's slot with [`HibernationGrid::remove`], and compares the order of what is left (every
-/// slot field, read from the exe's input through the ordinals) with the chain the exe leaves, and the removed entry's
-/// state with the exe's. Not compared, because the port holds nothing of it: the free of an emptied block, the moved entry's
-/// SceneObject block word, the entity's `0xFFF` mark, the free stack and `eax`. Rows where the key is not among the entity's
-/// block's entries (the exe then takes slot `count`) are checked only for the exe's out bytes being untouched.
+/// slot field, read from the exe's input through the ordinals) with the chain the exe leaves. The exe returns the removed
+/// slot's state byte in `eax` (stored at `0x517F2B`, read back at `0x518088` after the `pop edi`): the test compares it
+/// with that slot's input byte. The port's grid takes no arbitrary state byte through its public items, so on the port's
+/// side `remove` is checked only to answer the state the entry holds (0, as registered), not the row's byte. Not compared,
+/// because the port holds nothing of it: the free of an emptied block, the moved entry's SceneObject block word, the
+/// entity's `0xFFF` mark and the free stack. Rows where the key is not among the entity's block's entries (the exe then
+/// takes slot `count`, and writes) are not compared at all: the port's `remove` has no such input.
 #[test]
 fn fn_00517ec0_slot_removal_order() {
     let text = include_str!("fn_vectors/00517ec0.vec");
@@ -244,7 +247,10 @@ fn fn_00517ec0_slot_removal_order() {
             let at = [GRID_ORIGIN + 10.0, 0.0, GRID_ORIGIN + 10.0];
             grid.insert(&Registration { key: ordinal as u32, position: at, distance: 100, rings: f.2, base: f.5, is_static: f.6 }, false);
         }
-        assert!(grid.remove(victim as u32).is_some(), "the victim is registered, case {}", c.index);
+        assert_eq!(support::word_at(&c.outputs[0], 0), u32::from(before[victim].1), "eax is the removed slot's state, case {}", c.index);
+        let held = grid.entry(victim as u32).map(|e| e.state);
+        assert!(held.is_some(), "the victim is registered, case {}", c.index);
+        assert_eq!(grid.remove(victim as u32), held, "remove answers the removed entry's state, case {}", c.index);
         let after_port: Vec<SlotFields> = grid
             .cell_entries(0)
             .iter()
@@ -263,7 +269,7 @@ fn fn_00517ec0_slot_removal_order() {
             moved_rows += 1;
         }
     }
-    assert!(removed_rows > 20 && moved_rows > 10, "rows reach the removal and a move ({removed_rows} removed, {moved_rows} moved, {skipped} not found)");
+    assert_eq!((removed_rows, moved_rows, skipped), (30, 24, 29),"rows compared (removed, of them with a move) and not compared (not found)");
 }
 
 /// `0x005187B0` (`FUN_005187b0`, 114 bytes), whether any of four floats is a NaN (`esi` points at them; the C runtime's
