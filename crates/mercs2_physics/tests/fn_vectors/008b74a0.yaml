@@ -107,4 +107,7 @@ cases:
   - {self: {id0: 3}, input: {tol: -1.0}}
   - {shape_a: {a0x: -1.5, a1x: 0.25}, tf_a: {ay: 0.0}}
   - {tf_a: {ay: 1.1}}
+  # the range boundary by one rounding step: the distance is lim = f32(tol + rA + rB), so the manifold writes only the
+  # first point's normal and w = dist - sumR, which rounds below tol: the point is added, its position never written
+  - {shape_a: {ra: 0.5}, shape_b: {rb: 0.25}, tf_a: {ay: 0.85}}
 generate: {seed: 38, count: 90, edges: true}
