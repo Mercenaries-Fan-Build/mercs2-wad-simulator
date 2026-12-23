@@ -125,8 +125,9 @@ fn fn_0059b3f0_flee_within() {
 /// `0x59BE00`, the whole: three people at three places, one damage message in the damage queue's slot (the exe's own pop and
 /// compactor run over the queue memory the spec lays out), the root run, then each person's record (his "Flee" behaviour's byte
 /// word) and the cooldown compared with the port's `Reactor::react` over the same table and message. Reached: the damage queue's
-/// strong blows (radius pass through `0x59B3F0` and `0x59B4E0`). Not reached by this test, and logged `[unported]` by the port:
-/// the hit ring (`0x59BA60`), the weapon event queue (its own test is `fn_0059bc30_gunfire`), the destroy queue (`0x4B2690`,
+/// strong blows (radius pass through `0x59B3F0` and `0x59B4E0`). Not reached by this test: the hit ring (`0x59BA60`, its own
+/// test is `fn_0059ba60_hit`), the weapon event queue (its own test is `fn_0059bc30_gunfire`), and, logged `[unported]` by
+/// the port, the destroy queue (`0x4B2690`,
 /// `0x431480`), the struck person's "FakeDead" behaviour (`0x5981A0`) and the attacker arm (`0x432740` and what it leads to). The
 /// gate quirk of the attacker arm (slot `+0x14` against the amount) changes only calls this test cannot see, so it is open.
 #[test]
