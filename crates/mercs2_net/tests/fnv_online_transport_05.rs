@@ -1073,6 +1073,29 @@ fn fn_008410d0_start() {
 }
 
 #[test]
+fn fn_008410d0_fail_no_memory() {
+    let v = load(include_str!("fn_vectors/008410d0_fail.vec"), "0x008410D0");
+    for c in &v.cases {
+        let (obj, ringp, inner) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
+        let mut o = with_inner(obj, inner);
+        o.started = obj[9];
+        o.endpoint_addrs = [word(obj, 0x24), word(obj, 0x28)];
+        o.ring_addr = word(ringp, 0);
+        let mut host = Host { blocks: vec![0, 0, 0], ..Host::default() };
+        o.start(&NodePool::default(), &mut ListenerSet::default(), &mut 0, 0, &mut host);
+        let mut want = obj.clone();
+        want[9] = o.started;
+        put(&mut want, 0x24, o.endpoint_addrs[EP24]);
+        put(&mut want, 0x28, o.endpoint_addrs[EP28]);
+        assert_eq!(c.outputs[0], want, "case {} object", c.index);
+        assert_eq!(word(&c.outputs[1], 0), o.ring_addr, "case {} ring", c.index);
+        assert!(o.endpoints == [None, None] && o.ring.is_none(), "case {}", c.index);
+        let want: Vec<Ev> = calls(c, 2, &[&[0, 0]]).into_iter().map(|k| Ev::Allocate(k.words[0])).collect();
+        assert_eq!(host.log, want, "case {} calls", c.index);
+    }
+}
+
+#[test]
 fn fn_008411e0_stop() {
     let v = load(include_str!("fn_vectors/008411e0.vec"), "0x008411E0");
     const LAYOUT: &[&[usize]] = &[&[0, 0], &[0, 0], &[0], &[0]];
