@@ -1,0 +1,41 @@
+# 0x485B90: the water object (eax) gets the reflection target's size, from the view's width and height
+# ([[0xDFC2F8]+0x2B98 / 0x2B9C]) times the float at +0x2BD4, truncated, then divided by 3; then it makes its
+# named textures. The view is the scratch 0x01703000 (image .data). The texture pool lookups answer three scratch
+# entries; the surface calls, 0x482350 and 0x485DA0 are stubbed. 0x824270 (the name hash) runs.
+function: 0x00485B90
+convention: cdecl
+fpu_cw: 0x027F
+mxcsr: 0x1F80
+imports: auto
+poke:
+  - {address: 0x00DFC2F8, bytes: "00307001"}
+  - {address: 0x00CE8D04, bytes: "10000000"}
+  - {address: 0x01176630, bytes: "00000000"}
+stubs:
+  - {name: find, convention: stdcall, at: 0x00873140, args: [{name: pool, reg: eax}, {name: key, bytes: 8}], returns: [0x01700000, 0x01700100, 0x01700200]}
+  - {name: levels, convention: cdecl, at: 0x0085CBD0, args: [{name: width}, {name: height}, {name: depth}, {name: format}], returns: 0}
+  - {name: bytes, convention: cdecl, at: 0x00750970, args: [{name: height, reg: eax}, {name: format}, {name: levels}], returns: 0}
+  - {name: textures, convention: cdecl, at: 0x00482350, args: [{name: wake, reg: esi}], returns: 0}
+  - {name: surfaces, convention: cdecl, at: 0x00485DA0, args: [], returns: 0}
+args:
+  - {name: self, kind: inout, size: 0x9D0,reg: eax, fill: 0xCD, fields: [{name: head, offset: 0x14, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+  - name: view
+    kind: global
+    address: 0x01705B98
+    size: 0x40
+    fields:
+      - {name: width, offset: 0x0, kind: int, default: 1280, min: 0, max: 8192}
+      - {name: height, offset: 0x4, kind: int, default: 720, min: 0, max: 8192}
+      - {name: scale, offset: 0x3C, kind: f32, default: 1.0, min: 0, max: 2}
+capture: ["out:self", "mem:0x01700200:0x60", calls]
+cases:
+  - {view: {width: 1280, height: 720, scale: 1.0}}
+  - {view: {width: 1920, height: 1080, scale: 0.5}}
+  - {view: {width: 1366, height: 768, scale: 0.75}}
+  - {view: {width: 2, height: 3, scale: 1.0}}
+  - {view: {width: -1280, height: -721, scale: 1.0}}
+  - {view: {width: 2147483647, height: 100, scale: 1.0}}
+  - {view: {width: 640, height: 480, scale: "nan"}}
+  - {view: {width: 640, height: 480, scale: "inf"}}
+  - {view: {width: 640, height: 480, scale: "-0"}}
+generate: {seed: 7, count: 40, edges: true}
