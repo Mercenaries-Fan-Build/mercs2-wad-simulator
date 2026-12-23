@@ -1,0 +1,56 @@
+# 0x005F1CC0: the test of an Event.ObjectInSeat registration (vtable 0xBBB40C slot 2).
+# thiscall, `ret 8`: ECX = the registration record, [esp+4] = unused, [esp+8] = the message record.
+# Reads record +0x20/+0x24 (filters), +0x28 (seat mask), +0x29 (action mask), +0x35 (deferred enter); message +0x0C (code),
+# +0x10 (occupant), +0x18 (seat entered), +0x1C (seat left). Writes +0x2C (seat), +0x30 (vehicle).
+# Stubbed: the seat mask test 0x5F1AE0 (here: every seat named is in the mask; 005f1cc0_noseat.yaml: none is), the seat's
+# vehicle lookup 0x648D80 (-1: no vehicle, so the table is not read), the filter test 0x5F8390 (both pass) and the
+# occupant's state lookup 0x538E00 (none: the deferral of an enter to message 17 is not reached).
+# Branches: action mask 15 and not; every message code 0..18; code 17 with and without +0x35; each seat present or absent.
+function: 0x005f1cc0
+name: fn_005f1cc0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: f20, offset: 0x20, kind: int, default: 0x1111}, {name: f24, offset: 0x24, kind: int, default: 0x2222}, {name: f28, offset: 0x28, kind: u8, default: 0xF}, {name: f29, offset: 0x29, kind: u8, default: 1}, {name: f35, offset: 0x35, kind: u8, default: 0}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: msg, kind: in, size: 0x20, fields: [{name: code, offset: 0xC, kind: int, default: 3}, {name: who, offset: 0x10, kind: int, default: 0x77}, {name: into, offset: 0x18, kind: int, default: 0x88}, {name: from, offset: 0x1C, kind: int, default: 0x99}]}
+stubs:
+  - {name: seat_test, convention: stdcall, args: [{name: mask}], returns: 1, at: 0x005F1AE0}
+  - {name: seat_vehicle, convention: stdcall, args: [{name: seat}], returns: 0xFFFFFFFF, at: 0x00648D80}
+  - {name: filter_test, convention: cdecl, args: [{name: filter, reg: eax}, {name: guid, reg: esi}], returns: 1, at: 0x005F8390}
+  - {name: state_row, convention: cdecl, args: [{name: who, reg: eax}], returns: 0, at: 0x00538E00}
+capture: [eax, calls]
+cases:
+  - {}
+  - {ecx: {f29: 1}, msg: {code: 3}}
+  - {ecx: {f29: 2}, msg: {code: 3}}
+  - {ecx: {f29: 2}, msg: {code: 7}}
+  - {ecx: {f29: 1}, msg: {code: 7}}
+  - {ecx: {f29: 4}, msg: {code: 11}}
+  - {ecx: {f29: 8}, msg: {code: 11}}
+  - {ecx: {f29: 5}, msg: {code: 11}}
+  - {ecx: {f29: 10}, msg: {code: 11}}
+  - {ecx: {f29: 1}, msg: {code: 11}}
+  - {ecx: {f29: 2}, msg: {code: 11}}
+  - {ecx: {f29: 7}, msg: {code: 3}}
+  - {ecx: {f29: 7}, msg: {code: 7}}
+  - {ecx: {f29: 5}, msg: {code: 3}}
+  - {ecx: {f29: 5}, msg: {code: 7}}
+  - {ecx: {f29: 10}, msg: {code: 7}}
+  - {ecx: {f29: 15}, msg: {code: 0}}
+  - {ecx: {f29: 15}, msg: {code: 7}}
+  - {ecx: {f29: 0}, msg: {code: 3}}
+  - {ecx: {f29: 1, f35: 1}, msg: {code: 17}}
+  - {ecx: {f29: 1, f35: 0}, msg: {code: 17}}
+  - {ecx: {f29: 2, f35: 1}, msg: {code: 17}}
+  - {ecx: {f29: 3}, msg: {code: 4}}
+  - {ecx: {f29: 3}, msg: {code: 18}}
+  - {ecx: {f29: 3}, msg: {code: 2}}
+  - {ecx: {f29: 1}, msg: {code: 3, into: 0}}
+  - {ecx: {f29: 2}, msg: {code: 7, from: 0}}
+  - {ecx: {f29: 5}, msg: {code: 3, into: 0}}
+  - {ecx: {f29: 15}, msg: {code: 3, into: 0}}
+  - {ecx: {f29: 15}, msg: {code: 7, from: 0}}
+  - {ecx: {f29: 15}, msg: {into: 0, from: 0}}
+  - {ecx: {f29: 10}, msg: {code: 11, from: 0}}
+  - {ecx: {f29: 5}, msg: {code: 11, into: 0}}
