@@ -29,6 +29,9 @@ pub struct PoolRecord {
     pub body: [u32; 5],
     /// `+0x18`: cleared by `0x6C66F0`.
     pub flag_18: u8,
+    /// `+0x1C`: the send priority, a float's bits, stored by `0x6C67B0` and the sweep of `0x6C6280` (`0x6C65DE`) and read by
+    /// the sort `0x6C7030`. Neither `0x6C66F0` nor `0x6C7000` writes it, so it stays with the record.
+    pub priority_bits: u32,
     /// `+0x20`: the cache's `+0x38` word at the time of the take.
     pub field_20: u32,
     /// `+0x24`: cleared by `0x6C66F0`.
@@ -346,11 +349,14 @@ impl TransformCache {
         Some(at as u32)
     }
 
-    /// `0x6C67B0` (`edx` = a record, `xmm0` = a float): stores the float at `edx + 0x1C` (`stored_priority`), looks `record` up
-    /// in the pending array (`+0x20`, count `+0x24`) and appends it when it is absent and the count is below the capacity
-    /// (`+0x28`, a signed compare).
-    pub fn add_pending(&mut self, record: u32, priority: f32, stored_priority: &mut f32) {
-        *stored_priority = priority;
+    /// `0x6C67B0` (`edx` = a record, `xmm0` = a float): stores the float at `edx + 0x1C`, looks `record` up in the pending
+    /// array (`+0x20`, count `+0x24`) and appends it when it is absent and the count is below the capacity (`+0x28`, a
+    /// signed compare).
+    pub fn add_pending(&mut self, record: u32, priority: f32) {
+        match self.pool.get_mut(record as usize) {
+            Some(rec) => rec.priority_bits = priority.to_bits(),
+            None => println!("net state: 0x6C67B0 record {record} is outside the pool: its priority is not stored"),
+        }
         if self.pend.contains(&record) {
             return;
         }
@@ -385,11 +391,14 @@ impl TransformCache {
     /// ([`TransformCache::release_record`]); otherwise the words are its `+4..+0x10` through `0x6654B0` and its `+0x14`.
     /// After each send the last pending handle is copied over the sent one and the count drops by one; the loop's index
     /// still advances over the array as it then stands, past the count when it has fallen below it.
-    pub fn drain_pending(&mut self, priority: &dyn Fn(u32) -> f32, index: &IndexPool, server: bool, host: &mut dyn DrainHost) {
+    pub fn drain_pending(&mut self, index: &IndexPool, server: bool, host: &mut dyn DrainHost) {
         if self.pend.is_empty() {
             return;
         }
-        sort_by_priority(&mut self.pend, priority);
+        // a handle past the pool orders as 0 and is refused below before anything of it is sent
+        let pool = &self.pool;
+        let priority = |h: u32| pool.get(h as usize).map_or(0.0, |r| f32::from_bits(r.priority_bits));
+        sort_by_priority(&mut self.pend, &priority);
         let sends = self.pend.len().min(SENDS_PER_DRAIN);
         let mut count = self.pend.len();
         for i in 0..sends {
@@ -471,16 +480,10 @@ impl TransformCache {
     /// client for another's key and on a server for another player's character, else 1.
     ///
     /// Then every record of the pool with a key and an old stamp gets `+0x18` = 1 and is queued when `+0x25` is set,
-    /// else released; last [`TransformCache::drain_pending`]. `priorities` is the float at `+0x1C` of each record.
+    /// else released; last [`TransformCache::drain_pending`].
     /// `index` is the index pool as the frame starts: its inserts and removals go to the host, and no lookup here reads a
     /// key this call inserted or removed (a container holds a key once).
-    pub fn scan(
-        &mut self,
-        flags: ScanFlags,
-        priorities: &mut [f32; POOL_RECORDS],
-        index: &IndexPool,
-        host: &mut dyn ScanHost,
-    ) {
+    pub fn scan(&mut self, flags: ScanFlags, index: &IndexPool, host: &mut dyn ScanHost) {
         if !(flags.net && flags.flag_75 && flags.flag_8b) {
             return;
         }
@@ -535,14 +538,10 @@ impl TransformCache {
                 handle
             };
             let priority = send_priority(guid, viewers, host);
-            if let Some(stored) = priorities.get_mut(handle as usize) {
-                self.add_pending(handle, priority, stored);
-            }
+            self.add_pending(handle, priority);
         }
-        for (i, stored) in priorities.iter_mut().enumerate() {
-            let Some(rec) = self.pool.get_mut(i) else {
-                break;
-            };
+        for i in 0..self.pool.len().min(POOL_RECORDS) {
+            let rec = &mut self.pool[i];
             if rec.key == 0 || rec.field_20 == self.field_38 {
                 continue;
             }
@@ -550,14 +549,12 @@ impl TransformCache {
             let (key, tag) = (rec.key, rec.tag_25);
             if tag != 0 {
                 let priority = send_priority(key, viewers, host);
-                self.add_pending(i as u32, priority, stored);
+                self.add_pending(i as u32, priority);
             } else {
                 self.release_record(key, index, host);
             }
         }
-        // a handle past the pool orders as 0 here and is then refused by `drain_pending` before anything is sent
-        let priority = |h: u32| priorities.get(h as usize).copied().unwrap_or(0.0);
-        self.drain_pending(&priority, index, flags.server, host);
+        self.drain_pending(index, flags.server, host);
     }
 
     /// `0x6C6A50`: walks the entry array and removes every entry `0x6F9260` answers true for, by copying the last entry over
