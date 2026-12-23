@@ -1,0 +1,28 @@
+# 0x841B10: ecx = the object +4, one word, ret 4. With a handler at object +0x34: the route word of the endpoint at +0x28
+# (slot 1's, +0xEC, when its role +0xC is 1, else slot 0's, +0x78) is looked for among the slots of the endpoint at +0x24
+# below its count; the handler's virtual +0x48 gets (the object, the endpoint of +0x28, the index or -1, the word).
+# Branches: role 0, 1, 2; found, not found; count 0; null handler.
+function: 0x00841B10
+name: fn_00841b10
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}, {name: c}, {name: d}], returns: 0}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x017C8004, max: 0x017C8004, default: 0x017C8004}
+  - {name: a, kind: int, default: 0x11111111}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: ep24, offset: 0x24, kind: int, default: 0x017F0000}, {name: ep28, offset: 0x28, kind: int, default: 0x017E0000}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x48, kind: stub, to: h}]}
+  - {name: e28, kind: global, address: 0x017E0000, size: 0x100, fields: [{name: role, offset: 0xC, kind: int, default: 0}, {name: r0, offset: 0x78, kind: int, default: 0x0AAA}, {name: r1, offset: 0xEC, kind: int, default: 0x0BBB}]}
+  - {name: e24, kind: global, address: 0x017F0000, size: 0x100, fields: [{name: r0, offset: 0x78, kind: int, default: 0x0AAA}, {name: r1, offset: 0xEC, kind: int, default: 0x0BBB}]}
+  - {name: count, kind: global, address: 0x017F7410, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2}]}
+capture: [calls]
+cases:
+  - {}
+  - {e28: {role: 1}}
+  - {e28: {role: 2}}
+  - {e28: {r0: 0x0CCC}}
+  - {count: {n: 0}}
+  - {obj: {h: 0}}
