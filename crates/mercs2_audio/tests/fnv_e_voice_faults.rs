@@ -1,0 +1,190 @@
+//! Faults of the engine's voices, through its public calls: a pause and a stop of one cue (`0x00835680`,
+//! `0x00835720`), a sound whose wave cannot be made (`0x00837830`, `0x00836C70`), when a wave's source is made, and what
+//! is left once every cue has ended.
+//!
+//! The bank is authored here. Its group priorities are the values the shipped soundbanks use.
+
+use mercs2_audio::decks::MusicCues;
+use mercs2_audio::encode::{build_general, CueBodySpec, CueDef, GroupFormSpec, GroupHeadParams, GroupSpec, MultiGroupParams, Pcm16, TablesSpec, WaveSpec};
+use mercs2_audio::multitrack::{MultiTrackCue, Sound, SoundEntry, Track};
+use mercs2_audio::sounddb::SoundDb;
+use mercs2_audio::{AudioEngine, CueHandle, MixerConfig, VoiceId};
+use mercs2_core::glam::Vec3;
+use mercs2_formats::hash::pandemic_hash_m2 as m2;
+
+const BANK: &str = "fnv_e_voice_faults";
+const DT: f32 = 1.0 / 30.0;
+
+/// `(cue name, group priority, loops for ever, positional)`; every wave is 4 s long.
+const CUES: [(&str, f32, bool, bool); 5] = [
+    ("quiet", 0.3, false, false),
+    ("quiet_loop", 0.3, true, false),
+    ("filler_loop", 0.95, true, false),
+    ("speech", 0.98, false, false),
+    ("placed", 0.5, false, true),
+];
+
+fn group(priority: f32, looping: bool, positional: bool) -> GroupSpec {
+    let head = GroupHeadParams {
+        unknown_10: priority,
+        unknown_14: u32::from(positional),
+        min_distance: 10.0,
+        max_distance: 100.0,
+        unknown_20: 1.0,
+        distance_exponent: 1.0,
+        doppler_scale: 1.0,
+    };
+    let form = if looping {
+        let params = MultiGroupParams {
+            byte_2c: 0xFF,
+            selection: 0,
+            byte_2f: 0,
+            unknown_30: 0.0,
+            unknown_34: 0.0,
+            unknown_3c: 0.0,
+            unknown_40: 0.0,
+            word_48: 0,
+            floats_4c: [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            unknown_64: 0.0,
+        };
+        GroupFormSpec::Multi { params, waves: vec![(0, 1.0)] }
+    } else {
+        GroupFormSpec::Single { wave: 0, gain: 1.0, unknown_30: 0.0, weight: 1.0 }
+    };
+    GroupSpec { sound_id: 1, category: "sfx".into(), head, form }
+}
+
+/// A one-track cue playing group `index` at `start_s`.
+fn body(index: usize, start_s: f32) -> CueBodySpec {
+    let sound = Sound {
+        slot: 0,
+        byte_01: 2,
+        byte_02: 2,
+        selection: 1,
+        start_s,
+        entries: vec![SoundEntry { soundbank: m2(BANK), group_index: index as u16, unknown_06: 0, weight: 1.0 }],
+    };
+    CueBodySpec::MultiTrack(MultiTrackCue {
+        byte_10: 0,
+        sound_slots: 1,
+        unknown_18: 1.0,
+        unknown_1c: -1.0,
+        unknown_20: -1.0,
+        unknown_24: 0.0,
+        events: Vec::new(),
+        curves: Vec::new(),
+        tracks: vec![Track { byte_00: 0, unknown_04: -1.0, unknown_08: -1.0, automation: Vec::new(), sounds: vec![sound] }],
+        params: Vec::new(),
+    })
+}
+
+/// An engine holding the bank: the cues of [`CUES`], and `late_loop`, which plays `quiet_loop`'s sound 0.2 s after it
+/// starts.
+fn engine() -> AudioEngine {
+    let groups = CUES.iter().map(|&(_, priority, looping, positional)| group(priority, looping, positional)).collect();
+    let def = |name: &str, body| CueDef { name: name.into(), guid: m2(name), byte_06: 0, gain: 1.0, body };
+    let mut cues: Vec<CueDef> = CUES.iter().enumerate().map(|(i, c)| def(c.0, body(i, 0.0))).collect();
+    cues.push(def("late_loop", body(1, 0.2)));
+    let spec = TablesSpec {
+        name: BANK.into(),
+        hash: m2(BANK),
+        waves: vec![WaveSpec { clip_hash: 1, pcm: Pcm16 { channels: 1, sample_rate: 22050, samples: vec![1000; 22050 * 4] } }],
+        groups,
+        cues,
+    };
+    let enc = build_general(&spec).expect("the bank builds").to_bytes().expect("the bank encodes");
+    let mut eng = AudioEngine::new(MixerConfig { sample_rate: 44100, channels: 2 });
+    eng.set_rng_seed(7);
+    eng.set_sounddb(SoundDb::parse(&enc.sounddb).expect("sounddb"));
+    eng.load_soundbank(&enc.soundbank).expect("soundbank");
+    eng.load_wavebank(&enc.wavebank).expect("wavebank");
+    eng
+}
+
+fn frames(eng: &mut AudioEngine, n: usize) {
+    for _ in 0..n {
+        eng.tick(DT);
+        eng.render(1470);
+    }
+}
+
+fn cue(eng: &mut AudioEngine, name: &str, position: Option<Vec3>) -> CueHandle {
+    eng.cue_sound(m2(name), position).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn voice(eng: &AudioEngine, h: CueHandle) -> Option<VoiceId> {
+    eng.cue_voices(h).first().copied()
+}
+
+/// Whether the cue's sound holds one of the 64 waves.
+fn heard(eng: &AudioEngine, h: CueHandle) -> bool {
+    voice(eng, h).is_some_and(|v| eng.pool.holds_wave(v))
+}
+
+/// No cue, voice, wave or mixer source is left.
+fn assert_nothing_left(eng: &AudioEngine, handles: &[CueHandle]) {
+    assert!(handles.iter().all(|&h| !eng.cue_is_playing(h)), "a cue is still there");
+    assert_eq!(eng.pool.active_count(), 0, "a voice is still in use");
+    assert_eq!(eng.pool.waves_in_use(), 0, "a wave is still held");
+    assert_eq!(eng.mixer.active_sources(), 0, "a source is still attached");
+}
+
+// ---- a stop and then a pause -----------------------------------------------------------------------
+
+/// `0x00835680` writes the pause bit and pauses the wave; it leaves the instance state the stop wrote (`+0x88`). So a
+/// cue stopped and then paused inside its fade goes on fading at the resume.
+#[test]
+fn a_pause_inside_a_stop_fade_resumes_the_fade() {
+    for pause_sound in [false, true] {
+        let mut eng = engine();
+        let h = cue(&mut eng, "quiet_loop", None);
+        frames(&mut eng, 10);
+        eng.stop_sound(h);
+        frames(&mut eng, 1);
+        if pause_sound {
+            eng.pause_sound(h);
+        } else {
+            MusicCues::set_paused(&mut eng, h, true);
+        }
+        frames(&mut eng, 5);
+        MusicCues::set_paused(&mut eng, h, false);
+        frames(&mut eng, 90);
+        assert_nothing_left(&eng, &[h]);
+    }
+}
+
+/// The game's pause takes the object cues, one just stopped among them.
+#[test]
+fn the_game_pause_inside_a_stop_fade_leaves_nothing() {
+    let mut eng = engine();
+    let h = eng.cue_sound_on_object(7, Some(Vec3::ZERO), m2("quiet_loop")).expect("starts");
+    frames(&mut eng, 10);
+    eng.stop_object_cue(7, m2("quiet_loop"));
+    frames(&mut eng, 1);
+    eng.set_game_pause(true);
+    frames(&mut eng, 30);
+    eng.set_game_pause(false);
+    frames(&mut eng, 90);
+    assert_nothing_left(&eng, &[h]);
+}
+
+/// A cue paused, stopped and resumed after the fade's time ends, also when another sound has taken its voice slot since.
+#[test]
+fn a_cue_stopped_while_paused_ends_after_the_resume() {
+    let mut eng = engine();
+    let h = cue(&mut eng, "quiet_loop", None);
+    frames(&mut eng, 10);
+    MusicCues::set_paused(&mut eng, h, true);
+    eng.stop_sound(h);
+    frames(&mut eng, 30);
+    let others: Vec<CueHandle> = (0..400).filter_map(|_| eng.cue_sound(m2("quiet"), None).ok()).collect();
+    frames(&mut eng, 2);
+    MusicCues::set_paused(&mut eng, h, false);
+    frames(&mut eng, 5);
+    assert!(!eng.cue_is_playing(h), "the stopped cue never ends");
+    for o in others {
+        eng.stop_sound(o);
+    }
+    frames(&mut eng, 30);
+    assert_nothing_left(&eng, &[h]);
+}
