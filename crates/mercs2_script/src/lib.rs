@@ -1685,15 +1685,22 @@ pub trait EngineHost {
     }
 
     // ===== Facial animation (`Face.*`). =====
-    /// `Animation.BindFaceAnimSet(guid, set)` / `UnbindFaceAnimSet(guid)` — the bound facial anim set.
-    fn face_bind_anim_set(&mut self, guid: u64, set: Option<&str>) {
+    /// `Animation.BindFaceAnimSet(guid, set)` (`0x5ADA90`): adds the FaceFX set to the actor of the entity's template;
+    /// false unless the actor and the set load.
+    fn face_bind_anim_set(&mut self, guid: u64, set: &str) -> bool {
         let _ = (guid, set);
+        false
     }
-    /// `Animation.PlayFaceAnim`/`PlayFacialExpression(guid, name)` — the current facial anim/expression.
+    /// `Animation.UnbindFaceAnimSet(guid, set)` (`0x5ADC10`): takes the set off that actor; false as for the bind.
+    fn face_unbind_anim_set(&mut self, guid: u64, set: &str) -> bool {
+        let _ = (guid, set);
+        false
+    }
+    /// `Animation.PlayFaceAnim(guid, name)` (`0x5ADDB0`): the facial anim of that name.
     fn face_play(&mut self, guid: u64, name: &str) {
         let _ = (guid, name);
     }
-    /// The current facial expression on a face (empty if none).
+    /// The facial anim a face plays (empty if none).
     fn face_current(&self, guid: u64) -> String {
         let _ = guid;
         String::new()
