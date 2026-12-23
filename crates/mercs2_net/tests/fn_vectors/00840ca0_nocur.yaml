@@ -1,0 +1,20 @@
+# 0x00840CA0 on a stream with no current node (+0xC = 0): nothing copied, +0x18 cleared. World as in 00840ca0.yaml.
+# Branches: with a started word and without.
+function: 0x00840CA0
+name: fn_00840ca0_nocur
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - {name: thisp, kind: ptr, to: st}
+  - {name: dst, kind: out, size: 24}
+  - {name: len, kind: int, default: 4}
+  - {name: st, kind: heap, size: 0x1C, fields: [
+      {name: cur, offset: 0xC, kind: int, default: 0}, {name: pos, offset: 0x10, kind: int, default: 0},
+      {name: word, offset: 0x14, kind: int, default: -1513908495}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: nodes, kind: heap, size: 0x6C}
+capture: ["out:dst", "out:st", "out:nodes"]
+cases:
+  - {}
+  - {st: {pos: 5}, len: 12}
+  - {len: 0}
