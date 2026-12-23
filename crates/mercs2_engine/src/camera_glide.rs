@@ -514,39 +514,48 @@ mod fn_vectors {
     /// `-0.0 - heading`, against [`heading`] and [`yaw_toward`]. The rows cover both zeros, the axes, the quadrant borders,
     /// denormals, infinities, NaNs and eight directions on a float rounding midpoint, where the host's `atan2` gives the
     /// neighbouring float. The CRT call is MSVCR80's from the dump, under the emulator's exact `rcpss`.
-    #[test]
-    fn fn_00714470_atan2_sites() {
-        // (vectors, function, the input index of x, of z)
-        let sites = [
-            (include_str!("../tests/fn_vectors/00714698.vec"), "0x00714698", 32, 0),
-            (include_str!("../tests/fn_vectors/007146df.vec"), "0x007146df", 48, 50),
-            (include_str!("../tests/fn_vectors/00714a80.vec"), "0x00714a80", 6, 8),
-        ];
+    fn atan2_site(text: &str, function: &str, ix: usize, iz: usize) {
+        let v = load(text, function);
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (686, 0));
         let mut bad = Vec::new();
-        for (text, function, ix, iz) in sites {
-            let v = load(text, function);
-            let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
-            assert_eq!((ok.len(), v.cases.len() - ok.len()), (686, 0));
-            let (mut skipped, mut called, mut nans) = (0, 0, 0);
-            for c in ok {
-                let (x, z) = (c.input_f32(ix), c.input_f32(iz));
-                let snan = is_snan(x.to_bits()) || is_snan(z.to_bits());
-                if x == 0.0 && z == 0.0 {
-                    skipped += 1;
-                } else {
-                    called += 1;
-                }
-                nans += usize::from(x.is_nan() || z.is_nan());
-                for (name, got, out) in [("heading", heading(x, z), 0), ("yaw", yaw_toward(x, z), 1)] {
-                    let exe = word(&c.outputs[out], 0);
-                    if !same_float(got, exe, snan) {
-                        bad.push(format!("{function} case {} x {:08x} z {:08x} {name}: rust {:#010x} exe {exe:#010x}", c.index, x.to_bits(), z.to_bits(), got.to_bits()));
-                    }
+        let (mut skipped, mut called, mut nans) = (0, 0, 0);
+        for c in ok {
+            let (x, z) = (c.input_f32(ix), c.input_f32(iz));
+            let snan = is_snan(x.to_bits()) || is_snan(z.to_bits());
+            if x == 0.0 && z == 0.0 {
+                skipped += 1;
+            } else {
+                called += 1;
+            }
+            nans += usize::from(x.is_nan() || z.is_nan());
+            for (name, got, out) in [("heading", heading(x, z), 0), ("yaw", yaw_toward(x, z), 1)] {
+                let exe = word(&c.outputs[out], 0);
+                if !same_float(got, exe, snan) {
+                    bad.push(format!("case {} x {:08x} z {:08x} {name}: rust {:#010x} exe {exe:#010x}", c.index, x.to_bits(), z.to_bits(), got.to_bits()));
                 }
             }
-            assert!(skipped >= 4 && called > 600 && nans > 10, "{function}: {skipped} {called} {nans}");
         }
+        assert!(skipped >= 4 && called > 600 && nans > 10, "{function}: {skipped} {called} {nans}");
         assert!(bad.is_empty(), "{} values differ: {}", bad.len(), bad[..bad.len().min(12)].join("; "));
+    }
+
+    /// The first site: the old pose's forward row.
+    #[test]
+    fn fn_00714698_atan2_old_forward() {
+        atan2_site(include_str!("../tests/fn_vectors/00714698.vec"), "0x00714698", 32, 0);
+    }
+
+    /// The second site: the new pose's forward row.
+    #[test]
+    fn fn_007146df_atan2_new_forward() {
+        atan2_site(include_str!("../tests/fn_vectors/007146df.vec"), "0x007146df", 48, 50);
+    }
+
+    /// The third site: the blended look direction.
+    #[test]
+    fn fn_00714a80_atan2_look() {
+        atan2_site(include_str!("../tests/fn_vectors/00714a80.vec"), "0x00714a80", 6, 8);
     }
 
     /// `0x70C9D0`, the rotation the glide builds from roll, pitch and yaw (`euler`, camera_glide.rs): `Rz(roll) · Rx(pitch) ·
