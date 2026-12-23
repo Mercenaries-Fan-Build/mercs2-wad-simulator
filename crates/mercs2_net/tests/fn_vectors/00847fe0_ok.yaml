@@ -1,0 +1,30 @@
+name: "0x847FE0, the login request's callback for a result with no error"
+function: 0x00847FE0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# As 00847fe0_failed.yaml, but 0x96F8A0 answers 0xFFFFFF00: AL = 0 with every other bit set (the test is `TEST AL,AL`, 0x847FF8).
+# Calls then: 0x401860(array, 16, 6, 0x6CEA50), 0x61C550(edi = 0xBB7158, array, 6, 0), 0x96DAD0 (stubbed: the login service 0x01300100,
+#   whose vtable 0x01301000 holds the stub at slot +0x44) and that slot (name 0x1176460, password 0x1176480, 0); thiscall, its
+#   argument count the caller's frame's (unchecked).
+imports: auto
+stubs:
+  - {name: invoke, convention: stdcall, args: [{name: esi, reg: esi}, {name: edi, reg: edi}, {name: arr, bytes: 96}, {name: count}, {name: flag}], returns: 0, at: 0x0061C550}
+  - {name: elements, convention: stdcall, args: [{name: array}, {name: size}, {name: count}, {name: ctor}], returns: 0, at: 0x00401860}
+  - {name: failed, convention: thiscall, args: [{name: this}], returns: 0xFFFFFF00, at: 0x0096F8A0}
+  - {name: service, convention: cdecl, args: [], returns: 0x01300100, at: 0x0096DAD0}
+  - {name: s44, convention: thiscall, args: [{name: this}, {name: name}, {name: password}, {name: zero}], returns: 0, at: 0x0D200110}
+poke:
+  - {address: 0x01176054, bytes: "00003301"}
+  - {address: 0x0133A884, bytes: "77070000"}
+  - {address: 0x01300100, bytes: "00103001"}
+  - {address: 0x01301044, bytes: "1001200d"}
+args:
+  - {name: result, kind: int, min: 0x01340000, max: 0x01340000, edges: bounded}
+  - {name: extra, kind: int}
+  - {name: object, kind: global, address: 0x01340000, size: 0x24, fields: [{name: status, offset: 0x20, kind: int}]}
+capture: [calls]
+cases:
+  - {result: 0x01340000, object: {status: 0}}
+  - {result: 0x01340000, object: {status: 0xB4}, extra: 5}
+  - {result: 0x01340000, object: {status: -1}, extra: -1}
