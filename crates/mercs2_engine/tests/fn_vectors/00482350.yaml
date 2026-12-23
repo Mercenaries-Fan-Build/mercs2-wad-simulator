@@ -1,0 +1,19 @@
+# 0x482350: the wake object (esi) looks up WaterHeight, WaterHeight2 and WaterNormal by name hash and keeps hash
+# and pool entry; then 0x482510 (run here) does the same for WaterFoamMask and 0x482590 (stubbed) builds the wake
+# profile. The pool lookup answers four scratch entries; 0x873F20 (a load request) is stubbed. 0x824270 runs.
+function: 0x00482350
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x00CE8D04, bytes: "10000000"}
+  - {address: 0x01176630, bytes: "00000000"}
+stubs:
+  - {name: find, convention: stdcall, at: 0x00873140, args: [{name: pool, reg: eax}, {name: key, bytes: 8}], returns: [0x01700000, 0x01700100, 0x01700200, 0x01700300]}
+  - {name: request, convention: stdcall, at: 0x00873F20, args: [{name: pool, reg: eax}, {name: key, bytes: 8}, {name: priority}], returns: 0}
+  - {name: profile, convention: stdcall, at: 0x00482590, args: [{name: wake}], returns: 0}
+args:
+  - {name: self, kind: inout, size: 0x80, reg: esi, fill: 0xCD, fields: [{name: head, offset: 0, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+capture: ["out:self", calls]
+cases:
+  - {self: {head: 0}}
