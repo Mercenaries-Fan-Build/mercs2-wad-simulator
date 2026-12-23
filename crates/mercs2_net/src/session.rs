@@ -42,6 +42,9 @@ pub struct Session {
     /// holds two endpoints of [`crate::transport::Endpoint`]'s class (`+0x24`, `+0x28`). The port does not build it, so
     /// this stays `None`.
     pub connection: Option<Connection>,
+    /// The net mode `[0x17C0BC8]`, a global and not a field of the manager, so the reset `0x6C8A20` leaves it: 1 in the
+    /// image, and `0x6B3010` stores 1 (`0x6B30A2`). Every method that tests `[0x17C0BC8]` reads this.
+    pub net_mode: u32,
     /// `+0xF189`, what `0x6C9700` answers once connected.
     pub server_online: bool,
     /// `+0x1C8`: the manager's records, [`RECORD_SIZE`] bytes each; the count at `+0x1C4` is the length (the reset
@@ -150,11 +153,9 @@ pub struct TransportFields {
 /// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
 pub const RECORD_SIZE: usize = 0xD8;
 
-/// What [`Session::connected`] reads of the transport: its mode `[0x17C0BC8]` (written with
-/// `[0x17C0BC0]` at `0x6B30A2`), `+0x9` and `[+0x3C]+0x24`. The captures hold mode 1, up, state 0.
+/// What [`Session::connected`] reads of the transport: `+0x9` and `[+0x3C]+0x24`. The captures hold up, state 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Connection {
-    pub mode: u32,
     pub up: bool,
     pub state: u32,
 }
@@ -173,6 +174,7 @@ impl Session {
             enabled: true,
             player2_name: String::new(),
             connection: None,
+            net_mode: 1,
             server_online: false,
             records: Vec::new(),
             lobby: Lobby::zeroed(),
@@ -246,12 +248,12 @@ impl Session {
     }
 
     /// `0x6C8DE0` (vtable `+0x14` of the manager, `ecx` = the manager): `+0x158` is set to 1, then back to 0 when
-    /// `net_flag` (`[0x17C0BC0]`) is 0. When it is not 0 and `net_mode` (`[0x17C0BC8]`) is 1 the exe goes on to
+    /// `net_flag` (`[0x17C0BC0]`) is 0. When it is not 0 and [`net_mode`](Self::net_mode) is 1 the exe goes on to
     /// `0x6C8EE0` and posts the event with type `0x44` through `0x4BDE40`; neither is ported, each is one
     /// `[unported]` line here, and the return value says whether the exe makes those calls.
-    pub fn refresh_enabled(&mut self, net_flag: u32, net_mode: u32) -> bool {
+    pub fn refresh_enabled(&mut self, net_flag: u32) -> bool {
         self.enabled = net_flag != 0;
-        let goes_on = net_flag != 0 && net_mode == 1;
+        let goes_on = net_flag != 0 && self.net_mode == 1;
         if goes_on {
             println!("[unported] 0x006C8EE0 network manager hook run by 0x6C8DE0");
             println!("[unported] 0x004BDE40 post of event 0x44 by 0x6C8DE0");
@@ -261,7 +263,7 @@ impl Session {
 
     /// `0x6C96C0`: `[0xDFBD74]` (`net_enabled`), `+0x158`, and a transport in mode 1 that is up in state 2.
     pub fn connected(&self, net_enabled: bool) -> bool {
-        net_enabled && self.enabled && self.connection.is_some_and(|c| c.mode == 1 && c.up && c.state == 2)
+        net_enabled && self.net_mode == 1 && self.enabled && self.connection.is_some_and(|c| c.up && c.state == 2)
     }
 
     /// `0x6C9700`: `+0xF189` when [`connected`](Self::connected), else false.
@@ -417,7 +419,7 @@ pub(crate) fn c_str(b: &[u8]) -> &[u8] {
 
 impl Session {
     /// [`connected`](Self::connected) with `[0xDFBD74]` from the host: `[0xDFBD74]` set, `+0x158` set, the transport present,
-    /// in mode 1 (`[0x17C0BC8]`, [`Connection::mode`]), up, and its state 2: the guard of `0x6C9E00`, `0x6CA330` and
+    /// up and in state 2, with [`net_mode`](Self::net_mode) 1: the guard of `0x6C9E00`, `0x6CA330` and
     /// their neighbours.
     pub(crate) fn ready(&self, host: &mut dyn NetHost) -> bool {
         let net_enabled = host.load(0xDFBD74, 1) & 0xFF != 0;
@@ -432,21 +434,21 @@ impl Session {
     /// `0x6C9750` (vtable `0xBCFEB0`+`0x60`, `ret 4`, the stack word unused): with `[0x17C0BC8]` == 1 posts the event `0x50`
     /// through `0x4BDDA0`.
     pub fn post_event_50(&self, host: &mut dyn NetHost) {
-        if host.load(0x17C0BC8, 4) == 1 {
+        if self.net_mode == 1 {
             host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x50)])]);
         }
     }
 
     /// `0x6C9780`: as [`post_event_50`](Self::post_event_50) with the event `0x51`.
     pub fn post_event_51(&self, host: &mut dyn NetHost) {
-        if host.load(0x17C0BC8, 4) == 1 {
+        if self.net_mode == 1 {
             host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x51)])]);
         }
     }
 
     /// `0x6C9DD0` (`ret 4`, the stack word unused): with `[0x17C0BC8]` == 1 stores 0 in `+0x164` and 1 in `+0x15B`.
-    pub fn clear_timer(&mut self, host: &mut dyn NetHost) {
-        if host.load(0x17C0BC8, 4) == 1 {
+    pub fn clear_timer(&mut self) {
+        if self.net_mode == 1 {
             self.lobby.field_164 = 0;
             self.lobby.flag_15b = 1;
         }
@@ -511,7 +513,7 @@ impl Session {
     /// Then `+0x15C` is 0 and `+0x160` is `[0x17C0DF4]` as a float. `0x6C8EE0` is not ported; the transport the exe re-reads
     /// after it is the port's own.
     pub fn lobby_tick(&mut self, host: &mut dyn NetHost) {
-        if host.load(0x17C0BC8, 4) != 1 {
+        if self.net_mode != 1 {
             return;
         }
         if self.connection.is_some_and(|c| !c.up) {
@@ -557,7 +559,7 @@ impl Session {
     /// `+0xF0E5` (`strncpy`), calls `0x615680` (nine stack words, the string `0xBCFCD0` = "connectingToGame") and, when it
     /// answers non-zero, stores 0 in `[0x1175FE4]`; `+0x164` is the constant at `0xB977CC` (`0x41700000`, 15.0).
     pub fn join_by_name(&mut self, host: &mut dyn NetHost, name: &[u8]) {
-        if host.load(0x17C0BC8, 4) != 1 {
+        if self.net_mode != 1 {
             return;
         }
         if !self.ready(host) {
@@ -604,7 +606,7 @@ impl Session {
     /// (`eax` = the object, the transport, 2) and, when it answers non-zero, the object's virtual `+0x28`, which fills a
     /// buffer ([`NetHostFill::call_fill`]), and `0x4B8A90` with `eax` and `edx` both the buffer's second string and 2.
     pub fn host_game<H: NetHostFill>(&mut self, host: &mut H, record: &[u8; 0xCC]) {
-        if host.load(0x17C0BC8, 4) != 1 {
+        if self.net_mode != 1 {
             return;
         }
         self.lobby.record_78 = *record;
@@ -828,7 +830,7 @@ impl Session {
     /// it calls `0x6C9640` (`eax` = the manager) and, with `[inner+8]` set and the inner state 2, sets the transport's `+0x1C` to 8
     /// and calls `0x844F60` (`eax` = inner + `0x38`).
     pub fn quick_match(&mut self, host: &mut dyn NetHost) {
-        if host.load(0x17C0BC8, 4) != 1 {
+        if self.net_mode != 1 {
             if Session::ask(host, 0xBF65_8231, 0x8CB3_EF6B, 0xBC_FD10, 0x4C75_712E) {
                 host.store(0x117_5FE4, 0x22);
             }
@@ -1283,14 +1285,14 @@ mod tests {
         assert_eq!(s.player_count(), 0);
         assert!(!s.online(true), "no transport");
         s.server_online = true;
-        s.connection = Some(Connection { mode: 1, up: true, state: 0 });
-        assert!(!s.online(true), "the captures' transport: mode 1, up, state 0");
-        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.connection = Some(Connection { up: true, state: 0 });
+        assert!(!s.online(true), "the captures' transport: up, state 0");
+        s.connection = Some(Connection { up: true, state: 2 });
         assert!(s.online(true));
         assert!(!s.online(false));
-        s.connection = Some(Connection { mode: 0, up: true, state: 2 });
+        s.net_mode = 0;
         assert!(!s.online(true));
-        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.net_mode = 1;
         s.enabled = false;
         s.player2_name = "x".into();
         assert!(!s.online(true));
