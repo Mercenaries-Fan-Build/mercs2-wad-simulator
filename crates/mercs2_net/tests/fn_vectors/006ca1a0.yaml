@@ -1,0 +1,48 @@
+name: network manager optimatch start, 0x6CA1A0 (Session::start_optimatch)
+function: 0x006ca1a0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ecx = manager + 0x14 (0x14CF23C), the stack word unused. Guard: [0xDFBD74], [0x17C0BC8] == 1, byte ecx+0x144 (+0x158),
+# transport ecx+0x130 (+0x144), byte +9, [[+0x3C]+0x24] == 2. With byte [inner+8]: [transport+0x1C] = 4, byte [inner+0xE8] = 0,
+# 0x96DAC0 (here answering the constant 0x14D8000, whose vtable pointer is g_obj), its slot +0x3C, whose answer's slot +0x58.
+# Then 0x4BDD10(esi = event {0x51BFF7B1, ?, 0, 0}), byte/dword [[0x1175FB0]+0xD/+0x10] = 0, bytes p+0xEBC+0xE80*k = 1 for
+# k < word[p+0x2B90]-1 with p = [0xDFC2F8] (counts 0..3 here), byte [[0x117634C]+4] = byte [0x1175BFF].
+stubs:
+  - {name: core, convention: cdecl, args: [], returns: 0x014D8000, at: 0x0096DAC0}
+  - {name: get, convention: thiscall, args: [{name: obj}], returns: 0x014D8100}
+  - {name: go, convention: thiscall, args: [{name: obj}], returns: 0}
+  - {name: post, convention: cdecl, args: [{name: ev, reg: esi, bytes: 16}], returns: 0, at: 0x004BDD10}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg0, kind: int, edges: none}
+  - {name: vt, kind: heap, size: 0x80, fields: [{name: s3c, offset: 0x3C, kind: stub, to: get}]}
+  - {name: vt2, kind: heap, size: 0x80, fields: [{name: s58, offset: 0x58, kind: stub, to: go}]}
+  - {name: g_obj, kind: global, address: 0x014D8000, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: vt}]}
+  - {name: g_obj2, kind: global, address: 0x014D8100, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: vt2}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: ph, offset: 0x1C, kind: int, default: 7}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x100, fields: [{name: rdy, offset: 8, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}, {name: e8, offset: 0xE8, kind: u8, default: 0xAA}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: ui, kind: heap, size: 0x20, fill: 0xAA}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ui}]}
+  - {name: players, kind: heap, size: 0x3000, fields: [{name: n, offset: 0x2B90, kind: u16, min: 0, max: 3, edges: bounded, default: 3}]}
+  - {name: g_players, kind: global, address: 0x00DFC2F8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: players}]}
+  - {name: box, kind: heap, size: 8, fill: 0xAA}
+  - {name: g_box, kind: global, address: 0x0117634C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: box}]}
+  - {name: g_bff, kind: global, address: 0x01175BFF, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0x5C}]}
+capture: ["out:trn", "out:stt", "out:ui", "out:players", "out:box", calls]
+cases:
+  - {}
+  - {stt: {rdy: 0}}
+  - {players: {n: 0}}
+  - {players: {n: 1}}
+  - {players: {n: 2}}
+  - {g_net: {v: 0}}
+  - {g_mode: {v: 0}}
+  - {g_en: {v: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
