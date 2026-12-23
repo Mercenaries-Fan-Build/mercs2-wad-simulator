@@ -1,0 +1,74 @@
+# FUN_005C8900 (pc-v10, 0x5C8900..0x5C8A4D): `Net.SendEvent_RevivePlayer(n)`. With [0xDFBD74] zero it pushes true and
+# reads nothing. Else a failed integer read (0x59F820) pushes nil. It takes player n's object (0x6CDAF0(n), +0x20; with
+# no such player, or no object, that of the first local player, 0x6CD960(0), both run as code over the table below),
+# reads its transform (0x665AF0, run as code; its hash probe 0x6496B0 is stubbed to find row 0 of the table set up
+# here), builds {0x17, n's low byte, x, y, z} (0x3C bytes) and, with more than one player (0x6CDAC0), calls 0x6BA020
+# (edi = n; the record). True is pushed.
+function: 0x005c8900
+name: fn_005c8900
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: transform_row
+    convention: thiscall
+    args:
+      - {name: table}
+      - {name: object}
+    returns: 0
+    at: 0x006496b0
+  - name: send
+    convention: stdcall
+    args:
+      - {name: player, reg: edi}
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006ba020
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 1, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: pcount, kind: global, address: 0x00df9ba8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 2, edges: none}]}
+  - {name: pmask, kind: global, address: 0x00df9bb0, size: 8, fields: [{name: m, offset: 0, kind: int, default: 4, edges: none}, {name: stride, offset: 4, kind: u16, default: 4, edges: none}, {name: shift, offset: 6, kind: u8, default: 8, edges: none}]}
+  - {name: pages, kind: global, address: 0x00df9c00, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: page}]}
+  - {name: page, kind: heap, size: 0x10, fields: [{name: p, offset: 0, kind: ptr, to: ents}]}
+  - {name: ents, kind: heap, size: 0x10, fields: [{name: a, offset: 0, kind: ptr, to: p0}, {name: b, offset: 4, kind: ptr, to: p1}]}
+  - {name: p0, kind: heap, size: 0x60, fields: [{name: obj, offset: 0x20, kind: int, default: 0x00AAA000, edges: none}, {name: num, offset: 0x2c, kind: int, default: 0, edges: none}, {name: id, offset: 0x30, kind: int, default: 1, edges: none}, {name: away, offset: 0x58, kind: u8, default: 0, edges: none}]}
+  - {name: p1, kind: heap, size: 0x60, fields: [{name: obj, offset: 0x20, kind: int, default: 0x00BBB000, edges: none}, {name: num, offset: 0x2c, kind: int, default: 1, edges: none}, {name: id, offset: 0x30, kind: int, default: 1, edges: none}, {name: away, offset: 0x58, kind: u8, default: 1, edges: none}]}
+  # 0x665AF0's table: row index array, mask, stride, shift and pages; row 0 is `at`
+  - {name: rows, kind: global, address: 0x00df9cd8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: index}]}
+  - {name: index, kind: heap, size: 0x10}
+  - {name: rmask, kind: global, address: 0x00df9cb0, size: 8, fields: [{name: m, offset: 0, kind: int, default: 1, edges: none}, {name: stride, offset: 4, kind: u16, default: 0x30, edges: none}, {name: shift, offset: 6, kind: u8, default: 0, edges: none}]}
+  - {name: rpages, kind: global, address: 0x00df9d00, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: rpage}]}
+  - {name: rpage, kind: heap, size: 0x10, fields: [{name: p, offset: 0, kind: ptr, to: at}]}
+  - {name: at, kind: heap, size: 0x30, fields: [{name: x, offset: 0, kind: f32, default: 11.5}, {name: y, offset: 4, kind: f32, default: -22.25}, {name: z, offset: 8, kind: f32, default: 33.75}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: f32, default: 1.0}
+      - {name: t1, offset: 4, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {}
+  - {gate: {b74: 255}, stk: {v1: 0.0}}
+  - {stk: {t1: 1}}
+  - {stk: {v1: 257.0}}
+  - {stk: {v1: -1.0}}
+  # no such player: the first local one, then the second local one, then none
+  - {stk: {v1: 5.0}}
+  - {stk: {v1: 5.0}, p0: {away: 1}, p1: {away: 0}}
+  - {stk: {v1: 5.0}, p0: {away: 1}}
+  # player 1 with no object
+  - {p1: {obj: 0}}
+  - {p1: {obj: 0}, p0: {obj: 0}}
+  - {p1: {id: -1}}
+  - {pcount: {v: 0}}
