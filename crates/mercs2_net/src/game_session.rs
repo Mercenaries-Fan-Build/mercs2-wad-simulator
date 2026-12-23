@@ -292,6 +292,129 @@ pub fn pose_reset(host: &mut dyn PoseHost, rec: &mut PoseRecord) {
     rec.bytes[0xC] = (rec.bytes[0xC] & 0x81) | 1;
 }
 
+/// What `0x6D1070` reads of the object in `eax`: the byte `+4` and the word `+0x84`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoseSource {
+    pub byte4: u8,
+    pub word84: u32,
+}
+
+/// What `0x6D1070` reads of the actor its row names: the word `+0x1E0`, the bytes `+0x224` and `+0x2F4`, and the float
+/// `+0x17C`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActorState {
+    pub word1e0: u32,
+    pub byte224: u8,
+    pub byte2f4: u8,
+    pub float17c: f32,
+}
+
+/// What `0x6D1070` calls besides the packers, one method per callee at the callee's address.
+pub trait PoseActorHost: PoseHost {
+    /// `0x5857E0` on the pool `0x17BF9C8`: the u16 `+0x3C` of the handle's row, `None` without one.
+    fn row_17bf9c8(&mut self, handle: u32) -> Option<u16>;
+    /// `0x5857E0` on the pool `0x17BF888`: the word `+0` of the handle's row (the actor, 0 for none), `None` without a row.
+    fn row_17bf888(&mut self, handle: u32) -> Option<u32>;
+    /// The actor's vtable slot `+0xE0`: its kind.
+    fn actor_kind(&mut self, actor: u32) -> i32;
+    /// The fields of the actor [`ActorState`] names.
+    fn actor_state(&mut self, actor: u32) -> ActorState;
+    /// The actor's vtable slot `+0x3C`: its position.
+    fn actor_position(&mut self, actor: u32) -> [f32; 3];
+    /// The actor's vtable slot `+0x4C`: its velocity.
+    fn actor_velocity(&mut self, actor: u32) -> [f32; 3];
+    /// `0x6CD880` (`edi` = the handle): whether it is a player's character.
+    fn is_player_character_6cd880(&mut self, handle: u32) -> bool;
+    /// `0x665AF0` (`edi` = the handle, `esi` = the transform out): the handle's position, `None` when it answers false.
+    fn position_665af0(&mut self, handle: u32) -> Option<[f32; 3]>;
+    /// `0x423DC0` (`eax` = the handle, `esi` = the table `0xDF9990`): the word `+4` of the row the table names for the
+    /// handle, `None` when the table's word is 0.
+    fn name_hash_423dc0(&mut self, handle: u32) -> Option<u32>;
+}
+
+/// `0xBBC7EC`: the value the actor's float `+0x17C` has to exceed for its velocity to be packed.
+pub const POSE_VELOCITY_THRESHOLD: f32 = 0.25;
+
+/// The bits of the flag byte `+0xC` a handle's name hash sets: the hash, the bits cleared first and the bits set.
+const POSE_NAME_FLAGS: [(u32, u8, u8); 8] = [
+    (0x3536_5D24, 0x40, 0x38),
+    (0x1E5B_33F7, 0x50, 0x28),
+    (0x4039_91E8, 0x20, 0x58),
+    (0x42C9_6259, 0x00, 0x78),
+    (0x67EA_AA1B, 0x30, 0x48),
+    (0xB983_2CE2, 0x10, 0x68),
+    (0xC888_6020, 0x70, 0x08),
+    (0xFC8D_859D, 0x60, 0x18),
+];
+
+/// `0x6D1070` (`eax` = `source`, `ecx` = `handle`, `ret 8`: the record and a player index, of which `anchor` is the index's
+/// three floats at `0x179C800`): fills the pose record. After [`pose_reset`], a `source` with bit 4 of `+0x84` and bit 5 or
+/// 7 of `+4` ends there. Bit 1 of the flag byte `+0xC` takes bit 7 of the `0x17BF9C8` row's `+0x3C`. An actor of kind 1
+/// sets bit 0 when any of its three flags is set (and nothing more is written), else gives its position, sets bit 2 when its
+/// float `+0x17C` exceeds [`POSE_VELOCITY_THRESHOLD`] and then has its velocity packed into `+8`. Without such an actor a
+/// player's character gives the position `0x665AF0` answers (false here when it answers false) and clears bit 0; any other
+/// handle sets bit 0. The position less `anchor` is packed into `+0` (out of range sets bit 0), and the handle's name hash
+/// sets bits 3..6 of the flag byte. Returns false only when `0x665AF0` does.
+pub fn pose_from_handle(
+    host: &mut dyn PoseActorHost,
+    record: &mut PoseRecord,
+    source: PoseSource,
+    handle: u32,
+    anchor: &[f32; 3],
+) -> bool {
+    pose_reset(host, record);
+    if source.word84 & 0x10 != 0 && source.byte4 & 0xA0 != 0 {
+        return true;
+    }
+    if let Some(word) = host.row_17bf9c8(handle) {
+        let bit = ((word >> 7) as u8 & 1) << 1;
+        record.bytes[0xC] = (record.bytes[0xC] & !2) | bit;
+    }
+    let mut actor = None;
+    if let Some(a) = host.row_17bf888(handle) {
+        if a != 0 && host.actor_kind(a) == 1 {
+            actor = Some(a);
+        }
+    }
+    let position = if let Some(a) = actor {
+        let state = host.actor_state(a);
+        let flagged = state.word1e0 != 0 || state.byte224 != 0 || state.byte2f4 != 0;
+        record.bytes[0xC] = (record.bytes[0xC] & !1) | u8::from(flagged);
+        if flagged {
+            return true;
+        }
+        let position = host.actor_position(a);
+        let fast = state.float17c > POSE_VELOCITY_THRESHOLD;
+        record.bytes[0xC] = (record.bytes[0xC] & !4) | (u8::from(fast) << 2);
+        if fast {
+            let velocity = host.actor_velocity(a);
+            pose_velocity_pack(host, &velocity, &mut record.bytes[8..]);
+        }
+        position
+    } else {
+        if !host.is_player_character_6cd880(handle) {
+            record.bytes[0xC] |= 1;
+            return true;
+        }
+        let Some(position) = host.position_665af0(handle) else {
+            return false;
+        };
+        record.bytes[0xC] &= !1;
+        position
+    };
+    let delta_ok = pose_position_pack(host, &position, anchor, &mut record.bytes[0..8]);
+    if !delta_ok {
+        record.bytes[0xC] |= 1;
+        return true;
+    }
+    if let Some(hash) = host.name_hash_423dc0(handle) {
+        if let Some(&(_, clear, set)) = POSE_NAME_FLAGS.iter().find(|(h, _, _)| *h == hash) {
+            record.bytes[0xC] = (record.bytes[0xC] & !clear) | set;
+        }
+    }
+    true
+}
+
 /// `0x6D1620` (`eax` = the record): [`pose_reset`], clears the low four bits of the u16 at `+0x1C`, writes the byte
 /// `trunc(floor(127.5))` (`0x7F`; `floor` = `0x407840`, `fistp` with the truncating control word) to `+0x19`, `+0x1A` and
 /// `+0x1B`, and packs a zero position into `+0x11`.
