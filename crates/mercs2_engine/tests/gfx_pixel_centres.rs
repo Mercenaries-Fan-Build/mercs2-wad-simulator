@@ -21,10 +21,14 @@ fn square(lo: f32, hi: f32, paint: Paint) -> Draw {
 
 /// The red channel of each pixel of `items` drawn over black.
 fn render(items: Vec<Item>) -> Vec<u8> {
-    let twips = SIDE as i32 * 20;
-    let def = std::rc::Rc::new(MovieDef { stage: [0, twips, 0, twips], ..MovieDef::default() });
+    render_on([SIDE, SIDE], items)
+}
+
+/// [`render`] on a target and stage of `width` by `height` pixels.
+fn render_on([width, height]: [usize; 2], items: Vec<Item>) -> Vec<u8> {
+    let def = std::rc::Rc::new(MovieDef { stage: [0, width as i32 * 20, 0, height as i32 * 20], ..MovieDef::default() });
     let draw = FlashDraw { def, items, place: FULL_TARGET, angle: 0.0 };
-    let size = [SIDE as u32; 2];
+    let size = [width as u32, height as u32];
     let rgba = render_to_rgba(std::slice::from_ref(&draw), &mut NoImages, &[], &[FrontLayer::Flash(0)], size, [0.0, 0.0, 0.0, 1.0])
         .expect("render");
     rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect()
@@ -45,6 +49,19 @@ fn expect_square(red: &[u8], covered: std::ops::Range<usize>) {
 fn a_shape_covers_the_pixels_direct3d_9_gives_it() {
     let white = Paint::Solid([255; 4]);
     expect_square(&render(vec![Item::Draw(square(3.75, 8.25, white))]), 4..9);
+}
+
+/// The move is half a pixel on each axis of a target whose sides differ.
+#[test]
+fn each_axis_moves_by_half_of_its_own_pixel() {
+    let (width, height) = (4 * SIDE, SIDE);
+    let red = render_on([width, height], vec![Item::Draw(square(3.75, 8.25, Paint::Solid([255; 4])))]);
+    for y in 0..height {
+        for x in 0..width {
+            let want = if (4..9).contains(&x) && (4..9).contains(&y) { 255 } else { 0 };
+            assert_eq!(red[y * width + x], want, "pixel ({x}, {y})");
+        }
+    }
 }
 
 #[test]
