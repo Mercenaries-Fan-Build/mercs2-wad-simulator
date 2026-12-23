@@ -1779,6 +1779,11 @@ fn test_proximity(host: &dyn crate::EngineHost, filter: u64, rec: &mut Proximity
         return answer;
     }
     candidates.retain(|&g| host.object_physics_owner_links(g).is_some());
+    if candidates.is_empty() {
+        // The exe skips them too; the line shows an object the port gives no owner.
+        answer.unanswered = Some("no watched object has a physics owner (0x00432740)");
+        return answer;
+    }
     let passes = |g: u64| host.object_filter_eval(filter, g);
     let riders = |g: u64| host.vehicle_riders(g, "dgcp");
     let list = |g: u64, found: &mut Vec<u64>| {
