@@ -110,7 +110,7 @@ fn inverse(axes: &Axes, t: V3) -> (Axes, V3) {
 }
 
 /// `0x4194F0`: the ragdoll joint of `j` between body A and body B.
-fn ragdoll_joint(j: &JointRecord, a: &Motion, b: &Motion) -> Ragdoll {
+pub(super) fn ragdoll_joint(j: &JointRecord, a: &Motion, b: &Motion) -> Ragdoll {
     let (ra, rb) = (axes_of(a), axes_of(b));
     let (inv, inv_t) = inverse(&rb, origin_of(b));
     let into_b = |v: V3| rotate(&inv, rotate(&ra, v));
@@ -128,7 +128,7 @@ fn ragdoll_joint(j: &JointRecord, a: &Motion, b: &Motion) -> Ragdoll {
 }
 
 /// `0x418760` with limits (`+0x5C` set): the hinge of `j`, about its axis negated.
-fn hinge_joint(j: &JointRecord, a: &Motion, b: &Motion) -> LimitedHinge {
+pub(super) fn hinge_joint(j: &JointRecord, a: &Motion, b: &Motion) -> LimitedHinge {
     let (ra, rb) = (axes_of(a), axes_of(b));
     let (ta, tb) = (origin_of(a), origin_of(b));
     let mut h = LimitedHinge::new();
