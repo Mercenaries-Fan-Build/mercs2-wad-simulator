@@ -112,19 +112,28 @@
 //! The vectors file gains header lines only; no row changes. `# imports: <name>=<model|library> …` lists the
 //! models and libraries the spec made available; `# libraries:` gives each mapped module's name, base, size and
 //! sha256 and where it came from; `# via: <cases> | <what>` says which cases used which model, TLS or thread-block
-//! word, allocator block or slot; `# nan: <cases> | <kind>@<address>` marks cases that met one of the three places
+//! word, allocator block or slot; `# nan: <cases> | <kind>@<address>` marks cases that met a place where
 //! the emulator differs from a processor (below).
 //!
 //! # Where the emulator is not the processor
 //!
-//! Unicorn is QEMU's model of the x86. Three cases differ from what Intel's manual says a processor does; the
-//! harness does not patch the arithmetic, it marks the row:
+//! Unicorn is QEMU's model of the x86. In the cases below it differs from what Intel's manual says a processor does,
+//! or the manual does not say; the harness does not patch the arithmetic, it marks the row:
 //!
 //! * `x87-snan-load`: `fld m32` / `fld m64` of a signalling NaN. The emulator keeps the bits; a processor quiets it.
 //! * `sse-two-nans`: an SSE arithmetic instruction whose two operands are both NaN with different payloads. The
 //!   emulator keeps the larger significand (the x87 rule); the manual says SSE keeps the first operand.
-//! * `x87-nan-tie`: an x87 arithmetic instruction whose two operands are NaNs with the same significand and
-//!   opposite signs. The emulator keeps the one with the sign clear; no hardware run has confirmed it.
+//! * `x87-nan-tie`: an x87 instruction of two operands (add, subtract, multiply, divide, `fpatan`, `fscale`, `fyl2x`,
+//!   `fyl2xp1`, `fprem`, `fprem1`) whose two operands are NaNs with the same significand and opposite signs. The manual's
+//!   rule (the larger significand) does not decide it, and no hardware run has confirmed what the emulator does.
+//! * `sse-nan-tie`: an SSE add, subtract, multiply or divide (`ss`, `sd`, `ps`, `pd`, register or memory) of two NaNs
+//!   with the same significand where the first operand (the destination) is negative and the second positive. The
+//!   manual says SSE keeps the first operand; the emulator keeps the positive one. With the first positive the two
+//!   agree and there is no mark. `min`/`max` return the second operand in the emulator as on a processor: no mark.
+//! * `x87-nan-sign`: `fpatan`, `fscale` (the emulator returns `st1`), `fyl2x`, `fyl2xp1` (`st0`), `fprem`, `fprem1`
+//!   (the positive default NaN) of two quiet NaNs, when that has the other sign than the larger significand's operand.
+//!
+//! Not watched: the SSE3 `addsubps`/`haddps`/`hsubps` family, which the emulator treats as it does `addps`.
 //!
 //! A marked row is not evidence. [`mercs2_formats::fn_vectors::Vectors::marks`] returns the marks of a case.
 
@@ -1077,25 +1086,44 @@ pub fn run_recorder<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// the three places the emulator is not the processor
+// the places the emulator is not the processor
 
 /// What an instruction can be marked for, decided once per address.
 #[derive(Clone, Debug)]
 pub enum Watch {
     None,
     X87Load { mem: Instruction, bytes: u8 },
-    Sse { insn: Instruction, lanes: u8, width: u8 },
+    /// `keeps_first`: of two NaNs the processor returns the first operand (`min`/`max` return the second).
+    Sse { insn: Instruction, lanes: u8, width: u8, keeps_first: bool },
     X87Arith { insn: Instruction },
+    /// An x87 instruction of `st0` and `st1` outside the basic arithmetic; `keeps` is the NaN the emulator returns.
+    X87Pair { keeps: Keeps },
+}
+
+/// Which of two quiet NaNs the emulator returns for an [`Watch::X87Pair`] instruction, as the harness's tests observe it.
+#[derive(Clone, Copy, Debug)]
+pub enum Keeps {
+    St0,
+    St1,
+    /// Neither: the positive default NaN (`fprem`, `fprem1`).
+    Positive,
 }
 
 pub fn classify(insn: &Instruction) -> Watch {
     use Mnemonic::*;
     match insn.mnemonic() {
         Fld if insn.op0_kind() == OpKind::Memory && matches!(insn.memory_size().size(), 4 | 8) => Watch::X87Load { mem: *insn, bytes: insn.memory_size().size() as u8 },
-        Addss | Subss | Mulss | Divss | Minss | Maxss => Watch::Sse { insn: *insn, lanes: 1, width: 4 },
-        Addsd | Subsd | Mulsd | Divsd | Minsd | Maxsd => Watch::Sse { insn: *insn, lanes: 1, width: 8 },
-        Addps | Subps | Mulps | Divps | Minps | Maxps => Watch::Sse { insn: *insn, lanes: 4, width: 4 },
-        Addpd | Subpd | Mulpd | Divpd | Minpd | Maxpd => Watch::Sse { insn: *insn, lanes: 2, width: 8 },
+        Addss | Subss | Mulss | Divss => Watch::Sse { insn: *insn, lanes: 1, width: 4, keeps_first: true },
+        Minss | Maxss => Watch::Sse { insn: *insn, lanes: 1, width: 4, keeps_first: false },
+        Addsd | Subsd | Mulsd | Divsd => Watch::Sse { insn: *insn, lanes: 1, width: 8, keeps_first: true },
+        Minsd | Maxsd => Watch::Sse { insn: *insn, lanes: 1, width: 8, keeps_first: false },
+        Addps | Subps | Mulps | Divps => Watch::Sse { insn: *insn, lanes: 4, width: 4, keeps_first: true },
+        Minps | Maxps => Watch::Sse { insn: *insn, lanes: 4, width: 4, keeps_first: false },
+        Addpd | Subpd | Mulpd | Divpd => Watch::Sse { insn: *insn, lanes: 2, width: 8, keeps_first: true },
+        Minpd | Maxpd => Watch::Sse { insn: *insn, lanes: 2, width: 8, keeps_first: false },
+        Fpatan | Fscale => Watch::X87Pair { keeps: Keeps::St1 },
+        Fyl2x | Fyl2xp1 => Watch::X87Pair { keeps: Keeps::St0 },
+        Fprem | Fprem1 => Watch::X87Pair { keeps: Keeps::Positive },
         Fadd | Fsub | Fmul | Fdiv | Fsubr | Fdivr | Faddp | Fsubp | Fmulp | Fdivp | Fsubrp | Fdivrp => {
             let mem_ok = !(0..insn.op_count()).any(|k| insn.op_kind(k) == OpKind::Memory) || matches!(insn.memory_size().size(), 4 | 8);
             if mem_ok {
@@ -1165,10 +1193,75 @@ fn xmm_reg(r: Register) -> Option<RegisterX86> {
     }
 }
 
-/// Look at the instruction about to execute at `at`; add a mark when it is one of the three cases.
-pub fn check_marks<'a, S>(uc: &mut Unicorn<'a, S>, at: u32, w: &Watch) -> Option<(MarkKind, u32)> {
+/// Look at the instruction about to execute at `at`; the marks it earns.
+pub fn check_marks<'a, S>(uc: &mut Unicorn<'a, S>, at: u32, w: &Watch) -> Vec<(MarkKind, u32)> {
     match w {
-        Watch::None => None,
+        Watch::Sse { insn, lanes, width, keeps_first } => sse_marks(uc, insn, *lanes, *width, *keeps_first).into_iter().map(|k| (k, at)).collect(),
+        _ => check_mark(uc, at, w).into_iter().collect(),
+    }
+}
+
+/// The two-NaN marks of an SSE instruction, over all its lanes.
+fn sse_marks<S>(uc: &Unicorn<S>, insn: &Instruction, lanes: u8, width: u8, keeps_first: bool) -> BTreeSet<MarkKind> {
+    let mut out = BTreeSet::new();
+    let operands = || -> Option<(Vec<u8>, Vec<u8>)> {
+        let av = uc.reg_read_long(xmm_reg(insn.op0_register())?).ok()?.to_vec();
+        let bv = if insn.op1_kind() == OpKind::Register {
+            uc.reg_read_long(xmm_reg(insn.op1_register())?).ok()?.to_vec()
+        } else {
+            let ea = effective_address(uc, insn)?;
+            uc.mem_read_as_vec(ea as u64, lanes as usize * width as usize).ok()?
+        };
+        Some((av, bv))
+    };
+    let Some((av, bv)) = operands() else { return out };
+    let w = width as usize;
+    let word = |b: &[u8]| b.iter().rev().fold(0u64, |n, x| n << 8 | u64::from(*x));
+    for l in 0..lanes as usize {
+        let (x, y) = (word(&av[l * w..(l + 1) * w]), word(&bv[l * w..(l + 1) * w]));
+        let (nx, ny, mask, sign) = if w == 4 {
+            (is_nan32(x as u32), is_nan32(y as u32), 0x007F_FFFFu64, 1u64 << 31)
+        } else {
+            (is_nan64(x), is_nan64(y), 0x000F_FFFF_FFFF_FFFF, 1 << 63)
+        };
+        if !(nx && ny) {
+            continue;
+        }
+        if (x & mask) != (y & mask) {
+            out.insert(MarkKind::SseTwoNans);
+        } else if keeps_first && x & sign != 0 && y & sign == 0 {
+            // the processor returns the first operand, the emulator the one with the sign clear: here they differ
+            out.insert(MarkKind::SseNanTie);
+        }
+    }
+    out
+}
+
+fn check_mark<'a, S>(uc: &mut Unicorn<'a, S>, at: u32, w: &Watch) -> Option<(MarkKind, u32)> {
+    match w {
+        Watch::None | Watch::Sse { .. } => None,
+        Watch::X87Pair { keeps } => {
+            let st = |n: u32| ext_nan(&uc.reg_read_long(st_reg(n)).ok()?);
+            let (a, b) = (st(0)?, st(1)?);
+            // quiet NaNs only: bit 62 of the significand
+            const QUIET: u64 = 1 << 62;
+            if a.1 & QUIET == 0 || b.1 & QUIET == 0 {
+                return None;
+            }
+            // the documented x87 rule: the larger significand; it says nothing of equal ones with opposite signs
+            let negative = match a.1.cmp(&b.1) {
+                std::cmp::Ordering::Greater => a.0,
+                std::cmp::Ordering::Less => b.0,
+                std::cmp::Ordering::Equal if a.0 != b.0 => return Some((MarkKind::X87NanTie, at)),
+                std::cmp::Ordering::Equal => a.0,
+            };
+            let emulator = match keeps {
+                Keeps::St0 => a.0,
+                Keeps::St1 => b.0,
+                Keeps::Positive => false,
+            };
+            (emulator != negative).then_some((MarkKind::X87NanSign, at))
+        }
         Watch::X87Load { mem, bytes } => {
             let ea = effective_address(uc, mem)?;
             let b = uc.mem_read_as_vec(ea as u64, *bytes as usize).ok()?;
@@ -1180,29 +1273,6 @@ pub fn check_marks<'a, S>(uc: &mut Unicorn<'a, S>, at: u32, w: &Watch) -> Option
                 is_nan64(v) && v & 0x0008_0000_0000_0000 == 0
             };
             snan.then_some((MarkKind::X87SignallingLoad, at))
-        }
-        Watch::Sse { insn, lanes, width } => {
-            let a = xmm_reg(insn.op0_register())?;
-            let av = uc.reg_read_long(a).ok()?;
-            let bv: Vec<u8> = if insn.op1_kind() == OpKind::Register {
-                uc.reg_read_long(xmm_reg(insn.op1_register())?).ok()?.to_vec()
-            } else {
-                let ea = effective_address(uc, insn)?;
-                uc.mem_read_as_vec(ea as u64, (*lanes as usize) * (*width as usize)).ok()?
-            };
-            for l in 0..*lanes as usize {
-                let o = l * *width as usize;
-                let (x, y): (u64, u64) = if *width == 4 {
-                    (u32::from_le_bytes(av[o..o + 4].try_into().ok()?) as u64, u32::from_le_bytes(bv[o..o + 4].try_into().ok()?) as u64)
-                } else {
-                    (u64::from_le_bytes(av[o..o + 8].try_into().ok()?), u64::from_le_bytes(bv[o..o + 8].try_into().ok()?))
-                };
-                let (nx, ny, mask) = if *width == 4 { (is_nan32(x as u32), is_nan32(y as u32), 0x007F_FFFFu64) } else { (is_nan64(x), is_nan64(y), 0x000F_FFFF_FFFF_FFFF) };
-                if nx && ny && (x & mask) != (y & mask) {
-                    return Some((MarkKind::SseTwoNans, at));
-                }
-            }
-            None
         }
         Watch::X87Arith { insn } => {
             let top = uc.reg_read_long(RegisterX86::ST0).ok()?;
@@ -1390,7 +1460,7 @@ fn all_models() -> Vec<(&'static str, Model, u32)> {
 }
 
 /// The models a spec's `imports` key asks for: `auto` is the core table, a list names models (and may include `auto`).
-fn wanted_models(keys: &ServiceKeys) -> Result<BTreeSet<&'static str>, String> {
+pub(crate) fn wanted_models(keys: &ServiceKeys) -> Result<BTreeSet<&'static str>, String> {
     let auto_table = model_table();
     let table = all_models();
     Ok(match &keys.imports {
@@ -1815,6 +1885,11 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
             s.name,
             rec.args.iter().map(|a| if a.bytes == 0 { format!("{}:word", a.name) } else { format!("{}:{}", a.name, a.bytes) }).collect::<Vec<_>>().join(",")
         ));
+        // which arguments the spec took from registers: its own line, so a reader that does not know it reads as before
+        let regs: Vec<String> = s.args.iter().filter_map(|a| a.reg.as_ref().map(|r| format!("{}={r}", a.name))).collect();
+        if !regs.is_empty() {
+            svc.header.push(format!("stub_regs: {i} {} {}", s.name, regs.join(",")));
+        }
         svc.active.recorders.insert(at, rec);
     }
     svc.stubs = stubs.into_iter().map(|(v, (c, k))| (v, c, k)).collect();
