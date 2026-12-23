@@ -1,0 +1,44 @@
+# The compare of Less2 0x48 (0x76CA4A, flag -1) and Greater 0x67 (0x76D8FD, flag 1), 0x761B60 (EDI = the result, ESI =
+# the environment, [esp+4] = the left value, [esp+8] = the right, [esp+0xc] = the flag, ret 0xc), in the running game's
+# environment 0x1EADC6A0 (SWF 8). Values, string nodes and objects as in 00762090_live.yaml.
+# Branches reached: two strings (0x761B96), both ways; the undefined result for an undefined side (0x761C6C); two numbers
+# (0x761CC7): less, equal, greater, a NaN, infinities; null, boolean and a string that is no number against a number; an
+# object whose valueOf answers the object.
+function: 0x00761b60
+name: fn_00761b60_live
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+slots: auto
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange, VirtualAlloc, VirtualFree]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  - {name: strings, kind: dump, address: 0x294AA000, size: 0x3000}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+  - {name: left, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 3, max: 3, edges: none}, {name: w, offset: 4, kind: int, default: 0, edges: none}, {name: n, offset: 8, kind: f64}]}
+  - {name: right, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 3, max: 3, edges: none}, {name: w, offset: 4, kind: int, default: 0, edges: none}, {name: n, offset: 8, kind: f64}]}
+  - {name: flag, kind: int, default: -1, edges: none}
+  - {name: env, kind: int, default: 0x1EADC6A0, edges: none, reg: esi}
+  - {name: result, kind: out, size: 0x10, fill: 0xCD, reg: edi}
+capture: ["out:result"]
+cases:
+  - {left: {t: 3, n: 1.0}, right: {t: 3, n: 2.0}}
+  - {left: {t: 3, n: 2.0}, right: {t: 3, n: 1.0}}
+  - {left: {t: 3, n: 1.0}, right: {t: 3, n: 2.0}, flag: 1}
+  - {left: {t: 3, n: 2.0}, right: {t: 3, n: 1.0}, flag: 1}
+  - {left: {t: 3, n: 1.0}, right: {t: 3, n: 1.0}}
+  - {left: {t: 3, n: "nan"}, right: {t: 3, n: 1.0}}
+  - {left: {t: 3, n: "inf"}, right: {t: 3, n: "inf"}}
+  - {left: {t: 3, n: "-inf"}, right: {t: 3, n: 1.0}}
+  - {left: {t: 0}, right: {t: 3, n: 1.0}}
+  - {left: {t: 3, n: 1.0}, right: {t: 0}, flag: 1}
+  - {left: {t: 1}, right: {t: 3, n: 1.0}}
+  - {left: {t: 2, w: 0}, right: {t: 2, w: 1}}
+  - {left: {t: 4, w: 0x1EAC1D58}, right: {t: 4, w: 0x1EAC1D70}}
+  - {left: {t: 4, w: 0x1EAC1D58}, right: {t: 4, w: 0x1EAC1D70}, flag: 1}
+  - {left: {t: 4, w: 0x1EAC1D70}, right: {t: 4, w: 0x1EAC1D70}}
+  - {left: {t: 4, w: 0x1EAC1D70}, right: {t: 3, n: 1.0}}
+  - {left: {t: 5, w: 0x1EC3E2C0}, right: {t: 3, n: 1.0}}
+  - {left: {t: 4, w: 0x1EAC1D70}, right: {t: 5, w: 0x1EC3E2C0}}
