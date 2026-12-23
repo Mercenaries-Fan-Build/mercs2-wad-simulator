@@ -803,24 +803,24 @@ impl crate::sound_events::SoundSource for GameScriptHost {
     }
 }
 
-/// A body's speeds along its forward and its side: the physics owner's slots `0x430950` and `0x430990`, the boat's and the
-/// car's alike. Retail takes the axes from the owner's rotation (`0x4309D0`, `0x430A80`), which is the body's (INFERRED).
-fn body_speeds(havok: &mercs2_physics::hkp::HavokWorld, body: usize) -> (f32, f32) {
+/// A vehicle owner's speeds along its forward and its side, its slots `0x430950` and `0x430990`: link 0's body's linear
+/// velocity dotted with the axes of the entity's rotation `q` (slot `+0x40`, `0x4303C0` -> `0x433C90`), not the body's.
+fn owner_speeds(havok: &mercs2_physics::hkp::HavokWorld, body: usize, q: [f32; 4]) -> (f32, f32) {
+    use crate::audio::vehicle_engine::{owner_forward, owner_side};
     use mercs2_physics::hkp::x87::{fadd, fmul, ld, st};
-    let m = havok.motion(body);
-    let v = m.linear_velocity;
-    let along = |a: [f32; 4]| st(fadd(fadd(fmul(ld(v[2]), ld(a[2])), fmul(ld(v[1]), ld(a[1]))), fmul(ld(v[0]), ld(a[0]))));
-    (along(m.rotation[2]), along(m.rotation[0]))
+    let v = havok.motion(body).linear_velocity;
+    let along = |a: [f32; 3]| st(fadd(fadd(fmul(ld(v[2]), ld(a[2])), fmul(ld(v[1]), ld(a[1]))), fmul(ld(v[0]), ld(a[0]))));
+    (along(owner_forward(q)), along(owner_side(q)))
 }
 
-/// What every boat's engine model reads (`FUN_005FB9D0`), by its guid.
-fn boat_readings(world: &World, havok: &mercs2_physics::hkp::HavokWorld) -> HashMap<u32, crate::audio::vehicle_engine::Reading> {
+/// What every boat's engine model reads (`FUN_005FB9D0`), by its guid. `rotation` is an entity's, by its guid.
+fn boat_readings(world: &World, havok: &mercs2_physics::hkp::HavokWorld, rotation: &dyn Fn(u32) -> Option<[f32; 4]>) -> HashMap<u32, crate::audio::vehicle_engine::Reading> {
     use crate::audio::vehicle_engine::{BoatMotion, Motion, Reading};
     use mercs2_vehicle::components::{Vehicle, VehicleControls};
     let mut query = world.query::<(&Vehicle, &VehicleControls, Option<&mercs2_core::Health>, Option<&mercs2_vehicle::boat_havok::BoatHavok>)>().with::<&mercs2_vehicle::boat::Boat>();
     let readings = query.iter().map(|(vehicle, controls, health, body)| {
-        let motion = body.filter(|b| havok.entities.bodies[b.body].in_world()).map(|b| {
-            let (forward, side) = body_speeds(havok, b.body);
+        let motion = body.filter(|b| havok.entities.bodies[b.body].in_world()).zip(rotation(vehicle.handle)).map(|(b, q)| {
+            let (forward, side) = owner_speeds(havok, b.body, q);
             Motion::Boat(BoatMotion { throttle: controls.boat_throttle, brake: controls.boat_brake, forward, side })
         });
         (vehicle.handle, Reading { occupied: false, health: health.map(|h| h.cur / h.max), motion })
@@ -830,23 +830,26 @@ fn boat_readings(world: &World, havok: &mercs2_physics::hkp::HavokWorld) -> Hash
 
 /// What every car's engine model reads (`FUN_005FBBB0`), by its guid: the cars in the Havok world, with their actor's
 /// inputs and wheels and the water on link 0.
-fn car_readings(world: &World, game: &crate::havok::HavokGame, havok: &mercs2_physics::hkp::HavokWorld) -> HashMap<u32, crate::audio::vehicle_engine::Reading> {
+fn car_readings(world: &World, game: &crate::havok::HavokGame, havok: &mercs2_physics::hkp::HavokWorld, rotation: &dyn Fn(u32) -> Option<[f32; 4]>) -> HashMap<u32, crate::audio::vehicle_engine::Reading> {
     use crate::audio::vehicle_engine::{CarMotion, Motion, Reading, WHEELS};
     let mut query = world.query::<(&mercs2_vehicle::components::Vehicle, Option<&mercs2_core::Health>)>();
     let readings = query.iter().filter_map(|(vehicle, health)| {
         let guid = vehicle.handle;
         let car = game.car(guid)?;
         let body = *car.bodies.first()?;
-        let (forward, side) = body_speeds(havok, body);
-        let mut motion = CarMotion { forward, side, surface: game.car_surface(havok, guid), submerged: game.buoyancy_of(body).map_or(0.0, |b| b.submerged), ..CarMotion::default() };
-        if let Some(actor) = &car.actor {
-            (motion.throttle, motion.brake, motion.handbrake) = (actor.throttle, actor.brake, actor.handbrake);
-            motion.wheels = actor.wheels.len().min(WHEELS);
-            for (spring, wheel) in motion.springs.iter_mut().zip(&actor.wheels) {
-                *spring = (wheel.extension, wheel.cast_length);
+        let motion = rotation(guid).map(|q| {
+            let (forward, side) = owner_speeds(havok, body, q);
+            let mut motion = CarMotion { forward, side, surface: game.car_surface(havok, guid), submerged: game.buoyancy_of(body).map_or(0.0, |b| b.submerged), ..CarMotion::default() };
+            if let Some(actor) = &car.actor {
+                (motion.throttle, motion.brake, motion.handbrake) = (actor.throttle, actor.brake, actor.handbrake);
+                motion.wheels = actor.wheels.len().min(WHEELS);
+                for (spring, wheel) in motion.springs.iter_mut().zip(&actor.wheels) {
+                    *spring = (wheel.extension, wheel.cast_length);
+                }
             }
-        }
-        Some((guid, Reading { occupied: false, health: health.map(|h| h.cur / h.max), motion: Some(Motion::Car(motion)) }))
+            Motion::Car(motion)
+        });
+        Some((guid, Reading { occupied: false, health: health.map(|h| h.cur / h.max), motion }))
     });
     readings.collect()
 }
@@ -2083,8 +2086,11 @@ impl GameScriptHost {
     pub fn update_sound_events(&mut self, game: &mut crate::havok::HavokGame, havok: &mercs2_physics::hkp::HavokWorld, dt: f32) -> Result<(), String> {
         use crate::subscriber_queue::LINK_SOUND;
         if let Some(world) = &self.world {
-            self.engine_readings = boat_readings(&world.borrow(), havok);
-            self.engine_readings.extend(car_readings(&world.borrow(), game, havok));
+            let stream = self.stream.as_ref().map(|s| s.borrow());
+            // The entity's transform, `0x665AF0`.
+            let rotation = |guid| stream.as_ref().and_then(|s| s.get_transform(guid).ok()).map(|(_, q)| q);
+            self.engine_readings = boat_readings(&world.borrow(), havok, &rotation);
+            self.engine_readings.extend(car_readings(&world.borrow(), game, havok, &rotation));
         }
         let mut sounds = std::mem::take(&mut self.sounds);
         let (audio, rng) = (self.audio.clone(), self.game_rng.clone());
