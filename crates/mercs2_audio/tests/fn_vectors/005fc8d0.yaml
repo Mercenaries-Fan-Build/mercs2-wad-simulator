@@ -1,0 +1,25 @@
+name: tank engine model, parameters (slot +0x14)
+function: 0x005fc8d0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = the model, one stack argument: the list {?, u32 count, (u32 name, f32 value)...}. It appends the twelve of 0x5FB570
+# and one of its own (+0x34). The words nothing writes in this model (+0xC, +0x28, +0x30) stay 0, as 0x604350 left them.
+args:
+  - name: self
+    kind: this
+    size: 0xA0
+    fields:
+      - {name: rpm, offset: 4, kind: f32}
+      - {name: speed, offset: 8, kind: f32}
+      - {name: load, offset: 0x10, kind: f32}
+      - {name: reverse, offset: 0x14, kind: f32}
+      - {name: braking, offset: 0x18, kind: f32}
+      - {name: occupied, offset: 0x1C, kind: f32}
+      - {name: surface, offset: 0x20, kind: f32}
+      - {name: health, offset: 0x24, kind: f32}
+      - {name: submerged, offset: 0x2C, kind: f32}
+      - {name: rise, offset: 0x34, kind: f32}
+  - {name: list, kind: out, size: 0x100, fill: 0x00}
+capture: ["out:list"]
+generate: {seed: 54480, count: 40}
