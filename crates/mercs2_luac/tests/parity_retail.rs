@@ -13,9 +13,12 @@
 //! A chunk that differs is listed below with what differs and why. The test fails when a chunk that
 //! is not listed differs, when a listed one differs in any other way, and when a listed one matches.
 //!
-//! What a pass shows: the parser and code generator vendored here agree with the Lua compiler that
-//! built the shipped chunks, on the sources the decompiler recovers from those chunks. It runs no code
-//! of the game's exe, which links a parser of its own (Lua 5.1.2) for `loadstring`. Anything that
+//! What a pass shows: apart from the listed chunks, the parser and code generator vendored here emit
+//! what the Lua compiler that built the shipped chunks emitted, on the sources the decompiler recovers
+//! from those chunks. The two are not the same code generator: the shipped chunks come from Lua 5.1.2,
+//! which compiles a constant condition (`if false`, `false and x`, `true or x`) to a bare jump, and the
+//! vendored 5.1.5 loads the constant and tests it (`resident/mrxguihudfactiongauge` below). The test
+//! runs no code of the game's exe, which links a parser of its own (also 5.1.2) for `loadstring`. Anything that
 //! compiler folded or dropped is not in the decompiled text and so is not exercised, and neither are
 //! syntax errors, limits, or constructs no shipped script uses.
 //!
