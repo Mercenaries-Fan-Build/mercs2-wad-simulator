@@ -1,0 +1,18 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00758fb0
+# spec_sha256: 7e9c4c9d8cb41d5ec0713961a727944a9fea99e09c2e05686734aa8e48669820
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,h:int,mgr:global28@0x019f8000,hdr:global12@0x019f8400
+# captures: eax,calls
+# cases: 2
+# stub: 0 find at=0x019f6000 args=mgr:word,id:word
+# stub_args: 0 find unchecked the exe's code at 0x019f6000 does not settle it: no instruction decodes at 0x019f906c
+# via: 0-1 | stub findx1
+0	returned	-	00809f01,00849f01,00719f01000000000000000000000000000000000000000000000000,110000000000000000000000	00819f01,01000000000000000000e00e00809f0111000000
+1	returned	-	00809f01,00849f01,00719f01000000000000000000000000000000000000000000000000,98badcfe0000000000000000	00819f01,01000000000000000000e00e00809f0198badcfe
