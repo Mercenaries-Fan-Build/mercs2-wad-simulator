@@ -51,8 +51,8 @@ mod support {
 }
 
 use mercs2_ai::post::{
-    condition_4f18b0, row_weight, Chatter, ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Durations,
-    RemarkContext, Words, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS,
+    condition_4f18b0, row_weight, rows_for, Chatter, ChatterAsset, ChatterLine, ChatterRow, ConditionWorld,
+    CooldownRows, Cooldowns, Durations, RemarkContext, Words, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS,
 };
 use mercs2_formats::fn_vectors::Vectors;
 use std::cell::RefCell;
@@ -305,6 +305,148 @@ fn fn_0045d3f0_read_a_row() {
         lines += row.lines.len();
     }
     assert!(lines > 15, "{lines}");
+}
+
+/// `0x4F01E0`: al and the missions' index, count and states.
+#[test]
+fn fn_004f01e0_index_of_a_mission() {
+    let v = load(include_str!("fn_vectors/004f01e0.vec"), "0x004f01e0");
+    assert!(v.cases.len() >= 35, "{}", v.cases.len());
+    let mut answers = std::collections::BTreeSet::new();
+    for c in &v.cases {
+        let m = &c.inputs[2];
+        let mut chatter = Chatter {
+            at_ef7c: word(m, 0),
+            mission_rows: m[5..0x85].to_vec(),
+            mission_keys: m[0x88..0x288].to_vec(),
+            mission_states: m[0x288..0x2C8].iter().map(|&b| b as i8).collect(),
+            at_f244: m[0x2C8],
+            ..Chatter::default()
+        };
+        let got = chatter.mission_index(word(&c.inputs[1], 0));
+        assert_eq!(c.output_u32(0) as u8, got, "case {}", c.index);
+        let mut held = m.clone();
+        put(&mut held, 0, chatter.at_ef7c);
+        held[5..0x85].copy_from_slice(&chatter.mission_rows);
+        held[0x88..0x288].copy_from_slice(&chatter.mission_keys);
+        for (b, &s) in held[0x288..0x2C8].iter_mut().zip(&chatter.mission_states) {
+            *b = s as u8;
+        }
+        held[0x2C8] = chatter.at_f244;
+        assert_eq!(c.outputs[1], held, "case {}", c.index);
+        answers.insert(got);
+    }
+    assert!(answers.contains(&0xFF) && answers.len() > 4, "{answers:x?}");
+}
+
+/// A manager whose first missions have the states of `b`.
+fn with_states(b: &[u8]) -> Chatter {
+    let mut chatter = Chatter::default();
+    for (held, &s) in chatter.mission_states.iter_mut().zip(b) {
+        *held = s as i8;
+    }
+    chatter
+}
+
+/// `0x4F0260`: al. The exe answers 1 for a NULL pointer, which the port's array cannot be.
+#[test]
+fn fn_004f0260_missions_of_a_line() {
+    let v = load(include_str!("fn_vectors/004f0260.vec"), "0x004f0260");
+    assert!(v.cases.len() > 200, "{}", v.cases.len());
+    let (mut allowed, mut refused) = (0, 0);
+    for c in &v.cases {
+        let bytes = &c.inputs[0];
+        if bytes.is_empty() {
+            assert_eq!(c.output_u32(0) as u8, 1, "case {}", c.index);
+            continue;
+        }
+        let got = with_states(&c.inputs[2]).missions_allow([bytes[0], bytes[1], bytes[2]]);
+        assert_eq!(c.output_u32(0) as u8, u8::from(got), "case {}: {bytes:x?}", c.index);
+        if got {
+            allowed += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(allowed > 30 && refused > 30, "allowed {allowed} refused {refused}");
+}
+
+/// Where `0045cea0.yaml` has its rows.
+const ROWS_AT: u32 = 0x014D_1100;
+
+/// `0x45CEA0`: eax and the row pointers written.
+#[test]
+fn fn_0045cea0_rows_of_a_remark() {
+    let v = load(include_str!("fn_vectors/0045cea0.vec"), "0x0045cea0");
+    assert!(v.cases.len() >= 25, "{}", v.cases.len());
+    let mut numbers = std::collections::BTreeSet::new();
+    for c in &v.cases {
+        let (asset, rows) = (&c.inputs[2], &c.inputs[5]);
+        let count = word(asset, 0x18) as usize;
+        assert!(count <= 4, "case {}: {count} rows", c.index);
+        let asset = ChatterAsset { rows: (0..count).map(|i| row_of(&rows[20 * i..20 * i + 20])).collect() };
+        let judges = Judges { v: &c.inputs[3], log: RefCell::new(Vec::new()) };
+        let got = rows_for(&asset, &context_of(&c.inputs[0]), c.inputs[4][0] != 0, &judges);
+        assert_eq!(c.output_u32(0) as usize, got.len(), "case {}", c.index);
+        let mut held = vec![0xCDu8; 16];
+        for (k, &i) in got.iter().enumerate() {
+            put(&mut held, 4 * k, ROWS_AT + 20 * i as u32);
+        }
+        assert_eq!(c.outputs[1], held, "case {}", c.index);
+        numbers.insert(got.len());
+    }
+    assert!(numbers.len() >= 4, "{numbers:?}");
+}
+
+/// Where `0045cef0.yaml` has its lines.
+const LINES_AT: u32 = 0x014D_1000;
+
+/// `0x45CEF0`: the line drawn and the generator after it.
+#[test]
+fn fn_0045cef0_draw_a_line() {
+    let v = load(include_str!("fn_vectors/0045cef0.vec"), "0x0045cef0");
+    assert!(v.cases.len() >= 80, "{}", v.cases.len());
+    let (mut none, mut drawn) = (0, std::collections::BTreeSet::new());
+    for c in &v.cases {
+        let count = (word(&c.inputs[0], 0x0C) as i32).max(0) as usize;
+        assert!(count <= 131, "case {}: {count} lines", c.index);
+        let (lines, mask) = (&c.inputs[3], word(&c.inputs[2], 0));
+        let line = |i: usize| {
+            let at = 12 * i;
+            ChatterLine {
+                sound: word(lines, at),
+                at_4: half(lines, at + 4) as i16,
+                weight: half(lines, at + 6) as i16,
+                missions: [lines[at + 8], lines[at + 9], lines[at + 10]],
+                flags: lines[at + 11],
+            }
+        };
+        let row = ChatterRow { lines: (0..count).map(line).collect(), ..ChatterRow::default() };
+        let mut chatter = with_states(&c.inputs[4]);
+        chatter.lines = table(&c.inputs[5], &c.inputs[6], &c.inputs[7]);
+        let mut seed = word(&c.inputs[1], 0);
+        let got = chatter.pick_line(&row, &mut seed, |sound| sound & mask == 0);
+        let pointer = got.map_or(0, |i| LINES_AT + 12 * i as u32);
+        assert_eq!(c.output_u32(0), pointer, "case {}", c.index);
+        assert_eq!(word(&c.outputs[1], 0), seed, "case {} generator", c.index);
+        match got {
+            Some(i) => {
+                drawn.insert(i);
+            }
+            None => none += 1,
+        }
+    }
+    assert!(none > 10 && drawn.len() > 8, "none {none} drawn {drawn:?}");
+}
+
+/// The cooldown table of `0045cef0.yaml`: the key index, the rows and six rows of seconds.
+fn table(keys: &[u8], rows: &[u8], seconds: &[u8]) -> Cooldowns {
+    Cooldowns {
+        keys: (0..COOLDOWN_SLOTS).map(|i| word(keys, 4 * i)).collect(),
+        miss: half(rows, 0) as i16,
+        rows: (0..COOLDOWN_SLOTS).map(|i| half(rows, 2 + 2 * i) as i16).collect(),
+        seconds: (0..6).map(|i| f32::from_bits(word(seconds, 4 * i))).collect(),
+    }
 }
 
 /// The bytes of one cooldown table.
