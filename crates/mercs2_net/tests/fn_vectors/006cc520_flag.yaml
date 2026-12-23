@@ -1,0 +1,33 @@
+name: network manager connect result, 0x6CC520, the store at +0xF18A (Session::connect_events)
+function: 0x006cc520
+convention: thiscall
+pops: 48
+fpu_cw: 0x027F
+imports: auto
+# ecx = manager + 0x1C (0x14CF244). The byte store [ecx+0xF16E] = 1 (0x6CC574) is manager +0xF18A, the image byte 0x14DE3B2.
+# The posts are recording stubs; 006cc520_*.yaml compare their buffers. arg9 (the byte that selects the first post) takes both
+# values; `name` is read only when it is set.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev}], returns: 0, at: 0x004BDDA0}
+  - {name: post_narrow, convention: stdcall, args: [{name: ev}], returns: 0, at: 0x004BDE40}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF244, max: 0x014CF244, default: 0x014CF244}
+  - {name: arg0, kind: int, edges: none}
+  - {name: arg1, kind: int, edges: none}
+  - {name: arg2, kind: int, edges: none}
+  - {name: arg3, kind: int, edges: none}
+  - {name: arg4, kind: int, edges: none}
+  - {name: arg5, kind: int, edges: none}
+  - {name: arg6, kind: int, edges: none}
+  - {name: name, kind: in, size: 0x50}
+  - {name: arg8, kind: int, edges: none}
+  - {name: arg9, kind: int, edges: none}
+  - {name: arg10, kind: int, edges: none}
+  - {name: arg11, kind: int, edges: none}
+  - {name: flag, kind: global, address: 0x014DE3B2, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: ["mem:0x014DE3B2:1", calls]
+cases:
+  - {arg9: 0, flag: {v: 0}}
+  - {arg9: 1, flag: {v: 0}}
+  - {arg9: 0x100, flag: {v: 1}}
+  - {arg9: 0, flag: {v: 255}}
