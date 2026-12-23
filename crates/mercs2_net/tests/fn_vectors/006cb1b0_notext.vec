@@ -1,0 +1,73 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cb1b0
+# name: network manager connection ended, 0x6CB1B0, with no string from 0x464230 (Session::connection_ended)
+# spec_sha256: 85e6ebb3c42dfd657b5a3f47054591ea3e93928f7723747b5241713ff2963ec6
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,arg:int,trn:heap80,ep:global4@0x017c1000,vtb:heap48,peer:global128@0x017c1100,g_a:global32@0x014cf36c,g_da:global4@0x014dcc8c,g_8a:global1@0x00dfbd8a,g_78:global1@0x00dfbd78,g_75:global1@0x00dfbd75,g_77:global1@0x00dfbd77,g_ffe:global4@0x01175ffc,g_fbc:global4@0x01175fbc,g_198:global4@0x00edb198,g_158:global4@0x00edb158,scr:global8@0x017c1200,g_scr:global4@0x01175c7c,g_ui:global4@0x01175fb0,movie:global4@0x014d81e8,locale:dump16384@0x05890000,holder:heap48,g_hl:global4@0x01176184
+# captures: mem:0x014CF36C:0x20,mem:0x014DCC8C:4,mem:0x01175FFC:4,mem:0x01175FBC:4,mem:0x00EDB198:4,mem:0x00EDB158:4,calls
+# cases: 2
+# imports: FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetModuleHandleA=model GetProcAddress=model GetTickCount=model InitializeCriticalSectionAndSpinCount=model InterlockedCompareExchange=model InterlockedDecrement=model InterlockedExchange=model InterlockedExchangeAdd=model InterlockedIncrement=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model msvcr80.dll=library ntdll.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# library: ntdll.dll base=0x77c00000 size=0x1b2000 sha256=8d15b33843aae5e560f769f7c10a181da63471f2a3baf1ee744ad0ebad622929 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: locale address=0x05890000 size=0x4000 sha256=a6c5370d615a065885185a97915a3792193081f01ddaa7e78b488f2e2d41a64d pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# stub: 0 world at=0x00609940 args=w:word
+# stub: 1 invoke at=0x0061c550 args=a:16,b:word,c:word,s:word,e:word
+# stub: 2 hook at=0x006c9640 args=m:word
+# stub: 3 text at=0x00464230 args=hash:word
+# stub: 4 log at=0x0060a120 args=s:16
+# stub: 5 drop at=0x00841450 args=t:word,v:word
+# stub: 6 slot20 at=0x0d200060 args=o:word,one:word
+# stub: 7 close at=0x006158c0 args=
+# stub: 8 shut at=0x006cce70 args=obj:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 world checked ret=4 at=0x00609940
+# stub_args: 1 invoke unchecked the exe's code at 0x0061c550 does not settle it: an indirect jump at 0x0061c550: where it goes is not in the code
+# stub_args: 2 hook unchecked the exe's code at 0x006c9640 does not settle it: an indirect jump at 0x006c9640: where it goes is not in the code
+# stub_args: 3 text unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00464230 does not say how many arguments its callers push
+# stub_args: 4 log unchecked the exe's code at 0x0060a120 does not settle it: an indirect jump at 0x0060a120: where it goes is not in the code
+# stub_args: 5 drop checked ret=4 at=0x00841450
+# stub_args: 6 slot20 unchecked no function of the image stands at 0x0d200060 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 7 close unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006158c0 does not say how many arguments its callers push
+# stub_args: 8 shut unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006cce70 does not say how many arguments its callers push
+# via: 1 | FlsGetValue(6)
+# via: 1 | FlsGetValuex3
+# via: 1 | GetLastError
+# via: 1 | GetLastErrorx3
+# via: 1 | InterlockedIncrementx3
+# via: 1 | SetLastError(0x0)
+# via: 1 | SetLastErrorx3
+# via: 1 | TlsGetValue(15)
+# via: 1 | TlsGetValuex3
+# via: 1 | msvcr80.dll!__set_flsgetvaluex3
+# via: 1 | msvcr80.dll!_getptdx3
+# via: 1 | msvcr80.dll!_isleadbyte_lx4
+# via: 1 | msvcr80.dll!_lockx2
+# via: 1 | msvcr80.dll!_unlockx2
+# via: 1 | msvcr80.dll!sprintfx1
+# via: 1 | ntdll.dll!RtlEnterCriticalSectionx2
+# via: 1 | ntdll.dll!RtlLeaveCriticalSectionx2
+# via: 1 | read teb+0x0 (4B)
+# via: 1 | read teb+0x18 (4B)
+# via: 1 | read teb+0x24 (4B)
+# via: 1 | read tls_array[1050] (4B)
+# via: 1 | read tls_array[1051] (4B)
+# via: 1 | read tls_array[1052] (1B)
+# via: 1 | read tls_array[1052] (4B)
+# via: 0 | stub closex1
+# via: 1 | stub dropx1
+# via: 0-1 | stub hookx1
+# via: 1 | stub invokex1
+# via: 0 | stub invokex2
+# via: 1 | stub logx1
+# via: 1 | stub slot20x1
+# via: 0-1 | stub textx1
+# via: 1 | stub worldx1
+# via: 0 | stub worldx3
+0	returned	-	40f24c01,00000000,00000000000000000000000000000000000000000000000000000000000000000000000000107c0100117c01000000000000000000000000000000000000000000000000000000000000000000000000,5002000e,00000000000000000000000000000000000000000000000000000000000000006000200d000000000000000000000000,0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011223344,0001000eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01aaaaaaaaaaaaaaaaaa,00000000,00,01,01,00,aaaaaaaa,55550155,aaaaaaaa,aaaaaaaa,00000000b1f7bf51,00127c01,51510000,03000000,,000000000000000000000000000000000000000000000000000000000000000000000000547600000000000000000000,8003000e	0001000eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00aaaaaaaaaaaaaaaaaa,00000000,aaaaaaaa,55550100,00aaaaaa,00aaaaaa,0800000000000000f3b16c00515100000100000021b26c00e8ff0e0f02000000000000000100000000000000010000000000000000804d0188c6bb000200000029b26c0028f24c01030000002ab36c00a36d0dea000000003ab36c00515100000700000078b36c000000000083b36c005151000001000000a7b36c00e8ff0e0f00000000000000000100000000000000000000000000000000804d01b4c3bb00
+1	returned	-	40f24c01,00000000,00000000000000000000000000000000000000000000000000000000000000000000000000107c0100117c01000000000000000000000000000000000000000000000000000000000000000000000000,5002000e,00000000000000000000000000000000000000000000000000000000000000006000200d000000000000000000000000,0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011223344,0001000eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa01aaaaaaaaaaaaaaaaaa,00000000,01,01,01,00,aaaaaaaa,55550155,aaaaaaaa,aaaaaaaa,00000000b1f7bf51,00127c01,51510000,03000000,,000000000000000000000000000000000000000000000000000000000000000000000000547600000000000000000000,8003000e	0001000eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa00aaaaaaaaaaaaaaaaaa,00000000,aaaa00aa,55550100,00aaaaaa,00aaaaaa,0700000000000000f3b16c00515100000100000021b26c00e8ff0e0f02000000000000000100000000000000010000000000000000804d0188c6bb000200000029b26c0028f24c010300000091b26c00a36d0dea04000000a7b26c00f0fdbc002a4e554c4c2a0000736572766572437205000000cdb26c000001000e1122334406000000dfb26c0000107c0101000000
