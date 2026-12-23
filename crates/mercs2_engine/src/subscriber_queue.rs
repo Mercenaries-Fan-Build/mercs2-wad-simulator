@@ -1453,6 +1453,134 @@ impl HitRingGame {
     }
 }
 
+/// The sound system's two queues, of 0x80 slots and eight subscribers each, which the source music posts to and reads
+/// (`mercs2_audio::music`):
+/// - the command queue ([`sound::Commands`]): 0x1C-byte slots at `0x122CF20` (count `[0x122CEF8]`), flag bytes
+///   `0x122DD20[n]`, mask `[0x122CEFC]`, counts `0x122CF00[k]`, gate byte `[0x122DDA0]`; subscribe `0x58C8E0`, post
+///   `0x446340` (body `0x544226`), pop `0x58C7C0` (a buffer of one slot), unsubscribe `0x58C910` (body `0x3100000`),
+///   compactor `0x58CB70`;
+/// - the cue report queue ([`sound::Reports`]): 0x14-byte slots at `0x122DDE8` (count `[0x122DDC0]`), flag bytes
+///   `0x122E7E8[n]`, mask `[0x122DDC4]`, counts `0x122DDC8[k]`, gate byte `[0x122E868]`; subscribe `0x4F2460`, post
+///   `0x5FADF0`, pop `0x4F2320`, unsubscribe `0x4F2490` (body `0x248DDAC`), compactor `0x4F26A0`.
+///
+/// Every move of a slot copies its bytes bit for bit (`movq`).
+pub mod sound {
+    use super::{Layout, SubscriberQueue};
+    use mercs2_audio::music::{CueReport, EngineEvent, SoundQueues, SourceMusicBlock};
+
+    /// The command queue's instance.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Commands;
+
+    impl Layout for Commands {
+        type Slot = [u8; 0x1C];
+        const NAME: &'static str = "the sound command queue 0x122CEF8";
+        /// `cmp eax, 0x80` (`0x446362`).
+        const CAPACITY: usize = 0x80;
+        const WIDTH: usize = 8;
+        const COUNTS: u32 = 0x0122_CF00;
+        const POP: u32 = 0x0058_C7C0;
+        const UNSUBSCRIBE: u32 = 0x0058_C910;
+        fn blank() -> Self::Slot {
+            [0; 0x1C]
+        }
+        fn copy(dst: &mut Self::Slot, src: &Self::Slot) {
+            *dst = *src;
+        }
+    }
+
+    /// The cue report queue's instance.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Reports;
+
+    impl Layout for Reports {
+        type Slot = [u8; 0x14];
+        const NAME: &'static str = "the cue report queue 0x122DDC0";
+        /// `cmp eax, 0x80` (`0x5FAE1E`).
+        const CAPACITY: usize = 0x80;
+        const WIDTH: usize = 8;
+        const COUNTS: u32 = 0x0122_DDC8;
+        const POP: u32 = 0x004F_2320;
+        const UNSUBSCRIBE: u32 = 0x004F_2490;
+        fn blank() -> Self::Slot {
+            [0; 0x14]
+        }
+        fn copy(dst: &mut Self::Slot, src: &Self::Slot) {
+            *dst = *src;
+        }
+    }
+
+    pub type CommandQueue = SubscriberQueue<Commands>;
+    pub type ReportQueue = SubscriberQueue<Reports>;
+
+    /// One slot popped, as `0x58C7C0` and `0x4F2320` answer a caller that asks for one. With the handle 0 (no
+    /// subscribe) both index the word before the subscribers' counts, which is the mask: a mask above 0 passes the
+    /// count test, no flag holds the bit (`1 << 31` in a byte), nothing is copied, and the word is zeroed
+    /// (`0x58C898`; `0x4F240C`). So the pop takes nothing and clears the mask.
+    fn pop_one<L: Layout>(queue: &mut SubscriberQueue<L>, handle: u32) -> Result<Option<L::Slot>, String> {
+        if handle == 0 {
+            if !queue.gate {
+                queue.mask = 0;
+            }
+            return Ok(None);
+        }
+        let mut buffer = [L::blank()];
+        let taken = queue.pop(handle, &mut buffer)?;
+        let [slot] = buffer;
+        Ok((taken > 0).then_some(slot))
+    }
+
+    /// Both queues, with the handle of the command performer `0x005FD5F0` (`[[0x15386CC]+4]`).
+    #[derive(Clone, Default)]
+    pub struct SoundQueuesState {
+        pub commands: CommandQueue,
+        pub reports: ReportQueue,
+        /// 0 before the subscribe.
+        pub command_reader: u32,
+    }
+
+    impl SoundQueuesState {
+        /// `0x005FA280`, the sound system's start with the sound-enabled byte `[0x00DF67F4]` set, for these two
+        /// queues: the source block's report reader (`+0x84`) and the performer's command reader (`+4`) each
+        /// subscribe when they hold 0. The function's other subscribes and calls are not these queues' and are left
+        /// out.
+        pub fn start(&mut self, block: &mut SourceMusicBlock) {
+            if block.report_reader == 0 {
+                block.report_reader = self.reports.subscribe();
+            }
+            if self.command_reader == 0 {
+                self.command_reader = self.commands.subscribe();
+            }
+        }
+
+        /// `0x005FA320`, the sound system's teardown with `[0x00DF67F4]` set, for these two queues: the block's report
+        /// reader unsubscribes (`0x005FA34B`), then the performer's command reader (`0x005FA36D`); each handle becomes
+        /// 0. The rest of the function is left out.
+        pub fn stop(&mut self, block: &mut SourceMusicBlock) -> Result<(), String> {
+            self.reports.unsubscribe(&mut block.report_reader)?;
+            self.commands.unsubscribe(&mut self.command_reader)
+        }
+    }
+
+    impl SoundQueues for SoundQueuesState {
+        fn post(&mut self, command: EngineEvent) {
+            self.commands.post(&command.record());
+        }
+
+        fn take_command(&mut self, reader: u32) -> Result<Option<EngineEvent>, String> {
+            Ok(pop_one(&mut self.commands, reader)?.map(|slot| EngineEvent::from_record(&slot)))
+        }
+
+        fn post_report(&mut self, report: CueReport) {
+            self.reports.post(&report.record());
+        }
+
+        fn take_report(&mut self, reader: u32) -> Result<Option<CueReport>, String> {
+            Ok(pop_one(&mut self.reports, reader)?.map(|slot| CueReport::from_record(&slot)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
