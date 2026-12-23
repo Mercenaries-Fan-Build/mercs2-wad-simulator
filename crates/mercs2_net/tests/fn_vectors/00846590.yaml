@@ -1,0 +1,46 @@
+name: "0x846590 (stack: lobby, value): sends two game records, the second carrying the age since 2008-06-23"
+function: 0x00846590
+convention: stdcall
+fpu_cw: 0x027F
+# 0x96D200 is code that writes the date 0x0000000100000003 into the time object and jumps to its recording stub at 0x973700;
+# 0x96D3A0 is code returning the 64 bits at [ecx]; 0x973800 copies the two records of the slot 0x0C block to 0x017D6000.
+# 0x401860 (the array constructor) and 0x844880 run as they are.
+poke: [{address: 0x0096D200, bytes: "C70103000000C7410401000000E9EE35890C"}, {address: 0x0096D3A0, bytes: "8B018B5104C3"}, {address: 0x00973800, bytes: "8B4424088B4014"}, {address: 0x00973807, bytes: "8B5000891500607D018B5004891504607D018B5008891508607D018B500C89150C607D018B5010891510607D01"}, {address: 0x00973834, bytes: "8B5014891514607D018B5018891518607D018B501C89151C607D018B5020891520607D018B5024891524607D01E99AD0880C"}]
+stubs:
+  - {name: x975650, convention: thiscall, args: [{name: this}, {name: buf}, {name: n}], returns: 0, at: 0x00975650}
+  - {name: x9756b0, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009756B0}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: xdad0, convention: cdecl, args: [], returns: 0x017D0C80, at: 0x0096DAD0}
+  - {name: x96d1d0, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0096D1D0}
+  - {name: t96D200, convention: thiscall, args: [{name: this}, {name: m}, {name: d}, {name: y}, {name: h}, {name: mi}, {name: s}], returns: 0, at: 0x0D200800}
+  - {name: x96f8a0, convention: thiscall, args: [{name: this}], returns: 0x100, at: 0x0096F8A0}
+  - {name: s64_0C80, convention: thiscall, args: [{name: this}], returns: 0x017D6100}
+  - {name: s24_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D1200}
+  - {name: s58_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s24_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: s34_0E00, convention: thiscall, args: [{name: this}], returns: [0x5555, 0x6666]}
+  - {name: s0C_1200, convention: thiscall, args: [{name: this}, {name: req}, {name: block, bytes: 24}, {name: n}], returns: 0, at: 0x0D200900}
+  - {name: s04_1200, convention: thiscall, args: [{name: this}], returns: 0x017D1100}
+  - {name: s08_1100, convention: thiscall, args: [{name: this}, {name: req}, {name: block, bytes: 24}, {name: z}, {name: t}], returns: 0}
+args:
+  - {name: user, kind: int}
+  - {name: value, kind: int}
+  - {name: clock, kind: global, address: 0x017D6100, size: 8}
+  - {name: records, kind: global, address: 0x017D6000, size: 40}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x24, kind: stub, to: s24_0C00}, {name: g, offset: 0x58, kind: stub, to: s58_0C00}]}
+  - {name: obj_alt, kind: global, address: 0x017D0C80, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2800, max: 0x017D2800, edges: bounded, default: 0x017D2800}]}
+  - {name: vt_alt, kind: global, address: 0x017D2800, size: 0x80, fields: [{name: f, offset: 0x64, kind: stub, to: s64_0C80}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x24, kind: stub, to: s24_0D00}]}
+  - {name: obj_b, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_b, kind: global, address: 0x017D2200, size: 0x40, fields: [{name: f, offset: 0x34, kind: stub, to: s34_0E00}]}
+  - {name: obj_o, kind: global, address: 0x017D1200, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2700, max: 0x017D2700, edges: bounded, default: 0x017D2700}]}
+  - {name: vt_o, kind: global, address: 0x017D2700, size: 0x20, fields: [{name: f, offset: 4, kind: stub, to: s04_1200}, {name: g, offset: 0xC, kind: int, min: 0x00973800, max: 0x00973800, edges: bounded, default: 0x00973800}]}
+  - {name: obj_s, kind: global, address: 0x017D1100, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2600, max: 0x017D2600, edges: bounded, default: 0x017D2600}]}
+  - {name: vt_s, kind: global, address: 0x017D2600, size: 0x20, fields: [{name: f, offset: 8, kind: stub, to: s08_1100}]}
+capture: [calls, "mem:0x017D6000:40"]
+cases:
+  - {user: 0x017D0000, value: 0x11, clock: "8b13000001000000"}
+  - {user: 0x22, value: 0x12, clock: "0300000001000000"}
+  - {user: 0x23, value: -1, clock: "fcffffff00000000"}
