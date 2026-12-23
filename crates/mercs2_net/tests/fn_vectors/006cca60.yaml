@@ -1,0 +1,21 @@
+name: network manager guest name, 0x6CCA60 (Session::set_guest_name)
+function: 0x006cca60
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+# ecx = manager + 0x1C, stack arg 0 = the name (the other three words are not read). strncpy(ecx + 0xF0C9 = manager + 0xF0E5,
+# name, 0x3F) through the import 0xB052EC. The manager is a buffer (0xF140 bytes, 0xAA) so the copy is the harness's model on
+# the heap; `self` is manager + 0x1C. Three rows: an empty name, a short one, one longer than 0x3F.
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x1C, reg: ecx}
+  - {name: name, kind: in, size: 0x60}
+  - {name: arg1, kind: int, edges: none}
+  - {name: arg2, kind: int, edges: none}
+  - {name: arg3, kind: int, edges: none}
+  - {name: mgr, kind: inout, size: 0xF140, reg: edx, fill: 0xAA, fields: [{name: b, offset: 0, kind: u8, default: 0xAA}]}
+capture: ["out:mgr"]
+cases:
+  - {name: "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {name: "4a656e6e6966657200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {name: "4142434445464748494a4b4c4d4e4f505152535455565758595a6162636465666768696a6b6c6d6e6f707172737475767778797a3031323334353637383941424344454647484900000000000000000000000000000000000000000000000000"}
