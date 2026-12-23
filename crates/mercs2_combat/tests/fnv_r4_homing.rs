@@ -126,6 +126,10 @@ struct Fake {
     /// The aim's position carries the weapon's key in `x`, as the stand-in of `0x0052ED00` writes it.
     keyed_aim: bool,
     signatures_asked: u32,
+    /// The predicates the weapon collection asked, in order, each with its words.
+    asked: Vec<(&'static str, Vec<u32>)>,
+    /// The view objects asked for, in order.
+    views: Vec<u32>,
 }
 
 impl Fake {
@@ -140,6 +144,7 @@ impl Fake {
 
 impl AimSourceHost for Fake {
     fn view(&mut self, key: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
+        self.views.push(key);
         Ok(Some(self.aim_of(key)))
     }
     fn weapon_handle(&mut self, weapon: u32) -> Result<(u32, u32), String> {
@@ -165,21 +170,27 @@ impl LockHost for Fake {
         Ok(self.holds.get(&key).copied())
     }
     fn health(&mut self, owner: u32) -> Result<Option<f32>, String> {
+        self.asked.push(("health", vec![owner]));
         Ok(self.health.get(&owner).copied())
     }
-    fn owner_answers_520ef0(&mut self, _: u32) -> Result<bool, String> {
+    fn owner_answers_520ef0(&mut self, owner: u32) -> Result<bool, String> {
+        self.asked.push(("answers", vec![owner]));
         Ok(self.answers_520ef0)
     }
-    fn vehicle_of(&mut self, _: u32) -> Result<u32, String> {
+    fn vehicle_of(&mut self, owner: u32) -> Result<u32, String> {
+        self.asked.push(("vehicle", vec![owner]));
         Ok(self.vehicle)
     }
-    fn vehicle_weapon_locks(&mut self, _: u32, _: u32) -> Result<bool, String> {
+    fn vehicle_weapon_locks(&mut self, owner: u32, weapon: u32) -> Result<bool, String> {
+        self.asked.push(("vlocks", vec![owner, weapon]));
         Ok(self.vehicle_locks)
     }
-    fn foot_weapon_locks(&mut self, _: u32, _: u32) -> Result<bool, String> {
+    fn foot_weapon_locks(&mut self, owner: u32, word_28: u32, weapon: u32) -> Result<bool, String> {
+        self.asked.push(("flocks", vec![owner, word_28, weapon]));
         Ok(self.foot_locks)
     }
-    fn owner_blocked(&mut self, _: u32) -> Result<bool, String> {
+    fn owner_blocked(&mut self, owner: u32) -> Result<bool, String> {
+        self.asked.push(("blocked", vec![owner]));
         Ok(self.blocked)
     }
     fn target_row(&mut self, guid: u32) -> Result<Option<TargetRow>, String> {
@@ -218,7 +229,15 @@ impl LockHost for Fake {
         self.events.push(event);
         Ok(())
     }
-    fn lock_machine(&mut self, weapons: &[LockWeapon], dt: f32, targets: &[TargetRecord]) -> Result<(), String> {
+    fn lock_machine(
+        &mut self,
+        weapons: &[LockWeapon],
+        rows: &mut [(u32, RuntimeHomingWeapon)],
+        dt: f32,
+        targets: &[TargetRecord],
+        _: &mut RayJobs,
+    ) -> Result<(), String> {
+        assert!(weapons.iter().all(|w| w.row < rows.len()), "every record names a lock row");
         self.machine.push((weapons.to_vec(), dt, targets.to_vec()));
         Ok(())
     }
@@ -625,7 +644,10 @@ fn fn_0052e4b0_keep_hold() {
             }
         }
         host.player_links.insert(held, pool_value(input(&v, c, "slots"), input(&v, c, "values"), held));
-        keep_hold(f32_at(input(&v, c, "dt"), 0), &weapon, &mut row, &mut host).expect("the port runs");
+        let mut rows = [(0x21u32, row)];
+        keep_hold(f32_at(input(&v, c, "dt"), 0), &weapon, &mut rows, &mut RayJobs::default(), &mut host)
+            .expect("the port runs");
+        row = rows[0].1;
         assert_eq!(row.hold_target, u32_at(&c.outputs[1], 0x48), "{what}: the held target");
         assert_words(&c.outputs[1][0x4C..0x50], &row.hold_time.to_le_bytes(), &format!("{what}: the time"));
         assert_eq!(row.notified, u32_at(&c.outputs[1], 0x50), "{what}: told");
@@ -740,6 +762,38 @@ fn fn_0052d7f0_lock_weapons() {
         let calls = calls(&v, c, 4);
         let wires = calls.iter().filter(|k| k.stub == "wire").count();
         assert_eq!(rays.submitted().count(), wires, "{what}: wire-guided aims");
+        // The predicates asked and their words, in the exe's order.
+        let exe_asked: Vec<(&str, Vec<u32>)> = calls
+            .iter()
+            .filter_map(|k| {
+                let word = |name: &str| k.args.iter().find(|a| a.name == name).map(|a| a.word).expect("an argument");
+                match k.stub.as_str() {
+                    "health" => Some(("health", vec![word("key")])),
+                    "answers" => Some(("answers", vec![word("owner")])),
+                    "vehicle" => Some(("vehicle", vec![word("owner")])),
+                    "vlocks" => Some(("vlocks", vec![word("owner"), word("weapon")])),
+                    "flocks" => Some(("flocks", vec![word("owner"), word("word"), word("weapon")])),
+                    "blocked" => Some(("blocked", vec![word("owner")])),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert_eq!(host.asked, exe_asked, "{what}: the predicates");
+        // The aims taken (`0x0052ED00`, and the wire-guided aim in its place), each by its weapon; the port's view
+        // objects are the weapons' keys.
+        let aimed: Vec<u32> = calls
+            .iter()
+            .filter(|k| k.stub == "aim" || k.stub == "wire")
+            .map(|k| k.args.iter().find(|a| a.name == "weapon").expect("a weapon").word)
+            .collect();
+        assert_eq!(host.views, aimed, "{what}: the aims");
+        // A wire-guided aim's ray ignores its owner: none rides anything here.
+        let owners: Vec<u32> = calls
+            .iter()
+            .filter(|k| k.stub == "wire")
+            .map(|k| k.args.iter().find(|a| a.name == "owner").expect("an owner").word)
+            .collect();
+        assert_eq!(rays.submitted().map(|(r, _)| r.ignore).collect::<Vec<_>>(), owners, "{what}: the wire owners");
         let holds: Vec<&RecordedCall> = calls.iter().filter(|k| k.stub == "hold").collect();
         let ran: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].1.hold_time != before[i].1.hold_time).collect();
         assert_eq!(holds.len(), ran.len(), "{what}: held weapons");
@@ -887,10 +941,16 @@ fn fn_0052e730_lock_pass() {
 #[test]
 fn fn_0052d120_launch_row() {
     let v = load(include_str!("fn_vectors/0052d120.vec"), "0x0052d120");
-    let (mut guided, mut wired, mut none, mut told) = (0, 0, 0, 0);
+    let (mut guided, mut wired, mut none, mut told, mut unrun) = (0, 0, 0, 0, 0);
     for c in &v.cases {
         let what = format!("case {}", c.index);
         let [owner, weapon, round] = ["owner", "weapon", "round"].map(|n| u32_at(input(&v, c, n), 0));
+        // No lock row (`found` 0): the exe adds nothing, and the port's caller has no row to give.
+        if u32_at(input(&v, c, "found"), 0) == 0 {
+            assert_eq!(calls(&v, c, 0).len(), 1, "{what}: only the lookup");
+            unrun += 1;
+            continue;
+        }
         let bytes = input(&v, c, "lock");
         let mut lock = RuntimeHomingWeapon {
             record_key: u32_at(bytes, 0x04),
@@ -915,11 +975,6 @@ fn fn_0052d120_launch_row() {
         }
         host.others.insert(lock.target, other);
         host.rides.insert(owner, pool_value(slots, values, owner));
-        // No lock row (`found` 0): the exe adds nothing and the caller of the port has no row to give.
-        if u32_at(input(&v, c, "found"), 0) == 0 {
-            assert_eq!(calls(&v, c, 0).len(), 1, "{what}: only the lookup");
-            continue;
-        }
         // The harness's stack is cleared: the words the exe leaves unwritten are 0 here.
         let made = launch_row(owner, weapon, round, &mut lock, UnwrittenRowWords::default(), &mut host)
             .expect("the port runs");
@@ -962,6 +1017,8 @@ fn fn_0052d120_launch_row() {
         }
     }
     assert!(guided > 3 && wired > 3 && none > 3 && told > 3, "{guided} {wired} {none} {told}");
+    // One row is the exe without a lock row, which the port's item is not called for.
+    assert_eq!(unrun, 1);
 }
 
 #[test]
