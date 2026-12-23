@@ -1,4 +1,6 @@
-# 0x004EB1D0 (thiscall, ecx = the atmosphere-regions object, plain `ret`): the object's constructor body.
+# 0x004EB1D0 (thiscall, ecx = the atmosphere-regions object, plain `ret`): the object's destructor body. Its callers are the
+# deleting destructor 0x4EB1B0 and the exit handler 0xB00450 (registered at 0xA779B5, after the static constructor 0x4EB100 ran);
+# it ends by writing the abstract base's vtable 0xBB13DC (slots 3..6 are _purecall). It puts the fields back to their start values.
 # Reads: ecx only (writes through it); the f32 [0xB9B664] = 1.0 (bytes 0000803f, read below).
 # Writes: [ecx+0x10] = [0xB9B664] (the blend duration, 1.0), [ecx+0x14] = 0.0 (elapsed), [ecx+0x18] = [ecx+0x19] = [ecx+0x1A] = 0
 # (bytes: interpolating, restore-pending, immediate), [ecx+0x1C] = [ecx+0x20] = 0 (current region key, setting name), the dwords
