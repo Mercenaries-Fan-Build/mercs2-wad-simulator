@@ -1,0 +1,26 @@
+# 0x00758FB0, thiscall: tail-calls the manager's vtable+8 (find by id) with the first word of the header it is given.
+# The callee's answer is the stub's: the port's find_for is its own find.
+function: 0x00758fb0
+convention: thiscall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x019F7108, bytes: "00609F01"}
+stubs:
+  - {name: find, at: 0x019F6000, convention: thiscall, args: [{name: mgr}, {name: id}], returns: [0x019F8100]}
+args:
+  - {name: self, kind: int, default: 0x019F8000}
+  - {name: h, kind: int, default: 0x019F8400}
+  - name: mgr
+    kind: global
+    address: 0x019F8000
+    size: 0x1c
+    fields: [{name: vt, offset: 0, kind: int, default: 0x019F7100}]
+  - name: hdr
+    kind: global
+    address: 0x019F8400
+    size: 0xc
+    fields: [{name: w0, offset: 0, kind: int}]
+capture: [eax, calls]
+cases:
+  - {hdr: {w0: 0x11}}
+  - {hdr: {w0: 0xfedcba98}}
