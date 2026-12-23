@@ -30,7 +30,8 @@ args:
   - {name: g_bfe, kind: global, address: 0x01175BFE, size: 2, fields: [{name: e, offset: 0, kind: u8, default: 0x5B}, {name: f, offset: 1, kind: u8, default: 0x5C}]}
   - {name: g_log, kind: global, address: 0x00DFBD8A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
   - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
-capture: ["mem:0x014CF380:8", "mem:0x014DE3B1:1", "out:ui", "out:players", "out:box", "mem:0x01175FE4:4", calls]
+  - {name: g_node, kind: global, address: 0x014D8000, size: 0xC, fill: 0xAA}
+capture: ["mem:0x014CF380:8", "mem:0x014DE3B1:1", "out:ui", "out:players", "out:box", "mem:0x01175FE4:4", "mem:0x014D8000:0xC", calls]
 cases:
   - {}
   - {res: {v: 1}}
