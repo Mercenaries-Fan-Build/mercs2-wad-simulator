@@ -100,6 +100,10 @@ mod support {
         base: u32,
         off: u32,
         pub seeks: Vec<(u32, u32, u32)>,
+        /// What the spec's stub of the bit reader `0x656890` answers, where the spec has one.
+        bit_answer: Option<i32>,
+        /// The name and default of every bit read.
+        pub bits: Vec<(String, i32)>,
     }
 
     impl<'a> SeqReader<'a> {
@@ -112,7 +116,7 @@ mod support {
                     (le(e), le(&e[4..]), u16::from_le_bytes([e[12], e[13]]))
                 })
                 .collect();
-            SeqReader { entries, buf, pos: 0, base, off, seeks: Vec::new() }
+            SeqReader { entries, buf, pos: 0, base, off, seeks: Vec::new(), bit_answer: None, bits: Vec::new() }
         }
 
         fn seek_to(&mut self, sum: u32) {
@@ -184,8 +188,9 @@ mod support {
             }
         }
 
-        fn bit(&mut self, name: &str, _default: i32) -> i32 {
-            panic!("the bit reader {name} is a stub of the spec")
+        fn bit(&mut self, name: &str, default: i32) -> i32 {
+            self.bits.push((name.to_string(), default));
+            self.bit_answer.unwrap_or_else(|| panic!("the bit reader {name} has no stub in this spec"))
         }
 
         fn vec3(&mut self, name: &str, default: [f32; 3]) -> [f32; 3] {
@@ -358,6 +363,68 @@ mod support {
     /// Run `loader` over every returned case of `text` and compare it with what the exe did. `table_at` / `buf_at` /
     /// `count_at` / `base_at` / `off_at` are the indexes of the case's inputs (the spec's argument order).
     pub fn check(loader: &Loader, text: &str, function: &str, rows: usize, keyed: bool) {
+        check_with(loader, text, function, rows, keyed, None);
+    }
+
+    /// [`check`] for a spec that stubs the bit reader `0x656890` to answer `bit`: the field name and default the loader
+    /// hands it are compared, and `eax`.
+    pub fn check_bit(loader: &Loader, text: &str, function: &str, rows: usize, bit: i32) {
+        check_with(loader, text, function, rows, true, Some(bit));
+        for c in returned(&load(text, function)).0 {
+            let mut r = SeqReader::new(&c.inputs[9], c.input_u32(3), &c.inputs[8], c.input_u32(4), c.input_u32(5));
+            r.bit_answer = Some(bit);
+            loader.load(c.input_u32(0), &mut r);
+            let asked: Vec<(String, i32)> = calls(text, c)
+                .iter()
+                .filter(|k| k.stub == "bit")
+                .map(|k| (cstr(k.bytes("name")), k.word("def") as i32))
+                .collect();
+            assert_eq!(r.bits, asked, "case {}: bit reads (field, default)", c.index);
+            assert_eq!(c.output_u32(1), LOADED, "case {}: eax", c.index);
+        }
+    }
+
+    /// The loader with every field present, over a field table the spec pokes at `0x00F00000` (the `address` / `bytes`
+    /// lines of the spec, one 16-byte entry each): every field is found, and every seek, the insert's arguments, every
+    /// record word and `eax` are compared.
+    pub fn check_table(loader: &Loader, text: &str, function: &str, spec: &str, rows: usize) {
+        let table: Vec<u8> = spec
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("- {address: 0x00F0"))
+            .flat_map(|l| {
+                let hex = l.split('"').nth(1).expect("bytes");
+                mercs2_formats::fn_vectors::decode_hex(hex).expect("hex")
+            })
+            .collect();
+        assert_eq!(table.len(), 16 * loader.fields.len(), "one table entry per field");
+        let v = load(text, function);
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (rows, 0), "rows returned / not");
+        for c in ok {
+            let buf = input(&v, c, "buf");
+            let word = |name: &str| le(input(&v, c, name));
+            let mut r = SeqReader::new(&table, loader.fields.len() as u32, buf, word("g_base"), word("g_off"));
+            let got = loader.load(c.input_u32(0), &mut r);
+            let calls = calls(text, c);
+            let seeks: Vec<(u32, u32, u32)> =
+                calls.iter().filter(|k| k.stub == "seek").map(|k| (k.word("lo"), k.word("hi"), k.word("whence"))).collect();
+            assert_eq!(seeks.len(), loader.fields.len() + 1, "case {}: every field sought, then the record", c.index);
+            assert_eq!(r.seeks, seeks, "case {}: the seeks", c.index);
+            let ins = calls.last().expect("an insert");
+            assert_eq!(ins.stub, "insert", "case {}: the insert is the last call", c.index);
+            assert_eq!((got.container, got.entity), (ins.word("pool"), ins.word("entity")), "case {}", c.index);
+            assert_eq!(got.key, Some(ins.word("key")), "case {}: key", c.index);
+            assert_eq!(ins.word("p3"), 0);
+            let rec = ins.bytes("rec");
+            assert_eq!(rec.len(), 4 * got.record.len(), "case {}: record size", c.index);
+            for (i, cell) in got.record.iter().enumerate() {
+                check_cell(*cell, le(&rec[4 * i..]), c.index, i);
+            }
+            assert_eq!(c.output_u32(1), LOADED, "case {}: eax", c.index);
+        }
+    }
+
+    fn check_with(loader: &Loader, text: &str, function: &str, rows: usize, keyed: bool, bit: Option<i32>) {
         let v = load(text, function);
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (rows, 0), "rows returned / not");
@@ -365,6 +432,7 @@ mod support {
             let entity = c.input_u32(0);
             let count = c.input_u32(3);
             let mut r = SeqReader::new(&c.inputs[9], count, &c.inputs[8], c.input_u32(4), c.input_u32(5));
+            r.bit_answer = bit;
             let got = loader.load(entity, &mut r);
             let calls = calls(text, c);
             let seeks: Vec<(u32, u32, u32)> =
@@ -714,6 +782,49 @@ macro_rules! enum_reads {
     )*};
 }
 
+/// `0x00664FF0`, `EffectVelocityControl`: three ints, two floats and the bit; `0x649180` keyed by `Name`. The bit
+/// reader answers 3.
+#[test]
+fn fn_00664ff0_effect_velocity_control() {
+    support::check_bit(&tf::EFFECT_VELOCITY_CONTROL, include_str!("fn_vectors/00664ff0.vec"), "0x00664ff0", 63, 3);
+}
+
+/// `0x00664FF0` with every field absent and the bit reader answering 2.
+#[test]
+fn fn_00664ff0_clear_bit() {
+    support::check_bit(&tf::EFFECT_VELOCITY_CONTROL, include_str!("fn_vectors/00664ff0_clear.vec"), "0x00664ff0", 19, 2);
+}
+
+/// `0x00661FE0`, `BlobShadow`: the two vectors read from a type-10 entry or defaulted.
+#[test]
+fn fn_00661fe0_blob_shadow() {
+    support::check(&tf::BLOB_SHADOW, include_str!("fn_vectors/00661fe0.vec"), "0x00661fe0", 83, false);
+}
+
+/// `0x00663050`, `FlareObject`: four vectors, three floats and an int.
+#[test]
+fn fn_00663050_flare_object() {
+    support::check(&tf::FLARE_OBJECT, include_str!("fn_vectors/00663050.vec"), "0x00663050", 105, false);
+}
+
+/// `0x00663890`, `AtmosphereBase`: all 185 fields present.
+#[test]
+fn fn_00663890_atmosphere_base_present() {
+    support::check_table(
+        &tf::ATMOSPHERE_BASE,
+        include_str!("fn_vectors/00663890.vec"),
+        "0x00663890",
+        include_str!("fn_vectors/00663890.yaml"),
+        17,
+    );
+}
+
+/// `0x00663890`, `AtmosphereBase`: every field absent, the enum reader stubbed.
+#[test]
+fn fn_00663890_enum_reads() {
+    support::check_enum(&tf::ATMOSPHERE_BASE, include_str!("fn_vectors/00663890_enum.vec"), "0x00663890", true);
+}
+
 /// Each `0x64A600` loader with the real insert: the counter and notification after a new key, neither after a replaced
 /// one.
 macro_rules! tails {
@@ -727,6 +838,8 @@ macro_rules! tails {
 
 tails! {
     fn_00662250_tail: TINY_GEOMETRY_OBJECT, "00662250";
+    fn_00661fe0_tail: BLOB_SHADOW, "00661fe0";
+    fn_00663050_tail: FLARE_OBJECT, "00663050";
     fn_0065ecb0_tail: CONTROLLER_PLAYER, "0065ecb0";
     fn_0065ed70_tail: CONTROLLER_VEHICLE, "0065ed70";
     fn_0065ee00_tail: CONTROLLER_CAR, "0065ee00";
