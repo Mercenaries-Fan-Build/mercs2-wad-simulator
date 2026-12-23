@@ -3,10 +3,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use mercs2_combat::components::WeaponFrame;
+use mercs2_combat::components::{HomingSeek, RuntimeHomingProjectile, RuntimeHomingWeapon, WeaponFrame};
 use mercs2_combat::homing::{
-    clear_ray_word, collect_targets, fill_target, AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockHost,
-    LockWeapon, PlacedBox, TargetRecord, TargetRow, WeaponHold,
+    best_target_record, clear_ray_word, collect_seekers, collect_targets, fill_target, lock_ray, player_of, wire_aim,
+    AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockHost, LockWeapon, MissileRow, PlacedBox,
+    SeekView, TargetRecord, TargetRow, WeaponHold,
 };
 use mercs2_combat::projectile::{NoPhysicsActorRows, RayJobs, RayRequest, RaySlotExtra};
 use mercs2_combat::stats::HomingTarget;
@@ -346,6 +347,227 @@ fn fn_0052dbf0_collect_targets() {
         most = most.max(count);
     }
     assert_eq!(most, 3);
+}
+
+fn missile(row: RuntimeHomingProjectile, seek: HomingSeek, key: u32) -> MissileRow {
+    (key, row, seek)
+}
+
+fn blank_missile_row() -> RuntimeHomingProjectile {
+    RuntimeHomingProjectile {
+        round: 0,
+        turn_rate: 0.0,
+        radius: 0.0,
+        lose_angle: 0.0,
+        weapon: 0,
+        target: 0,
+        part: 0,
+        aim: [0.0; 3],
+        age: 0.0,
+        flags: 0,
+    }
+}
+
+#[test]
+fn fn_0052daa0_collect_seekers() {
+    let v = load(include_str!("fn_vectors/0052daa0.vec"), "0x0052daa0");
+    let mut most = 0;
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let rows = input(&v, c, "rows");
+        let mut host = Fake::default();
+        let mut missiles = Vec::new();
+        for (slot, key, name) in [(0usize, 0x11u32, "rec1"), (2, 0x33, "rec2"), (3, 0x44, "rec3")] {
+            let at = slot * 0x60;
+            let seek = HomingSeek { record_key: u32_at(rows, at + 0x14), ..HomingSeek::default() };
+            let row = RuntimeHomingProjectile { target: u32_at(rows, at + 0x30), ..blank_missile_row() };
+            missiles.push(missile(row, seek, key));
+            let rec = input(&v, c, name);
+            if u32_at(rows, at + 0x1C) != 0 && !rec.is_empty() {
+                host.weapons.insert(
+                    seek.record_key,
+                    HomingWeaponRecord { kind: u32_at(rec, 0), minimum: f32_at(rec, 4), ..Default::default() },
+                );
+            }
+        }
+        let mut least = [f32_at(input(&v, c, "heat"), 0), f32_at(input(&v, c, "radar"), 0)];
+        let seekers = collect_seekers(&missiles, &mut least, &mut host).expect("the port runs");
+        assert_eq!(seekers.len() as u32, c.output_u32(1), "{what}: count");
+        for (i, &at) in seekers.iter().enumerate() {
+            assert_eq!(missiles[at].0, u32_at(&c.outputs[0], 8 * i), "{what}: pair {i}");
+        }
+        assert_eq!(least[0].to_bits(), c.output_u32(2), "{what}: the heat minimum");
+        assert_eq!(least[1].to_bits(), c.output_u32(3), "{what}: the radar minimum");
+        most = most.max(seekers.len());
+    }
+    assert_eq!(most, 3);
+}
+
+/// The value the case's pool holds for `key`: the lookup's slot for `key & 15`, then the slot's value; 0 for none.
+fn pool_value(slots: &[u8], values: &[u8], key: u32) -> u32 {
+    let slot = u32_at(slots, 4 * (key as usize & 15)) as i32;
+    if slot < 0 {
+        return 0;
+    }
+    assert!(slot < 16, "slot {slot}");
+    u32_at(values, 4 * slot as usize)
+}
+
+#[test]
+fn fn_0052e8c0_player_of() {
+    let v = load(include_str!("fn_vectors/0052e8c0.vec"), "0x0052e8c0");
+    let mut two_lookups = 0;
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let guid = u32_at(input(&v, c, "guid"), 0);
+        let other = u32_at(input(&v, c, "other"), 0);
+        let mut host = Fake::default();
+        for key in [guid, other] {
+            let value = pool_value(input(&v, c, "slots"), input(&v, c, "values"), key);
+            host.player_links.insert(key, value);
+        }
+        host.others.insert(guid, other);
+        let got = player_of(guid, &mut host).expect("the port runs");
+        assert_eq!(got, c.output_u32(0), "{what}");
+        two_lookups += u32::from(calls(&v, c, 1).len() == 3);
+    }
+    assert!(two_lookups > 0);
+}
+
+/// The target record at `at` of a case's records, with its row from `rows` at `row_at`.
+fn target_record(records: &[u8], at: usize, rows: &[u8], row_at: usize) -> TargetRecord {
+    let row = TargetRow { heat: f32_at(rows, row_at + 0x24), radar: f32_at(rows, row_at + 0x28), ..ROW };
+    TargetRecord {
+        guid: u32_at(records, at),
+        into_target: frame_of(records, at + 4),
+        half: floats(records, at + 0x24),
+        local_centre: floats(records, at + 0x30),
+        centre: floats(records, at + 0x3C),
+        row: Some(row),
+    }
+}
+
+/// The `0x30` request bytes the exe hands `0x00409640` for a submitted request.
+fn request_bytes(r: &RayRequest, extra: RaySlotExtra) -> Vec<u8> {
+    let mut b = vec![0u8; 0x30];
+    put(&mut b, 0x00, &r.from);
+    put(&mut b, 0x0C, &r.to);
+    b[0x18..0x1C].copy_from_slice(&r.mask.to_le_bytes());
+    b[0x1C..0x20].copy_from_slice(&r.ignore.to_le_bytes());
+    b[0x20..0x24].copy_from_slice(&extra.second_ignore.to_le_bytes());
+    b[0x29] = r.ignore_flag;
+    b[0x2A] = u8::from(extra.second_ignore != 0);
+    b
+}
+
+/// The port's submissions against the exe's recorded calls of `0x00409640` (stack: tag, request, word). Only the bytes
+/// the exe writes are compared: `+0x00`–`+0x2A`.
+fn assert_submissions(rays: &RayJobs, submits: &[&RecordedCall], what: &str) {
+    let port: Vec<(u32, Vec<u8>, u32)> =
+        rays.submitted().map(|(r, e)| (r.tag, request_bytes(r, e), e.word)).collect();
+    assert_eq!(port.len(), submits.len(), "{what}: rays submitted");
+    for ((tag, bytes, word), call) in port.iter().zip(submits) {
+        assert_eq!(*tag, call.args[0].word, "{what}: the job tag");
+        assert_words(&call.args[1].bytes[..0x24], &bytes[..0x24], &format!("{what}: the request"));
+        assert_eq!(call.args[1].bytes[0x28..0x2B], bytes[0x28..0x2B], "{what}: the request's flags");
+        assert_eq!(*word, call.args[2].word, "{what}: the slot's word");
+    }
+}
+
+#[test]
+fn fn_0052d350_lock_ray() {
+    let v = load(include_str!("fn_vectors/0052d350.vec"), "0x0052d350");
+    let (mut cast, mut none) = (0, 0);
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let count = u32_at(input(&v, c, "count"), 0);
+        assert!(count <= 3, "{what}: {count} records");
+        let (records, rows) = (input(&v, c, "records"), input(&v, c, "rows"));
+        let records: Vec<TargetRecord> =
+            (0..count as usize).map(|i| target_record(records, i * 0x4C, rows, i * 0x30)).collect();
+        let (pos, dir) = (input(&v, c, "pos"), input(&v, c, "dir"));
+        let view = SeekView {
+            pos: floats(pos, 0),
+            dir: floats(dir, 0),
+            kind: u32_at(input(&v, c, "kind"), 0),
+            quality: f32_at(input(&v, c, "quality"), 0),
+            range: f32_at(input(&v, c, "range"), 0),
+            angle: f32_at(input(&v, c, "angle"), 0),
+        };
+        let ignore = u32_at(input(&v, c, "ignore"), 0);
+        let mut host = Fake { byte_cd: input(&v, c, "world")[0] != 0, ..Fake::default() };
+        let mut rays = RayJobs::default();
+        let best = best_target_record(&view, &records, ignore).expect("every record has a row");
+        let handle = lock_ray(&view, &records, ignore, &mut rays, &mut host).expect("the port runs");
+        let submits = calls(&v, c, 0);
+        assert_submissions(&rays, &submits.iter().collect::<Vec<_>>(), &what);
+        assert_eq!(handle != 0, c.output_u32(4) != 0, "{what}: a handle");
+        // What the exe leaves in its callers' quality, range and angle words.
+        let left = best.map_or([view.quality, view.range, view.angle], |b| [b.signature, b.distance, b.cosine]);
+        for (i, word) in left.iter().enumerate() {
+            let mut port = Vec::new();
+            port.extend_from_slice(&word.to_le_bytes());
+            assert_words(&c.outputs[1 + i], &port, &format!("{what}: output {i}"));
+        }
+        if handle != 0 {
+            cast += 1;
+        } else {
+            none += 1;
+        }
+    }
+    assert!(cast > 20 && none > 20, "{cast} cast, {none} without a candidate");
+}
+
+fn v3(b: &[u8], at: usize) -> [f32; 3] {
+    floats(b, at)
+}
+
+fn bytes_of(words: &[f32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+#[test]
+fn fn_0052e580_wire_aim() {
+    let v = load(include_str!("fn_vectors/0052e580.vec"), "0x0052e580");
+    let mut met = 0;
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let (owner, weapon) = (u32_at(input(&v, c, "owner"), 0), u32_at(input(&v, c, "weapon"), 0));
+        let record =
+            HomingWeaponRecord { range: f32_at(input(&v, c, "record"), 0x0C), ..HomingWeaponRecord::default() };
+        let row_bytes = input(&v, c, "row");
+        let handle = u32_at(row_bytes, 0x38);
+        let mut row = RuntimeHomingWeapon {
+            weapon_key: weapon,
+            aim: v3(row_bytes, 0x28),
+            ray: handle,
+            ..RuntimeHomingWeapon::default()
+        };
+        let slot = input(&v, c, "slot");
+        let guid = u32_at(slot, 0x6C);
+        let last = RayRequest { to: v3(slot, 0x0C), ..request() };
+        let result = Some(hit(0.5, guid, v3(slot, 0x54)));
+        let mut rays = flushed(1, vec![(last, RaySlotExtra::default(), result)]);
+        let aim = input(&v, c, "aimg");
+        let mut host = Fake { aim: (v3(aim, 0), v3(aim, 0x0C)), ..Fake::default() };
+        host.holds.insert(weapon, WeaponHold { view: 1, ..WeaponHold::default() });
+        host.rides.insert(owner, pool_value(input(&v, c, "slots"), input(&v, c, "values"), owner));
+        wire_aim(&record, &mut row, owner, weapon, &mut rays, &mut host).expect("the port runs");
+        let calls = calls(&v, c, 0);
+        let cast = calls.iter().find(|k| k.stub == "cast").expect("a ray");
+        let (r, extra) = rays.submitted().next().expect("a ray submitted");
+        assert_eq!(extra, RaySlotExtra::default(), "{what}");
+        assert_words(&cast.args[0].bytes, &bytes_of(&r.to), &format!("{what}: to"));
+        assert_words(&cast.args[1].bytes, &bytes_of(&r.from), &format!("{what}: from"));
+        assert_eq!(cast.args[2].word, r.tag, "{what}: tag");
+        assert_eq!(cast.args[3].word, r.mask, "{what}: mask");
+        assert_eq!(cast.args[4].word, r.ignore, "{what}: ignore");
+        assert_eq!((cast.args[5].word, cast.args[6].word), (u32::from(r.ignore_flag), 0), "{what}: flags");
+        assert_eq!(row.ray != 0, u32_at(&c.outputs[1], 0x38) != 0, "{what}: a ray handle");
+        assert_words(&c.outputs[1][0x28..0x34], &bytes_of(&row.aim), &format!("{what}: the aim point"));
+        met += u32::from(handle == 1 && guid != 0);
+    }
+    assert!(met > 0);
 }
 
 #[test]
