@@ -1,0 +1,26 @@
+# 0x592350: `behaviours::leave_node`, a leaf's +0x1C. ECX = the node; plain `ret`. The hook +0x24, then +0x54 = [0xBEA9AC] (FLT_MAX).
+# The hook is a function poked into unused image memory that logs (0x0C, this) at 0x011A5000.
+function: 0x00592350
+name: fn_00592350
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175E52, bytes: "00"}
+  - {address: 0x011A4FC0, bytes: "8b1500501a01c704d504501a010c000000890cd508501a01ff0500501a01c3"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields: [{name: hook, offset: 0x24, kind: int, edges: none, min: 0x011A4FC0, max: 0x011A4FC0, default: 0x011A4FC0}]
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: since, offset: 0x28, kind: f32, min: -10, max: 10, default: 1}
+      - {name: stime, offset: 0x54, kind: f32, min: 0, max: 5, default: 2}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x14, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: ["out:p", "mem:0x011A5000:0x14"]
+generate: {seed: 44, count: 12, edges: true}
