@@ -1,0 +1,23 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cc1a0
+# name: view EA terms, 0x6CC1A0, no shell movie at either lookup (Session::view_terms)
+# spec_sha256: 1cb86fdda14d9284e64735af8c5153c0941ba523a5594ea13c507217ea9ef7d0
+# convention: stdcall
+# pops: 12
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: a0:int,a1:int,a2:int,g_world:global4@0x01175fb0
+# captures: calls
+# cases: 2
+# stub: 0 world at=0x00609940 args=w:word
+# stub: 1 ctor at=0x00401860 args=arr:word,size:word,count:word,fn:word
+# stub_args: 0 world checked ret=4 at=0x00609940
+# stub_args: 1 ctor unchecked the exe's code at 0x00401860 does not settle it: an indirect jump at 0x00401879: where it goes is not in the code
+# via: 0 | stub ctorx1
+# via: 1 | stub worldx1
+# via: 0 | stub worldx2
+0	returned	-	01000000,34120000,00000000,34120000	0300000000000000b0c16c003412000001000000e9c16c00e0ff0e0f100000000200000050ea6c0000000000f4c16c0034120000
+1	returned	-	00000000,34120000,00000000,34120000	0100000000000000b0c16c0034120000
