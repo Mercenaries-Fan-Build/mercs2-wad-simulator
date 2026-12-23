@@ -1,0 +1,35 @@
+# 0x4F1620 Chatter::take_record (post.rs), the slot [0x245A454] = 0x67D670 (poked with the dump's value, with the
+# pointer [0x2460880] = 0x14C6B60 it reads when none is free). eax = the record taken or 0. The list of lines being said
+# is 20 record pointers at 0x14C6AB4 (count 0x14C6B08, room 0x14C6B0C), the free records 20 pointers at 0x14C6B10 (count
+# 0x14C6B64). The counter at 0x24F482F is SecuROM's own. Branches: none free, one, several, the list full.
+name: fn_004f1620
+function: 0x004f1620
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245A454, bytes: "70d66700"}
+  - {address: 0x02460880, bytes: "606b4c01"}
+args:
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB4
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x014C6B6C, max: 0x014C6B6C, default: 0x014C6B6C, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x014C6B90, max: 0x014C6B90, default: 0x014C6B90, edges: none}
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: f0, offset: 0x5C, kind: int, min: 0x014C6BB4, max: 0x014C6BB4, default: 0x014C6BB4, edges: none}
+      - {name: f1, offset: 0x60, kind: int, min: 0x014C6BD8, max: 0x014C6BD8, default: 0x014C6BD8, edges: none}
+      - {name: f2, offset: 0x64, kind: int, min: 0x014C6BFC, max: 0x014C6BFC, default: 0x014C6BFC, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 3, default: 3, edges: none}
+capture: [eax, "mem:0x014C6AB4:0xB4"]
+cases:
+  - {}
+  - {lists: {fcount: 0}}
+  - {lists: {fcount: 1}}
+  - {lists: {fcount: 2}}
+  - {lists: {count: 0}}
+  - {lists: {count: 20}}
+  - {lists: {count: 19}}
+generate: {seed: 77, count: 14, edges: false}
