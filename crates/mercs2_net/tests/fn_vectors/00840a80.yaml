@@ -1,0 +1,310 @@
+# 0x00840A80: NodeQueue::write_bits. edi = the stream, stack: the value, the width; ret 8. take = min(32 - [edi+0x10], width)
+# (signed); [edi+0x14] |= (value & mask(take)) << pos; pos += take; at 32 it calls 0x00840990 (eax = the stream) and zeroes pos
+# and the word; loops with value >> take until width is used up.
+# World: three nodes of 8 bytes; the stream holds node 0, nodes 1 and 2 are free. Pool size [0x01176420] = 8, no listeners.
+# Branches: every width 0..32 at every bit position 0..7 (the explicit grid); positions 8..32, stored and not stored, value bits
+# above the width (generated); the flush with no current node, a full node, no free node, a clear +0x18.
+function: 0x00840A80
+name: fn_00840a80
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: st, kind: heap, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}, {name: tail, offset: 4, kind: int, min: 0, max: 0, edges: none, default: 0}, {name: count, offset: 8, kind: int, min: 1, max: 1, edges: none, default: 1},
+      {name: cur, offset: 0xC, kind: ptr, to: nodes}, {name: pos, offset: 0x10, kind: int, min: 0, max: 32, edges: bounded, default: 0},
+      {name: word, offset: 0x14, kind: int, default: 5}, {name: flag, offset: 0x18, kind: u8, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: thisp, kind: ptr, reg: edi, to: st}
+  - {name: value, kind: int, default: -1513908495}
+  - {name: width, kind: int, min: 0, max: 32, edges: bounded, default: 32}
+  - {name: nodes, kind: heap, size: 0x6C, fields: [
+      {name: n0next, offset: 0x00, kind: int, min: -1, max: -1, edges: none, default: -1}, {name: n0prev, offset: 0x04, kind: int, min: -1, max: -1, edges: none, default: -1},
+      {name: n0pos, offset: 0x08, kind: u16, min: 0, max: 8, edges: bounded, default: 0}, {name: n0cap, offset: 0x0A, kind: u16, min: 0, max: 8, edges: bounded, default: 8}, {name: n0data, offset: 0x1C, kind: ptr, to: blk},
+      {name: n1next, offset: 0x24, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: n1prev, offset: 0x28, kind: int, min: -1, max: -1, edges: none, default: -1},
+      {name: n1data, offset: 0x40, kind: ptr, to: blk, at: 8},
+      {name: n2next, offset: 0x48, kind: int, min: -1, max: -1, edges: none, default: -1}, {name: n2prev, offset: 0x4C, kind: int, min: 1, max: 1, edges: none, default: 1},
+      {name: n2data, offset: 0x64, kind: ptr, to: blk, at: 16}]}
+  - {name: blk, kind: heap, size: 24, fill: 0xEE, fields: []}
+  - {name: free, kind: heap, size: 0x1C, fields: [
+      {name: head, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: tail, offset: 4, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: count, offset: 8, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: flag, offset: 0x18, kind: u8, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, min: 3, max: 3, edges: none, default: 3}]}
+  - {name: size, kind: global, address: 0x01176420, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 8, edges: none, default: 8}]}
+  - {name: lcount, kind: global, address: 0x01176424, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}]}
+capture: ["out:st", "out:nodes", "out:blk", "out:free"]
+cases:
+  # The flush's own branches (no current node: 00840a80_nocur.yaml).
+  - {nodes: {n0pos: 8}}
+  - {nodes: {n0pos: 6}}
+  - {nodes: {n0pos: 8}, free: {count: 0, head: -1, tail: -1}}
+  - {nodes: {n0pos: 8}, size: {n: 3}}
+  - {nodes: {n0pos: 8}, size: {n: 0}}
+  - {st: {flag: 0}}
+  # Every width at every bit position 0..7.
+  - {width: 0, st: {pos: 0}}
+  - {width: 1, st: {pos: 0}}
+  - {width: 2, st: {pos: 0}}
+  - {width: 3, st: {pos: 0}}
+  - {width: 4, st: {pos: 0}}
+  - {width: 5, st: {pos: 0}}
+  - {width: 6, st: {pos: 0}}
+  - {width: 7, st: {pos: 0}}
+  - {width: 8, st: {pos: 0}}
+  - {width: 9, st: {pos: 0}}
+  - {width: 10, st: {pos: 0}}
+  - {width: 11, st: {pos: 0}}
+  - {width: 12, st: {pos: 0}}
+  - {width: 13, st: {pos: 0}}
+  - {width: 14, st: {pos: 0}}
+  - {width: 15, st: {pos: 0}}
+  - {width: 16, st: {pos: 0}}
+  - {width: 17, st: {pos: 0}}
+  - {width: 18, st: {pos: 0}}
+  - {width: 19, st: {pos: 0}}
+  - {width: 20, st: {pos: 0}}
+  - {width: 21, st: {pos: 0}}
+  - {width: 22, st: {pos: 0}}
+  - {width: 23, st: {pos: 0}}
+  - {width: 24, st: {pos: 0}}
+  - {width: 25, st: {pos: 0}}
+  - {width: 26, st: {pos: 0}}
+  - {width: 27, st: {pos: 0}}
+  - {width: 28, st: {pos: 0}}
+  - {width: 29, st: {pos: 0}}
+  - {width: 30, st: {pos: 0}}
+  - {width: 31, st: {pos: 0}}
+  - {width: 32, st: {pos: 0}}
+  - {width: 0, st: {pos: 1}}
+  - {width: 1, st: {pos: 1}}
+  - {width: 2, st: {pos: 1}}
+  - {width: 3, st: {pos: 1}}
+  - {width: 4, st: {pos: 1}}
+  - {width: 5, st: {pos: 1}}
+  - {width: 6, st: {pos: 1}}
+  - {width: 7, st: {pos: 1}}
+  - {width: 8, st: {pos: 1}}
+  - {width: 9, st: {pos: 1}}
+  - {width: 10, st: {pos: 1}}
+  - {width: 11, st: {pos: 1}}
+  - {width: 12, st: {pos: 1}}
+  - {width: 13, st: {pos: 1}}
+  - {width: 14, st: {pos: 1}}
+  - {width: 15, st: {pos: 1}}
+  - {width: 16, st: {pos: 1}}
+  - {width: 17, st: {pos: 1}}
+  - {width: 18, st: {pos: 1}}
+  - {width: 19, st: {pos: 1}}
+  - {width: 20, st: {pos: 1}}
+  - {width: 21, st: {pos: 1}}
+  - {width: 22, st: {pos: 1}}
+  - {width: 23, st: {pos: 1}}
+  - {width: 24, st: {pos: 1}}
+  - {width: 25, st: {pos: 1}}
+  - {width: 26, st: {pos: 1}}
+  - {width: 27, st: {pos: 1}}
+  - {width: 28, st: {pos: 1}}
+  - {width: 29, st: {pos: 1}}
+  - {width: 30, st: {pos: 1}}
+  - {width: 31, st: {pos: 1}}
+  - {width: 32, st: {pos: 1}}
+  - {width: 0, st: {pos: 2}}
+  - {width: 1, st: {pos: 2}}
+  - {width: 2, st: {pos: 2}}
+  - {width: 3, st: {pos: 2}}
+  - {width: 4, st: {pos: 2}}
+  - {width: 5, st: {pos: 2}}
+  - {width: 6, st: {pos: 2}}
+  - {width: 7, st: {pos: 2}}
+  - {width: 8, st: {pos: 2}}
+  - {width: 9, st: {pos: 2}}
+  - {width: 10, st: {pos: 2}}
+  - {width: 11, st: {pos: 2}}
+  - {width: 12, st: {pos: 2}}
+  - {width: 13, st: {pos: 2}}
+  - {width: 14, st: {pos: 2}}
+  - {width: 15, st: {pos: 2}}
+  - {width: 16, st: {pos: 2}}
+  - {width: 17, st: {pos: 2}}
+  - {width: 18, st: {pos: 2}}
+  - {width: 19, st: {pos: 2}}
+  - {width: 20, st: {pos: 2}}
+  - {width: 21, st: {pos: 2}}
+  - {width: 22, st: {pos: 2}}
+  - {width: 23, st: {pos: 2}}
+  - {width: 24, st: {pos: 2}}
+  - {width: 25, st: {pos: 2}}
+  - {width: 26, st: {pos: 2}}
+  - {width: 27, st: {pos: 2}}
+  - {width: 28, st: {pos: 2}}
+  - {width: 29, st: {pos: 2}}
+  - {width: 30, st: {pos: 2}}
+  - {width: 31, st: {pos: 2}}
+  - {width: 32, st: {pos: 2}}
+  - {width: 0, st: {pos: 3}}
+  - {width: 1, st: {pos: 3}}
+  - {width: 2, st: {pos: 3}}
+  - {width: 3, st: {pos: 3}}
+  - {width: 4, st: {pos: 3}}
+  - {width: 5, st: {pos: 3}}
+  - {width: 6, st: {pos: 3}}
+  - {width: 7, st: {pos: 3}}
+  - {width: 8, st: {pos: 3}}
+  - {width: 9, st: {pos: 3}}
+  - {width: 10, st: {pos: 3}}
+  - {width: 11, st: {pos: 3}}
+  - {width: 12, st: {pos: 3}}
+  - {width: 13, st: {pos: 3}}
+  - {width: 14, st: {pos: 3}}
+  - {width: 15, st: {pos: 3}}
+  - {width: 16, st: {pos: 3}}
+  - {width: 17, st: {pos: 3}}
+  - {width: 18, st: {pos: 3}}
+  - {width: 19, st: {pos: 3}}
+  - {width: 20, st: {pos: 3}}
+  - {width: 21, st: {pos: 3}}
+  - {width: 22, st: {pos: 3}}
+  - {width: 23, st: {pos: 3}}
+  - {width: 24, st: {pos: 3}}
+  - {width: 25, st: {pos: 3}}
+  - {width: 26, st: {pos: 3}}
+  - {width: 27, st: {pos: 3}}
+  - {width: 28, st: {pos: 3}}
+  - {width: 29, st: {pos: 3}}
+  - {width: 30, st: {pos: 3}}
+  - {width: 31, st: {pos: 3}}
+  - {width: 32, st: {pos: 3}}
+  - {width: 0, st: {pos: 4}}
+  - {width: 1, st: {pos: 4}}
+  - {width: 2, st: {pos: 4}}
+  - {width: 3, st: {pos: 4}}
+  - {width: 4, st: {pos: 4}}
+  - {width: 5, st: {pos: 4}}
+  - {width: 6, st: {pos: 4}}
+  - {width: 7, st: {pos: 4}}
+  - {width: 8, st: {pos: 4}}
+  - {width: 9, st: {pos: 4}}
+  - {width: 10, st: {pos: 4}}
+  - {width: 11, st: {pos: 4}}
+  - {width: 12, st: {pos: 4}}
+  - {width: 13, st: {pos: 4}}
+  - {width: 14, st: {pos: 4}}
+  - {width: 15, st: {pos: 4}}
+  - {width: 16, st: {pos: 4}}
+  - {width: 17, st: {pos: 4}}
+  - {width: 18, st: {pos: 4}}
+  - {width: 19, st: {pos: 4}}
+  - {width: 20, st: {pos: 4}}
+  - {width: 21, st: {pos: 4}}
+  - {width: 22, st: {pos: 4}}
+  - {width: 23, st: {pos: 4}}
+  - {width: 24, st: {pos: 4}}
+  - {width: 25, st: {pos: 4}}
+  - {width: 26, st: {pos: 4}}
+  - {width: 27, st: {pos: 4}}
+  - {width: 28, st: {pos: 4}}
+  - {width: 29, st: {pos: 4}}
+  - {width: 30, st: {pos: 4}}
+  - {width: 31, st: {pos: 4}}
+  - {width: 32, st: {pos: 4}}
+  - {width: 0, st: {pos: 5}}
+  - {width: 1, st: {pos: 5}}
+  - {width: 2, st: {pos: 5}}
+  - {width: 3, st: {pos: 5}}
+  - {width: 4, st: {pos: 5}}
+  - {width: 5, st: {pos: 5}}
+  - {width: 6, st: {pos: 5}}
+  - {width: 7, st: {pos: 5}}
+  - {width: 8, st: {pos: 5}}
+  - {width: 9, st: {pos: 5}}
+  - {width: 10, st: {pos: 5}}
+  - {width: 11, st: {pos: 5}}
+  - {width: 12, st: {pos: 5}}
+  - {width: 13, st: {pos: 5}}
+  - {width: 14, st: {pos: 5}}
+  - {width: 15, st: {pos: 5}}
+  - {width: 16, st: {pos: 5}}
+  - {width: 17, st: {pos: 5}}
+  - {width: 18, st: {pos: 5}}
+  - {width: 19, st: {pos: 5}}
+  - {width: 20, st: {pos: 5}}
+  - {width: 21, st: {pos: 5}}
+  - {width: 22, st: {pos: 5}}
+  - {width: 23, st: {pos: 5}}
+  - {width: 24, st: {pos: 5}}
+  - {width: 25, st: {pos: 5}}
+  - {width: 26, st: {pos: 5}}
+  - {width: 27, st: {pos: 5}}
+  - {width: 28, st: {pos: 5}}
+  - {width: 29, st: {pos: 5}}
+  - {width: 30, st: {pos: 5}}
+  - {width: 31, st: {pos: 5}}
+  - {width: 32, st: {pos: 5}}
+  - {width: 0, st: {pos: 6}}
+  - {width: 1, st: {pos: 6}}
+  - {width: 2, st: {pos: 6}}
+  - {width: 3, st: {pos: 6}}
+  - {width: 4, st: {pos: 6}}
+  - {width: 5, st: {pos: 6}}
+  - {width: 6, st: {pos: 6}}
+  - {width: 7, st: {pos: 6}}
+  - {width: 8, st: {pos: 6}}
+  - {width: 9, st: {pos: 6}}
+  - {width: 10, st: {pos: 6}}
+  - {width: 11, st: {pos: 6}}
+  - {width: 12, st: {pos: 6}}
+  - {width: 13, st: {pos: 6}}
+  - {width: 14, st: {pos: 6}}
+  - {width: 15, st: {pos: 6}}
+  - {width: 16, st: {pos: 6}}
+  - {width: 17, st: {pos: 6}}
+  - {width: 18, st: {pos: 6}}
+  - {width: 19, st: {pos: 6}}
+  - {width: 20, st: {pos: 6}}
+  - {width: 21, st: {pos: 6}}
+  - {width: 22, st: {pos: 6}}
+  - {width: 23, st: {pos: 6}}
+  - {width: 24, st: {pos: 6}}
+  - {width: 25, st: {pos: 6}}
+  - {width: 26, st: {pos: 6}}
+  - {width: 27, st: {pos: 6}}
+  - {width: 28, st: {pos: 6}}
+  - {width: 29, st: {pos: 6}}
+  - {width: 30, st: {pos: 6}}
+  - {width: 31, st: {pos: 6}}
+  - {width: 32, st: {pos: 6}}
+  - {width: 0, st: {pos: 7}}
+  - {width: 1, st: {pos: 7}}
+  - {width: 2, st: {pos: 7}}
+  - {width: 3, st: {pos: 7}}
+  - {width: 4, st: {pos: 7}}
+  - {width: 5, st: {pos: 7}}
+  - {width: 6, st: {pos: 7}}
+  - {width: 7, st: {pos: 7}}
+  - {width: 8, st: {pos: 7}}
+  - {width: 9, st: {pos: 7}}
+  - {width: 10, st: {pos: 7}}
+  - {width: 11, st: {pos: 7}}
+  - {width: 12, st: {pos: 7}}
+  - {width: 13, st: {pos: 7}}
+  - {width: 14, st: {pos: 7}}
+  - {width: 15, st: {pos: 7}}
+  - {width: 16, st: {pos: 7}}
+  - {width: 17, st: {pos: 7}}
+  - {width: 18, st: {pos: 7}}
+  - {width: 19, st: {pos: 7}}
+  - {width: 20, st: {pos: 7}}
+  - {width: 21, st: {pos: 7}}
+  - {width: 22, st: {pos: 7}}
+  - {width: 23, st: {pos: 7}}
+  - {width: 24, st: {pos: 7}}
+  - {width: 25, st: {pos: 7}}
+  - {width: 26, st: {pos: 7}}
+  - {width: 27, st: {pos: 7}}
+  - {width: 28, st: {pos: 7}}
+  - {width: 29, st: {pos: 7}}
+  - {width: 30, st: {pos: 7}}
+  - {width: 31, st: {pos: 7}}
+  - {width: 32, st: {pos: 7}}
+generate: {seed: 5, count: 400}
