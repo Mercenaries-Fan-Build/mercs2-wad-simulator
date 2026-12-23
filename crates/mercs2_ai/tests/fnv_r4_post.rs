@@ -46,8 +46,9 @@ mod support {
 }
 
 use mercs2_ai::post::{
-    health_walk, score_4efac0, Chatter, ChatterWorld, Cooldowns, HealthLevel, HealthLevels, HealthWorld, Message, PassSteps,
-    PlayerCharacter, Playing, Queue, ScoreWorld, COOLDOWN_SLOTS, HEALTH_RECORDS, QUEUE_MESSAGES,
+    health_walk, read_walk, score_4efac0, update_walk, weight_4f1790, Chatter, ChatterEngine, ChatterWorld, Cooldowns, Cue,
+    Durations, HealthLevel, HealthLevels, HealthWorld, Message, PassSteps, PlayerCharacter, Playing, Queue, ReadSteps,
+    ScoreWorld, UpdateSteps, CHATTER_TYPE, COOLDOWN_SLOTS, DURATION_SLOTS, HEALTH_RECORDS, QUEUE_MESSAGES,
 };
 use mercs2_formats::fn_vectors::{Case, Vectors};
 use std::cell::{Cell, RefCell};
@@ -728,5 +729,558 @@ fn fn_004efe40_construct_the_manager() {
         assert_eq!(c.outputs[15][4..8], chatter.quiet.to_le_bytes(), "case {}", c.index);
         assert_eq!(c.outputs[15][8..12], chatter.quiet_for.to_le_bytes(), "case {}", c.index);
         assert_eq!(c.outputs[16], chatter.duration_miss.to_le_bytes(), "case {}", c.index);
+    }
+}
+
+/// Where the lists of lines and their records sit in the captured block that starts at `0x14C6AB4`.
+const SPOKEN_COUNT: usize = 0x54;
+const FREE_LIST: usize = 0x5C;
+const FREE_COUNT: usize = 0xB0;
+/// The records the specs give, `0x24` bytes each from `0x14C6B6C`.
+const RECORDS_GIVEN: usize = 4;
+
+fn line_address(record: usize) -> u32 {
+    assert!(record < 20, "record {record}");
+    0x014C_6B6C + 0x24 * record as u32
+}
+
+/// The manager a row gives: its lines being said, its free records (their pointers past what the spec fills stand as
+/// record 0 and are never compared) and the first four records.
+fn lines(lists: &[u8], records: &[u8], case: u32) -> Chatter {
+    let mut chatter = Chatter::default();
+    let count = word(lists, SPOKEN_COUNT) as usize;
+    assert!(count <= RECORDS_GIVEN, "case {case}: {count} lines");
+    let free = if lists.len() > FREE_COUNT { word(lists, FREE_COUNT) as usize } else { 0 };
+    assert!(free <= 20, "case {case}: {free} free");
+    chatter.speaking = (0..count)
+        .map(|i| {
+            let a = word(lists, 4 * i);
+            (0..RECORDS_GIVEN).find(|&r| line_address(r) == a).unwrap_or_else(|| panic!("case {case}: entry {i}"))
+        })
+        .collect();
+    chatter.silent = vec![0; free];
+    for (r, p) in chatter.playing.iter_mut().take(RECORDS_GIVEN).enumerate() {
+        let w: [u32; 9] = std::array::from_fn(|k| word(records, 0x24 * r + 4 * k));
+        *p = Playing {
+            speaker: w[0],
+            seconds: f32::from_bits(w[1]),
+            line: w[2],
+            voice: w[3],
+            a10: w[4],
+            row: w[5],
+            a18: w[6],
+            a1c: w[7],
+            kind: w[8],
+        };
+    }
+    chatter
+}
+
+/// Both lists and the four records after a call, against what the exe left over the bytes it began with.
+fn lines_agree(chatter: &Chatter, lists_exe: &[u8], records_exe: &[u8], lists_before: &[u8], case: u32) {
+    let before = word(lists_before, SPOKEN_COUNT) as usize;
+    let free_before = word(lists_before, FREE_COUNT) as usize;
+    assert_eq!(word(lists_exe, SPOKEN_COUNT) as usize, chatter.speaking.len(), "case {case}: lines being said");
+    assert_eq!(word(lists_exe, FREE_COUNT) as usize, chatter.silent.len(), "case {case}: free records");
+    let ended = before - chatter.speaking.len();
+    for i in 0..RECORDS_GIVEN {
+        if i < chatter.speaking.len() {
+            assert_eq!(word(lists_exe, 4 * i), line_address(chatter.speaking[i]), "case {case}: line {i}");
+        } else if ended == 0 {
+            assert_eq!(word(lists_exe, 4 * i), word(lists_before, 4 * i), "case {case}: entry {i}");
+        }
+    }
+    for i in 0..20 {
+        let at = FREE_LIST + 4 * i;
+        if i >= free_before && i < chatter.silent.len() {
+            assert_eq!(word(lists_exe, at), line_address(chatter.silent[i]), "case {case}: free entry {i}");
+        } else {
+            assert_eq!(word(lists_exe, at), word(lists_before, at), "case {case}: free entry {i}");
+        }
+    }
+    for (r, p) in chatter.playing.iter().take(RECORDS_GIVEN).enumerate() {
+        let exe: [u32; 9] = std::array::from_fn(|k| word(records_exe, 0x24 * r + 4 * k));
+        let port = [p.speaker, p.seconds.to_bits(), p.line, p.voice, p.a10, p.row, p.a18, p.a1c, p.kind];
+        for k in 0..9 {
+            // Word 1 is the seconds left, a float.
+            let agree = if k == 1 { same_f32(exe[k], p.seconds) } else { exe[k] == port[k] };
+            assert!(agree, "case {case}: record {r} word {k}: exe {:#x} port {:#x}", exe[k], port[k]);
+        }
+    }
+}
+
+/// The calls the port makes, as (callee, words).
+#[derive(Default)]
+struct Engine {
+    calls: Vec<(String, Vec<u32>)>,
+}
+
+/// A cue's words as the exe's record holds them: the byte at `+0x10` alone of its word.
+fn cue_words(c: &Cue) -> Vec<u32> {
+    vec![c.speaker, c.kind, c.a08, c.seconds.to_bits(), u32::from(c.flag), c.a14]
+}
+
+impl ChatterEngine for Engine {
+    fn stop_line(&mut self, speaker: u32, line: u32) {
+        self.calls.push(("stop".into(), vec![speaker, line]));
+    }
+
+    fn cue(&mut self, cue: &Cue) {
+        self.calls.push(("cue".into(), cue_words(cue)));
+    }
+
+    fn request_asset(&mut self, hash: u32) {
+        self.calls.push(("request".into(), vec![hash, CHATTER_TYPE, 3]));
+    }
+
+    fn release_asset(&mut self, hash: u32) {
+        self.calls.push(("release".into(), vec![hash, CHATTER_TYPE]));
+    }
+
+    fn open_channels(&mut self) -> [u32; 3] {
+        for name in ["open_a", "open_b", "open_c"] {
+            self.calls.push((name.into(), Vec::new()));
+        }
+        [0x1111, 0x2222, 0x3333]
+    }
+
+    fn close_channels(&mut self, channels: [u32; 3]) {
+        for (name, handle) in ["close_a", "close_b", "close_c"].into_iter().zip(channels) {
+            self.calls.push((name.into(), vec![handle]));
+        }
+    }
+}
+
+/// The exe's recorded calls as (callee, words), with `words_of` choosing what of each is compared.
+fn exe_calls(v: &Vectors, position: usize, output: usize, words_of: impl Fn(&str, &[(u32, &[u8])]) -> Vec<u32>) -> Vec<(String, Vec<u32>)> {
+    v.calls(position, output)
+        .expect("the calls decode")
+        .iter()
+        .map(|call| {
+            let args: Vec<(u32, &[u8])> = call.args.iter().map(|a| (a.word, a.bytes.as_slice())).collect();
+            (call.stub.clone(), words_of(&call.stub, &args))
+        })
+        .collect()
+}
+
+/// The words of a stub's `stop` (the speaker and the line; the first is `[0x1175DBC]`) and `cue` records.
+fn line_call(stub: &str, args: &[(u32, &[u8])]) -> Vec<u32> {
+    match stub {
+        "stop" => {
+            assert_eq!(args[0].0, 0x0BAD_F00D, "the sound manager [0x1175DBC]");
+            vec![args[1].0, args[2].0]
+        }
+        "cue" => {
+            let b = args[0].1;
+            vec![word(b, 0), word(b, 4), word(b, 8), word(b, 12), word(b, 16) & 0xFF, word(b, 20)]
+        }
+        other => panic!("stub {other}"),
+    }
+}
+
+/// `0x4F1590`: the record given, or none.
+#[test]
+fn fn_004f1590_line_of_a_speaker() {
+    let v = load(include_str!("fn_vectors/004f1590.vec"), "0x004f1590");
+    assert!(v.cases.len() > 60, "{}", v.cases.len());
+    let (mut found, mut none) = (0, 0);
+    for c in &v.cases {
+        let chatter = lines(&c.inputs[1], &c.inputs[2], c.index);
+        let got = chatter.line_of(c.input_u32(0));
+        assert_eq!(c.output_u32(0), got.map_or(0, line_address), "case {}", c.index);
+        match got {
+            Some(_) => found += 1,
+            None => none += 1,
+        }
+    }
+    assert!(found > 10 && none > 10, "found {found} none {none}");
+}
+
+/// `0x4F1670`: the lists and records after a line at an index is ended.
+#[test]
+fn fn_004f1670_end_a_line() {
+    let v = load(include_str!("fn_vectors/004f1670.vec"), "0x004f1670");
+    assert!(v.cases.len() > 60, "{}", v.cases.len());
+    let (mut ended, mut kept) = (0, 0);
+    for c in &v.cases {
+        let mut chatter = lines(&c.inputs[2], &c.inputs[3], c.index);
+        let before = chatter.speaking.len();
+        chatter.release(c.input_u32(1) as i32);
+        if chatter.speaking.len() < before {
+            ended += 1;
+        } else {
+            kept += 1;
+        }
+        lines_agree(&chatter, &c.outputs[0], &c.outputs[1], &c.inputs[2], c.index);
+    }
+    assert!(ended > 15 && kept > 5, "ended {ended} kept {kept}");
+}
+
+/// `0x4F1180`: the cues sent, the lists and the records after a step.
+#[test]
+fn fn_004f1180_age_the_lines() {
+    let v = load(include_str!("fn_vectors/004f1180.vec"), "0x004f1180");
+    assert!(v.cases.len() > 60, "{}", v.cases.len());
+    let (mut cues, mut ended) = (0, 0);
+    for (n, c) in v.cases.iter().enumerate() {
+        let mut chatter = lines(&c.inputs[1], &c.inputs[2], c.index);
+        let before = chatter.speaking.len();
+        let mut engine = Engine::default();
+        chatter.age_playing(c.input_f32(0), &mut engine);
+        assert_eq!(exe_calls(&v, n, 0, line_call), engine.calls, "case {}: the cues", c.index);
+        cues += engine.calls.len();
+        ended += before - chatter.speaking.len();
+        lines_agree(&chatter, &c.outputs[1], &c.outputs[2], &c.inputs[1], c.index);
+    }
+    assert!(cues > 5 && ended > 30, "cues {cues} ended {ended}");
+}
+
+/// `0x4F0770`: al, the sound stopped, the lists and the records.
+#[test]
+fn fn_004f0770_stop_a_speaker() {
+    let v = load(include_str!("fn_vectors/004f0770.vec"), "0x004f0770");
+    assert!(v.cases.len() > 70, "{}", v.cases.len());
+    let (mut stopped, mut not) = (0, 0);
+    for (n, c) in v.cases.iter().enumerate() {
+        let mut chatter = lines(&c.inputs[3], &c.inputs[4], c.index);
+        let mut engine = Engine::default();
+        let got = chatter.stop_speaker(c.input_u32(0), c.input_u32(2), &mut engine);
+        assert_eq!(c.output_u32(0) & 0xFF, u32::from(got), "case {}", c.index);
+        assert_eq!(exe_calls(&v, n, 1, line_call), engine.calls, "case {}: the calls", c.index);
+        lines_agree(&chatter, &c.outputs[2], &c.outputs[3], &c.inputs[3], c.index);
+        if got {
+            stopped += 1;
+        } else {
+            not += 1;
+        }
+    }
+    assert!(stopped > 10 && not > 10, "stopped {stopped} not {not}");
+}
+
+/// `0x4F09F0`: the sounds stopped and the lists after the channel's speakers.
+#[test]
+fn fn_004f09f0_stop_the_channel_speakers() {
+    let v = load(include_str!("fn_vectors/004f09f0.vec"), "0x004f09f0");
+    assert!(v.cases.len() > 60, "{}", v.cases.len());
+    let mut stops = 0;
+    for (n, c) in v.cases.iter().enumerate() {
+        let waiting = word(&c.inputs[1], 0) as usize;
+        assert!(waiting <= 4, "case {}: {waiting} waiting", c.index);
+        let speakers: Vec<u32> = (0..waiting).map(|i| word(&c.inputs[0], 4 * i)).collect();
+        let mut chatter = lines(&c.inputs[3], &c.inputs[4], c.index);
+        let mut engine = Engine::default();
+        chatter.stop_speakers(&speakers, &mut engine);
+        assert_eq!(exe_calls(&v, n, 0, line_call), engine.calls, "case {}: the calls", c.index);
+        stops += engine.calls.len();
+        lines_agree(&chatter, &c.outputs[1], &c.outputs[2], &c.inputs[3], c.index);
+    }
+    assert!(stops > 30, "stops {stops}");
+}
+
+/// `0x4F0F90`: the record sent for a message.
+#[test]
+fn fn_004f0f90_cue_of_a_message() {
+    let v = load(include_str!("fn_vectors/004f0f90.vec"), "0x004f0f90");
+    assert!(v.cases.len() >= 24, "{}", v.cases.len());
+    for (n, c) in v.cases.iter().enumerate() {
+        let mut engine = Engine::default();
+        Chatter::default().cue_message(&Message::from_words(words(c, 0)), &mut engine);
+        assert_eq!(exe_calls(&v, n, 0, line_call), engine.calls, "case {}", c.index);
+    }
+}
+
+/// `0x4F0EE0`: whether a cooldown is started, for which kind and how long.
+#[test]
+fn fn_004f0ee0_cooldown_to_start() {
+    let v = load(include_str!("fn_vectors/004f0ee0.vec"), "0x004f0ee0");
+    assert!(v.cases.len() >= 50, "{}", v.cases.len());
+    let (mut started, mut not) = (0, 0);
+    for (n, c) in v.cases.iter().enumerate() {
+        let (seconds, keys) = (&c.inputs[3], &c.inputs[4]);
+        assert_eq!((seconds.len(), keys.len()), (4 * DURATION_SLOTS, 4 * DURATION_SLOTS));
+        let chatter = Chatter {
+            kind_cooldowns_on: c.inputs[1][0] != 0,
+            duration_miss: f(c, 2, 0),
+            durations: Durations {
+                keys: (0..DURATION_SLOTS).map(|i| word(keys, 4 * i)).collect(),
+                seconds: (0..DURATION_SLOTS).map(|i| f32::from_bits(word(seconds, 4 * i))).collect(),
+            },
+            ..Chatter::default()
+        };
+        let kind = c.input_u32(0);
+        let got = chatter.kind_cooldown_to_start(kind);
+        let exe = exe_calls(&v, n, 0, |_, args| {
+            assert_eq!(args[0].0, 0x014C_8660, "the kinds' table");
+            vec![args[1].0, args[2].0]
+        });
+        let port: Vec<(String, Vec<u32>)> = got.iter().map(|s| ("insert".to_string(), vec![kind, s.to_bits()])).collect();
+        assert_eq!(exe, port, "case {}", c.index);
+        if got.is_some() {
+            started += 1;
+        } else {
+            not += 1;
+        }
+    }
+    assert!(started > 5 && not > 5, "started {started} not {not}");
+}
+
+/// The reader's callees as the spec's code for them behaves: each logs itself and leaves a number of lines being said.
+struct Reader {
+    silent: bool,
+    queued: usize,
+    speaking: i32,
+    then: [u32; 4],
+    log: Vec<u32>,
+}
+
+impl Reader {
+    fn logged(&mut self, entry: u32) {
+        assert!(self.log.len() < 4, "more than the four calls a pass can make");
+        self.speaking = self.then[self.log.len()] as i32;
+        self.log.push(entry);
+    }
+}
+
+impl ReadSteps for Reader {
+    fn silent_start(&self) -> bool {
+        self.silent
+    }
+
+    fn queued(&self) -> usize {
+        self.queued
+    }
+
+    fn say_urgent(&mut self) {
+        self.logged(0x100);
+    }
+
+    fn speaking(&self) -> usize {
+        // The exe compares the count as a signed word.
+        self.speaking.max(0) as usize
+    }
+
+    fn say_priority(&mut self, priority: u8) {
+        self.logged(0x200 | u32::from(priority));
+    }
+
+    fn empty_queue(&mut self) {
+        self.queued = 0;
+    }
+}
+
+/// `0x4F1520`: which readers ran, in order, and the queue's count after.
+#[test]
+fn fn_004f1520_read_the_queue() {
+    let v = load(include_str!("fn_vectors/004f1520.vec"), "0x004f1520");
+    assert!(v.cases.len() > 60, "{}", v.cases.len());
+    let mut lengths = std::collections::BTreeSet::new();
+    let mut silent = 0;
+    for c in &v.cases {
+        let mut reader = Reader {
+            silent: f(c, 0, 4) > f(c, 0, 0),
+            queued: word(&c.inputs[1], 0) as usize,
+            speaking: word(&c.inputs[2], 0) as i32,
+            then: words(c, 5),
+            log: Vec::new(),
+        };
+        read_walk(&mut reader);
+        assert_eq!(c.outputs[0], (reader.queued as u32).to_le_bytes(), "case {}: the count", c.index);
+        assert_eq!(c.outputs[1], (reader.log.len() as u32).to_le_bytes(), "case {}: the calls made", c.index);
+        let mut log = c.inputs[4].clone();
+        for (i, entry) in reader.log.iter().enumerate() {
+            log[4 * i..4 * i + 4].copy_from_slice(&entry.to_le_bytes());
+        }
+        assert_eq!(c.outputs[2], log, "case {}: the calls", c.index);
+        lengths.insert(reader.log.len());
+        silent += u32::from(reader.silent);
+    }
+    assert_eq!(lengths.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    assert!(silent > 5, "silent {silent}");
+}
+
+/// The frame's callees, logged as the stubs record them.
+struct Frame {
+    calls: Vec<(String, Vec<u32>)>,
+}
+
+impl Frame {
+    fn log(&mut self, name: &str, words: Vec<u32>) {
+        self.calls.push((name.to_string(), words));
+    }
+}
+
+impl UpdateSteps for Frame {
+    fn events_a(&mut self, primary: bool) {
+        self.log("a", vec![u32::from(primary)]);
+    }
+
+    fn events_b(&mut self) {
+        self.log("b", Vec::new());
+    }
+
+    fn events_c(&mut self) {
+        self.log("c", Vec::new());
+    }
+
+    fn read_queue(&mut self) {
+        self.log("read", Vec::new());
+    }
+
+    fn age_lines(&mut self, dt: f32) {
+        self.log("age", vec![0x014C_6E3C, dt.to_bits()]);
+    }
+
+    fn age_kinds(&mut self, dt: f32) {
+        self.log("age", vec![0x014C_8660, dt.to_bits()]);
+    }
+
+    fn age_playing(&mut self, dt: f32) {
+        self.log("playing", vec![dt.to_bits()]);
+    }
+
+    fn health_pass(&mut self, dt: f32) {
+        self.log("health", vec![dt.to_bits()]);
+    }
+}
+
+/// `0x4F06C0`: the count of the start-up silence, the flag and the callees in order.
+#[test]
+fn fn_004f06c0_frame_of_the_manager() {
+    let v = load(include_str!("fn_vectors/004f06c0.vec"), "0x004f06c0");
+    assert!(v.cases.len() > 60, "{}", v.cases.len());
+    let (mut full, mut short) = (0, 0);
+    for (n, c) in v.cases.iter().enumerate() {
+        let (mut quiet, quiet_for) = (f(c, 1, 0), f(c, 1, 4));
+        let primary = c.inputs[2][0] == 0;
+        let mut frame = Frame { calls: Vec::new() };
+        update_walk(&mut quiet, quiet_for, c.input_f32(0), primary, &mut frame);
+        assert!(same_f32(word(&c.outputs[1], 0), quiet), "case {}: the silence", c.index);
+        assert_eq!(c.outputs[2], [u8::from(primary)], "case {}: [0xD0094A]", c.index);
+        // Only the low byte of the flag's word is set by the caller.
+        let exe = exe_calls(&v, n, 0, |stub, args| {
+            args.iter().map(|a| if stub == "a" { a.0 & 0xFF } else { a.0 }).collect()
+        });
+        assert_eq!(exe, frame.calls, "case {}", c.index);
+        if frame.calls.len() > 4 {
+            full += 1;
+        } else {
+            short += 1;
+        }
+    }
+    assert!(full > 10 && short > 5, "full {full} short {short}");
+}
+
+/// `0x4F1790`: the weight and the guid `0x672F60` was asked about.
+#[test]
+fn fn_004f1790_weight_of_one_for_another() {
+    let v = load(include_str!("fn_vectors/004f1790.vec"), "0x004f1790");
+    assert!(v.cases.len() > 120, "{}", v.cases.len());
+    let mut values = std::collections::BTreeSet::new();
+    for c in &v.cases {
+        let asked = Cell::new(None);
+        let got = weight_4f1790(c.input_u32(0), c.input_u32(1), |_| word(&c.inputs[2], 0), |b| {
+            asked.set(Some(b));
+            word(&c.inputs[4], 0)
+        });
+        assert_eq!(c.output_u32(0), got.to_bits(), "case {}", c.index);
+        let seen = asked.get().map_or_else(|| c.inputs[3].clone(), |b| b.to_le_bytes().to_vec());
+        assert_eq!(c.outputs[1], seen, "case {}", c.index);
+        values.insert(got.to_bits());
+    }
+    assert_eq!(values.len(), 3, "{values:x?}");
+}
+
+/// `0x4F0BD0`: the three handles, the emptied list and the 20 free records.
+#[test]
+fn fn_004f0bd0_start_the_manager() {
+    let v = load(include_str!("fn_vectors/004f0bd0.vec"), "0x004f0bd0");
+    assert!(v.cases.len() >= 6, "{}", v.cases.len());
+    for (n, c) in v.cases.iter().enumerate() {
+        let mut chatter = Chatter::default();
+        let mut engine = Engine::default();
+        chatter.start(&mut engine);
+        let stubs: Vec<String> = v.calls(n, 0).expect("the calls decode").iter().map(|x| x.stub.clone()).collect();
+        // The base's own reset and `0x4F0E30` come first; neither is this module's.
+        assert_eq!(stubs[..2], ["base", "other"], "case {}", c.index);
+        assert!(stubs[2..].iter().eq(engine.calls.iter().map(|x| &x.0)), "case {}: {stubs:?}", c.index);
+        assert_eq!(c.outputs[1], bytes(&chatter.channels), "case {}: the handles", c.index);
+        let out = &c.outputs[2];
+        assert_eq!(word(out, SPOKEN_COUNT) as usize, chatter.speaking.len(), "case {}", c.index);
+        assert_eq!(word(out, 0), 0, "case {}: the first entry takes the sentinel's word", c.index);
+        assert_eq!(word(out, FREE_COUNT) as usize, chatter.silent.len(), "case {}", c.index);
+        for (i, &record) in chatter.silent.iter().enumerate() {
+            assert_eq!(word(out, FREE_LIST + 4 * i), line_address(record), "case {}: free entry {i}", c.index);
+        }
+    }
+}
+
+/// `0x4F0CF0`: each channel closed by its own call with its handle.
+#[test]
+fn fn_004f0cf0_stop_the_manager() {
+    let v = load(include_str!("fn_vectors/004f0cf0.vec"), "0x004f0cf0");
+    assert!(v.cases.len() >= 12, "{}", v.cases.len());
+    for (n, c) in v.cases.iter().enumerate() {
+        let mut chatter = Chatter { channels: words(c, 1), ..Chatter::default() };
+        let mut engine = Engine::default();
+        chatter.stop(&mut engine);
+        let exe = exe_calls(&v, n, 0, |stub, args| if stub == "other" { Vec::new() } else { vec![word(args[0].1, 0)] });
+        let (last, closes) = exe.split_last().expect("calls");
+        assert_eq!(last.0, "other", "case {}", c.index);
+        assert_eq!(closes, engine.calls, "case {}", c.index);
+    }
+}
+
+/// The asset calls and the poll's members after `0x4F0D20` or `0x4F0DC0`; `first` is the index of the missions input.
+fn poll_cleared(v: &Vectors, n: usize, chatter: &Chatter, engine: &Engine) {
+    let c = &v.cases[n];
+    let exe = exe_calls(v, n, 0, |stub, args| {
+        let b = args[0].1;
+        let mut w = vec![word(b, 0), word(b, 4)];
+        if stub == "request" {
+            w.push(args[1].0);
+        }
+        w
+    });
+    assert_eq!(exe, engine.calls, "case {}: the assets", c.index);
+    assert_eq!(c.outputs[1], chatter.missions, "case {}: +0xF004", c.index);
+    assert_eq!(c.outputs[2], chatter.at_ef7c.to_le_bytes(), "case {}: +0xEF7C", c.index);
+    assert_eq!(c.outputs[3][0], chatter.at_f244, "case {}: +0xF244", c.index);
+    assert_eq!(c.outputs[3][4..8], chatter.quiet.to_le_bytes(), "case {}: +0xF248", c.index);
+}
+
+/// A manager whose poll members all hold something.
+fn polled() -> Chatter {
+    Chatter { missions: vec![7; 0x200], at_ef7c: 5, at_f244: 3, quiet: 8.0, ..Chatter::default() }
+}
+
+/// `0x4F0D20`: the 22 requests, unless the game's byte says not, and the clears.
+#[test]
+fn fn_004f0d20_load_the_chatter() {
+    let v = load(include_str!("fn_vectors/004f0d20.vec"), "0x004f0d20");
+    assert!(v.cases.len() >= 6, "{}", v.cases.len());
+    let mut skipped = 0;
+    for (n, c) in v.cases.iter().enumerate() {
+        let skip = c.inputs[2][0x60] != 0;
+        let mut chatter = polled();
+        let mut engine = Engine::default();
+        chatter.load(skip, &mut engine);
+        assert_eq!(engine.calls.len(), if skip { 0 } else { 22 }, "case {}", c.index);
+        skipped += u32::from(skip);
+        poll_cleared(&v, n, &chatter, &engine);
+    }
+    assert!(skipped > 0);
+}
+
+/// `0x4F0DC0`: the 22 releases and the clears.
+#[test]
+fn fn_004f0dc0_unload_the_chatter() {
+    let v = load(include_str!("fn_vectors/004f0dc0.vec"), "0x004f0dc0");
+    assert!(v.cases.len() >= 3, "{}", v.cases.len());
+    for n in 0..v.cases.len() {
+        let mut chatter = polled();
+        let mut engine = Engine::default();
+        chatter.unload(&mut engine);
+        assert_eq!(engine.calls.len(), 22);
+        poll_cleared(&v, n, &chatter, &engine);
     }
 }
