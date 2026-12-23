@@ -2023,6 +2023,8 @@ mod fn_vectors_w_restore {
             m.show(lerp(&from, &to, t));
 
             let out = &c.outputs[0];
+            // The capture starts `0x10` bytes before `P`; nothing writes there.
+            assert_eq!(&out[..0x10], &l[..0x10], "case {}: the bytes before P", c.index);
             assert!(same_float(m.live.time, word(out, 0x10)), "case {}: time {:#010x} exe {:#010x}", c.index, m.live.time.to_bits(), word(out, 0x10));
             assert_eq!(m.live.time_speed.to_bits(), word(out, 0x14), "case {}: speed", c.index);
             assert_eq!(m.live.light_angle.to_bits(), word(out, 0x28), "case {}: L+0x18", c.index);
