@@ -1,0 +1,19 @@
+# 0x841780: vtable 0xBE26F8 +0x18. With a handler at +0x34, tail-jumps to its virtual +0x18 with the two stack words.
+# Branches: handler present, null.
+function: 0x00841780
+name: fn_00841780
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, reg: ecx}
+  - {name: a, kind: int, default: 0x11111111}
+  - {name: b, kind: int, default: 0x22222222}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x18, kind: stub, to: h}]}
+capture: ["out:obj", calls]
+cases:
+  - {}
+  - {obj: {h: 0}}
