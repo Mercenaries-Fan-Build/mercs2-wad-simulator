@@ -25,8 +25,8 @@
 //! (`poll_cat7`, newest first): its parse, test and fire are the exe's, in `crate::boundary`, gated step by
 //! step against the exe (`tests/boundary_sequence_gate.rs`). `ObjectHealth` (category 7) is polled by that walk
 //! too: its parse `0x5F1530`, test `0x5F16D0` and fire `0x5F17D0` are `parse_health`, `test_cat7` and `poll_cat7`.
-//! `ObjectProximity` (category 7) still registers and
-//! deletes cleanly but does not fire: its hit path runs SecuROM VM code (`handoff/parity/ws-events1/map_events.md`).
+//! `ObjectProximity` (category 7) is polled by it as well: parse `0x5F2EE0`, test `0x5F3110` and fire `0x5F3740` are
+//! `parse_proximity`, `test_proximity` and `fire_proximity`; a filter of labels and the stationary test are not asked.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -36,7 +36,7 @@ use mercs2_luac::rt::{Function, IntoLua, Lua, Result as LuaResult, Table, Value,
 
 use super::{Installed, NsBuilder, Required};
 use crate::attribution::{call_handler, LuaFnExt};
-use crate::boundary::{BoundaryError, BoundaryRecord, BoundaryWorld, FireArgs, RosterSlot};
+use crate::boundary::{BoundaryError, BoundaryRecord, BoundaryWorld, FireArgs, RosterSlot, ROSTER_SLOTS};
 use crate::{EngineHost, Guid, SharedHost};
 use mercs2_formats::lineregion::LineShape;
 
@@ -528,7 +528,7 @@ fn seat_type_name(mask: u8) -> &'static str {
 /// is not asked whether a rider's character carries those labels, and every rider of the port's seat queue is a human.
 fn seat_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Option<DeathFilter>> {
     match params.get::<Value>(index)? {
-        Value::Number(n) if n == 0.0 => Ok(None),
+        Value::Number(0.0) => Ok(None),
         Value::String(s) if index == 1 && ["hero", "human"].iter().any(|w| s.as_bytes().eq_ignore_ascii_case(w.as_bytes())) => Ok(None),
         _ => death_filter(params, index, host),
     }
@@ -1008,6 +1008,8 @@ struct EventReg {
     // ObjectIsReady: the condition the category-7 walk tests, and whether the registration has logged an unknown answer.
     ready: Option<ReadyCondition>,
     ready_logged: bool,
+    // ObjectProximity: the record the category-7 walk tests (`test_proximity`).
+    proximity: Option<ProximityRecord>,
 }
 
 /// The script-side event manager: a handle→registration table. Shared (`Rc<RefCell>`) across the
@@ -1371,6 +1373,7 @@ fn make(
     let mut health: Option<HealthCondition> = None;
     let mut button: Option<ButtonCondition> = None;
     let mut ready: Option<ReadyCondition> = None;
+    let mut proximity: Option<ProximityRecord> = None;
     let (script_name, filter, timer_remaining, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
         // params = { name, [filter_fn] }
         (params.get::<String>(1).ok(), params.get::<Option<Function>>(2)?, None, None, None, None)
@@ -1414,6 +1417,19 @@ fn make(
         // Neither a guid nor a layer name: no handler, and `Create` returns nil.
         let Some(c) = parse_hibernation(&params)? else { return Ok(None) };
         hibernation = Some(c);
+        (None, None, None, None, None, None)
+    } else if kind == KIND_OBJECT_PROXIMITY {
+        // params = { who, target, op, distance, [stationary], [flat] } — the parse `0x5F2EE0`: who through the filter
+        // coercion `0x5A00A0`, then [`parse_proximity`]. Tested by the category-7 walk (`test_proximity`).
+        let Some(who) = death_filter(&params, 1, host)? else { return Ok(None) };
+        let Some(rec) = parse_proximity(&params)? else {
+            if who.owned {
+                host.borrow_mut().object_filter_gc(who.handle);
+            }
+            return Ok(None);
+        };
+        death_filters[0] = Some(who);
+        proximity = Some(rec);
         (None, None, None, None, None, None)
     } else if kind == KIND_OBJECT_IN_SEAT {
         // params = { occupant, vehicle, seat, action } — the parse `0x5F1B40`: two filters ([`seat_filter`]), then two
@@ -1609,9 +1625,210 @@ fn make(
             button,
             ready,
             ready_logged: false,
+            proximity,
         },
     );
     Ok(Some(h))
+}
+
+/// The record of an `Event.ObjectProximity` registration (vtable `0xBBB470`), its parse `0x5F2EE0`. The filter of who
+/// is watched (`+0x20`) is `death_filters[0]`.
+#[derive(Debug, Clone)]
+struct ProximityRecord {
+    /// `+0x2C`: the target object, 0 for a point. Its position is read at every test.
+    target: u64,
+    /// `+0x30`: the target point.
+    at: [f32; 3],
+    /// `+0x45` bit 0: the operator begins with `>`.
+    far: bool,
+    /// `+0x45` bit 1: the object must also be stationary (`0x5EDE00`).
+    stationary: bool,
+    /// `+0x45` bit 2: the height is left out.
+    flat: bool,
+    /// `+0x40`: the distance squared.
+    distance_sq: f32,
+    /// `+0x24`, `+0x28`: the watched objects a `>` registration has seen within, at most 64.
+    inside: Vec<u64>,
+    /// Set once the registration has logged what it cannot answer.
+    logged: bool,
+}
+
+/// The slots of the list at `+0x24` (the 0x100 bytes the parse allocates).
+const PROXIMITY_INSIDE_SLOTS: usize = 64;
+
+/// The parse `0x5F2EE0` on `{who, [x, y, z], [target], op, distance, [stationary], [flat]}`, after the filter of who
+/// (`params` is [`unpacked_params`], so a nil takes no place): a point of three numbers (`0x59FC30`), then a guid
+/// (`0x5A0100`, a light userdata), each passed over when it does not read; the operator (`0x59FA40`) and the distance
+/// (`0x59F780`), both required; two booleans (`0x59F6D0`). `None` (`Event.Create` answers nil) for no target (no guid
+/// and the point left at 0, 0, 0, `0x5F2FDE`-`0x5F3019`) and for a player sentinel as the target (`0x5F3046`).
+fn parse_proximity(params: &Table) -> LuaResult<Option<ProximityRecord>> {
+    let number = |i: usize| -> LuaResult<Option<f32>> {
+        Ok(match params.get::<Value>(i)? {
+            Value::Number(_) | Value::String(_) => params.get::<f32>(i).ok(),
+            _ => None,
+        })
+    };
+    let mut index = 2;
+    let mut at = [0.0; 3];
+    if let (Some(x), Some(y), Some(z)) = (number(2)?, number(3)?, number(4)?) {
+        at = [x, y, z];
+        index = 5;
+    }
+    let mut target = 0;
+    if let Value::LightUserData(_) = params.get::<Value>(index)? {
+        target = params.get::<Guid>(index)?.raw();
+        index += 1;
+    }
+    let op = match params.get::<Value>(index)? {
+        Value::String(_) | Value::Number(_) => params.get::<String>(index)?,
+        _ => return Ok(None),
+    };
+    let Some(distance) = number(index + 1)? else { return Ok(None) };
+    index += 2;
+    let mut flags = [false; 2];
+    for flag in &mut flags {
+        if let Value::Boolean(b) = params.get::<Value>(index)? {
+            *flag = b;
+            index += 1;
+        }
+    }
+    if (target == 0 && at == [0.0; 3]) || ROSTER_SENTINELS.contains(&target) {
+        return Ok(None);
+    }
+    Ok(Some(ProximityRecord {
+        target,
+        at,
+        far: op.as_bytes().first() == Some(&b'>'),
+        stationary: flags[0],
+        flat: flags[1],
+        distance_sq: distance * distance,
+        inside: Vec::new(),
+        logged: false,
+    }))
+}
+
+/// Whether `from` is within the distance as `0x5F2CF0` (a player's character) and the arming loop (`0x5F35E4`) sum it:
+/// x, z, then y; strictly below (`comiss`, `jbe`).
+fn within_xzy(rec: &ProximityRecord, to: [f32; 3], from: [f32; 3]) -> bool {
+    let d: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    let mut sum = d[0] * d[0] + d[2] * d[2];
+    if !rec.flat {
+        sum += d[1] * d[1];
+    }
+    rec.distance_sq > sum
+}
+
+/// The same test as the near loop (`0x5F3691`) and the leave loop (`0x5F330C`) sum it: z, y, then x.
+fn within_zyx(rec: &ProximityRecord, to: [f32; 3], from: [f32; 3]) -> bool {
+    let d: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    let mut sum = d[2] * d[2];
+    if !rec.flat {
+        sum += d[1] * d[1];
+    }
+    sum += d[0] * d[0];
+    rec.distance_sq > sum
+}
+
+/// What one test of an `Event.ObjectProximity` registration found: the guids the handler's table lists, and what could
+/// not be asked, if anything.
+struct ProximityAnswer {
+    found: Vec<u64>,
+    unanswered: Option<&'static str>,
+}
+
+/// The test `0x5F3110`, on the port's host.
+///
+/// A filter that holds a player sentinel (`0x5F8790`) is the players' path `0x5F2D80`: every joined player's character
+/// is asked against the current state, at every test; `<` lists those within, `>` those not (a character with no
+/// transform is not within); `0xF0000001` lists them only when every joined player is in the list.
+///
+/// Otherwise the watched objects are the ones the filter names that have a physics owner (`0x432740`). `<` lists those
+/// within, at every test. `>` lists an object once, when it is no longer within after having been (the list at `+0x24`).
+/// An object is listed when it passes the filter, else each of its riders that does (`0x5F2C60`), once each.
+///
+/// Not asked: a filter of labels, whose objects the exe collects with a box query (`0x404450`), and whether an object is
+/// stationary (`0x5EDE00`); neither lists anything.
+fn test_proximity(host: &dyn crate::EngineHost, filter: u64, rec: &mut ProximityRecord) -> ProximityAnswer {
+    let world = HostWorld(host);
+    let mut answer = ProximityAnswer { found: Vec::new(), unanswered: None };
+    if rec.target != 0 {
+        let Some(at) = world.transform(rec.target) else { return answer };
+        rec.at = at;
+    }
+    if let Some(sentinel) = host.object_filter_coop_player_guid(filter) {
+        let mut joined = 0;
+        for slot in 0..ROSTER_SLOTS {
+            let Some(p) = world.roster_slot(slot) else { continue };
+            if !p.joined {
+                continue;
+            }
+            joined += 1;
+            let inside = world.transform(p.character).is_some_and(|from| within_xzy(rec, rec.at, from));
+            if inside != rec.far {
+                answer.found.push(p.character);
+            }
+        }
+        if sentinel != crate::boundary::SENTINEL_ANY && answer.found.len() != joined {
+            answer.found.clear();
+        }
+        return answer;
+    }
+    let mut candidates = host.object_filter_objects(filter);
+    if candidates.is_empty() {
+        answer.unanswered = Some("the filter names no object, and a filter of labels needs the box query 0x00404450");
+        return answer;
+    }
+    candidates.retain(|&g| host.object_physics_owner_links(g).is_some());
+    let passes = |g: u64| host.object_filter_eval(filter, g);
+    let riders = |g: u64| host.vehicle_riders(g, "dgcp");
+    let list = |g: u64, found: &mut Vec<u64>| {
+        let listed = if passes(g) { vec![g] } else { riders(g).into_iter().filter(|&r| passes(r)).collect() };
+        for o in listed {
+            if !found.contains(&o) {
+                found.push(o);
+            }
+        }
+    };
+    let stationary_unknown = "whether an object is stationary (0x005EDE00) is not asked";
+    if rec.far {
+        let mut i = 0;
+        while i < rec.inside.len() {
+            let held = rec.inside[i];
+            let left = candidates.iter().position(|&c| c == held).filter(|_| {
+                world.transform(held).is_some_and(|from| !within_zyx(rec, rec.at, from))
+            });
+            match left {
+                Some(_) if rec.stationary => {
+                    answer.unanswered = Some(stationary_unknown);
+                    i += 1;
+                }
+                Some(k) => {
+                    candidates.swap_remove(k);
+                    list(held, &mut answer.found);
+                    rec.inside.swap_remove(i);
+                }
+                None => i += 1,
+            }
+        }
+        for g in candidates {
+            let inside = world.transform(g).is_some_and(|from| within_xzy(rec, rec.at, from));
+            if !rec.inside.contains(&g) && inside && (passes(g) || riders(g).into_iter().any(passes)) && rec.inside.len() < PROXIMITY_INSIDE_SLOTS {
+                rec.inside.push(g);
+            }
+        }
+    } else {
+        for g in candidates {
+            if !world.transform(g).is_some_and(|from| within_zyx(rec, rec.at, from)) {
+                continue;
+            }
+            if rec.stationary {
+                answer.unanswered = Some(stationary_unknown);
+                continue;
+            }
+            list(g, &mut answer.found);
+        }
+    }
+    answer
 }
 
 /// The engine's reads for `Event.Boundary` (`crate::boundary::BoundaryWorld`), from the host. A roster slot is the
@@ -1872,6 +2089,38 @@ fn opt_guid(lua: &Lua, guid: Option<u64>) -> LuaResult<Value> {
     }
 }
 
+/// Test one `Event.ObjectProximity` record and, when it lists anything, call its handler with its own arguments and one
+/// table of the listed guids, in the order found (the fire `0x5F3740`, `0x5A1270`); a one-shot is removed first.
+fn fire_proximity(lua: &Lua, mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<()> {
+    let Some((filter, mut rec)) = mgr.borrow().regs.get(&h).and_then(|r| Some((r.death_filters[0]?, r.proximity.clone()?))) else {
+        return Ok(());
+    };
+    let answer = test_proximity(&*host.borrow(), filter.handle, &mut rec);
+    if let Some(why) = answer.unanswered {
+        if !rec.logged {
+            rec.logged = true;
+            eprintln!("[unported] 0x005F3110 Event.ObjectProximity {h} (target {:#x}, distance² {}): {why}", rec.target, rec.distance_sq);
+        }
+    }
+    let due = {
+        let mut m = mgr.borrow_mut();
+        let Some(r) = m.regs.get_mut(&h) else { return Ok(()) };
+        r.proximity = Some(rec);
+        (!answer.found.is_empty()).then(|| (r.callback.clone(), r.cbargs.clone(), r.persistent))
+    };
+    let Some((callback, mut cbargs, persistent)) = due else { return Ok(()) };
+    let found = lua.create_table()?;
+    for (i, guid) in answer.found.into_iter().enumerate() {
+        found.set(i + 1, Guid::from(guid).into_lua(lua)?)?;
+    }
+    cbargs.push(Value::Table(found));
+    if !persistent {
+        remove_registration(mgr, h);
+    }
+    call_handler(&callback, Variadic::from_iter(cbargs), "Event.ObjectProximity");
+    Ok(())
+}
+
 /// The category-7 walk (`FUN_005EB560`'s direct block): every `Boundary` and `ObjectHibernation` record, newest first
 /// (`0x5EB480` links a new record at the head of the list). Each is tested; a fired one hands its handler its
 /// arguments and is removed when it is one-shot. A `Boundary` handler gets `(subject, region, "enter"|"exit")` after
@@ -1882,11 +2131,17 @@ fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
         m.regs
             .iter()
             .rev()
-            .filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some() || r.health.is_some() || r.button.is_some() || r.ready.is_some())
+            .filter(|(_, r)| {
+                r.hibernation.is_some() || r.boundary.is_some() || r.health.is_some() || r.button.is_some() || r.ready.is_some() || r.proximity.is_some()
+            })
             .map(|(h, _)| *h)
             .collect()
     };
     for h in handles {
+        if mgr.borrow().regs.get(&h).is_some_and(|r| r.proximity.is_some()) {
+            fire_proximity(lua, mgr, host, h)?;
+            continue;
+        }
         // A callback fired earlier in this walk may have deleted this handler.
         let Some(due) = test_cat7(mgr, host, h)? else { continue };
         let Due { callback, mut cbargs, persistent, args, health, button, label } = due;
@@ -1979,9 +2234,8 @@ fn create(
         _ => None,
     };
     let params = match kind {
-        KIND_PLAYER | KIND_CONTEXT_ACTION | KIND_OBJECT_WINCHED | KIND_OBJECT_TOWED | KIND_OBJECT_IN_SEAT => {
-            unpacked_params(lua, &params)?
-        }
+        KIND_PLAYER | KIND_CONTEXT_ACTION | KIND_OBJECT_WINCHED | KIND_OBJECT_TOWED | KIND_OBJECT_IN_SEAT
+        | KIND_OBJECT_PROXIMITY => unpacked_params(lua, &params)?,
         _ => params,
     };
     make(mgr, host, kind, params, callback, cbargs, persistent)
