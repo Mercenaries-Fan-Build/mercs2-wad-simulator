@@ -289,8 +289,9 @@ pub struct PlayerObject {
     pub boundary_time: f32,
     /// `+0x388` / `+0x389` — the warning and out states the boundary callback last heard (`0x2477F50`).
     pub boundary_reported: (bool, bool),
-    /// `+0x1B4` — cinematic-mode **counter** (not a flag): `InCinematicMode` is
-    /// `0x005DC146 cmp dword [eax+0x1b4], 0`. **H**.
+    /// `+0x1B4` — whether the cinematic mode exists, 1 or 0. The exe's word is a pointer to the 0x1C-byte mode object
+    /// (stored at `0x024757AE`, cleared at `0x0247581D`); `InCinematicMode` tests it
+    /// (`0x005DC146 cmp dword [eax+0x1b4], 0`). **H**.
     pub cinematic_depth: i32,
     /// `+0x244` / `+0x245` — the input-enabled pair (`SetInputEnabled` `0x005DC364` / `0x005DC36A`).
     /// **H**.
@@ -480,9 +481,14 @@ impl PlayerObject {
         println!("[unported] 0x006A0570 the call on the new +0x1B8 object made by 0x006A2120");
     }
 
-    /// `Player.InCinematicMode` — the `+0x1B4` counter is non-zero (`0x005DC146`).
+    /// `Player.InCinematicMode` — the mode at `+0x1B4` exists (`0x005DC146`).
     pub fn in_cinematic_mode(&self) -> bool {
         self.cinematic_depth != 0
+    }
+
+    /// `0x006A22B0` (body `0x2475740`): "on" with no cinematic mode makes it; "off", and "on" while it exists, release it.
+    pub fn set_cinematic_mode(&mut self, on: bool) {
+        self.cinematic_depth = i32::from(on && self.cinematic_depth == 0);
     }
 
     /// `Player.GetControlledObject` `0x005DAA20`: the vehicle of the seat `+0x24` names (its SeatLink row's owner, found by
@@ -529,19 +535,15 @@ mod tests {
         assert!(p.is_remote());
     }
 
-    /// Cinematic mode is a **counter**, so nested enters need matching exits — a boolean model would
-    /// let the inner exit cancel the outer enter.
+    /// The four cells of `0x006A22B0`: "on" makes the mode only where there is none; "on" with one, and "off", leave
+    /// none.
     #[test]
-    fn cinematic_mode_is_a_counter_not_a_flag() {
-        let mut p = PlayerObject::default();
-        assert!(!p.in_cinematic_mode());
-        p.cinematic_depth += 1;
-        p.cinematic_depth += 1;
-        assert!(p.in_cinematic_mode());
-        p.cinematic_depth -= 1;
-        assert!(p.in_cinematic_mode(), "one exit must not clear a doubly-entered cinematic");
-        p.cinematic_depth -= 1;
-        assert!(!p.in_cinematic_mode());
+    fn cinematic_mode_on_while_on_releases_it() {
+        for (existed, on, exists) in [(false, true, true), (true, true, false), (true, false, false), (false, false, false)] {
+            let mut p = PlayerObject { cinematic_depth: i32::from(existed), ..PlayerObject::default() };
+            p.set_cinematic_mode(on);
+            assert_eq!(p.in_cinematic_mode(), exists, "existed {existed}, on {on}");
+        }
     }
 
     /// `GetControlledObject` falls back to the character when the control source is clear — the
