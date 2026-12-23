@@ -237,6 +237,17 @@ pub fn matrix_rotation_quaternion(q: [f32; 4]) -> [[f32; 3]; 3] {
     ]
 }
 
+/// `FUN_008234C0` (EAX = q, ESI = out, arg = v), and the rotation of `FUN_00824D90`: `v` turned by `q` —
+/// `D3DXQuaternionNormalize`, `D3DXMatrixRotationQuaternion`, row 3 set to (0, 0, 0, 1),
+/// `D3DXVec3TransformNormal`.
+pub fn rotate_by(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let m = matrix_rotation_quaternion(quaternion_normalize(q));
+    vec3_transform_normal(
+        v,
+        &[m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 1.0],
+    )
+}
+
 /// `D3DXMatrixScaling` (`d3dx9_36.dll`, import thunk `0x96BCA6`): the identity
 /// with `sx`, `sy`, `sz` on the diagonal.
 pub fn matrix_scaling(sx: f32, sy: f32, sz: f32) -> [f32; 16] {
