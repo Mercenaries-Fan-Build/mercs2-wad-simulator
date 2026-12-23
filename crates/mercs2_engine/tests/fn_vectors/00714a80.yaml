@@ -1,0 +1,103 @@
+# The third atan2 site of 0x714470, its own instructions from 0x714A80 to 0x714AE0 (the heading of the blended look
+# direction, then the caller's `-0.0 - heading`).
+# Reads: [0xBEAA2C] = -0.0 (image), [esp+0x24] (z, stack argument 8 here), [esp+0x1C] (x, argument 6), [esp+0x10] (argument
+# 3, which the site writes and reloads). xmm0 at entry is the asin before it (unused after 0x714A95). Calls 0xA74B6C
+# (MSVCR80's __libm_sse2_atan2, run from the dump).
+# Exit: poked at 0x714AE0, after `FLD [esp+0x10]; SUB ESP,0xC; SUBSS XMM1,XMM2`: `fstp st0; add esp,0xC; movd eax,xmm2;
+# movaps xmm0,xmm1; ret` (dd d8, 83 c4 0c, 66 0f 7e d0, 0f 28 c1, c3). So eax is the heading (or the +0 of the XORPS at
+# 0x714A9F) and xmm0 is `-0.0 - heading`.
+# Branches: z and -0.0 - x both zero (the zero cases) skips the call; either non-zero, or unordered (NaN cases), calls it.
+function: 0x00714a80
+name: site_00714a80
+convention: cdecl
+# Main thread (INFERRED, as 0x710490); the site is SSE, the atan2 too.
+fpu_cw: 0x027F
+poke: [{address: 0x00714ae0, bytes: "ddd883c40c660f7ed00f28c1c3"}]
+args:
+  - {name: d0, kind: int, min: 0, max: 0, edges: none}
+  - {name: d1, kind: int, min: 0, max: 0, edges: none}
+  - {name: d2, kind: int, min: 0, max: 0, edges: none}
+  - {name: d3, kind: int, min: 0, max: 0, edges: none}
+  - {name: d4, kind: int, min: 0, max: 0, edges: none}
+  - {name: d5, kind: int, min: 0, max: 0, edges: none}
+  - {name: x, kind: f32, min: -1, max: 1}
+  - {name: d7, kind: int, min: 0, max: 0, edges: none}
+  - {name: z, kind: f32, min: -1, max: 1}
+capture: [eax, xmm0_lo32]
+imports: auto
+libraries: [msvcr80.dll]
+cases:
+  # zeros of both signs
+  - {x: 0.0, z: 0.0}
+  - {x: "-0", z: 0.0}
+  - {x: 0.0, z: "-0"}
+  - {x: "-0", z: "-0"}
+  # the axes
+  - {x: 1.0, z: 0.0}
+  - {x: 1.0, z: "-0"}
+  - {x: -1.0, z: 0.0}
+  - {x: -1.0, z: "-0"}
+  - {x: 0.0, z: 1.0}
+  - {x: "-0", z: 1.0}
+  - {x: 0.0, z: -1.0}
+  - {x: "-0", z: -1.0}
+  # quadrant diagonals and borders
+  - {x: 1.0, z: 1.0}
+  - {x: 1.0, z: -1.0}
+  - {x: -1.0, z: 1.0}
+  - {x: -1.0, z: -1.0}
+  - {x: "0x00000001", z: 1.0}
+  - {x: "0x80000001", z: 1.0}
+  - {x: "0x00000001", z: -1.0}
+  - {x: "0x80000001", z: -1.0}
+  - {x: 1.0, z: "0x00000001"}
+  - {x: 1.0, z: "0x80000001"}
+  - {x: -1.0, z: "0x00000001"}
+  - {x: -1.0, z: "0x80000001"}
+  # denormals
+  - {x: "0x00000001", z: 0.0}
+  - {x: 0.0, z: "0x00000001"}
+  - {x: "0x007fffff", z: "0x00000001"}
+  - {x: "0x00000001", z: "0x007fffff"}
+  - {x: "0x807fffff", z: "0x80000001"}
+  - {x: "0x7f7fffff", z: "0x00000001"}
+  - {x: "0x00000001", z: "0x7f7fffff"}
+  - {x: "0x7f7fffff", z: "0xff7fffff"}
+  # infinities
+  - {x: "inf", z: 1.0}
+  - {x: "-inf", z: 1.0}
+  - {x: 1.0, z: "inf"}
+  - {x: 1.0, z: "-inf"}
+  - {x: -1.0, z: "-inf"}
+  - {x: "inf", z: "inf"}
+  - {x: "inf", z: "-inf"}
+  - {x: "-inf", z: "inf"}
+  - {x: "-inf", z: "-inf"}
+  - {x: "inf", z: 0.0}
+  - {x: 0.0, z: "-inf"}
+  # NaN: quiet and signalling, both signs, in each place
+  - {x: "0x7fc00001", z: 1.0}
+  - {x: "0xffc00002", z: 1.0}
+  - {x: 1.0, z: "0x7fc00003"}
+  - {x: 1.0, z: "0xffc00004"}
+  - {x: "0x7fa00005", z: 1.0}
+  - {x: 1.0, z: "0xffa00006"}
+  - {x: "0x7fc00007", z: "0xffc00008"}
+  - {x: "0xffc00009", z: "0x7fc0000a"}
+  - {x: "0x7fc0000b", z: 0.0}
+  - {x: 0.0, z: "0x7fc0000c"}
+  - {x: "0xffc0000d", z: "-0"}
+  - {x: "-0", z: "0xffc0000e"}
+  - {x: "0x7fc0000f", z: "inf"}
+  - {x: "inf", z: "0x7fc00010"}
+  # an atan2 on a float rounding midpoint, where the host's atan2 and MSVCR80's give different floats (found by
+  # handoff/parity/lanes/evidence/w2_camera/atan2_search.rs)
+  - {x: "0xcabcb44e", z: "0x4b2ac1da"}
+  - {x: "0xca9be328", z: "0x4b0ccf35"}
+  - {x: "0xcaf1106c", z: "0x4b59107d"}
+  - {x: "0xca6935e8", z: "0x4ad10dd2"}
+  - {x: "0xcacf71ba", z: "0x4b386f35"}
+  - {x: "0xcb049519", z: "0x4b6a3cf8"}
+  - {x: "0xca8df33a", z: "0x4af99d4a"}
+  - {x: "0xcb09a9de", z: "0x4b71bffb"}
+generate: {seed: 71447, count: 600, edges: true}
