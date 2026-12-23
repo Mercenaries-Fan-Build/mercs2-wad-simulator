@@ -2466,13 +2466,13 @@ mod fn_vectors_m_music_drive {
             b.drain_events(&mut q);
             assert!(q.waiting.is_empty(), "case {}: every waiting report is taken", c.index);
             assert_eq!(q.readers, vec![handle; offered + 1], "case {}: asked for this reader until none is left", c.index);
-            let o = &c.outputs[0];
-            assert_eq!(
-                [word(o, 4), word(o, 8), u32::from(o[0xC]), word(o, 0x10)],
-                [b.listener, b.cue, u32::from(b.sent), b.playlist_time.to_bits()],
-                "case {} block words",
-                c.index
-            );
+            // The whole window `+0x524..+0x544`: the input's, with the words the port holds after the drain.
+            let mut want = win.clone();
+            want[4..8].copy_from_slice(&b.listener.to_le_bytes());
+            want[8..0xC].copy_from_slice(&b.cue.to_le_bytes());
+            want[0xC] = u8::from(b.sent);
+            want[0x10..0x14].copy_from_slice(&b.playlist_time.to_bits().to_le_bytes());
+            assert_eq!(c.outputs[0], want, "case {} block words", c.index);
             if cue_before != b.cue { cleared += 1 } else if offered > 0 { kept += 1 }
             if offered > 1 { twice += 1 }
         }
