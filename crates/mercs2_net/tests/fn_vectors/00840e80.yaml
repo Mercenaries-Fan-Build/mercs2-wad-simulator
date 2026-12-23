@@ -1,0 +1,18 @@
+# 0x840E80: constructor of the transport object. esi = the object, plain ret, eax = the object. Stores the vtables, the
+# handler objects at +0x30 (0xBE2784) and +0x38 (0xBE2798), constructs 256 slots of 0x74 bytes from +0x40 (vector
+# constructor 0x401860 with 0x843180), points +0x2C at +0x30 and +0x34 at +0x38, zeroes +8..+0x28, +0x7444, +0x7448,
+# sets +0x20 = 6, adds 1 to [0x0198DC44] and clears the byte [0x011764A2]. +0x3C is not written.
+# Branches: none. The object starts filled with 0xA5, so a byte left alone shows.
+function: 0x00840E80
+name: fn_00840e80
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 400000
+args:
+  - {name: self, kind: inout, reg: esi, size: 0x7450, fill: 0xA5, fields: [{name: inner, offset: 0x3C, kind: int, default: 0x0C0C0C0C}]}
+  - {name: live, kind: global, address: 0x0198DC44, size: 4, fields: [{name: n, offset: 0, kind: int, default: 0}]}
+  - {name: byte, kind: global, address: 0x011764A2, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0x55}]}
+capture: ["out:self", "out:live", "out:byte"]
+cases:
+  - {}
+  - {live: {n: 0xFFFFFFFF}, byte: {b: 0}, self: {inner: 0}}
