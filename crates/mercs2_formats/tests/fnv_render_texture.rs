@@ -92,24 +92,17 @@ fn table_sine(i: u32) -> f32 {
     f32::from_le_bytes(SINE_TABLE[at..at + 4].try_into().expect("four bytes"))
 }
 
-/// Whether `bits` is a signalling NaN (exponent all ones, mantissa non-zero, top mantissa bit clear).
-fn is_signalling(bits: u32) -> bool {
-    bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
-}
-
-/// The two NaN allowances of BRIEF_LANE.md, as one comparison of an exe word with the port's. On a row with a
-/// signalling-NaN float input (`snan_row`) the exe's x87 and the emulator disagree on the quieting, so the top mantissa
-/// bit of any NaN is set on both sides first. The machine the tests run on is arm64, whose invalid operations give
-/// `0x7FC00000` where an x86 processor gives `0xFFC00000`: those two compare equal. Nothing else is loosened.
-fn same_word(exe: u32, port: u32, snan_row: bool) -> bool {
-    let quiet = |w: u32| if snan_row && f32::from_bits(w).is_nan() { w | 0x0040_0000 } else { w };
-    let (exe, port) = (quiet(exe), quiet(port));
+/// An exe word against the port's, with one NaN allowance: the machine the tests run on is arm64, whose invalid
+/// operations give `0x7FC00000` where an x86 processor gives `0xFFC00000`. Those two compare equal. A signalling NaN
+/// needs no allowance here: `0x84EB50` is SSE throughout, and both the exe's run and the port quiet it.
+fn same_word(exe: u32, port: u32) -> bool {
     exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
 }
 
 /// `0x0084EB50`, the material's texture-coordinate transform, against `material_uv_transform` with the exe's table.
 /// All rows returned; the function has no branch. Compared: the six floats the exe writes at `+0x80`, `+0x84`, `+0x8C`,
-/// `+0x90`, `+0x94`, `+0x9C`, bit for bit apart from the two NaN allowances above (named in the handover).
+/// `+0x90`, `+0x94`, `+0x9C`, bit for bit apart from the NaN allowance above, and every other byte of the material
+/// unchanged.
 #[test]
 fn fn_0084eb50_material_uv_transform() {
     let v = load(include_str!("fn_vectors/0084eb50.vec"), "0x0084eb50");
@@ -119,7 +112,6 @@ fn fn_0084eb50_material_uv_transform() {
         let m = &c.inputs[0];
         let f = |at: usize| u32::from_le_bytes(m[at..at + 4].try_into().expect("four bytes"));
         let (a, b, d, e, g) = (f(0x68), f(0x6C), f(0x70), f(0x74), f(0x78));
-        let snan = [a, b, d, e, g].iter().any(|&w| is_signalling(w));
         let got = material_uv_transform(
             f32::from_bits(a),
             f32::from_bits(b),
@@ -130,6 +122,9 @@ fn fn_0084eb50_material_uv_transform() {
         );
         let out = &c.outputs[0];
         assert_eq!(out[..0x80], m[..0x80], "case {}: the exe writes nothing below +0x80", c.index);
+        for gap in [0x88..0x8C, 0x98..0x9C] {
+            assert_eq!(out[gap.clone()], m[gap], "case {}: the exe leaves +0x88 and +0x98 alone", c.index);
+        }
         let w = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().expect("four bytes"));
         for (name, at, port) in [
             ("+0x80", 0x80, got.m80),
@@ -140,7 +135,7 @@ fn fn_0084eb50_material_uv_transform() {
             ("+0x9c", 0x9C, got.m9c),
         ] {
             assert!(
-                same_word(w(at), port.to_bits(), snan),
+                same_word(w(at), port.to_bits()),
                 "case {} {name}: exe {:#010x} port {:#010x} (inputs {a:#x} {b:#x} {d:#x} {e:#x} {g:#x})",
                 c.index,
                 w(at),
@@ -150,7 +145,7 @@ fn fn_0084eb50_material_uv_transform() {
     }
 }
 
-/// `0x0085D090`, the index-buffer pool release, and `0x0085CFC0`, the vertex-buffer pool release (the same code on the
+/// `0x0085D090`, the vertex-buffer pool release, and `0x0085CFC0`, the index-buffer pool release (the same code on the
 /// other pair of chain tables), against `ResourcePool::release` on the bucket of `GetDesc`'s Size. Compared: the node
 /// arena (all six nodes, every word) and both head tables, whole. Not compared: the `GetDesc` call itself, which is
 /// Direct3D (the spec's 15-byte stand-in writes the case's Size; the port takes it as the input), and the exe's
@@ -172,16 +167,16 @@ fn check_release(file: &str, text: &str, function: &str, cases: usize) {
 }
 
 #[test]
-fn fn_0085d090_index_buffer_pool_release() {
-    check_release("0085d090", include_str!("fn_vectors/0085d090.vec"), "0x0085d090", 18);
+fn fn_0085d090_vertex_buffer_pool_release() {
+    check_release("0085d090", include_str!("fn_vectors/0085d090.vec"), "0x0085d090", 21);
 }
 
 #[test]
-fn fn_0085cfc0_vertex_buffer_pool_release() {
-    check_release("0085cfc0", include_str!("fn_vectors/0085cfc0.vec"), "0x0085cfc0", 18);
+fn fn_0085cfc0_index_buffer_pool_release() {
+    check_release("0085cfc0", include_str!("fn_vectors/0085cfc0.vec"), "0x0085cfc0", 21);
 }
 
-/// `0x0085CA50` (vertex-buffer pool) and `0x0085CB10` (index-buffer pool), the take, against `ResourcePool::take`.
+/// `0x0085CA50` (index-buffer pool) and `0x0085CB10` (vertex-buffer pool), the take, against `ResourcePool::take`.
 /// Compared: the returned resource (eax), the node arena, and both head tables, whole.
 fn check_take(file: &str, text: &str, function: &str, cases: usize) {
     let v = load(text, function);
@@ -200,11 +195,11 @@ fn check_take(file: &str, text: &str, function: &str, cases: usize) {
 }
 
 #[test]
-fn fn_0085ca50_vertex_buffer_pool_take() {
-    check_take("0085ca50", include_str!("fn_vectors/0085ca50.vec"), "0x0085ca50", 17);
+fn fn_0085ca50_index_buffer_pool_take() {
+    check_take("0085ca50", include_str!("fn_vectors/0085ca50.vec"), "0x0085ca50", 20);
 }
 
 #[test]
-fn fn_0085cb10_index_buffer_pool_take() {
-    check_take("0085cb10", include_str!("fn_vectors/0085cb10.vec"), "0x0085cb10", 17);
+fn fn_0085cb10_vertex_buffer_pool_take() {
+    check_take("0085cb10", include_str!("fn_vectors/0085cb10.vec"), "0x0085cb10", 20);
 }
