@@ -1233,18 +1233,19 @@ impl LightNode {
     }
 
     /// What the walk `0x00466A00` does with a light node before it registers it: visit flag bit 3 is cleared; when the
-    /// changed-view mask still holds view 1 and flag bit 13 of the last registration is clear, the exe tells the
-    /// hibernation grid (`0x0050F730`) whether view 1 is hidden (its fade not above 0.9999), and when it is not hidden
-    /// makes the fade window again from the record's whole wake radius (`wake_word`, `+0x22`, times `grid_scale`,
-    /// `[0x0179C7E8]`) and marks views 0 to 3 changed (`0x466AC7..0x466B03`). Returns the `hidden` argument of the
-    /// `0x0050F730` call, `None` when there is none. Not done: the record's `+0x20` bit 0 and `+0x24..+0x30` (copied from
-    /// the node under visit flag bit 3) and the byte `+0x59` of the key's `0x017BF838` component.
+    /// changed-view mask still holds view 1 and flag bit 13 of the last registration is clear, the exe calls
+    /// `0x0050F730(key, drawn)` ([`crate::render_state::TinyRegistry::set_drawn`]) with `drawn` true unless view 1's
+    /// fade is above 0.9999, and when it is above, makes the fade window again from the record's whole wake radius
+    /// (`wake_word`, `+0x22`, times `grid_scale`, `[0x0179C7E8]`) and marks views 0 to 3 changed
+    /// (`0x466AC7..0x466B03`). Returns that `drawn` argument, `None` when there is no call. Not done: the record's `+0x20`
+    /// bit 0 and `+0x24..+0x30` (copied from the node under visit flag bit 3) and the byte `+0x59` of the key's
+    /// `0x017BF838` component.
     pub fn walk_update(&mut self, wake_word: u16, grid_scale: f32) -> Option<bool> {
         self.visit_flags &= !0x8;
         if self.state().changed_views & 2 == 0 || self.flags_before & 0x2000 != 0 {
             return None;
         }
-        // `comiss; ja`: a NaN fade is hidden.
+        // `comiss; ja`: a NaN fade is not above.
         let shown = self.state().fade[1] > LIGHT_FULL_FADE;
         if shown {
             let wake = crate::render_state::wake_radius(wake_word, grid_scale);
@@ -1259,7 +1260,9 @@ impl LightNode {
 
     /// One record's turn of the per-frame walk `0x00466A00` (called by `0x00466B80` for every RuntimeSceneObject record
     /// with a render object): [`LightNode::walk_update`], then [`LightNode::register_record`]. A lamp follows its object
-    /// through this: every write to the record raises its counter, and the next walk places the node again.
+    /// through this: every write to the record raises its counter, and the next walk places the node again. Returns what
+    /// `register_record` returned and `walk_update`'s `drawn`, which the caller gives to
+    /// [`crate::render_state::TinyRegistry::set_drawn`] under the record's key.
     pub fn visit(
         &mut self,
         record: &mercs2_core::RuntimeSceneObject,
@@ -1267,12 +1270,9 @@ impl LightNode {
         handle: u32,
         list: &mut LightList,
         slots: &mut std::collections::BTreeMap<u32, i32>,
-    ) -> bool {
-        if self.walk_update(record.wake_radius, grid_scale).is_some() {
-            static HIBERNATION: std::sync::Once = std::sync::Once::new();
-            HIBERNATION.call_once(|| println!("[unported] 0x0050F730 a light's view-1 fade changed: the hibernation grid is not told"));
-        }
-        self.register_record(record, handle, list, slots)
+    ) -> (bool, Option<bool>) {
+        let drawn = self.walk_update(record.wake_radius, grid_scale);
+        (self.register_record(record, handle, list, slots), drawn)
     }
 }
 
