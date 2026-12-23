@@ -1,0 +1,23 @@
+# 0x406130 (ecx = the entity; al): the entity has property 0x2009 (RigidBody::has_property). A jump through slot [0x245F678].
+function: 0x00406130
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+args:
+  - {name: body, kind: this, size: 0x80, fields: [
+      {name: props, offset: 0x74, kind: ptr, to: props},
+      {name: count, offset: 0x78, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: props, kind: heap, size: 0x30, fields: [
+      {name: k0, offset: 0x00, kind: int, min: 0x2008, max: 0x200A},
+      {name: k1, offset: 0x10, kind: int, min: 0x2008, max: 0x200A},
+      {name: k2, offset: 0x20, kind: int, min: 0x2008, max: 0x200A}]}
+capture: [eax]
+cases:
+  - {body: {count: 0}}
+  - {body: {count: -1}, props: {k0: 0x2009}}
+  - {body: {count: 1}, props: {k0: 0x2009}}
+  - {body: {count: 1}, props: {k0: 0x200A, k1: 0x2009}}
+  - {body: {count: 3}, props: {k0: 0x2008, k1: 0x200A, k2: 0x2009}}
+  - {body: {count: 3}, props: {k0: 0x2008, k1: 0x200A, k2: 0x2008}}
+generate: {seed: 6, count: 30, edges: false}
