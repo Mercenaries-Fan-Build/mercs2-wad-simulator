@@ -578,7 +578,8 @@ impl StreamRecord {
     }
 }
 
-/// What a wave calls outside itself: the objects its words point at and the streaming code the port does not have.
+/// What a wave calls outside itself: the objects its words point at and the streaming code, which
+/// [`crate::stream`] implements over its region reads.
 pub trait WaveHost {
     /// The word `+0x04` of the data object `data`.
     fn data_refs(&mut self, data: u32) -> &mut u16;
@@ -594,7 +595,8 @@ pub trait WaveHost {
     fn read(&mut self, offset: u64) -> u32;
     /// The object `0x00830610` returns, asked through its vtable `+0x20` whether another read may be queued.
     fn may_read_ahead(&mut self) -> bool;
-    /// The wave's slot `+0x20`, `0x0083E000`: release all three buffers.
+    /// The wave's slot `+0x20`, `0x0083E000`: release all three buffers, then set state 5 (`0x0083E04C`..
+    /// `0x0083E055`, slot `+0x24`).
     fn release_buffers(&mut self, wave: &mut WaveBase);
 }
 
