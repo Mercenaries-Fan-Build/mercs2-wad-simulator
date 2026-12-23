@@ -348,7 +348,7 @@ fn realloc_check(c: &Case, fail: bool) -> Result<(), String> {
             return Err(format!("totalbytes change: exe {delta:#x}, vendored {:#x}", out.total_delta));
         }
     }
-    // The exe throws (0x86D3CC) before it adds to `totalbytes` (0x86D3D5): a refused request leaves the count. The
+    // The exe throws (0x86D3CE) before it adds to `totalbytes` (0x86D3D5): a refused request leaves the count. The
     // stub returns, so the exe's own word on a throwing row is not the game's.
     if throw.is_some() && out.total_delta != 0 {
         return Err(format!("a refused request moved totalbytes by {:#x}", out.total_delta));
