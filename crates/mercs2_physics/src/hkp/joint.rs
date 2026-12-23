@@ -2318,7 +2318,7 @@ mod fn_vectors_joint_diverge {
     /// 0x6307D65B on its fixed holder. The motion block and the runtime agree word for word, and the exe's own leaf
     /// leaves its pivot at yaw 0 and 90 (cases 0, 1, 2, 5) as far as it keeps it at yaw 135 and -45 (cases 3, 4).
     #[test]
-    fn fn_00a1c940_hinge_island_over_45_steps() {
+    fn fn_00a1c940_hinge_loop_over_45_steps() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/00a1c940_hinge_loop.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x00404000"));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
