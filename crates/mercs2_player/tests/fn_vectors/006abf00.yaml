@@ -1,0 +1,70 @@
+# FUN_006ABF00 (pc-v10, 0x6ABF00..0x6AC016): the two-player mirror of a disguise object. `edi` = the object, `dt` on the
+# stack, `ret 4`. Stubs (the port takes their answers as arguments): 0x6CD960(0) -> player 0's id; 0x6CDAF0(id) -> the
+# player record (+0x20 its character); 0x5362E0 (eax = the vehicle) -> a character (5); 0x6CDB70 (eax) -> that
+# character's player record, whose disguise object is at +0x3A8. The row lookup 0x648D80 (esi = the pool 0x00DF9160, the
+# character pushed) runs: row -> [0x00DF9174][row] -> [0x00DF9154][..] = the vehicle. 0x6AC6E0, 0x6ABE60 and 0x6ABDF0
+# run; the send 0x6B9F90 records. The port's item is `mercs2_player::disguise::mirror`.
+# 0x6AC610 inside 0x6AC6E0 runs in the state of 006ac6e0.yaml (no player joined, no stored callback, no alert record).
+# Branches: no row (the pool empty), no vehicle, the object's own character (base 5), mirrored (flag equal and differing);
+# the object of player 0 (nothing sent) and not; sent close and apart. No other character and no record: the sibling
+# specs 006abf00_none.yaml and 006abf00_norec.yaml.
+function: 0x006abf00
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+poke: [{address: 0x01175e54, bytes: "106a4a01"}, {address: 0x014a6e20, bytes: "00000000"}, {address: 0x00df9ba8, bytes: "00000000"}, {address: 0x01176106, bytes: "00"}, {address: 0x017b6ffc, bytes: "00000000"}]
+stubs:
+  - {name: first_id, convention: cdecl, args: [{name: n}], returns: 7, at: 0x006cd960}
+  - {name: by_id, convention: cdecl, args: [{name: id}], returns: 0x01582200, at: 0x006cdaf0}
+  - {name: other, convention: cdecl, args: [], returns: 5, at: 0x005362e0}
+  - {name: by_character, convention: cdecl, args: [], returns: 0x01582800, at: 0x006cdb70}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}], returns: 0, at: 0x006b9f90}
+args:
+  - {name: edi, kind: int, reg: edi, default: 0x01582000, min: 0x01582000, max: 0x01582000, edges: none}
+  - {name: dt, kind: f32}
+  - name: obj
+    kind: global
+    address: 0x01582000
+    size: 0xA4
+    fields:
+      - {name: base, offset: 0x00, kind: int, default: 3, min: 3, max: 3, edges: none}
+      - {name: level, offset: 0x14, kind: f32}
+      - {name: rate, offset: 0x80, kind: f32}
+      - {name: flags, offset: 0x90, kind: u8, min: 0, max: 7, edges: bounded}
+      - {name: slevel, offset: 0x94, kind: f32}
+      - {name: srate, offset: 0x98, kind: f32}
+      - {name: son, offset: 0x9C, kind: u8, min: 0, max: 1, edges: bounded}
+  - {name: first, kind: global, address: 0x01582220, size: 4, fields: [{name: c, offset: 0, kind: int, default: 9, min: 9, max: 9, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x00DF9160
+    size: 0x18
+    fields:
+      - {name: count, offset: 0x00, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: size, offset: 0x08, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: mult, offset: 0x0C, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: keys, offset: 0x10, kind: int, default: 0x01582380, min: 0x01582380, max: 0x01582380, edges: none}
+      - {name: slots, offset: 0x14, kind: int, default: 0x01582300, min: 0x01582300, max: 0x01582300, edges: none}
+  - {name: key0, kind: global, address: 0x01582380, size: 4, fields: [{name: k, offset: 0, kind: int, default: 3, min: 3, max: 3, edges: none}]}
+  - {name: owners, kind: global, address: 0x00DF9154, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x01582340, min: 0x01582340, max: 0x01582340, edges: none}]}
+  - {name: row0, kind: global, address: 0x01582300, size: 4, fields: [{name: i, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: vehicle, kind: global, address: 0x01582340, size: 4, fields: [{name: v, offset: 0, kind: int, default: 11, min: 11, max: 11, edges: none}]}
+  - name: drv
+    kind: global
+    address: 0x01582800
+    size: 0x440
+    fields:
+      - {name: level, offset: 0x3BC, kind: f32}
+      - {name: rate, offset: 0x428, kind: f32}
+      - {name: flags, offset: 0x438, kind: u8, min: 0, max: 7, edges: bounded}
+capture: ["mem:0x01582000:0xA4", calls]
+cases:
+  - {dt: 0.1, obj: {level: 50.0, rate: 10.0, flags: 2, slevel: 50.0, srate: 10.0, son: 1}, drv: {level: 80.0, rate: 5.0, flags: 2}}
+  - {dt: 0.1, obj: {level: 50.0, rate: 10.0, flags: 0}, drv: {level: 80.0, rate: 5.0, flags: 2}}
+  - {dt: 0.1, obj: {level: 50.0, rate: 10.0, flags: 6}, drv: {level: 3.0, rate: -5.0, flags: 4}}
+  - {dt: 0.1, first: {c: 3}, obj: {level: 50.0, rate: 10.0, flags: 2}, drv: {level: 80.0, rate: 5.0, flags: 2}}
+  - {dt: 0.1, obj: {base: 5, level: 20.0, rate: 1.0, flags: 2}, key0: {k: 5}, drv: {level: 80.0, rate: 5.0, flags: 2}}
+  - {dt: 0.1, vehicle: {v: 0}, obj: {level: 33.0, rate: 10.0, flags: 2, slevel: 1.0, son: 1}}
+  - {dt: 0.1, pool: {count: 0}, obj: {level: 33.0, rate: 0.0, flags: 0, slevel: 33.0}}
+generate: {seed: 26, count: 24, edges: false}
