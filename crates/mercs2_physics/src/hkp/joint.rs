@@ -1838,6 +1838,249 @@ mod fn_vectors_prismatic_data {
         assert!(skips > 2);
     }
 
+    fn is_nan_bits(w: u32) -> bool {
+        (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0
+    }
+
+    /// The words of a float result compared bit for bit, with the brief's two NaN allowances. The harness keeps a
+    /// signalling NaN's bits through `fld m32` where an x87 quiets it, as the port does: on a row whose inputs hold one,
+    /// every NaN word is quietened on both sides.
+    fn assert_float_words(port: &[u8], exe: &[u8], inputs: &[&[u8]], case: u32, what: &str) {
+        assert_eq!(port.len(), exe.len(), "case {case}: {what} length");
+        let snan = inputs.iter().any(|b| b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).any(|w| is_nan_bits(w) && w & 0x0040_0000 == 0));
+        for k in (0..port.len()).step_by(4) {
+            let (mut p, mut e) = (word(port, k), word(exe, k));
+            if snan && is_nan_bits(p) && is_nan_bits(e) {
+                (p, e) = (p | 0x0040_0000, e | 0x0040_0000);
+            }
+            assert!(p == e || (e == 0xFFC0_0000 && p == 0x7FC0_0000), "case {case}: {what} +0x{k:X}: exe {e:08X} port {p:08X}");
+        }
+    }
+
+    /// Writes into `o` the bytes of the data object that hold `p` (vtable, references and every atom field); the others
+    /// are left as they are. `motor` is the object's `+0xAC`.
+    fn write_object(p: &Prismatic, motor: u32, o: &mut [u8]) {
+        fn put(o: &mut [u8], at: usize, bytes: &[u8]) {
+            o[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        put(o, 0x00, &0x00B5_95A4u32.to_le_bytes());
+        put(o, 0x06, &1u16.to_le_bytes());
+        put(o, 0x08, &0u32.to_le_bytes());
+        write_frames(&p.frames, o);
+        for (at, kind) in [(0x10, 2u16), (0xA0, 0xB), (0xB0, 0xA), (0xB8, 0xD), (0xBC, 7), (0xC0, 7), (0xC4, 9)] {
+            put(o, at, &kind.to_le_bytes());
+        }
+        put(o, 0xA2, &[u8::from(p.motor_atom.enabled), p.motor_atom.axis]);
+        put(o, 0xA4, &(PRISMATIC_INITIALIZED as u16).to_le_bytes());
+        put(o, 0xA6, &(PRISMATIC_LAST_TARGET as u16).to_le_bytes());
+        put(o, 0xA8, &p.motor_atom.target.to_le_bytes());
+        put(o, 0xAC, &motor.to_le_bytes());
+        put(o, 0xB2, &[u8::from(p.friction.enabled), p.friction.axis]);
+        put(o, 0xB4, &p.friction.max_force.to_le_bytes());
+        put(o, 0xBA, &[p.first_angular_axis, p.num_angular_axes]);
+        put(o, 0xBE, &[p.locked_axes[0]]);
+        put(o, 0xC2, &[p.locked_axes[1]]);
+        put(o, 0xC6, &[p.limit.axis]);
+        put(o, 0xC8, &p.limit.min.to_le_bytes());
+        put(o, 0xCC, &p.limit.max.to_le_bytes());
+    }
+
+    /// The SET_LOCAL_TRANSFORMS atom's sixteen words a body (`+0x20`, `+0x60`), the w words 0.
+    fn write_frames(f: &LocalFrames, o: &mut [u8]) {
+        for (at, axes, pivot) in [(0x20, &f.axes_a, f.pivot_a), (0x60, &f.axes_b, f.pivot_b)] {
+            for (i, v) in axes.iter().chain([&pivot]).enumerate() {
+                for k in 0..4 {
+                    let x = v.get(k).copied().unwrap_or(0.0);
+                    o[at + 16 * i + 4 * k..][..4].copy_from_slice(&x.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    /// 0x008E05C0 (with its callee 0x008E0AF0): every byte the constructor writes, and every byte it leaves.
+    #[test]
+    fn fn_008e05c0_prismatic_new() {
+        let v = load(include_str!("../../tests/fn_vectors/008e05c0.vec"), "0x008e05c0");
+        for c in &v.cases {
+            let mut port = c.inputs[0].clone();
+            write_object(&Prismatic::new(), 0, &mut port);
+            assert_eq!(port, c.outputs[0], "case {}", c.index);
+        }
+    }
+
+    /// 0x008E0110: the two frames from a pivot, an axis and a perpendicular a body; no other byte written.
+    #[test]
+    fn fn_008e0110_set_in_body_space() {
+        let v = load(include_str!("../../tests/fn_vectors/008e0110.vec"), "0x008e0110");
+        for c in &v.cases {
+            let [pa, pb, aa, ab, qa, qb] = [1, 2, 3, 4, 5, 6].map(|i| v3(&c.inputs[i], 0));
+            let mut data = Prismatic::new();
+            data.set_in_body_space(pa, pb, aa, ab, qa, qb);
+            let mut port = c.inputs[0].clone();
+            write_frames(&data.frames, &mut port);
+            let inputs: Vec<&[u8]> = c.inputs.iter().map(Vec::as_slice).skip(1).collect();
+            // The port's vectors have no fourth lane. In an axis the exe's is 0 times the factor: 0, or a NaN after a
+            // NaN length; it is taken from the exe's once that holds.
+            for at in [0x2C, 0x3C, 0x4C, 0x6C, 0x7C, 0x8C] {
+                let w = word(&c.outputs[0], at);
+                assert!(w == 0 || is_nan_bits(w), "case {}: the fourth lane +0x{at:X} {w:08X}", c.index);
+                port[at..at + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            assert_float_words(&port[0x20..0xA0], &c.outputs[0][0x20..0xA0], &inputs, c.index, "frames");
+            assert_eq!((&port[..0x20], &port[0xA0..]), (&c.outputs[0][..0x20], &c.outputs[0][0xA0..]), "case {}: the rest", c.index);
+        }
+    }
+
+    /// The joint the setters' tests work on: a slider between two fixed bodies.
+    fn slider_joint(entities: &mut crate::hkp::entities::Entities) -> usize {
+        let bodies = [0.0, 1.0].map(|x| {
+            let motion = Motion::new_fixed([x, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1);
+            entities.add_body(crate::hkp::entity::RigidBody::new(motion, crate::hkp::narrowphase_scenes::material(), 0xFFFF_FFFF, 0xFFFF))
+        });
+        entities.create_joint(bodies[0], bodies[1], JointData::Prismatic(Prismatic::new()), 1)
+    }
+
+    /// 0x008E0430: the references of the new and the old motor, the data's slot, and the old one's end at 0.
+    #[test]
+    fn fn_008e0430_set_motor() {
+        let v = load(include_str!("../../tests/fn_vectors/008e0430.vec"), "0x008e0430");
+        let half = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+        for c in &v.cases {
+            let (new, old) = (c.inputs[1].as_slice(), c.inputs[2].as_slice());
+            let mut entities = crate::hkp::entities::Entities::default();
+            let joint = slider_joint(&mut entities);
+            let motor = |entities: &mut crate::hkp::entities::Entities, refs: u16| {
+                let handle = entities.create_motor(PositionMotor::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+                entities.motors[handle].references = refs;
+                handle
+            };
+            let old_handle = motor(&mut entities, half(old, 6));
+            let new_handle = (!new.is_empty()).then(|| motor(&mut entities, half(new, 6)));
+            let JointData::Prismatic(p) = &mut entities.joints[joint].data else { unreachable!() };
+            p.motor = Some(old_handle);
+            entities.set_joint_motor(joint, 0, new_handle);
+            let JointData::Prismatic(p) = entities.joints[joint].data else { unreachable!() };
+            assert_eq!(p.motor, new_handle, "case {}", c.index);
+            assert_eq!(word(&c.outputs[0], 0xAC) == 0, new_handle.is_none(), "case {}: the exe's slot", c.index);
+            if let Some(h) = new_handle {
+                assert_eq!(entities.motors[h].references, half(&c.outputs[1], 6), "case {}: the new one's", c.index);
+            }
+            // The exe destroys the old motor (one call, flag 1) exactly when its count reaches 0.
+            let calls = v.calls(c.index as usize, 3).expect("calls");
+            assert_eq!(entities.motors.get(old_handle).map(|m| m.references), Some(half(&c.outputs[2], 6)).filter(|&r| r != 0), "case {}: the old one's", c.index);
+            assert_eq!(calls.len(), usize::from(half(&c.outputs[2], 6) == 0), "case {}", c.index);
+            assert!(calls.iter().all(|k| k.args[1].word & 0xFF == 1), "case {}", c.index);
+        }
+    }
+
+    /// 0x008E0580: the motor's and the friction's enable bytes, and the runtime's first four words for an instance in a
+    /// world.
+    #[test]
+    fn fn_008e0580_set_motors_active() {
+        let v = load(include_str!("../../tests/fn_vectors/008e0580.vec"), "0x008e0580");
+        let mut cleared = 0;
+        for c in &v.cases {
+            let (data, instance, runtime) = (c.inputs[0].as_slice(), c.inputs[1].as_slice(), c.inputs[4].as_slice());
+            let on = c.input_u32(2) != 0;
+            let mut joint = Joint::new(0, 1, JointData::Prismatic(Prismatic::new()), 1);
+            joint.island = (!instance.is_empty()).then_some(0);
+            joint.runtime = Runtime(std::array::from_fn(|k| if 4 * k < runtime.len() { word(runtime, 4 * k) } else { 0 }));
+            joint.set_motors_active(on);
+            let JointData::Prismatic(p) = joint.data else { unreachable!() };
+            let mut port = data.to_vec();
+            (port[0xA2], port[0xB2]) = (u8::from(p.motor_atom.enabled), u8::from(p.friction.enabled));
+            assert_eq!(port, c.outputs[0], "case {}: the data", c.index);
+            let after: Vec<u8> = joint.runtime.0.iter().take(runtime.len() / 4).flat_map(|w| w.to_le_bytes()).collect();
+            assert_eq!(after, c.outputs[1], "case {}: the runtime", c.index);
+            cleared += usize::from(after != runtime);
+        }
+        assert!(cleared > 5);
+    }
+
+    /// 0x00419DA0: the data of a kind-7 record between two bodies, the whole 0xD0-byte object.
+    #[test]
+    fn fn_00419da0_from_record() {
+        let v = load(include_str!("../../tests/fn_vectors/00419da0.vec"), "0x00419da0");
+        for c in &v.cases {
+            let (rec, a, b) = (c.inputs[0].as_slice(), c.inputs[1].as_slice(), c.inputs[2].as_slice());
+            let record = PrismaticRecord { pivot: v3(rec, 0x0C), travel: [float(rec, 0x98), float(rec, 0x9C)], axis: v3(rec, 0xA0), perpendicular_a: v3(rec, 0xB8), perpendicular_b: v3(rec, 0xC4) };
+            let transform = |m: &[u8]| -> Transform { std::array::from_fn(|k| float(m, 0xE0 + 4 * k)) };
+            let data = Prismatic::from_record(&record, &transform(a), &transform(b));
+            // The block is zero from the allocator; the builder writes its size at +4.
+            let mut port = vec![0u8; 0xD0];
+            write_object(&data, 0, &mut port);
+            port[4..6].copy_from_slice(&0xD0u16.to_le_bytes());
+            assert_float_words(&port, &c.outputs[1], &[rec, a, b], c.index, "data");
+        }
+    }
+
+    /// 0x00A222B0: the row that takes one axis square to another, over two accumulators.
+    #[test]
+    fn fn_00a222b0_angular_equality_row() {
+        let v = load(include_str!("../../tests/fn_vectors/00a222b0.vec"), "0x00a222b0");
+        for c in &v.cases {
+            let (p, q) = (c.inputs[0].as_slice(), c.inputs[1].as_slice());
+            let block = |b: &[u8]| Accumulator { kind: AccumulatorKind::Fixed, matrix_is_identity: b[1] != 0, linear_velocity: [0.0; 4], angular_velocity: [0.0; 4], inv_inertia_and_mass: v4(b, 0x30), sum_linear_velocity: [0.0; 4], rotation: [v4(b, 0x50), v4(b, 0x60), v4(b, 0x70)] };
+            let (a, b) = (block(&c.inputs[4]), block(&c.inputs[5]));
+            let mut query = QueryIn::new(&World::default().solver_info, &Step { info: StepInfo { start_time: 0.0, end_time: 0.0, delta_time: 0.0, inv_delta_time: 0.0 }, global_accel_per_step: [0.0; 4], global_accel_per_substep: [0.0; 4], substep_delta_time: 0.0, substep_inv_delta_time: 0.0, time_reset: None });
+            (query.rhs_factor, query.virt_mass_factor) = (float(q, 0x1C), float(q, 0x20));
+            let body = |accumulator| JointBody { accumulator, axes: IDENTITY, translation: [0.0; 3] };
+            let mut walk = Walk { q: &query, a: body(&a), b: body(&b), fa: IDENTITY, fb: IDENTITY, pa: [0.0; 3], pb: [0.0; 3], result: 0 };
+            let mut schema = Vec::new();
+            walk.angular_equality_row(v3(p, 0x10), v3(p, 0x00), v3(p, 0x20), &mut schema);
+            let [SchemaRecord::Angular(row)] = schema.as_slice() else { panic!("{schema:?}") };
+            let port: Vec<u8> = row.iter().flat_map(|x| x.to_le_bytes()).collect();
+            assert_float_words(&port, &c.outputs[0], &[p, q, &c.inputs[4], &c.inputs[5]], c.index, "row");
+        }
+    }
+
+    /// Words as bytes.
+    fn bytes(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// The live slider of the mid-mission dump (`20261021_chris-jacobs-mid-mission.dmp`): the data object `0x1CDCFB00`,
+    /// shared by the two `ocoutpost_wallgate` instances, from its `PHY2` record `0x2201A2C0` and the first gate's body A
+    /// (`0x1E427A00`, transform `+0xE0`). B was built where A is (the node translations are 0); since then both doors have
+    /// moved. The port's constructor, builder and setters give the captured bytes wherever the exe writes, but the
+    /// reference count (5 live) and the motor's address.
+    #[test]
+    fn the_captured_slider_is_reproduced() {
+        #[rustfmt::skip]
+        let live = bytes(&[
+            0x00B5_95A4, 0x0005_00D0, 0x0000_0000, 0x0000_0000, 0x8000_0002, 0x0000_0000, 0x8000_0000, 0x3F80_0000,
+            0x0000_0000, 0x3F80_0000, 0x0000_0000, 0x0000_0000, 0x3F80_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000,
+            0x0000_0000, 0x0000_0000, 0xBF80_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000,
+            0x0000_0000, 0x3F80_0000, 0x0000_0000, 0x0000_0000, 0x3F80_0000, 0x0000_0000, 0x0000_0000, 0x0000_0000,
+            0x0000_0000, 0x0000_0000, 0xBF80_0000, 0x0000_0000, 0x3807_75EC, 0x0000_0000, 0x38A9_9A3C, 0x0000_0000,
+            0x0001_000B, 0x0044_0040, 0xC0E0_0000, 0x1CBE_A1F0, 0x0000_000A, 0x0000_0000, 0x0300_000D, 0x0001_0007,
+            0x0002_0007, 0x0000_0009, 0xC0E0_0000, 0x8000_0000,
+        ]);
+        let record = PrismaticRecord { pivot: [0.0; 3], travel: [0.0, 7.0], axis: [0.0, 1.0, 0.0], perpendicular_a: [1.0, 0.0, 0.0], perpendicular_b: [1.0, 0.0, 0.0] };
+        let body_a: Transform = [
+            0x3440_0000, 0x0000_0000, 0x3F7F_FFFE, 0x0000_0000, 0x0000_0000, 0x3F80_0000, 0x0000_0000, 0x0000_0000,
+            0xBF7F_FFFE, 0x0000_0000, 0x3440_0000, 0x0000_0000, 0x451E_B521, 0xC207_FFE3, 0x44BA_41E8, 0x0000_0000,
+        ]
+        .map(f32::from_bits);
+        let mut data = Prismatic::from_record(&record, &body_a, &body_a);
+        // The powered row: `0x8E0430`, `0x8E0580(.., 1)`, and the target `Object.OpenGate` wrote.
+        data.motor = Some(0);
+        let mut joint = Joint::new(0, 1, JointData::Prismatic(data), 1);
+        joint.set_motors_active(true);
+        let JointData::Prismatic(mut data) = joint.data else { unreachable!() };
+        data.motor_atom.target = -7.0;
+        // Zero where the exe writes nothing: the capture holds allocator residue there, masked off below.
+        let mut port = vec![0u8; 0xD0];
+        write_object(&data, 0x1CBE_A1F0, &mut port);
+        let mut written = vec![0u8; 0xD0];
+        write_object(&data, 0x1CBE_A1F0, &mut written);
+        let mut filled = vec![0xFFu8; 0xD0];
+        write_object(&data, 0x1CBE_A1F0, &mut filled);
+        for k in (0..0xD0).filter(|&k| written[k] == filled[k] && !(6..8).contains(&k)) {
+            assert_eq!(port[k], live[k], "+0x{k:X}");
+        }
+    }
+
     /// getConstraintInfo `0x8E0480` over the stream: 0x1D0 bytes, 8 results and 11 temporaries with three angular axes.
     fn expected_info(angular: u8) -> ConstraintInfo {
         let n = usize::from(angular);
