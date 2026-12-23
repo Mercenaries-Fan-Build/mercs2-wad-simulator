@@ -8,7 +8,9 @@
 //!   `FUN_00407510`, subscribe `FUN_00407040`; 24-byte records, u8 masks;
 //! - the damage mailbox (post `FUN_00406170`, 64-byte records, u8 masks);
 //! - the weapon event queue `0x01271990`: post `FUN_00520DB0`, consume `FUN_004F4050`, compact `FUN_004F42B0`,
-//!   subscribe `FUN_004F4190`; 16-byte records, u16 masks, guard byte `0x01276190`.
+//!   subscribe `FUN_004F4190`; 16-byte records, u16 masks, guard byte `0x01276190`;
+//! - the queue `0x12761B0` (the player probe's): subscribe `0x423C70`, take `0x423B70`, unsubscribe `0x423CA0`,
+//!   compact `0x423E00`; 8 records of 16 bytes, u8 masks, guard byte `0x1276260`.
 //!
 //! Each queue holds up to [`CAPACITY`] records, a mask per record (the subscribed set at post time), the
 //! subscribed set, a pending count per consumer and a "closed" guard byte. The read semantics are gated against
@@ -103,13 +105,18 @@ impl<R: Clone, M: ChannelMask> BroadcastQueue<R, M> {
     /// A queue in a given state (a capture's): its records with their masks, the subscribed set and the
     /// pending counts.
     pub fn from_state(records: Vec<(R, M)>, subscribed: M, pending: Vec<i32>) -> Result<Self, String> {
-        if records.len() > CAPACITY {
-            return Err(format!("{} records in a queue of {CAPACITY}", records.len()));
+        Self::from_state_with_capacity(records, subscribed, pending, CAPACITY)
+    }
+
+    /// [`from_state`](Self::from_state) for a queue of `capacity` records.
+    pub fn from_state_with_capacity(records: Vec<(R, M)>, subscribed: M, pending: Vec<i32>, capacity: usize) -> Result<Self, String> {
+        if records.len() > capacity {
+            return Err(format!("{} records in a queue of {capacity}", records.len()));
         }
         if pending.len() != M::BITS as usize {
             return Err(format!("{} pending counts for {} channels", pending.len(), M::BITS));
         }
-        Ok(BroadcastQueue { records, subscribed, pending, closed: false, capacity: CAPACITY })
+        Ok(BroadcastQueue { records, subscribed, pending, closed: false, capacity })
     }
 
     /// Take the lowest free channel (`FUN_00407040`); `None` when every bit is taken (the exe returns 0).
@@ -164,7 +171,7 @@ impl<R: Clone, M: ChannelMask> BroadcastQueue<R, M> {
             }
         }
         if emptied {
-            self.records.retain(|(_, m)| !m.is_empty());
+            self.compact();
         }
         if copied > 0 {
             self.pending[c] -= copied as i32;
@@ -174,6 +181,50 @@ impl<R: Clone, M: ChannelMask> BroadcastQueue<R, M> {
         copied
     }
 
+    /// Remove, in order, the records no channel has still to read (`0x423E00`; `FUN_004CEE70` / `FUN_00407510`). It
+    /// does not look at the guard byte.
+    pub fn compact(&mut self) {
+        self.records.retain(|(_, m)| !m.is_empty());
+    }
+
+    /// Give `ch` back (`0x423CA0`, the queue `0x12761B0`'s unsubscribe, past its handle test): its bit leaves the
+    /// subscribed set. When its pending count is not 0, every record's mask loses the bit, the count becomes 0, and
+    /// [`compact`](Self::compact) runs if any mask is then empty, one that was empty before included. When the count is
+    /// 0 the records are not touched. The guard byte is not looked at.
+    ///
+    /// A channel no [`subscribe`](Self::subscribe) answers is an error: the exe would read a count past its counts.
+    pub fn unsubscribe(&mut self, ch: Channel) -> Result<(), String> {
+        if ch.0 >= M::BITS {
+            return Err(format!("unsubscribe (0x423CA0) of channel {} in a queue of {} channels", ch.0, M::BITS));
+        }
+        let c = ch.0 as usize;
+        self.subscribed = self.subscribed.without(ch.0);
+        if self.pending[c] == 0 {
+            return Ok(());
+        }
+        let mut emptied = false;
+        for (_, mask) in self.records.iter_mut() {
+            *mask = mask.without(ch.0);
+            emptied |= mask.is_empty();
+        }
+        self.pending[c] = 0;
+        if emptied {
+            self.compact();
+        }
+        Ok(())
+    }
+
+    /// `0x423CA0` whole, on the holder's handle word (`~index`, the form the exe's subscribe returns): a handle of 0
+    /// does nothing; any other [`unsubscribe`](Self::unsubscribe)s the channel `!handle` and the word becomes 0.
+    /// `0x41FE00` is this on the word at `+0x10` of its object. An error leaves the word as it was.
+    pub fn unsubscribe_handle(&mut self, handle: &mut u32) -> Result<(), String> {
+        if *handle != 0 {
+            self.unsubscribe(Channel(!*handle))?;
+            *handle = 0;
+        }
+        Ok(())
+    }
+
     /// Set the guard byte: posts and reads do nothing until [`open`](Self::open).
     pub fn close(&mut self) {
         self.closed = true;
@@ -181,6 +232,11 @@ impl<R: Clone, M: ChannelMask> BroadcastQueue<R, M> {
 
     pub fn open(&mut self) {
         self.closed = false;
+    }
+
+    /// Whether the guard byte is set.
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     pub fn len(&self) -> usize {
