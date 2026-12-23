@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x005fc4f0
 # name: tank engine model, update (slot +0xC)
-# spec_sha256: c0093204e6c6d3c6b2363911870faac429c8cb8aca8ee1f738bb6b9887fad996
+# spec_sha256: 66fc5e3dfdee28480e37e6bc89b04d002b3a0d9babda19578815b2f1d361c58e
 # convention: thiscall
 # pops: 16
 # fpu_cw: 0x027f
