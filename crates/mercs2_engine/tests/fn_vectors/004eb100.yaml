@@ -1,5 +1,5 @@
-# 0x004EB100 (cdecl, no arguments): the static initialiser of the one atmosphere-regions object at 0x014B7E7C (the constructor
-# 0x4EB1D0 written out on the global, plus the base class's flags byte).
+# 0x004EB100 (cdecl, no arguments): the static constructor of the one atmosphere-regions object at 0x014B7E7C (called at
+# 0xA779B0; it writes the same field values the destructor 0x4EB1D0 puts back at exit, and clears the base class's flag bits).
 # Reads: [0x014B7E80] (flags byte of the base: bits 0 and 1 cleared), the f32 [0xB9B664] = 1.0.
 # Writes: [0x14B7E80] &= 0xFC, [0x14B7E8C] = 1.0 (+0x10 duration), [0x14B7E7C] = 0x00BB13FC (vtable), [0x14B7E90] = 0.0 (+0x14),
 # bytes [0x14B7E94..96] = 0 (+0x18 interpolating, +0x19, +0x1A immediate), [0x14B7E98] = [0x14B7E9C] = 0 (+0x1C, +0x20),
