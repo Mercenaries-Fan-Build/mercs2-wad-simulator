@@ -1,0 +1,41 @@
+# 0x742D10: constructor of the "TEST" composite (eax = owner, stack = the node, the entity's guid; ret 8). 0x5857E0 (stub)
+# gives a row of pool 0x17BF888 at 0x019F0000 whose word 0 is the actor at 0x019F0100; its vt[+0xE0] (stub) answers its
+# kind, +0x170 picks the mode. The five samplers are 0x743F20 (lookup 0x743E60, a stub answering the asset at 0x019F0600,
+# whose slot +0x30 is a stub), the mixer 0x738420 / 0x738500, the Subtract and Result nodes are written inline and linked
+# with 0x7369E0. Allocations come from the bump allocator at 0x0C000000. No actor or another kind: 00742d10_none.yaml.
+function: 0x00742d10
+name: fn_00742d10_aim_tree_ctor
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+allocator: {kind: bump, entries: [{at: 0x0084AC20, op: alloc, size: "stack:0"}]}
+stubs:
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: pool, reg: ecx}, {name: guid, reg: eax}], returns: 27197440}
+  - {name: kind, convention: thiscall, args: [{name: self, reg: ecx}], returns: 1}
+  - {name: lookup, at: 0x00743E60, convention: cdecl, args: [{name: guid}, {name: handle}, {name: flag}, {name: rate}], returns: 27198976}
+  - {name: acquire, convention: thiscall, args: [{name: self, reg: ecx}, {name: prio}], returns: 1}
+args:
+  - {name: owner, kind: int, reg: eax, default: 0x5005, min: 1, max: 100000, edges: none}
+  - {name: node, kind: inout, size: 0x6C, fields: [{name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255}]}
+  - {name: guid, kind: int, default: 0x1001, min: 1, max: 100000, edges: none}
+  - {name: row, kind: global, address: 0x019F0000, size: 4, fields: [{name: actor, offset: 0, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}]}
+  - {name: actor, kind: global, address: 0x019F0100, size: 0x174, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: w, offset: 0x170, kind: int, default: 0, min: 0, max: 8, edges: bounded}]}
+  - {name: asset, kind: global, address: 0x019F0600, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: avt}]}
+  - {name: vt, kind: heap, size: 0xE4, fields: [{name: k, offset: 0xE0, kind: stub, to: kind}]}
+  - {name: avt, kind: heap, size: 0x34, fields: [{name: a, offset: 0x30, kind: stub, to: acquire}]}
+capture: [eax, "out:node", "mem:0x0C000000:0x600", calls]
+cases:
+  - {}
+  - {actor: {w: 1}}
+  - {actor: {w: 3}}
+  - {actor: {w: 4}}
+  - {actor: {w: 5}}
+  - {actor: {w: 6}}
+  - {actor: {w: "0xFFFFFFFF"}}
+  - {actor: {w: "0x80000004"}}
+  - {node: {f: 0}}
+generate: {seed: 742, count: 10, edges: false}
