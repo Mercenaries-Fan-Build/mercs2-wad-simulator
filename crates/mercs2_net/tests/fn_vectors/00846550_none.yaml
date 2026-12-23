@@ -1,0 +1,16 @@
+name: "0x846550: nothing at [lobby+0x120]"
+function: 0x00846550
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: x96f8a0, convention: thiscall, args: [{name: this}], returns: 1, at: 0x0096F8A0}
+  - {name: x647010, convention: thiscall, args: [{name: this}], returns: 0x77, at: 0x00647010}
+args:
+  - {name: self, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: req, kind: int}
+  - {name: unused, kind: int, edges: none}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: p, offset: 0x120, kind: int, min: 0, max: 0, edges: bounded, default: 0}]}
+capture: [calls]
+cases:
+  - {req: 0x1234}
