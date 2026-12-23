@@ -1,0 +1,34 @@
+name: source music, remove a playlist, 0x600660 (FUN_00600660)
+function: 0x00600660
+convention: cdecl
+fpu_cw: 0x027F
+# esi = the playlist hash, edx = the source-music block (here 0x01180000 in the image). No stack argument, plain `ret`.
+# Walks the 24 records at +0xA4 (0x30 bytes each) to the first whose hash equals esi; writes 0 to its hash (+0) and to
+# its count (+0x24). eax = the record's address, or 0x18 when none matches.
+# The whole block is filled with 0xA5 and captured.
+# Branches: a match at record 0, 7 and 23; two matches (the first goes); no match; hash 0 (matches a free record).
+args:
+  - {name: block, kind: int, reg: edx, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+  - {name: hash, kind: int, reg: esi, min: 0, max: 5, default: 2, edges: none}
+  - {name: pl, kind: global, address: 0x011800A4, size: 0x480, fill: 0xA5, fields: [
+      {name: h00, offset: 0x000, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h01, offset: 0x030, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h02, offset: 0x060, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h03, offset: 0x090, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h04, offset: 0x0C0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h05, offset: 0x0F0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h06, offset: 0x120, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h07, offset: 0x150, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h08, offset: 0x180, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h09, offset: 0x1B0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h10, offset: 0x1E0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h11, offset: 0x210, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h12, offset: 0x240, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h13, offset: 0x270, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h14, offset: 0x2A0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h15, offset: 0x2D0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h16, offset: 0x300, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h17, offset: 0x330, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h18, offset: 0x360, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h19, offset: 0x390, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h20, offset: 0x3C0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h21, offset: 0x3F0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h22, offset: 0x420, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h23, offset: 0x450, kind: int, min: 0, max: 5, default: 7, edges: none}]}
+capture: [eax, "mem:0x01180000:1316"]
+cases:
+  - {pl: {h00: 2}}
+  - {pl: {h07: 2}}
+  - {pl: {h23: 2}}
+  - {pl: {h03: 2, h09: 2}}
+  - {}
+  - {hash: 0, pl: {h04: 0}}
+generate: {seed: 6293088, count: 80, edges: false}
