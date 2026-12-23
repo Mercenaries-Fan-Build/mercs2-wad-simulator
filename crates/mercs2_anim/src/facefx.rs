@@ -1273,28 +1273,10 @@ mod fn_vectors_ap_face_component {
             .collect()
     }
 
-    /// The NaN an invalid operation gives is `0xFFC00000` on an x86 and `0x7FC00000` on the arm64 the tests run on
-    /// (`BRIEF_LANE.md`): where the exe's word is the first and the port's the second, the port's is read as the
-    /// exe's. A record composed under a zero scale meets it.
-    fn x86_nan(exe: u32, port: u32) -> u32 {
-        if exe == 0xFFC0_0000 && port == 0x7FC0_0000 {
-            exe
-        } else {
-            port
-        }
-    }
-
     fn same_records(case: u32, what: &str, exe: &[u8], port: &[BonePose]) {
         for (i, p) in port.iter().enumerate() {
             let want: Vec<u32> = (0..12).map(|k| word(exe, 48 * i + 4 * k)).collect();
-            let got: Vec<u32> = p
-                .translation
-                .iter()
-                .chain(&p.rotation)
-                .chain(&p.scale)
-                .zip(&want)
-                .map(|(v, &e)| x86_nan(e, v.to_bits()))
-                .collect();
+            let got: Vec<u32> = p.translation.iter().chain(&p.rotation).chain(&p.scale).map(|v| v.to_bits()).collect();
             assert_eq!(got, want, "case {case}: {what} record {i}");
         }
     }
