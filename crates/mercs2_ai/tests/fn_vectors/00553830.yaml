@@ -1,0 +1,40 @@
+# 0x553830: the lane whose stretch holds the distance across the road. edx = record; plain `ret`.
+# Reads +0x0C, +0x10, +0x174..+0x177, +0x178..+0x187, +0x188..+0x197, +0x340; [0xBEAA2C] = -0.0. Writes +0x33C.
+# Branches: none holds (case 1), lane 0..3 (2, 3), negative direction (4), negative distance (5), both (6), a lane not
+# there (7), at the ends of a stretch (8, 9), NaN distance (10).
+function: 0x00553830
+name: find_lane
+convention: fastcall
+fpu_cw: 0x027F
+args:
+  - name: rec
+    kind: inout
+    reg: edx
+    size: 0x348
+    fields:
+      - {name: lane, offset: 0x0C, kind: int, min: -3, max: 3, default: 2}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: there, offset: 0x174, kind: int, default: 0x01010101}
+      - {name: lo0, offset: 0x178, kind: f32, min: 0, max: 4, default: 0}
+      - {name: lo1, offset: 0x17C, kind: f32, min: 0, max: 8, default: 3}
+      - {name: lo2, offset: 0x180, kind: f32, min: 0, max: 12, default: 6}
+      - {name: lo3, offset: 0x184, kind: f32, min: 0, max: 16, default: 9}
+      - {name: hi0, offset: 0x188, kind: f32, min: 0, max: 8, default: 3}
+      - {name: hi1, offset: 0x18C, kind: f32, min: 0, max: 12, default: 6}
+      - {name: hi2, offset: 0x190, kind: f32, min: 0, max: 16, default: 9}
+      - {name: hi3, offset: 0x194, kind: f32, min: 0, max: 20, default: 12}
+      - {name: out, offset: 0x33C, kind: int, default: 0x55, edges: none}
+      - {name: across, offset: 0x340, kind: f32, min: -15, max: 15, default: 1}
+capture: ["out:rec"]
+cases:
+  - {rec: {across: 20}}
+  - {rec: {across: 4}}
+  - {rec: {across: 11}}
+  - {rec: {across: 4, direction: -1}}
+  - {rec: {across: -4}}
+  - {rec: {across: -7, direction: -1}}
+  - {rec: {across: 4, there: 0x01010001}}
+  - {rec: {across: 3}}
+  - {rec: {across: 0}}
+  - {rec: {across: "nan"}}
+generate: {seed: 7, count: 80, edges: true}
