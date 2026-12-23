@@ -1,0 +1,57 @@
+# FUN_005C8F50 (pc-v10, 0x5C8F50..0x5C9071): `Net.SendEvent_ShowMovie(name, x, y, flag)`. With [0xDFBD74] or [0xDFBD78]
+# zero it pushes true and reads nothing. Else it reads a string (0x59FA40), two floats (0x59F780) and a boolean
+# (0x59F6D0), any failure pushing nil, calls 0x700710 (eax = name; stack: [0x11761A0], x, y, flag) and pushes true.
+# 0x700710 is another area's; stubbed.
+function: 0x005c8f50
+name: fn_005c8f50
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: show_movie
+    convention: stdcall
+    args:
+      - {name: nm, reg: eax, bytes: 16}
+      - {name: obj}
+      - {name: x}
+      - {name: y}
+      - {name: flag}
+    returns: 0
+    at: 0x00700710
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - {name: obj, kind: global, address: 0x011761a0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x01234560, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: ptr, to: s}
+      - {name: t1, offset: 4, kind: int, default: 4, edges: none}
+      - {name: v2, offset: 8, kind: f32, default: 0.25}
+      - {name: t2, offset: 12, kind: int, default: 3, edges: none}
+      - {name: v3, offset: 16, kind: f32, default: -8.5}
+      - {name: t3, offset: 20, kind: int, default: 3, edges: none}
+      - {name: v4, offset: 24, kind: int, default: 1, edges: none}
+      - {name: t4, offset: 28, kind: int, default: 1, edges: none}
+  - {name: s, kind: heap, size: 0x40, fill: 0x41, fields: [{name: e, offset: 0x13, kind: u8, default: 0, edges: none}]}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b78: 0}}
+  - {}
+  - {gate: {b74: 255, b78: 2}}
+  - {stk: {v4: 0}}
+  - {stk: {t4: 0, v4: 1}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t3: 1}}
+  - {stk: {t4: 3}}
