@@ -1,0 +1,30 @@
+name: "0x5D1A83: the row loop's body of Object.CloseGate (0x5D19E0)"
+# The loop body from the row in EAX (EBX = 0), with the code after it (0x5D1AB4, the pool iterator's step) replaced
+# by `ret`: +0x24, +0x26, +0x28 cleared and +0x20 written to the data, +0xAC for kind 4, +0xA8 for kind 7. +8 is a
+# pointer in every case: the null arm is the port's skip of a released row.
+function: 0x005D1A83
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005D1AB4, bytes: "C3"}
+args:
+  - {name: zero, kind: int, reg: ebx, min: 0, max: 0, edges: none, default: 0}
+  - name: row
+    kind: this
+    size: 0x30
+    fill: 0
+    reg: eax
+    fields:
+      - {name: data, offset: 8, kind: ptr, to: data}
+      - {name: kind, offset: 0x18, kind: int, min: 3, max: 8, edges: bounded}
+      - {name: open_target, offset: 0x1C, kind: f32, min: -10, max: 10}
+      - {name: closed_target, offset: 0x20, kind: f32, min: -10, max: 10}
+      - {name: open, offset: 0x24, kind: u8}
+      - {name: moving, offset: 0x25, kind: u8}
+      - {name: done, offset: 0x26, kind: u8}
+      - {name: stuck, offset: 0x27, kind: u8}
+      - {name: rest, offset: 0x28, kind: u8}
+      - {name: stuck_at, offset: 0x2C, kind: f32, min: -10, max: 10}
+  - {name: data, kind: heap, size: 0xE0, fill: 0}
+capture: [this, "out:data"]
+generate: {seed: 591983, count: 120, edges: true}
