@@ -1,0 +1,25 @@
+# 0x5A28F0 (see 005a28f0.yaml) with the lookup 0x874150 answering none: an unload whose asset record has been
+# destroyed since the request.
+function: 0x005A28F0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+max_steps: 20000
+stubs:
+  - {name: checkstack, convention: cdecl, args: [{name: state, reg: ecx}, {name: n, reg: eax}], returns: 1, at: 0x0085D5D0}
+  - {name: unref, convention: cdecl, args: [{name: state, reg: eax}, {name: ref, reg: esi}], returns: 0, at: 0x0059DBE0}
+  - {name: call, convention: stdcall, args: [{name: state}, {name: cb, bytes: 4}, {name: unref}, {name: zero}], returns: 1, at: 0x005A06B0}
+  - {name: lookup, convention: stdcall, args: [{name: key, bytes: 8}], returns: 0, at: 0x00874150}
+args:
+  - {name: mgr, kind: heap, size: 0xC30, fields: [
+      {name: lua, offset: 0x14, kind: ptr, to: state},
+      {name: count, offset: 0xC28, kind: int, min: 0, max: 1, edges: none},
+      {name: records, offset: 0xC2C, kind: ptr, to: records}]}
+  - {name: self, kind: ptr, to: mgr}
+  - {name: state, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: stack}]}
+  - {name: stack, kind: heap, size: 0x40}
+  - {name: records, kind: heap, size: 0x28, fields: [
+      {name: asset0, offset: 0x00, kind: int, default: 0x01170100}, {name: cb0, offset: 0x18, kind: int}, {name: op0, offset: 0x20, kind: u8}]}
+capture: [calls, "out:stack", "out:records"]
+cases:
+  - {mgr: {count: 1}, records: {cb0: 100, op0: 1}}
