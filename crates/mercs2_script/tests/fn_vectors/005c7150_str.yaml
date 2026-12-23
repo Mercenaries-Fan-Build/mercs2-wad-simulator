@@ -1,0 +1,62 @@
+# FUN_005C7150 with an empty string where argument 10, an integer, is read (see 005c7150.yaml;
+# mrxtaskobjectivedeliver.lua:451 passes ""): the read fails and leaves the argument for the guid reader.
+function: 0x005c7150
+name: fn_005c7150
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+slots: auto
+stubs:
+  - name: add_radar
+    convention: stdcall
+    args: [{name: hash, reg: ecx}, {name: flag, reg: eax}, {name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}, {name: a9}, {name: a10}, {name: a11}, {name: a12}, {name: a13}, {name: a14}]
+    returns: 0
+    at: 0x006c83d0
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - {name: ring, kind: global, address: 0x0117616c, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x01234560, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x80}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x180}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x190
+    fields:
+      - {name: v1, offset: 0x00, kind: ptr, to: n}
+      - {name: t1, offset: 0x04, kind: int, default: 4, edges: none}
+      - {name: v2, offset: 0x08, kind: f32, default: 12.5}
+      - {name: t2, offset: 0x0C, kind: int, default: 3, edges: none}
+      - {name: v3, offset: 0x10, kind: f32, default: -3.25}
+      - {name: t3, offset: 0x14, kind: int, default: 3, edges: none}
+      - {name: v4, offset: 0x18, kind: f32, default: 100.0}
+      - {name: t4, offset: 0x1C, kind: int, default: 3, edges: none}
+      - {name: v5, offset: 0x20, kind: f32, default: 10.0}
+      - {name: t5, offset: 0x24, kind: int, default: 3, edges: none}
+      - {name: v6, offset: 0x28, kind: f32, default: 20.0}
+      - {name: t6, offset: 0x2C, kind: int, default: 3, edges: none}
+      - {name: v7, offset: 0x30, kind: f32, default: 30.0}
+      - {name: t7, offset: 0x34, kind: int, default: 3, edges: none}
+      - {name: v8, offset: 0x38, kind: f32, default: 7.5}
+      - {name: t8, offset: 0x3C, kind: int, default: 3, edges: none}
+      - {name: v9, offset: 0x40, kind: f32, default: 9.5}
+      - {name: t9, offset: 0x44, kind: int, default: 3, edges: none}
+      - {name: v10, offset: 0x48, kind: ptr, to: s}
+      - {name: t10, offset: 0x4C, kind: int, default: 4, edges: none}
+      - {name: v11, offset: 0x50, kind: int, default: 0x00120034, edges: none}
+      - {name: t11, offset: 0x54, kind: int, default: 2, edges: none}
+      - {name: v12, offset: 0x58, kind: int, default: 1, edges: none}
+      - {name: t12, offset: 0x5C, kind: int, default: 1, edges: none}
+  - {name: n, kind: heap, size: 0x40, fill: 0x41, fields: [{name: e, offset: 0x13, kind: u8, default: 0, edges: none}]}
+  - {name: s, kind: heap, size: 0x40}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
