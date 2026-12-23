@@ -1,0 +1,144 @@
+# FUN_005C7150 (pc-v10, 0x5C7150..0x5C74A7): `Net.SendEvent_AddRadarObjective`, fifteen arguments. With [0xDFBD74] or
+# [0xDFBD78] zero it pushes true and reads nothing. Else it reads, in order: a string (0x59FA40), three floats
+# (0x59F780), three integers (0x59F820), two floats, an integer, a guid (0x5A0100, a SecuROM slot), three booleans
+# (0x59F6D0) and an integer. A failed read leaves the argument index where it is and takes the default. A guid whose
+# top nibble is 4 and that 0x6B2E80 answers -1 for pushes false. Else, with [0x117616C] non-zero, it hashes the
+# string (0x5C7040, run as code) and calls 0x6C83D0 (ecx = hash, al = 1, fifteen stack words); it pushes true.
+# 0x6B2E80 and 0x6C83D0 are other areas'; stubbed. This file's 0x6B2E80 answers 0 (the guid is kept); the file
+# 005c7150_ref has it answer -1.
+function: 0x005c7150
+name: fn_005c7150
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+stubs:
+  - name: find_guid
+    convention: cdecl
+    args:
+      - {name: guid, reg: ecx}
+    returns: 0
+    at: 0x006b2e80
+  - name: add_radar
+    convention: stdcall
+    args:
+      - {name: hash, reg: ecx}
+      - {name: flag, reg: eax}
+      - {name: a0}
+      - {name: a1}
+      - {name: a2}
+      - {name: a3}
+      - {name: a4}
+      - {name: a5}
+      - {name: a6}
+      - {name: a7}
+      - {name: a8}
+      - {name: a9}
+      - {name: a10}
+      - {name: a11}
+      - {name: a12}
+      - {name: a13}
+      - {name: a14}
+    returns: 0
+    at: 0x006c83d0
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, default: 1, edges: none}
+      - {name: b78, offset: 4, kind: u8, default: 1, edges: none}
+  - name: ring
+    kind: global
+    address: 0x0117616c
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: int, default: 0x01234560, edges: none}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x80}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x180}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x190
+    fields:
+      - {name: v1, offset: 0x00, kind: ptr, to: s}
+      - {name: t1, offset: 0x04, kind: int, default: 4, edges: none}
+      - {name: v2, offset: 0x08, kind: f32, default: 12.5}
+      - {name: t2, offset: 0x0C, kind: int, default: 3, edges: none}
+      - {name: v3, offset: 0x10, kind: f32, default: -3.25}
+      - {name: t3, offset: 0x14, kind: int, default: 3, edges: none}
+      - {name: v4, offset: 0x18, kind: f32, default: 100.0}
+      - {name: t4, offset: 0x1C, kind: int, default: 3, edges: none}
+      - {name: v5, offset: 0x20, kind: f32, default: 10.0}
+      - {name: t5, offset: 0x24, kind: int, default: 3, edges: none}
+      - {name: v6, offset: 0x28, kind: f32, default: 20.0}
+      - {name: t6, offset: 0x2C, kind: int, default: 3, edges: none}
+      - {name: v7, offset: 0x30, kind: f32, default: 30.0}
+      - {name: t7, offset: 0x34, kind: int, default: 3, edges: none}
+      - {name: v8, offset: 0x38, kind: f32, default: 7.5}
+      - {name: t8, offset: 0x3C, kind: int, default: 3, edges: none}
+      - {name: v9, offset: 0x40, kind: f32, default: 9.5}
+      - {name: t9, offset: 0x44, kind: int, default: 3, edges: none}
+      - {name: v10, offset: 0x48, kind: f32, default: -2.0}
+      - {name: t10, offset: 0x4C, kind: int, default: 3, edges: none}
+      - {name: v11, offset: 0x50, kind: int, default: 0x00120034, edges: none}
+      - {name: t11, offset: 0x54, kind: int, default: 2, edges: none}
+      - {name: v12, offset: 0x58, kind: int, default: 0, edges: none}
+      - {name: t12, offset: 0x5C, kind: int, default: 1, edges: none}
+      - {name: v13, offset: 0x60, kind: int, default: 1, edges: none}
+      - {name: t13, offset: 0x64, kind: int, default: 1, edges: none}
+      - {name: v14, offset: 0x68, kind: int, default: 1, edges: none}
+      - {name: t14, offset: 0x6C, kind: int, default: 1, edges: none}
+      - {name: v15, offset: 0x70, kind: f32, default: 44.0}
+      - {name: t15, offset: 0x74, kind: int, default: 3, edges: none}
+  - name: s
+    kind: heap
+    size: 0x40
+    fill: 0x41
+    fields:
+      - {name: e, offset: 0x13, kind: u8, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b78: 0}}
+  - {}
+  - {gate: {b74: 255, b78: 2}}
+  - {ring: {v: 0}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t3: 1}}
+  - {stk: {t4: 1}}
+  - {stk: {t5: 1}}
+  - {stk: {t6: 1}}
+  - {stk: {t7: 1}}
+  - {stk: {t8: 1}}
+  - {stk: {t9: 1}}
+  - {stk: {t10: 1}}
+  - {stk: {t11: 1}}
+  # a number where a guid is read (mrxguiinterface.lua:25 passes `tArgs.uGuid or 0`)
+  - {stk: {t11: 3, v11: 0}}
+  - {stk: {t11: 3, v11: 0x40A00000}}
+  - {stk: {t12: 3}}
+  - {stk: {t13: 3}}
+  - {stk: {t14: 3}}
+  - {stk: {t15: 1}}
+  - {stk: {v5: -3.9, v6: 3000000000.0, v7: 255.9, v10: -3000000000.0, v15: -7.9}}
+  - {stk: {v12: 1, t12: 0}}
+  - {stk: {v13: 0, v14: 0}}
+  - {stk: {v11: 0x40000001}}
+  - {stk: {v11: 0x4FFFFFFF}}
+  - {stk: {v11: 0x50000000}}
+  - {stk: {v11: 0x3FFFFFFF}}
+  - {stk: {v11: 0x40000001}, ring: {v: 0}}
