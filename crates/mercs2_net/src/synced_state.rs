@@ -487,7 +487,8 @@ impl Record3C {
         }
     }
 
-    /// `0x4C9FE0` (vtable `0xBB0814` slots `+4` and `+8`): zeroes `+8..+0x38`.
+    /// `0x4C9FE0` (slots `+4` and `+8` of vtables `0xBB0814` and `0xBB09F4` (the static `0x14E8798`), and of the tables
+    /// `0xBB06F4` and `0xBB0934`, whose `+0x18` and `+0x1C` are `0x9EE286`): zeroes `+8..+0x38`.
     pub fn clear(&mut self) {
         self.bytes[0x08..0x38].fill(0);
     }
@@ -543,7 +544,8 @@ impl Record08 {
         }
     }
 
-    /// `0x4CA210` (vtable `0xBB07D4` and `0xBB0974` slots `+4` and `+8`): zeroes `+5` and `+6`.
+    /// `0x4CA210` (slots `+4` and `+8` of vtables `0xBB07D4`, `0xBB0974` (the static `0x14E8728`) and `0xBB09D4` (`0x14E878C`),
+    /// and of the tables `0xBB06D4`, `0xBB08B4` and `0xBB0914`, whose `+0x18` and `+0x1C` are `0x9EE286`): zeroes `+5` and `+6`.
     pub fn clear(&mut self) {
         self.set_u8(5, 0);
         self.set_u8(6, 0);
@@ -556,7 +558,8 @@ impl Record08 {
 }
 
 impl Record28 {
-    /// `0x4C9F60` (vtable `0xBB07B4` slots `+4` and `+8`): zeroes `+8..+0x28`.
+    /// `0x4C9F60` (slots `+4` and `+8` of vtable `0xBB07B4`, and of the table `0xBB06B4`, whose `+0x18` and `+0x1C` are
+    /// `0x9EE286`): zeroes `+8..+0x28`.
     pub fn clear(&mut self) {
         self.bytes[0x08..0x28].fill(0);
     }
@@ -568,7 +571,8 @@ impl Record28 {
 }
 
 impl Record18 {
-    /// `0x4C9FA0` (vtable `0xBB07F4` slots `+4` and `+8`): zeroes `+8..+0x18`.
+    /// `0x4C9FA0` (slots `+4` and `+8` of vtable `0xBB07F4`, and of the table `0xBB0774`, whose `+0x18` and `+0x1C` are
+    /// `0x9EE286`): zeroes `+8..+0x18`.
     pub fn clear(&mut self) {
         self.bytes[0x08..0x18].fill(0);
     }
@@ -580,7 +584,8 @@ impl Record18 {
 }
 
 impl Record10 {
-    /// `0x4CA010` (vtable `0xBB0834` slots `+4` and `+8`): zeroes the words `+8` and `+0xC`.
+    /// `0x4CA010` (slots `+4` and `+8` of vtable `0xBB0834`, and of the table `0xBB0714`, whose `+0x18` and `+0x1C` are
+    /// `0x9EE286`): zeroes the words `+8` and `+0xC`.
     pub fn clear(&mut self) {
         self.set_u32(8, 0);
         self.set_u32(0xC, 0);
@@ -588,7 +593,8 @@ impl Record10 {
 }
 
 impl Record60 {
-    /// `0x4CA030` (vtable `0xBB0854` slots `+4` and `+8`): zeroes `+8..+0x34` and `+0x34..+0x60`.
+    /// `0x4CA030` (slots `+4` and `+8` of vtable `0xBB0854`, and of the table `0xBB0734`, whose `+0x18` and `+0x1C` are
+    /// `0x9EE286`): zeroes `+8..+0x34` and `+0x34..+0x60`.
     pub fn clear(&mut self) {
         self.bytes[0x08..0x34].fill(0);
         self.bytes[0x34..0x60].fill(0);
@@ -596,7 +602,8 @@ impl Record60 {
 }
 
 impl Record78 {
-    /// `0x4CA0B0` (vtable `0xBB0874` slots `+4` and `+8`): zeroes `+8..+0x40` and `+0x40..+0x78`.
+    /// `0x4CA0B0` (slots `+4` and `+8` of vtable `0xBB0874`, and of the table `0xBB0754`, whose `+0x18` and `+0x1C` are
+    /// `0x9EE286`): zeroes `+8..+0x40` and `+0x40..+0x78`.
     pub fn clear(&mut self) {
         self.bytes[0x08..0x40].fill(0);
         self.bytes[0x40..0x78].fill(0);
