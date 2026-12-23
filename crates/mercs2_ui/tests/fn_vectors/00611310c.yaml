@@ -1,0 +1,46 @@
+# 0x611310 when 0x6116B0 answers yes (the remote player is in the local player's set): no mark. Layout as in
+# 00611310.yaml.
+function: 0x00611310
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DF9CD8, bytes: "00009801"}
+  - {address: 0x00DF9D00, bytes: "00019801"}
+  - {address: 0x00DF9CB0, bytes: "00010000"}
+  - {address: 0x00DF9CB4, bytes: "20000800"}
+  - {address: 0x01980100, bytes: "0002980100000000"}
+  - {address: 0x00DF9BA8, bytes: "02000000"}
+  - {address: 0x00DF9BB0, bytes: "00010000"}
+  - {address: 0x00DF9BB4, bytes: "04000800"}
+  - {address: 0x00DF9C00, bytes: "00009901"}
+  - {address: 0x01990000, bytes: "00019901"}
+  - {address: 0x01990100, bytes: "0010990100209901"}
+  - {address: 0x017C0DD0, bytes: "02000000"}
+  - {address: 0x0199102C, bytes: "00000000"}
+  - {address: 0x0199202C, bytes: "01000000"}
+  - {address: 0x0245EA8C, bytes: "00005703"}
+  - {address: 0x0245A724, bytes: "00009A01"}
+  - {address: 0x006CE663, bytes: "00000000"}
+  - {address: 0x019A0000, bytes: "00109A01"}
+  - {address: 0x0245FE44, bytes: "00000000"}
+  - {address: 0x019A1020, bytes: "00000000"}
+  - {address: 0x019A1640, bytes: "00000000"}
+stubs:
+  - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: [0, 1, 2, 3]}
+  - {name: localindex, at: 0x006cd960, convention: cdecl, args: [{name: n}], returns: 0}
+  - {name: fallback, at: 0x005857e0, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: inset, at: 0x006116b0, convention: stdcall, args: [{name: other}, {name: mine, reg: eax}], returns: 1}
+args:
+  - {name: self, kind: int, min: 0x01900000, max: 0x01900000, edges: bounded}
+  - {name: index, kind: global, address: 0x01980000, size: 16, fields: [{name: i0, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: xf, kind: global, address: 0x01980200, size: 32, fields: [{name: x0, offset: 0, kind: f32, min: -80, max: 80}]}
+  - {name: p0a, kind: global, address: 0x01991020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 1, max: 100}]}
+  - {name: p0r, kind: global, address: 0x01991058, size: 1, fields: [{name: remote, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - {name: p1a, kind: global, address: 0x01992020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 101, max: 200}]}
+  - {name: p1r, kind: global, address: 0x01992058, size: 1, fields: [{name: remote, offset: 0, kind: u8, min: 1, max: 1, edges: none}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: c1, offset: 4, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
+cases:
+  - {self: 0x01900000, counts: {c0: 0, c1: 0}}
+generate: {seed: 73, count: 6, edges: false}
