@@ -133,9 +133,9 @@ impl ComponentDescriptor {
     }
 }
 
-/// A component class's pool descriptor as the exe's static initialiser of the class leaves it (0x4C bytes at a fixed
-/// address), each field at its offset. The bytes `+0x30` and `+0x44` are not written by an initialiser and have no
-/// field. Distinct from [`ComponentDescriptor`], which is built from a world block's `schm`.
+/// A component class's pool descriptor as the exe's static initialiser of the class leaves it (at a fixed address,
+/// 0x50 bytes from its neighbour), each field at its offset. The words `+0x30`, `+0x44` and `+0x4C` are not written by
+/// an initialiser and have no field. Distinct from [`ComponentDescriptor`], which is built from a world block's `schm`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoolDescriptor {
     /// `+0x00`: the class's vtable.
