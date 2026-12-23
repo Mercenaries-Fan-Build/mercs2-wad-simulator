@@ -1,0 +1,22 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x01a53ce0
+# name: fn_01a53ce0
+# spec_sha256: 71b622f791122ee095c75b6c8e5c6f348e1579a848066c1504bc08b4799c0e2e
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: tree:int,env:int
+# captures: eax
+# cases: 8
+0	returned	-	3bc04502,51c1ef78	01000000
+1	returned	-	3bc04502,d6ebb115	01000000
+2	returned	-	3bc04502,601c3825	01000000
+3	returned	-	3bc04502,8c9dac02	01000000
+4	returned	-	3bc04502,b1f12421	01000000
+5	returned	-	3bc04502,b1975b06	01000000
+6	returned	-	3bc04502,02738153	01000000
+7	returned	-	3bc04502,d96b6c6f	01000000
