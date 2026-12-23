@@ -1,0 +1,86 @@
+name: the point of a target a missile steers to, through its target row, 0x52EAB0 (FUN_0052EAB0, homing::aim_point)
+function: 0x0052eab0
+convention: cdecl
+# The only x87 here is fld/fstp; the word is the main thread's (INFERRED for this pass).
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+# eax = the target's 0x017BF748 row, ecx = the target; stack: (part name, out point). Runs as the exe's own bytes:
+# 0x52EAB0, 0x4350E0 (the handles' generations match) and 0x824D90 (D3DX from the dump). Stand-ins: 0x434F10 and
+# 0x688770 as in 0052eab0.yaml.
+poke:
+  - {address: 0x00434F10, bytes: "5657518BFE8BF1B908000000F3A5595F5EC3"}
+  - {address: 0x00688770, bytes: "8B4C24048B1514001001895130"}
+  - {address: 0x0068877D, bytes: "8B15180010018951348B151C001001895138A320001001A110001001C3"}
+# Reaching the branches: the row's refs for frame and box; the part answering and not; no box.
+args:
+  - {name: row, kind: int, reg: eax, min: 0x01100400, max: 0x01100400, edges: none}
+  - {name: target, kind: int, reg: ecx, min: 7, max: 7, edges: none}
+  - {name: part, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: point, kind: out, size: 12}
+  - name: node
+    kind: global
+    address: 0x01100010
+    size: 0x14
+    fields:
+      - {name: ok, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: x, offset: 0x04, kind: f32, min: -80, max: 80, default: 4.0}
+      - {name: y, offset: 0x08, kind: f32, min: -80, max: 80, default: 5.0}
+      - {name: z, offset: 0x0C, kind: f32, min: -80, max: 80, default: 60.0}
+  - name: cache
+    kind: global
+    address: 0x01100400
+    size: 0x24
+    fields:
+      - {name: c0, offset: 0x00, kind: int, min: 0x01100500, max: 0x01100500}
+      - {name: k0, offset: 0x04, kind: int, min: 0x6001, max: 0x6001}
+      - {name: g0, offset: 0x08, kind: int, min: 5, max: 5}
+      - {name: r0, offset: 0x0C, kind: int, min: 0x01100800, max: 0x01100800}
+      - {name: c1, offset: 0x10, kind: int, min: 0x01100580, max: 0x01100580}
+      - {name: k1, offset: 0x14, kind: int, min: 0x6002, max: 0x6002}
+      - {name: g1, offset: 0x18, kind: int, min: 5, max: 5}
+      - {name: r1, offset: 0x1C, kind: int, min: 0x01100600, max: 0x01100600}
+  - {name: tcont, kind: global, address: 0x01100500, size: 0x50, fields: [{name: gen, offset: 0x48, kind: int, min: 5, max: 5}]}
+  - {name: mcont, kind: global, address: 0x01100580, size: 0x40, fields: [{name: gen, offset: 0x30, kind: int, min: 5, max: 5}]}
+  - name: model_row
+    kind: global
+    address: 0x01100600
+    size: 0x40
+    fields:
+      - {name: model, offset: 0x30, kind: int, min: 0x01100680, max: 0x01100680}
+      - {name: box, offset: 0x34, kind: int, min: 0x01100700, max: 0x01100700}
+  - {name: model_ptr, kind: global, address: 0x01100680, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01100690, max: 0x01100690}]}
+  - name: box
+    kind: global
+    address: 0x01100700
+    size: 0xB0
+    fields:
+      - {name: min_x, offset: 0x94, kind: f32, min: -10, max: 10, default: -1.0}
+      - {name: min_y, offset: 0x98, kind: f32, min: -10, max: 10, default: -2.0}
+      - {name: min_z, offset: 0x9C, kind: f32, min: -10, max: 10, default: -3.0}
+      - {name: max_x, offset: 0xA0, kind: f32, min: -10, max: 10, default: 3.0}
+      - {name: max_y, offset: 0xA4, kind: f32, min: -10, max: 10, default: 6.0}
+      - {name: max_z, offset: 0xA8, kind: f32, min: -10, max: 10, default: 8.0}
+  - name: tframe
+    kind: global
+    address: 0x01100800
+    size: 0x20
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -800, max: 800, default: 20.0}
+      - {name: py, offset: 0x04, kind: f32, min: -800, max: 800, default: 0.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -800, max: 800, default: 100.0}
+      - {name: stamp, offset: 0x0C, kind: int, min: 1, max: 1}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 1.0}
+capture: [eax, "out:point", "mem:0x01100020:4"]
+cases:
+  - {}
+  - {part: 1, node: {ok: 1}}
+  - {part: 1, node: {ok: 0}}
+  - {model_row: {box: 0}}
+  - {tframe: {qx: 0.2, qy: 0.6, qz: -0.3, qw: 0.7}}
+  - {tframe: {qw: 0.0}}
+  - {tframe: {py: "nan"}}
+generate: {seed: 43, count: 150, edges: false}
