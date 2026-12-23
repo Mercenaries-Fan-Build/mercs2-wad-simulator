@@ -1,7 +1,8 @@
 # 0x008434B0: PacketRing::store. esi = the ring (layout in 00843440.yaml); stack: id, source pointer, length; ret 0xC; eax = the node index used.
 # If [esi+0] (head) != 0 it takes the first node whose free byte (+0x10) is 1 (index -1 when none: not tested, the port leaves that row out);
 # with a null head it uses node 0. Then memcpy(node.data, src, len), node.len = len, node.id = id, node.free = 0, [esi+0x10] += 1.
-# memcpy is the C runtime's, modelled by `imports: auto`. Branches: head null -> node 0 (cases head 0); head set and node 0 free (index 0),
+# memcpy is the C runtime's, modelled by `imports: auto`. Branches: head null -> node 0 (NOT run here: `head: 0` on a ptr field
+# is ignored; 008434b0_nullhead.yaml runs it); head set and node 0 free (index 0),
 # node 0 taken and node 1 free (index 1), nodes 0 and 1 taken and node 2 free (index 2): the three free-flag cases below. Length 0..8 = the block size.
 function: 0x008434B0
 name: fn_008434b0
