@@ -10,8 +10,9 @@
 #   this+0x48 = pointer to the sphere array (16 bytes per draw: centre xyz, radius), this+0x4C = pointer to the box array (24 bytes per
 #               draw: min xyz, max xyz); both allocated by 0x84D760 (stack: pool, size, align; `ret 0xC`) which the allocator entry replaces.
 # Each draw with a non-zero prim count (u16 +0xC): the box over vertices min..max, positions at vertex*0x14 + {0,2,4} as halves looked up in
-# the table at 0xE90B00 (mapped from the dump: the loop 0x46A440 fills 0..0xFFFE with 0x4A4470; 0xFFFF reads 0); a draw with prim count 0
-# keeps the sphere {0,0,0,1.0} and its box slot unwritten.
+# the table at 0xE90B00 (poked below: the loop 0x46A440 fills 0..0xFFFE with 0x4A4470; the word of entry 0xFFFF, 0x00ED0AFC, is the
+# DebugInfo field of a critical section and reads 0xFFFFFFFF, a NaN); a draw with prim count 0 keeps the sphere {0,0,0,1.0} and its box slot
+# unwritten.
 # Branches: stride == 0x14 (case 0 and most) / not (the explicit stride-0x1C case); count - 2 elements for qsort: 12 draws here, so the CRT
 # runs its quicksort (it uses insertion for 8 or fewer); prim count 0 / non-zero; min..max range of 4 or more (the 4-wide unrolled loop) / fewer
 # (the scalar loop) / empty (min > max). The draw keys are distinct by default (shader word 16*(i+1)) so the sort order does not depend on
@@ -31,8 +32,11 @@ allocator:
 # bits = sign<<31 | (exp + 112)<<23 | mant<<13 for a normal half (0x4A4470: add 0x70 to the exponent), so a run of 8 halves in one binade
 # steps by 0x2000. Windows: 0x3C00.. = 1.0 + n/1024 (0x3F800000); 0xBC00.. = -1.0 - ..; 0x4900.. = 10.0 +.. (0x41200000); 0xC900.. = -10.0 -..;
 # 0x5640.. = 100.0 +.. (0x42C80000); 0xD640.. = -100.0 -... Specials: 0x8000 = -0.0; 0x7C00 +inf; 0xFC00 -inf; 0x7E00 = 0x7FC00000;
-# 0x7C01 = 0x7F802000 (a signalling NaN: mantissa 1 shifted up 13, no quiet bit forced); 0xFFFF is never written by the loop: 0.0.
+# 0x7C01 = 0x7F802000 (a signalling NaN: mantissa 1 shifted up 13, no quiet bit forced). 0xFFFF is never written by the loop: its word
+# 0x00ED0AFC (0xE90B00 + 0xFFFF*4) is the CRITICAL_SECTION that 0x4C0507/0x4C050C initialises (InitializeCriticalSection through
+# 0x00B05120), whose DebugInfo reads 0xFFFFFFFF in the five memory dumps. The image holds 0 there (not yet initialised), so it is poked.
 poke:
+  - {address: 0x00ed0afc, bytes: "ffffffff"}
   - {address: 0x004a9daf, bytes: "c7442410008be900"}
   - {address: 0x00e9fb00, bytes: "0000803f0020803f0040803f0060803f0080803f00a0803f00c0803f00e0803f"}
   - {address: 0x00ebfb00, bytes: "000080bf002080bf004080bf006080bf008080bf00a080bf00c080bf00e080bf"}
@@ -166,7 +170,7 @@ cases:
   - {}
   # stride 0x1C: the sort is skipped, the bounds still read the 20-byte layout
   - {vstream: {stride: 0x1C}}
-  # +inf, a signalling NaN, a quiet NaN, -inf, -0.0, 0xFFFF (reads 0.0) in vertices 0 and 1; every default draw covers vertices 0..3
+  # +inf, a signalling NaN, a quiet NaN, -inf, -0.0, 0xFFFF (a NaN) in vertices 0 and 1; every default draw covers vertices 0..3
   - {verts: {x0: 0x7C00, y0: 0x7C01, z0: 0x7E00, x1: 0xFC00, y1: 0x8000, z1: 0xFFFF}}
   # vertex 0 +inf and vertex 1 -inf on x: min -inf, max +inf, centre (inf + -inf) * 0.5 is an invalid operation
   - {verts: {x0: 0x7C00, x1: 0xFC00}, drawbuf: {n0: 2, l0: 0, h0: 1}}
@@ -178,4 +182,8 @@ cases:
   - {drawbuf: {n0: 1, l0: 5, h0: 2, n1: 1, l1: 4, h1: 4}}
   # exactly 4 vertices (one unrolled pass), 5 (one pass and one scalar), 3 (scalar only)
   - {drawbuf: {n0: 1, l0: 0, h0: 3, n1: 1, l1: 0, h1: 4, n2: 1, l2: 0, h2: 2}}
+  # halves 0xFFFF on every axis of vertex 1, the other vertices positive (x, y, z of vertex 0 and 2) so that 0.0 would lower a min: draw 0
+  # (vertices 0..1, the scalar loop) takes vertex 0 alone, draw 1 (vertex 1 alone) keeps the initial +-60000, draw 2 (vertices 0..3, the
+  # unrolled loop) skips vertex 1
+  - {verts: {x1: 0xFFFF, y1: 0xFFFF, z1: 0xFFFF}, drawbuf: {n0: 1, l0: 0, h0: 1, n1: 1, l1: 1, h1: 1, n2: 1, l2: 0, h2: 3}}
 generate: {seed: 9, count: 140, edges: false}
