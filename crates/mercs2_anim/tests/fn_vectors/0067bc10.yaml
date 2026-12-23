@@ -1,0 +1,83 @@
+name: "0x67BC10 (AnimationController: end the clips of a token)"
+function: 0x0067bc10
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Stack: controller (+0x14 = the animated skeleton, at 0x0198E200, listener this+8 = 0x0198E208), token, blend. Every
+# control of the skeleton's list whose +0xA0 is the token is collected (0x67BC3E..0x67BC8A), then: blend > 0
+# above [0xB977F8] = 0.0001 (0x67BCB4): +0x74 = 1 - t when +0x78 is 0 and t = +0x74 is not 0, else 0; +0x70 =
+# 1/blend (the second test, against [0xBEAAC0], cannot fail there); +0x78 = 2; +0x9E = 1; +0xA0 = 0. Else 0x883D00 removes it (its own spec: 00883d00). The controls have
+# mem size 0, so no release deletes one. The controls are at 0x0198E300 / E3B0 / E460 (0xB0 each).
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+poke: [{address: 0x00DFE750, bytes: "01000000"}]
+thread: {tls_slots: {1: mem}}
+args:
+  - {name: controller, kind: ptr, to: ctl}
+  - {name: token, kind: int, min: 0, max: 2, default: 1, edges: none}
+  - {name: blend, kind: f32, min: -1, max: 2, default: 0.5}
+  - {name: ctl, kind: heap, size: 0x18, fields: [{name: skel, offset: 0x14, kind: int, min: 26796544, max: 26796544, default: "0x0198E200", edges: none}]}
+  - {name: mem, kind: heap, size: 0x60}
+  - {name: skel, kind: global, address: 0x0198E200, size: 0x24, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 3, default: 3, edges: none}]}
+  - {name: arr, kind: heap, size: 12, fields: [
+      {name: e0, offset: 0, kind: int, min: 26796800, max: 26796800, default: "0x0198E300", edges: none},
+      {name: e1, offset: 4, kind: int, min: 26796976, max: 26796976, default: "0x0198E3B0", edges: none},
+      {name: e2, offset: 8, kind: int, min: 26797152, max: 26797152, default: "0x0198E460", edges: none}]}
+  - {name: c0, kind: global, address: 0x0198E300, size: 0xB0, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: la0},
+      {name: lcount, offset: 0x30, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: inv, offset: 0x70, kind: f32, min: 7, max: 7, default: 7.0},
+      {name: t, offset: 0x74, kind: f32, min: -0.5, max: 1.5, default: 0.3},
+      {name: status, offset: 0x78, kind: int, min: 0, max: 3, default: 0, edges: none},
+      {name: token, offset: 0xA0, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: c1, kind: global, address: 0x0198E3B0, size: 0xB0, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: la1},
+      {name: lcount, offset: 0x30, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: inv, offset: 0x70, kind: f32, min: 7, max: 7, default: 7.0},
+      {name: t, offset: 0x74, kind: f32, min: -0.5, max: 1.5, default: 1.0},
+      {name: status, offset: 0x78, kind: int, min: 0, max: 3, default: 1, edges: none},
+      {name: token, offset: 0xA0, kind: int, min: 0, max: 2, default: 2, edges: none}]}
+  - {name: c2, kind: global, address: 0x0198E460, size: 0xB0, fields: [
+      {name: ldata, offset: 0x2C, kind: ptr, to: la2},
+      {name: lcount, offset: 0x30, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: inv, offset: 0x70, kind: f32, min: 7, max: 7, default: 7.0},
+      {name: t, offset: 0x74, kind: f32, min: -0.5, max: 1.5, default: 0.0},
+      {name: status, offset: 0x78, kind: int, min: 0, max: 3, default: 0, edges: none},
+      {name: token, offset: 0xA0, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: la0, kind: heap, size: 4, fields: [{name: l, offset: 0, kind: int, min: 26796552, max: 26796552, default: "0x0198E208", edges: none}]}
+  - {name: la1, kind: heap, size: 4, fields: [{name: l, offset: 0, kind: int, min: 26796552, max: 26796552, default: "0x0198E208", edges: none}]}
+  - {name: la2, kind: heap, size: 4, fields: [{name: l, offset: 0, kind: int, min: 26796552, max: 26796552, default: "0x0198E208", edges: none}]}
+capture: ["out:skel", "out:arr", "out:c0", "out:c1", "out:c2"]
+cases:
+  - {}
+  - {blend: 0.0}
+  - {blend: "-0"}
+  - {blend: -1.0}
+  - {blend: "nan"}
+  - {blend: "0x34000000"}
+  - {blend: "0x33FFFFFF"}
+  - {blend: "0x34000001"}
+  - {blend: "0x38D1B716"}
+  - {blend: "0x38D1B717"}
+  - {blend: "0x38D1B718"}
+  - {blend: "inf"}
+  - {token: 0}
+  - {token: 2}
+  - {token: 2, blend: 0.0}
+  - {token: 0, blend: 0.0}
+  - {skel: {count: 0}}
+  - {skel: {count: 1}, blend: 0.0}
+  - {c0: {t: 0.0}}
+  - {c0: {t: "-0"}}
+  - {c0: {t: "nan"}}
+  - {c0: {t: 1.0}, c2: {t: 0.25}}
+  - {c0: {status: 2}}
+  - {c2: {token: 2}, blend: 0.0}
+  - {c0: {token: 2}, blend: 0.0, token: 1}
+generate: {seed: 11, count: 60, edges: false}
