@@ -767,6 +767,222 @@ fn fn_006cc450_post_built_event_through() {
     }
 }
 
+/// The leaderboard page methods with no shell movie: the manager and the one call.
+fn no_movie(text: &str, function: &str, run: impl Fn(&mut Session, &mut Host, u32)) {
+    let v = load(text, function);
+    for c in all_returned(&v, 1) {
+        let mgr = input(&v, c, "mgr");
+        let mut s = Session::new();
+        let b = connect(&v, c, &mut s, word(mgr, 0x144));
+        s.enabled = mgr[0x158] != 0;
+        s.lobby.field_170 = word(mgr, 0x170);
+        s.lobby.field_174 = word(mgr, 0x174);
+        s.lobby.field_1b8 = word(mgr, 0x1B8);
+        s.lobby.field_1bc = mgr[0x1BC];
+        let mut loads = globals(&v, c);
+        loads.push((0x117_5FB0, value(&v, c, "g_world")));
+        let mut host = Host { loads, ..Host::default() };
+        run(&mut s, &mut host, value(&v, c, "arg0"));
+        let mut after = mgr.to_vec();
+        after[0x174..0x178].copy_from_slice(&s.lobby.field_174.to_le_bytes());
+        after[0x1B8..0x1BC].copy_from_slice(&s.lobby.field_1b8.to_le_bytes());
+        after[0x1BC] = s.lobby.field_1bc;
+        assert_eq!(c.outputs[0], after, "case {}: the manager", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[1]), &host.calls, &b);
+    }
+}
+
+#[test]
+fn fn_006ca880_nil_no_movie() {
+    no_movie(include_str!("fn_vectors/006ca880_nil.vec"), "0x006ca880", |s, h, a| s.request_leaderboard_page(h, a));
+}
+
+#[test]
+fn fn_006ca6f0_nil_no_movie() {
+    no_movie(include_str!("fn_vectors/006ca6f0_nil.vec"), "0x006ca6f0", |s, h, a| s.request_leaderboard_previous(h, a));
+}
+
+/// `0x6CB930` with no shell movie, and its box answering 0.
+#[test]
+fn fn_006cb930_nil_no_movie_and_no() {
+    let v = load(include_str!("fn_vectors/006cb930_nil.vec"), "0x006cb930");
+    for c in all_returned(&v, 2) {
+        let mut host = Host { loads: vec![(0x117_5FB0, value(&v, c, "g_world"))], ..Host::default() };
+        Session::add_optimatch_row(&mut host, 0, input(&v, c, "a0"));
+        assert_eq!(c.outputs[0], result_word(input(&v, c, "g_res"), &host), "case {}: [0x1175FE4]", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[1]), &host.calls, &Bases::default());
+    }
+}
+
+/// `0x6CC1A0` with no shell movie, and with one at the first lookup only.
+#[test]
+fn fn_006cc1a0_nil_no_movie() {
+    let v = load(include_str!("fn_vectors/006cc1a0_nil.vec"), "0x006cc1a0");
+    for c in all_returned(&v, 2) {
+        let mut host = Host { loads: vec![(0x117_5FB0, value(&v, c, "g_world"))], ..Host::default() };
+        Session::view_terms(&mut host, value(&v, c, "a0"), value(&v, c, "a1"));
+        let (exe, _) = without_array_helper(c.index, calls(&v, &c.outputs[0]), 2);
+        same_calls(c.index, &exe, &host.calls, &Bases::default());
+    }
+}
+
+/// A host whose `0x609940` answers the movie once, then 0.
+struct Once {
+    host: Host,
+    asked: bool,
+}
+
+impl NetHost for Once {
+    fn load(&mut self, addr: u32, size: u8) -> u32 {
+        self.host.load(addr, size)
+    }
+    fn store(&mut self, addr: u32, value: u32) {
+        self.host.store(addr, value);
+    }
+    fn call(&mut self, target: u32, args: &[NetArg]) -> u32 {
+        let answer = self.host.call(target, args);
+        if target != 0x609940 {
+            return answer;
+        }
+        if std::mem::replace(&mut self.asked, true) { 0 } else { answer }
+    }
+}
+
+#[test]
+fn fn_006cc1a0_second_lookup_fails() {
+    let v = load(include_str!("fn_vectors/006cc1a0_second.vec"), "0x006cc1a0");
+    for c in all_returned(&v, 1) {
+        let loads = vec![(0x117_5FB0, value(&v, c, "g_world")), (0x14D_81E8, value(&v, c, "g_obj"))];
+        let mut once = Once { host: Host { loads, answers: vec![(0x609940, 0x14D_8000)], ..Host::default() }, asked: false };
+        Session::view_terms(&mut once, value(&v, c, "a0"), value(&v, c, "a1"));
+        let (exe, _) = without_array_helper(c.index, calls(&v, &c.outputs[0]), 2);
+        same_calls(c.index, &exe, &once.host.calls, &Bases::default());
+    }
+}
+
+/// `0x6CC920` with no shell movie.
+#[test]
+fn fn_006cc920_nil_no_movie() {
+    let v = load(include_str!("fn_vectors/006cc920_nil.vec"), "0x006cc920");
+    for c in all_returned(&v, 2) {
+        let mut s = Session::new();
+        s.lobby.field_1bd = input(&v, c, "g_byte")[0];
+        let mut host = Host { loads: vec![(0x117_5FB0, value(&v, c, "g_world"))], answers: vec![(0x615680, 1)], ..Host::default() };
+        s.unlock_result(&mut host, value(&v, c, "a0"));
+        assert_eq!(c.outputs[0], [s.lobby.field_1bd], "case {}: +0x1BD", c.index);
+        assert_eq!(c.outputs[1], result_word(input(&v, c, "g_res"), &host), "case {}: [0x1175FE4]", c.index);
+        let (exe, _) = without_array_helper(c.index, calls(&v, &c.outputs[2]), 1);
+        same_calls(c.index, &exe, &host.calls, &Bases::default());
+    }
+}
+
+/// `0x6CAC70` signed in with no shell movie.
+#[test]
+fn fn_006cac70_nil_no_movie() {
+    let v = load(include_str!("fn_vectors/006cac70_nil.vec"), "0x006cac70");
+    for c in all_returned(&v, 1) {
+        let trn = input(&v, c, "trn");
+        let mut s = Session::new();
+        s.connection = Some(Connection { mode: 1, up: true, state: 0 });
+        s.transport.phase = word(trn, 0x1C);
+        s.transport.inner_ready = input(&v, c, "stt")[8];
+        s.enabled = input(&v, c, "g_en")[0] != 0;
+        s.lobby.field_f139 = input(&v, c, "g_f139")[0];
+        let loads = vec![(0x17C0BC8, value(&v, c, "g_mode")), (0xDF_BD8A, value(&v, c, "g_8a")), (0x117_5FB0, value(&v, c, "g_world"))];
+        let mut host = Host { loads, answers: vec![(0x464230, 0x00AB_C123)], ..Host::default() };
+        s.sign_in_result(&mut host, input(&v, c, "a0")[0]);
+        assert_eq!(c.outputs[0], [u8::from(s.enabled)], "case {}: +0x158", c.index);
+        assert_eq!(c.outputs[1], [s.lobby.field_f139], "case {}: +0xF139", c.index);
+        let mut after = trn.to_vec();
+        after[0x1C..0x20].copy_from_slice(&s.transport.phase.to_le_bytes());
+        assert_eq!(c.outputs[2], after, "case {}: the transport", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[3]), &host.calls, &Bases::default());
+    }
+}
+
+/// `0x6CB800` failed, the box answering 0.
+#[test]
+fn fn_006cb800_nobox_no_store() {
+    let v = load(include_str!("fn_vectors/006cb800_nobox.vec"), "0x006cb800");
+    for c in all_returned(&v, 1) {
+        let mut host = Host::default();
+        let a0 = input(&v, c, "a0");
+        Session::optimatch_result(&mut host, a0[0], a0[1]);
+        assert_eq!(c.outputs[0], result_word(input(&v, c, "g_res"), &host), "case {}: [0x1175FE4]", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[1]), &host.calls, &Bases::default());
+    }
+}
+
+/// `0x6CB5E0` with no event node, and one player or none.
+#[test]
+fn fn_006cb5e0_null_no_node() {
+    let v = load(include_str!("fn_vectors/006cb5e0_null.vec"), "0x006cb5e0");
+    for c in all_returned(&v, 3) {
+        let pointer = value(&v, c, "g_tr");
+        let mut s = Session::new();
+        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        let (ui, holder) = (value(&v, c, "g_ui"), value(&v, c, "g_holder"));
+        let mut loads = ui_loads(&v, c, 0x117_5BFF);
+        loads.extend([(0x117_6184, holder), (holder + 0x24, word(input(&v, c, "holder"), 0x24))]);
+        let mut host = Host { loads, answers: vec![(0x6CCB00, 1)], ..Host::default() };
+        let a0 = input(&v, c, "a0");
+        s.join_finished(&mut host, a0[0], word(a0, 4));
+        let after = written(c.index, &host, vec![
+            (ui, input(&v, c, "ui").to_vec()),
+            (value(&v, c, "g_players"), input(&v, c, "players").to_vec()),
+            (value(&v, c, "g_box"), input(&v, c, "box").to_vec()),
+            (0x117_5FE4, input(&v, c, "g_res").to_vec()),
+        ]);
+        assert_eq!(c.outputs[0..4], after[..], "case {}: the UI object, players, box, result word", c.index);
+        let mut exe = calls(&v, &c.outputs[4]);
+        exe.retain(|c| c.0 != 0x9E_E8D8);
+        same_calls(c.index, &exe, &host.calls, &Bases { transport: pointer, inner: 0 });
+    }
+}
+
+/// `0x6CAB90`: each guard failing.
+#[test]
+fn fn_006cab90_guards_publish_nothing() {
+    let v = load(include_str!("fn_vectors/006cab90_guards.vec"), "0x006cab90");
+    for c in all_returned(&v, 5) {
+        let mut s = Session::new();
+        let b = connect(&v, c, &mut s, value(&v, c, "g_tr"));
+        s.enabled = value(&v, c, "g_en") != 0;
+        s.transport.field_7448 = 1;
+        let mut host = Host { loads: globals(&v, c), ..Host::default() };
+        s.publish_session(&mut host, 0);
+        assert!(host.calls.is_empty(), "case {}", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[0]), &host.calls, &b);
+    }
+}
+
+/// `0x6C97B0`: the name's `strncpy` into the manager, compared on the manager's bytes.
+#[test]
+fn fn_006c97b0_copy_join_by_name() {
+    let v = load(include_str!("fn_vectors/006c97b0_copy.vec"), "0x006c97b0");
+    let mut lengths = Vec::new();
+    for c in all_returned(&v, 3) {
+        let mgr = input(&v, c, "mgr");
+        let mut s = Session::new();
+        let b = connect(&v, c, &mut s, word(mgr, 0x144));
+        s.enabled = mgr[0x158] != 0;
+        s.transport.inner_ready = input(&v, c, "stt")[8];
+        s.player2_name = "before".into();
+        let mut host = Host { loads: globals(&v, c), ..Host::default() };
+        s.join_by_name(&mut host, input(&v, c, "name"));
+        let name: Vec<u8> = s.player2_name.chars().map(|c| c as u8).collect();
+        let mut field = [0u8; 0x3F];
+        field[..name.len()].copy_from_slice(&name);
+        let mut after = mgr.to_vec();
+        after[0xF0E5..0xF0E5 + 0x3F].copy_from_slice(&field);
+        after[0x164..0x168].copy_from_slice(&s.lobby.field_164.to_le_bytes());
+        assert_eq!(c.outputs[0], after, "case {}: the manager", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[1]), &host.calls, &b);
+        lengths.push(name.len());
+    }
+    assert_eq!(lengths, [0, 8, 0x3F]);
+}
+
 /// `0x6CC520`: the two events' posts, and the byte at `+0xF18A` set to 1.
 #[test]
 fn fn_006cc520_connect_events_store() {
@@ -931,7 +1147,16 @@ fn fn_006cc240_join_listed_game() {
                     args[i] = build.words[i + 1];
                 }
             }
+            // the strings behind the builder's words are arguments 1, 3 and 4 of this row, which fixes which word is which
+            if let Some((_, build)) = exe.iter().find(|c| c.0 == 0x6B3710) {
+                for (at, name) in [(2, "a1"), (4, "a3"), (5, "a4")] {
+                    assert_eq!(build.bytes[at], input(&v, c, name), "case {}: the string behind builder word {at}", c.index);
+                }
+            }
             if let Some((_, gate)) = exe.iter().find(|c| c.0 == 0x6B5840) {
+                if let Some((_, build)) = exe.iter().find(|c| c.0 == 0x6B3710) {
+                    assert_eq!(gate.words[1], build.words[4], "case {}: the gate takes argument 3", c.index);
+                }
                 args[3] = gate.words[1];
             }
             let a0 = input(&v, c, "a0");
