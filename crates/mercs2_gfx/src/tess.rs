@@ -3,16 +3,18 @@
 //! A shape's edges carry a fill on each side: `fill0` on the left of travel, `fill1` on the right. A
 //! style's region is what those edges enclose, so each style gathers its edges (`fill0`'s reversed),
 //! stitches them end to end into closed contours, and those are filled. Strokes run in record order.
+//!
+//! A stroke covers what GFx's stroker covers (`GStroker`, `0x815C60`): every run is flattened, equal neighbouring points
+//! are merged, each segment is laid out between its joins' inside and outside points, and the union of those triangles
+//! and of the joins' and caps' fans is cut into triangles that do not overlap.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use lyon_tessellation::geom::QuadraticBezierSegment;
 use lyon_tessellation::math::point;
 use lyon_tessellation::path::Path;
-use lyon_tessellation::{
-    BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineCap, LineJoin, StrokeOptions, StrokeTessellator,
-    StrokeVertex, VertexBuffers,
-};
+use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers};
 use mercs2_formats::gfx_def::{Fill, Gradient, GradientKind, Line, Matrix, Morph, Record, Rgba, Shape};
 
 /// Curve flattening tolerance in twips: a twentieth of a pixel at unit scale.
@@ -143,9 +145,9 @@ fn chain(edges: &[Edge]) -> Vec<Vec<Edge>> {
     runs
 }
 
-fn path_of(runs: &[Vec<Edge>], close: bool) -> Path {
+fn path_of(contours: &[Vec<Edge>]) -> Path {
     let mut b = Path::builder();
-    for run in runs {
+    for run in contours {
         let p = |q: Point| point(q.0 as f32, q.1 as f32);
         b.begin(p(run[0].from));
         for e in run {
@@ -158,7 +160,7 @@ fn path_of(runs: &[Vec<Edge>], close: bool) -> Path {
                 }
             }
         }
-        b.end(close || run[0].from == run[run.len() - 1].to);
+        b.end(true);
     }
     b.build()
 }
@@ -167,7 +169,7 @@ fn fill_part(fill: &Fill, contours: &[Vec<Edge>]) -> Result<Part, String> {
     let mut out: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
     FillTessellator::new()
         .tessellate_path(
-            &path_of(contours, true),
+            &path_of(contours),
             &FillOptions::tolerance(TOLERANCE),
             &mut BuffersBuilder::new(&mut out, |v: FillVertex| v.position().to_array()),
         )
@@ -175,36 +177,514 @@ fn fill_part(fill: &Fill, contours: &[Vec<Edge>]) -> Result<Part, String> {
     Ok(Part { paint: paint_of(fill)?, vertices: out.vertices, indices: out.indices, stroke: false })
 }
 
+/// The exe merges a path's points that are this close (`[0xB977F8]`; `0x815C60`, `0x80A0F0`).
+const SAME_POINT: f32 = 0.0001;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Join {
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cap {
+    Butt,
+    Square,
+    Round,
+}
+
+/// What GFx's stroker reads of a line style (`0x807F44`..`0x807FCD`).
+#[derive(Clone, Copy)]
+struct Pen {
+    half_width: f32,
+    join: Join,
+    start_cap: Cap,
+    end_cap: Cap,
+    /// A miter reaches no further from its corner than this many half widths.
+    miter: f32,
+    /// The curve tolerance the arcs of round joins and caps are cut for.
+    tolerance: f32,
+}
+
+impl Pen {
+    fn of(line: &Line) -> Pen {
+        let cap = |c: u8| match c {
+            1 => Cap::Butt,
+            2 => Cap::Square,
+            _ => Cap::Round,
+        };
+        let join = match line.join {
+            1 => Join::Bevel,
+            2 => Join::Miter,
+            _ => Join::Round,
+        };
+        Pen {
+            half_width: (line.width as f32).max(1.0) * 0.5,
+            join,
+            start_cap: cap(line.start_cap),
+            end_cap: cap(line.end_cap),
+            miter: line.miter,
+            tolerance: TOLERANCE,
+        }
+    }
+
+    /// The equal chords of an arc of `sweep` radians at the half width (`0x8128F7`..`0x812948`, `0x813113`..`0x813148`).
+    fn arc_steps(&self, sweep: f32) -> u32 {
+        let r = self.half_width;
+        let ratio = r / (self.tolerance * 0.25 + r);
+        let step = 2.0 * (ratio as f64).acos();
+        (sweep as f64 / step) as u32 + 1
+    }
+}
+
+fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    (dy * dy + dx * dx).sqrt()
+}
+
+/// The vector across the segment `a -> b`, `half_width` long; the two edges are `a - n` and `a + n`.
+fn normal(a: [f32; 2], b: [f32; 2], length: f32, half_width: f32) -> [f32; 2] {
+    let inverse = 1.0 / length;
+    let across = (b[1] - a[1]) * inverse;
+    let along = (a[0] - b[0]) * inverse;
+    [across * half_width, along * half_width]
+}
+
+/// The points of one run as the stroker keeps them, and whether the run is closed: equal neighbours are one point, and
+/// a run that ends where it began is closed when three points are left (`0x80A0F0`).
+fn merged(run: impl Iterator<Item = [f32; 2]>) -> (Vec<[f32; 2]>, bool) {
+    let mut points: Vec<[f32; 2]> = Vec::new();
+    for p in run {
+        if points.last().is_none_or(|last| distance(*last, p) > SAME_POINT) {
+            points.push(p);
+        }
+    }
+    let returns = |points: &[[f32; 2]]| points.len() > 1 && distance(points[points.len() - 1], points[0]) <= SAME_POINT;
+    let mut closed = returns(&points);
+    if closed {
+        while points.len() > 2 && returns(&points) {
+            points.pop();
+        }
+        closed = points.len() > 2;
+    }
+    (points, closed)
+}
+
+/// A run's curves cut into straight segments, which is what the stroker is given.
+fn polyline(run: &[Edge]) -> Vec<[f32; 2]> {
+    let p = |q: Point| point(q.0 as f32, q.1 as f32);
+    let mut out = vec![p(run[0].from).to_array()];
+    for e in run {
+        match e.control {
+            Some(c) => QuadraticBezierSegment { from: p(e.from), ctrl: p(c), to: p(e.to) }
+                .for_each_flattened(TOLERANCE, &mut |segment| out.push(segment.to.to_array())),
+            None => out.push(p(e.to).to_array()),
+        }
+    }
+    out
+}
+
+/// The round cap at `end` of the segment that leads to `other`: half a circle behind `end` (`0x8127F0`).
+fn round_cap(pen: &Pen, end: [f32; 2], other: [f32; 2]) -> Vec<[f32; 2]> {
+    let r = pen.half_width;
+    let n = normal(end, other, distance(end, other), r);
+    let start = (-n[1] as f64).atan2(-n[0] as f64) as f32;
+    let sweep = (start + std::f32::consts::PI) - start;
+    let steps = pen.arc_steps(sweep);
+    let step = sweep / steps as f32;
+    let mut out = vec![[end[0] - n[0], end[1] - n[1]]];
+    let mut angle = start;
+    for _ in 0..steps {
+        angle += step;
+        out.push([r * (angle as f64).cos() as f32 + end[0], r * (angle as f64).sin() as f32 + end[1]]);
+    }
+    out
+}
+
+/// Where the two edges of a run are at one of its points, as the exe's stroker lays it out.
+struct Corner {
+    /// The outside points, from the arriving segment's end to the leaving segment's start: one where both end at it.
+    outer: Vec<[f32; 2]>,
+    /// The inside point both segments end at; `None` where each keeps its own edge's corner.
+    inner: Option<[f32; 2]>,
+    /// The `-n` side's and the `+n` side's point of the exe's cross-section here, which it tests for twisted segments.
+    section: [[f32; 2]; 2],
+    /// Whether the path turns towards its `+n` side, which puts the outside on `-n`.
+    turns: bool,
+    /// The segment leaving a point where the path doubles back counts as twisted.
+    doubles_back: bool,
+}
+
+/// The corner at `v`, between the edges of the segments `p -> v` and `v -> q` (`0x814720`, `0x814310`, `0x8136C0`,
+/// `0x812E20`). The lengths are those of `p -> v`, `v -> q` and the segment leaving `q`; the exe takes the sum of the
+/// last two into its tests for parallel lines.
+fn join(pen: &Pen, [p, v, q]: [[f32; 2]; 3], [arriving_length, leaving_length, after]: [f32; 3]) -> Corner {
+    let w = pen.half_width;
+    let lengths = leaving_length + after;
+    let n1 = normal(p, v, arriving_length, w);
+    let n2 = normal(v, q, leaving_length, w);
+    let turns = (q[0] - v[0]) * (v[1] - p[1]) - (v[0] - p[0]) * (q[1] - v[1]) > 0.0;
+    let (s1, s2) = if turns { ([-n1[0], -n1[1]], [-n2[0], -n2[1]]) } else { (n1, n2) };
+    let o1 = [v[0] + s1[0], v[1] + s1[1]];
+    let o2 = [v[0] + s2[0], v[1] + s2[1]];
+    // The `-n` edges, whose meeting point the exe computes; it mirrors it through `v` for the `+n` side.
+    let a = [p[0] - n1[0], p[1] - n1[1]];
+    let b = [v[0] - n1[0], v[1] - n1[1]];
+    let c = [v[0] - n2[0], v[1] - n2[1]];
+    let d = [q[0] - n2[0], q[1] - n2[1]];
+    let next = [d[0] - c[0], d[1] - c[1]];
+    let prev = [b[0] - a[0], b[1] - a[1]];
+    let cross = next[1] * prev[0] - next[0] * prev[1];
+    let mirrored = |x: [f32; 2]| [v[0] - (x[0] - v[0]), v[1] - (x[1] - v[1])];
+    let mut doubles_back = false;
+    // The outside point of a miter with no limit and how far it is, and the inside point.
+    let (tip, inner) = if cross.abs() >= lengths * 0.01 {
+        let k = ((a[1] - c[1]) * next[0] - (a[0] - c[0]) * next[1]) / cross;
+        let left = [prev[0] * k + a[0], prev[1] * k + a[1]];
+        let (outside, inside) = if turns { (left, mirrored(left)) } else { (mirrored(left), left) };
+        (Some((outside, distance(v, left))), inside)
+    } else {
+        // Parallel segments have no meeting point: both sides of the cross-section are the arriving edges' corners,
+        // unless the path doubles back, where the outside one is 1024 times the way from the far ends' midpoint
+        // through the corner.
+        let arriving = if turns { [v[0] + n1[0], v[1] + n1[1]] } else { b };
+        if (v[0] - p[0]) * (q[0] - v[0]) + (v[1] - p[1]) * (q[1] - v[1]) > 0.0 {
+            (None, arriving)
+        } else {
+            doubles_back = true;
+            let mid = [(p[0] + q[0]) * 0.5, (p[1] + q[1]) * 0.5];
+            let tip = [(v[0] - mid[0]) * 1024.0 + v[0], (v[1] - mid[1]) * 1024.0 + v[1]];
+            (Some((tip, distance(v, tip))), arriving)
+        }
+    };
+    let outside_point = tip.map_or([v[0] + s1[0], v[1] + s1[1]], |(t, _)| t);
+    let section = if turns { [outside_point, inner] } else { [inner, outside_point] };
+    let mid = [(n1[0] + n2[0]) * 0.5, (n1[1] + n2[1]) * 0.5];
+    let chord = (mid[1] * mid[1] + mid[0] * mid[0]).sqrt();
+    // A turn whose arc would stay within a sixteenth of the tolerance of its chord (`[0xBEA9C8]`) gets one point for a
+    // bevel, a cut or an arc: the leaving segment's outside edge starts where the arriving one's ends (`0x8136C0`,
+    // `0x812E20`). A miter within its limit is its one point whatever the turn.
+    let shallow = pen.tolerance * 0.0625 >= w - chord;
+    let ends = |mut points: Vec<[f32; 2]>| {
+        if shallow {
+            points.truncate(1);
+        }
+        points
+    };
+    let outer = match pen.join {
+        Join::Bevel => ends(vec![o1, o2]),
+        Join::Miter => match tip {
+            Some((tip, reach)) if reach <= w * pen.miter => vec![tip],
+            Some((tip, reach)) => ends(miter_cut(pen, v, [o1, o2], tip, reach, chord)),
+            None => ends(vec![o1, o2]),
+        },
+        Join::Round if shallow => vec![o1],
+        Join::Round => {
+            let mut at = (s1[1] as f64).atan2(s1[0] as f64) as f32;
+            let mut end = (s2[1] as f64).atan2(s2[0] as f64) as f32;
+            let sweep = if turns {
+                if at < end {
+                    end -= std::f32::consts::TAU;
+                }
+                at - end
+            } else {
+                if end < at {
+                    end += std::f32::consts::TAU;
+                }
+                end - at
+            };
+            let steps = pen.arc_steps(sweep);
+            let step = sweep / steps as f32;
+            let mut arc = vec![o1];
+            for _ in 0..steps {
+                at = if turns { at - step } else { at + step };
+                arc.push([(at as f64).cos() as f32 * w + v[0], (at as f64).sin() as f32 * w + v[1]]);
+            }
+            arc
+        }
+    };
+    Corner { outer, inner: Some(inner), section, turns, doubles_back }
+}
+
+/// The two points of a miter whose unlimited point `tip`, `reach` from the corner `v`, is beyond the limit: a cut
+/// across the bisector at exactly the limit's distance (`0x8136C0`). `o` are the outside edges' corners at `v` and
+/// `chord` how far the middle between them is from it.
+fn miter_cut(pen: &Pen, v: [f32; 2], o: [[f32; 2]; 2], tip: [f32; 2], reach: f32, chord: f32) -> Vec<[f32; 2]> {
+    let w = pen.half_width;
+    let limit = w * pen.miter;
+    let mut beyond = reach - chord;
+    if beyond == 0.0 {
+        beyond = 1.0;
+    }
+    let short = limit - chord;
+    let again = (short - w) + w;
+    let t = (short + if beyond < again { beyond } else { again }) / (beyond * 2.0);
+    // The exe takes the meeting point there and back from the corner before it cuts towards it.
+    let toward = [(tip[0] - v[0]) + v[0], (tip[1] - v[1]) + v[1]];
+    o.iter().map(|o| [(toward[0] - o[0]) * t + o[0], (toward[1] - o[1]) * t + o[1]]).collect()
+}
+
+/// Whether the segment between two cross-sections is twisted: the sections are parallel or cross one another
+/// (`0x815156`..`0x815279`). Such a segment's inside corners are its own edges', not the joins' inside points.
+fn twisted([a, b]: [[f32; 2]; 2], [c, d]: [[f32; 2]; 2], lengths: f32) -> bool {
+    let (from, to) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]);
+    let cross = to[1] * from[0] - to[0] * from[1];
+    if cross.abs() < lengths * 0.01 {
+        return true;
+    }
+    let gap = [a[0] - c[0], a[1] - c[1]];
+    let inverse = 1.0 / cross;
+    let s = (gap[1] * to[0] - gap[0] * to[1]) * inverse;
+    let t = (gap[1] * from[0] - gap[0] * from[1]) * inverse;
+    (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t)
+}
+
+/// The length of the segment leaving each point of a run, the last point's being the way back to the first.
+fn lengths_of(points: &[[f32; 2]]) -> Vec<f32> {
+    (0..points.len()).map(|i| distance(points[i], points[(i + 1) % points.len()])).collect()
+}
+
+/// A square cap of an open run is its end segment made longer by the half width (`0x815650`), before anything else is
+/// built from the points. The exe adds the half width to the segment's stored length rather than measuring again.
+fn square_caps(pen: &Pen, points: &mut [[f32; 2]], lengths: &mut [f32]) {
+    let (w, count) = (pen.half_width, points.len());
+    if pen.start_cap == Cap::Square {
+        let (a, b) = (points[0], points[1]);
+        let inverse = 1.0 / lengths[0];
+        points[0] = [a[0] - (b[0] - a[0]) * inverse * w, a[1] - (b[1] - a[1]) * inverse * w];
+        lengths[0] += w;
+    }
+    if pen.end_cap == Cap::Square {
+        let (a, b) = (points[count - 2], points[count - 1]);
+        let length = lengths[count - 2];
+        points[count - 1] = [((b[0] - a[0]) / length) * w + b[0], ((b[1] - a[1]) / length) * w + b[1]];
+        lengths[count - 2] += w;
+    }
+}
+
+/// The corners of a run: `None` at the two ends of an open one.
+fn corners(pen: &Pen, points: &[[f32; 2]], lengths: &[f32], closed: bool) -> Vec<Option<Corner>> {
+    let count = points.len();
+    (0..count)
+        .map(|i| {
+            (closed || (i > 0 && i + 1 < count)).then(|| {
+                let (before, after) = ((i + count - 1) % count, (i + 1) % count);
+                let around = [points[before], points[i], points[after]];
+                join(pen, around, [lengths[before], lengths[i], lengths[after]])
+            })
+        })
+        .collect()
+}
+
+/// The polygons whose union is the outline of one run: two triangles a segment, the joins' fans and the round caps.
+fn stroke_outline(pen: &Pen, mut points: Vec<[f32; 2]>, closed: bool, out: &mut Vec<Vec<[f32; 2]>>) {
+    let count = points.len();
+    if count < 2 {
+        return;
+    }
+    let w = pen.half_width;
+    let mut lengths = lengths_of(&points);
+    if !closed {
+        square_caps(pen, &mut points, &mut lengths);
+        if pen.start_cap == Cap::Round {
+            out.push(round_cap(pen, points[0], points[1]));
+        }
+        if pen.end_cap == Cap::Round {
+            out.push(round_cap(pen, points[count - 1], points[count - 2]));
+        }
+    }
+    let corners = corners(pen, &points, &lengths, closed);
+    let segments = if closed { count } else { count - 1 };
+    // An end of an open run has the two edges' own corners as its cross-section.
+    let section = |i: usize, n: [f32; 2]| {
+        let v = points[i];
+        corners[i].as_ref().map_or([[v[0] - n[0], v[1] - n[1]], [v[0] + n[0], v[1] + n[1]]], |c| c.section)
+    };
+    let normals: Vec<[f32; 2]> = (0..segments)
+        .map(|i| normal(points[i], points[(i + 1) % count], lengths[i], w))
+        .collect();
+    let twists: Vec<bool> = (0..segments)
+        .map(|i| {
+            let j = (i + 1) % count;
+            let after = lengths[j] + lengths[(j + 1) % count];
+            corners[i].as_ref().is_some_and(|c| c.doubles_back) || twisted(section(i, normals[i]), section(j, normals[i]), after)
+        })
+        .collect();
+    // The inside point both segments at `at` end at, unless one of them is twisted.
+    let shared = |corner: &Corner, at: usize| {
+        let before = (at + segments - 1) % segments;
+        corner.inner.filter(|_| !twists[before] && !twists[at % segments])
+    };
+    // A join is a fan over its outside points, from the inside point its segments end at.
+    for (i, corner) in corners.iter().enumerate() {
+        if let Some(corner) = corner.as_ref().filter(|c| c.outer.len() > 1) {
+            let mut fan = vec![shared(corner, i).unwrap_or(points[i])];
+            fan.extend_from_slice(&corner.outer);
+            out.push(fan);
+        }
+    }
+    for (i, &n) in normals.iter().enumerate() {
+        // The segment's corners at the point `at`, `-n` side first; `leaving` at its start.
+        let ends = |at: usize, leaving: bool| {
+            let v = points[at];
+            let mut ends = [[v[0] - n[0], v[1] - n[1]], [v[0] + n[0], v[1] + n[1]]];
+            let Some(corner) = &corners[at] else { return ends };
+            let outer_side = usize::from(!corner.turns);
+            ends[outer_side] = corner.outer[if leaving { corner.outer.len() - 1 } else { 0 }];
+            if let Some(inner) = shared(corner, at) {
+                ends[1 - outer_side] = inner;
+            }
+            ends
+        };
+        let ([low_a, high_a], [low_b, high_b]) = (ends(i, true), ends((i + 1) % count, false));
+        out.push(vec![low_a, high_a, high_b]);
+        out.push(vec![low_a, high_b, low_b]);
+    }
+}
+
+/// A polygon's side that is not level, top end first.
+struct Side {
+    top: [f64; 2],
+    bottom: [f64; 2],
+    /// Which way the side crosses a line drawn left to right, once every polygon goes round the same way.
+    winding: i32,
+}
+
+impl Side {
+    fn x_at(&self, y: f64) -> f64 {
+        self.top[0] + (self.bottom[0] - self.top[0]) * ((y - self.top[1]) / (self.bottom[1] - self.top[1]))
+    }
+}
+
+/// The heights at which two of the sides, sorted by top, cross inside both.
+fn crossings(sides: &[Side], out: &mut Vec<f64>) {
+    for (i, a) in sides.iter().enumerate() {
+        let (left, right) = (a.top[0].min(a.bottom[0]), a.top[0].max(a.bottom[0]));
+        for b in sides[i + 1..].iter().take_while(|b| b.top[1] < a.bottom[1]) {
+            if b.top[0].min(b.bottom[0]) >= right || b.top[0].max(b.bottom[0]) <= left {
+                continue;
+            }
+            let d = [a.bottom[0] - a.top[0], a.bottom[1] - a.top[1]];
+            let e = [b.bottom[0] - b.top[0], b.bottom[1] - b.top[1]];
+            let cross = d[0] * e[1] - d[1] * e[0];
+            if cross == 0.0 {
+                continue;
+            }
+            let f = [b.top[0] - a.top[0], b.top[1] - a.top[1]];
+            let s = (f[0] * e[1] - f[1] * e[0]) / cross;
+            let t = (f[0] * d[1] - f[1] * d[0]) / cross;
+            if s > 0.0 && s < 1.0 && t > 0.0 && t < 1.0 {
+                out.push(a.top[1] + d[1] * s);
+            }
+        }
+    }
+}
+
+/// The union of the polygons as triangles that do not overlap, so that a translucent line is painted once.
+///
+/// The polygons of a stroke lie on top of one another with sides all but coinciding, which lyon's fill tessellator
+/// does not survive: it loses slivers and adds triangles far outside. So the plane is cut into bands at every corner
+/// and crossing; inside a band no two sides cross, and what the winding leaves covered is a row of trapezoids. A
+/// trapezoid bounded by the same two sides in successive bands is written once.
+fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
+    let mut sides = Vec::new();
+    let mut heights = Vec::new();
+    for polygon in polygons {
+        let ring: Vec<[f64; 2]> = polygon.iter().map(|q| q.map(f64::from)).collect();
+        let next = |i: usize| ring[(i + 1) % ring.len()];
+        let twice_area: f64 = (0..ring.len())
+            .map(|i| {
+                let [a, c] = [ring[i], next(i)].map(|q| [q[0] - ring[0][0], q[1] - ring[0][1]]);
+                a[0] * c[1] - c[0] * a[1]
+            })
+            .sum();
+        let way = if twice_area < 0.0 { -1 } else { 1 };
+        for (i, &a) in ring.iter().enumerate() {
+            let b = next(i);
+            heights.push(a[1]);
+            if a[1] < b[1] {
+                sides.push(Side { top: a, bottom: b, winding: way });
+            } else if a[1] > b[1] {
+                sides.push(Side { top: b, bottom: a, winding: -way });
+            }
+        }
+    }
+    sides.sort_by(|a, b| a.top[1].total_cmp(&b.top[1]));
+    crossings(&sides, &mut heights);
+    heights.sort_by(f64::total_cmp);
+    heights.dedup_by(|a, b| *a - *b < 1e-7);
+
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let mut emit = |(left, right): (usize, usize), from: f64, to: f64| {
+        let base = vertices.len() as u32;
+        for (side, y) in [(left, from), (right, from), (right, to), (left, to)] {
+            vertices.push([sides[side].x_at(y) as f32, y as f32]);
+        }
+        indices.extend([0, 1, 2, 0, 2, 3].map(|k| base + k));
+    };
+    // The trapezoids still growing: the two sides that bound each, and the height it started at.
+    let mut open: HashMap<(usize, usize), f64> = HashMap::new();
+    let mut active: Vec<(f64, usize)> = Vec::new();
+    let mut entering = 0;
+    for band in heights.windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        let middle = (top + bottom) * 0.5;
+        while entering < sides.len() && sides[entering].top[1] < middle {
+            active.push((0.0, entering));
+            entering += 1;
+        }
+        active.retain_mut(|(x, side)| {
+            *x = sides[*side].x_at(middle);
+            sides[*side].bottom[1] > middle
+        });
+        // Nearly in order already from the band above.
+        active.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut covered = Vec::new();
+        let (mut winding, mut left) = (0, 0);
+        for &(_, side) in &active {
+            if winding == 0 {
+                left = side;
+            }
+            winding += sides[side].winding;
+            if winding == 0 {
+                covered.push((left, side));
+            }
+        }
+        let mut growing = HashMap::with_capacity(covered.len());
+        for span in &covered {
+            growing.insert(*span, open.remove(span).unwrap_or(top));
+        }
+        let mut ended: Vec<((usize, usize), f64)> = open.drain().collect();
+        ended.sort_unstable_by_key(|(span, _)| *span);
+        for (span, from) in ended {
+            emit(span, from, top);
+        }
+        open = growing;
+    }
+    if let Some(&end) = heights.last() {
+        let mut ended: Vec<((usize, usize), f64)> = open.drain().collect();
+        ended.sort_unstable_by_key(|(span, _)| *span);
+        for (span, from) in ended {
+            emit(span, from, end);
+        }
+    }
+    (vertices, indices)
+}
+
 fn stroke_part(line: &Line, runs: &[Vec<Edge>]) -> Result<Part, String> {
-    let cap = |c: u8| match c {
-        0 => LineCap::Round,
-        1 => LineCap::Butt,
-        _ => LineCap::Square,
-    };
-    let join = match line.join {
-        0 => LineJoin::Round,
-        1 => LineJoin::Bevel,
-        _ => LineJoin::MiterClip,
-    };
-    let options = StrokeOptions::tolerance(TOLERANCE)
-        .with_line_width((line.width as f32).max(1.0))
-        .with_start_cap(cap(line.start_cap))
-        .with_end_cap(cap(line.end_cap))
-        .with_line_join(join)
-        .with_miter_limit(line.miter.max(1.0));
-    let mut out: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
-    StrokeTessellator::new()
-        .tessellate_path(
-            &path_of(runs, false),
-            &options,
-            &mut BuffersBuilder::new(&mut out, |v: StrokeVertex| v.position().to_array()),
-        )
-        .map_err(|e| format!("stroke tessellation: {e:?}"))?;
+    let pen = Pen::of(line);
+    let mut polygons = Vec::new();
+    for run in runs {
+        let (points, closed) = merged(polyline(run).into_iter());
+        stroke_outline(&pen, points, closed, &mut polygons);
+    }
+    let (vertices, indices) = union(&polygons);
     let paint = match &line.fill {
         Some(fill) => paint_of(fill)?,
         None => Paint::Solid(line.color),
     };
-    Ok(Part { paint, vertices: out.vertices, indices: out.indices, stroke: true })
+    Ok(Part { paint, vertices, indices, stroke: true })
 }
 
 /// The 256 entries of a gradient's color ramp.
@@ -405,6 +885,171 @@ pub fn tessellate_morph(morph: &Morph, ratio: u16) -> Result<Vec<Part>, String> 
         }
     }
     walk(&records, fills, lines)
+}
+
+/// The exe's `0x815C60` (all of a line style's paths through GStroker) against [`merged`] and [`stroke_outline`].
+#[cfg(test)]
+mod fn_vectors_flash_miter {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    use super::*;
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The sizes the spec gives the exe's lists: path points, and vertices and triangles of two 64-entry blocks.
+    const POINTS: usize = 6;
+    const ENTRIES: usize = 128;
+
+    type P = [f32; 2];
+
+    fn word(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("a word"))
+    }
+
+    fn float(bytes: &[u8], at: usize) -> f32 {
+        f32::from_bits(word(bytes, at))
+    }
+
+    /// One row: the pen and the run's points from the inputs, the exe's vertices and triangles from the outputs.
+    fn row(c: &Case) -> (Pen, Vec<P>, Vec<P>, Vec<[usize; 3]>) {
+        // Inputs are the spec's arguments in order: stroker 0, record 4, points 7.
+        let (stroker, record, xy) = (&c.inputs[0], &c.inputs[4], &c.inputs[7]);
+        let cap = |v: u32| match v {
+            0 => Cap::Butt,
+            1 => Cap::Square,
+            _ => Cap::Round,
+        };
+        let join = match word(stroker, 0x00) {
+            0 => Join::Miter,
+            3 => Join::Round,
+            4 => Join::Bevel,
+            j => panic!("case {}: join {j}", c.index),
+        };
+        assert_eq!(float(stroker, 0x18).to_bits(), float(stroker, 0x1C).to_bits(), "case {}: one width", c.index);
+        let pen = Pen {
+            half_width: float(stroker, 0x18),
+            join,
+            start_cap: cap(word(stroker, 0x04)),
+            end_cap: cap(word(stroker, 0x08)),
+            miter: float(stroker, 0x0C),
+            tolerance: float(stroker, 0x28),
+        };
+        let n = word(record, 4) as usize;
+        assert!(n <= POINTS, "case {}: {n} points", c.index);
+        let run = (0..n).map(|i| [float(xy, i * 8), float(xy, i * 8 + 4)]).collect();
+
+        let (state, vertices, triangles) = (&c.outputs[0], &c.outputs[1], &c.outputs[2]);
+        let (nv, nt) = (word(state, 0x44) as usize, word(state, 0x58) as usize);
+        assert!(nv <= ENTRIES && nt <= ENTRIES, "case {}: {nv} vertices, {nt} triangles", c.index);
+        let exe_vertices = (0..nv).map(|i| [float(vertices, i * 12), float(vertices, i * 12 + 4)]).collect();
+        let exe_triangles = (0..nt)
+            .map(|i| {
+                let t = [0, 4, 8].map(|k| word(triangles, i * 12 + k) as usize);
+                assert!(t.iter().all(|v| *v < nv), "case {}: triangle {t:?} of {nv} vertices", c.index);
+                t
+            })
+            .collect();
+        (pen, run, exe_vertices, exe_triangles)
+    }
+
+    fn inside(t: [P; 3], q: [f64; 2]) -> bool {
+        let t = t.map(|p| [p[0] as f64, p[1] as f64]);
+        let side = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+        let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+        s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)
+    }
+
+    #[test]
+    fn fn_00815c60_the_outline_of_a_stroked_path() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00815c60.vec")).expect("vectors");
+        assert_eq!(v.header("function"), Some("0x00815c60"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let mut report = String::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (pen, run, exe, exe_triangles) = row(c);
+            let (mut points, closed) = merged(run.clone().into_iter());
+            let mut polygons = Vec::new();
+            stroke_outline(&pen, points.clone(), closed, &mut polygons);
+            let mut lengths = lengths_of(&points);
+            if !closed && points.len() >= 2 {
+                square_caps(&pen, &mut points, &mut lengths);
+            }
+            let ours = union(&polygons);
+
+            let has = |list: &[P], p: P| list.iter().any(|q| q[0] == p[0] && q[1] == p[1]);
+            // The outline's own points, bit for bit: every point the port puts on the outside of a join or a cap is one
+            // of the exe's vertices.
+            let mut outline = Vec::new();
+            let count = points.len();
+            if count >= 2 {
+                for corner in corners(&pen, &points, &lengths, closed).into_iter().flatten() {
+                    outline.extend(corner.outer);
+                }
+            }
+            if !closed && count >= 2 {
+                if pen.start_cap == Cap::Round {
+                    outline.extend(round_cap(&pen, points[0], points[1]));
+                }
+                if pen.end_cap == Cap::Round {
+                    outline.extend(round_cap(&pen, points[count - 1], points[count - 2]));
+                }
+            }
+            let missing: Vec<P> = outline.into_iter().filter(|p| !has(&exe, *p)).collect();
+
+            // The other way, bit for bit: every vertex of the exe's is a corner of the port's polygons, or one of the
+            // points of a corner's cross-section (which the exe writes as vertices whether a triangle uses them or not).
+            let mut all: Vec<P> = polygons.iter().flatten().copied().collect();
+            if count >= 2 {
+                for corner in corners(&pen, &points, &lengths, closed).into_iter().flatten() {
+                    all.extend(corner.section);
+                    all.extend(corner.inner);
+                }
+            }
+            let unknown: Vec<P> = exe.iter().copied().filter(|e| !has(&all, *e)).collect();
+
+            // The covered areas, sampled on a grid: a comparison of areas, not of bits. A sample counts when it and the
+            // four points `HAIR` twips around it are all covered by one side only: the two sets cut the same edges into
+            // different triangles, whose corners are rounded to `f32`.
+            let exe_area: Vec<[P; 3]> = exe_triangles.iter().map(|t| t.map(|i| exe[i])).collect();
+            let our_area: Vec<[P; 3]> = ours.1.as_chunks::<3>().0.iter().map(|t| t.map(|i| ours.0[i as usize])).collect();
+            let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for p in exe_area.iter().chain(&our_area).flatten() {
+                bounds = [bounds[0].min(p[0]), bounds[1].min(p[1]), bounds[2].max(p[0]), bounds[3].max(p[1])];
+            }
+            let mut only = [0u32; 2];
+            const GRID: u32 = 400;
+            const HAIR: f64 = 0.002;
+            for ix in 0..GRID {
+                for iy in 0..GRID {
+                    let q = [
+                        bounds[0] as f64 + (bounds[2] - bounds[0]) as f64 * (ix as f64 + 0.4142) / GRID as f64,
+                        bounds[1] as f64 + (bounds[3] - bounds[1]) as f64 * (iy as f64 + 0.7320) / GRID as f64,
+                    ];
+                    let covered = |q: [f64; 2]| (exe_area.iter().any(|t| inside(*t, q)), our_area.iter().any(|t| inside(*t, q)));
+                    let (a, b) = covered(q);
+                    if a == b {
+                        continue;
+                    }
+                    let around = [[HAIR, 0.0], [-HAIR, 0.0], [0.0, HAIR], [0.0, -HAIR]];
+                    if around.iter().all(|d| covered([q[0] + d[0], q[1] + d[1]]) == (a, b)) {
+                        only[0] += a as u32;
+                        only[1] += b as u32;
+                    }
+                }
+            }
+            if !missing.is_empty() || !unknown.is_empty() || only != [0, 0] {
+                report += &format!(
+                    "case {}: exe {} vertices {exe:?} {} triangles; port points not the exe's {missing:?}; exe vertices not the port's {unknown:?}; cells only exe {} only port {}\n",
+                    c.index,
+                    exe.len(),
+                    exe_triangles.len(),
+                    only[0],
+                    only[1]
+                );
+            }
+        }
+        assert!(report.is_empty(), "\n{report}");
+    }
 }
 
 #[cfg(test)]
