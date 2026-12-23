@@ -31,23 +31,24 @@ pub fn rigid_body_of(collidable: u32, broadphase_type: u8, offset: u8) -> u32 {
     }
 }
 
-/// The property `0x406130` asks a body for and `0x427610` reads as the body's mass for the character.
-pub const PROPERTY_CHARACTER_MASS: u32 = 0x2009;
+/// The property `0x406130` asks a body for and `0x427610` reads: how much the body holds back against the
+/// character's push (`0x427670` divides the closing impulse by it plus 1).
+pub const PROPERTY_PUSH_DIVISOR: u32 = 0x2009;
 
 /// `float [0xD2D8B4]` as the image and the mid-mission dump hold it: a value `0x427610` answers with instead
 /// of the body's own when it is not negative.
-pub const CHARACTER_MASS_OVERRIDE: f32 = -1.0;
+pub const PUSH_DIVISOR_OVERRIDE: f32 = -1.0;
 
 /// `float [0xB97744]`, what `0x427610` answers for a body without the property.
-pub const DEFAULT_CHARACTER_MASS: f32 = 4.0;
+pub const DEFAULT_PUSH_DIVISOR: f32 = 4.0;
 
 /// `0x427610` (`esi` = the body; the result in `xmm0`): `[0xD2D8B4]` (`forced`) when `comiss` finds it
 /// `>= 0` (`jnc`, so a NaN is not), else the body's property `0x2009` taken as a float's bits, else 4.0.
-pub fn character_mass_of(forced: f32, property: Option<u32>) -> f32 {
+pub fn push_divisor_of(forced: f32, property: Option<u32>) -> f32 {
     if forced >= 0.0 {
         return forced;
     }
-    property.map_or(DEFAULT_CHARACTER_MASS, f32::from_bits)
+    property.map_or(DEFAULT_PUSH_DIVISOR, f32::from_bits)
 }
 
 /// `0x41BA70` (`esi` = a collidable, the result in `al`): whether the surface is on collision layer 19. The
@@ -219,11 +220,11 @@ pub struct FilterBody {
     /// `[body + 0x2C] & 0x1F`: the body's collision layer.
     pub layer: u32,
     /// `0x406130`: the body has property `0x2009`.
-    pub has_character_mass: bool,
+    pub has_push_divisor: bool,
     /// The motion's type, `[body + 0xD8]` (`0x4027F0` answers for 6, keyframed, and 7, fixed).
     pub motion_type: u8,
-    /// [`character_mass_of`] the body.
-    pub character_mass: f32,
+    /// [`push_divisor_of`] the body.
+    pub push_divisor: f32,
     /// `0x407660(0x200A)`: the body has property `0x200A`.
     pub has_200a: bool,
 }
@@ -243,8 +244,8 @@ pub trait CollectorCalls {
     fn point_velocity(&mut self, point: Vec4) -> Vec4;
     /// `0x40E1E0` of the contact's second collidable: the six bytes of its surface's material.
     fn surface_material(&mut self, collidable: u32) -> [u8; 6];
-    /// The actor's virtual `+0x30`.
-    fn actor_is_player(&mut self) -> bool;
+    /// The actor's virtual `+0x30`: its byte `+0x40` (`0x42C090`).
+    fn actor_flag_40(&mut self) -> bool;
     /// The actor's virtual `+0xF4`.
     fn actor_value_f4(&mut self) -> u32;
     /// The actor's virtual `+0xB4`: `(dt, value_f4, {0xFFFF, 0xEEEE, 0}, ground_property, material)`.
@@ -494,15 +495,15 @@ impl GroundCollector {
     ///
     /// Nothing happens for a collidable without a world object, an object without property `0x2001`, no game
     /// object, or one with byte `+0x131` set. Then, for a rigid body:
-    /// * a body with a character mass of 0.0 that is neither keyframed nor fixed is pushed
+    /// * a body whose property `0x2009` is 0.0 and that is neither keyframed nor fixed is pushed
     ///   (`push_body`, `post_impulse`, `strike_body`), at most while the counter `+0x1A4` is not above 0x20,
     ///   and no point is kept;
     /// * a surface on layer 19 adds `normal * -w` to the three floats at `+0x1D4`, keeps a point with `w =
     ///   -w - 3.0` when `-w > 3.0`, strikes the body, and never keeps the record itself;
     /// * a body on layer 10 whose velocity at the point along the normal is above 0.25 is told to the actor
     ///   (`actor_stepped_on`), and no point is kept;
-    /// * for a player actor on an object with byte `+0x15` clear, a body with property `0x200A` is told to the
-    ///   object and a message is posted.
+    /// * for an actor with byte `+0x40` set, on an object with byte `+0x15` clear, a body with property `0x200A`
+    ///   is told to the object and a message is posted.
     ///
     /// What reaches the end is kept (`add_contact`) unless the object is of kind 1 with `+0x224` set and
     /// `+0x225` not 1, or is of another kind and has a value in property `0x2005`. `dt` is `[0x1175A90]`.
@@ -527,7 +528,7 @@ impl GroundCollector {
         let position = [record.position[0], record.position[1], record.position[2]];
         if let Some(body) = subject.body {
             // 0x42500B..0x42501B: ucomiss against 0.0 with lahf/test 0x44/jp, taken only when ordered and equal
-            if body.has_character_mass && !matches!(body.motion_type, 6 | 7) && body.character_mass == 0.0 {
+            if body.has_push_divisor && !matches!(body.motion_type, 6 | 7) && body.push_divisor == 0.0 {
                 if self.owner == 0 || self.added as i32 > 0x20 {
                     return;
                 }
@@ -567,7 +568,7 @@ impl GroundCollector {
                     return;
                 }
             }
-            if self.owner != 0 && calls.actor_is_player() && object.byte_15 == 0 && body.has_200a {
+            if self.owner != 0 && calls.actor_flag_40() && object.byte_15 == 0 && body.has_200a {
                 let value = calls.actor_value_f4();
                 calls.object_stepped_on(dt, subject.ground_property, value);
                 let word_60 = calls.ground_value_60();
@@ -582,8 +583,8 @@ impl GroundCollector {
 
     /// The add `0x425510` (slot `+8`; `edi` = the 0x30-byte event, `ecx` = the collector, `ret 4`): the event's
     /// eight contact floats and its `+0x20` / `+0x28` words become a [`ContactRecord`] that slot `+4` takes
-    /// (`contact_added`: the game's `0x424F50`, which the port has not got; it calls the base add `0x8CDBE0`
-    /// and so grows the points array), and when the points' count is higher after that call
+    /// (`contact_added`: the game's `0x424F50`, [`GroundCollector::add_filtered`], which keeps a point through
+    /// the base add `0x8CDBE0`), and when the points' count is higher after that call
     /// the ground record runs on the event: its normal, its `+0x28` collidable (`ground` gives the body's
     /// [`GroundHit`]) and its `+0x2C` word.
     pub fn add_point(&mut self, event: &CollectorPoint, contact_added: impl FnOnce(&mut GroundCollector, &ContactRecord), ground: impl FnOnce(u32) -> Option<GroundHit>) {
@@ -934,7 +935,7 @@ mod fn_vectors_proxy2 {
     /// `0x8CDBE0` (the base add, which the port's [`GroundCollector::add_contact`] does) or at `0x848E30` (`ret 4`, which keeps
     /// no point, so the count does not rise): every word of the 0x1E0-byte collector, the points array with its `+0x20` /
     /// `+0x24` / `+0x28` / `+0x2C` words and the ground record's fields, equals the port's. The slot `0x424F50` the game
-    /// stores there is not ported, so this is the add, the base add and the ground record together, not the game's filter.
+    /// stores there is not run here, so this is the add, the base add and the ground record together, not the game's filter.
     /// The grow branch of `0x8CDBE0` (count equal to the capacity) is not in the vectors (no allocator model for `0x88CF20`).
     #[test]
     fn fn_00425510_add_point() {
