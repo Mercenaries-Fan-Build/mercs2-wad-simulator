@@ -256,8 +256,10 @@ use mercs2_formats::fn_vectors::Case;
 use mercs2_vehicle::controls::InputMapper;
 use support::{exe_calls, load, mapper_from, row_of, rows, walk, word, write_back, World};
 
-/// Compares the calls, the object block (input `this`) and, where the spec captures it, the inventory block.
+/// Compares the calls, the object block (input `this`) and, where the spec captures it, the inventory block. The fields
+/// none of these functions writes keep what [`mapper_from`] gave them.
 fn check(c: &Case, block: &[u8], m: &InputMapper, world: &World) {
+    assert_eq!((m.vtable, m.flags_25, m.timer_28.to_bits(), m.byte_2c), (0, [false; 3], 0, false), "case {}", c.index);
     assert_eq!(world.calls, exe_calls(c), "case {} calls", c.index);
     assert_eq!(write_back(block, m), c.outputs[1], "case {} object block", c.index);
     if let Some(out) = c.outputs.get(2) {
@@ -355,6 +357,20 @@ fn fn_006974a0_next_weapon() {
         }
     }
     assert!(nothing > 0 && taken.len() >= 3, "{nothing} empty walks, {taken:?}");
+}
+
+/// `0x6974A0`, `InputMapper::next_weapon`, when `0x649440` finds no record: a held name counts as priority 0
+/// (`0x24886CA`). Every returned row.
+#[test]
+fn fn_006974a0_next_weapon_norow() {
+    let v = load(include_str!("fn_vectors/006974a0_norow.vec"), "0x006974a0");
+    for c in rows(&v, 5) {
+        let [block, rider, _, inv, _, keys, _, names, _, table, ..] = &c.inputs[..] else { panic!("case {}: inputs", c.index) };
+        let mut m = mapper_from(block);
+        let mut w = World { walk: walk(m.owner, keys, names, table, 4), child: 0x2222, inventory: Some(inv.clone()), ..World::default() };
+        m.next_weapon(word(rider, 0), &mut w);
+        check(c, block, &m, &w);
+    }
 }
 
 /// `0x6974A0`, `InputMapper::next_weapon`, in a network session: every returned row; a weapon whose owner is a player's
