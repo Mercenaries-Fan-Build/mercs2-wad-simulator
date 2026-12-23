@@ -1,0 +1,129 @@
+name: the lock-on pass's target records, 0x52DBF0 (FUN_0052DBF0, homing::collect_targets)
+function: 0x0052dbf0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# Stack: (pool iterator, records, out count, least heat, least radar). Runs as the exe's own bytes: 0x407610, 0x4350E0,
+# 0x52E920 with 0x824A00 and 0x824790. The rows' handles are current, so they take their cached records.
+# Replaced: 0x432740 answers 0 (no compound box; 0x52E920's own vectors cover it).
+# The pool: 4 slots, slot 1 empty (-1), so three rows: page 0 holds slots 0..15, stride 0x30.
+# Cases: 1 all three pass; 2 the two signature minima (either reaches); 3 flags 4 without and with 1; 4 no frame record;
+# 5 no model record; 6 no box; 7 NaN minima and signatures. The iterator starts on the first occupied slot, as the
+# caller 0x52E730 leaves it. The cap of 100 records is read (0x0052DC11), not run.
+poke:
+  - {address: 0x00432740, bytes: "33C0C3"}
+args:
+  # {pool, slot, step}: step is 1 once the caller's first 0x407610 has positioned it.
+  - {name: iter, kind: inout, size: 0x0C, fields: [{name: pool, offset: 0, kind: ptr, to: pool}, {name: step, offset: 8, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: records, kind: out, size: 0x130, fill: 0x00}
+  - {name: count, kind: out, size: 4}
+  - {name: heat, kind: f32, min: 0, max: 1, default: 0.1}
+  - {name: radar, kind: f32, min: 0, max: 1, default: 0.1}
+  - name: pool
+    kind: heap
+    size: 0x24
+    fields:
+      - {name: n, offset: 0x08, kind: int, min: 4, max: 4, edges: none}
+      - {name: stride, offset: 0x0C, kind: u16, min: 0x30, max: 0x30, edges: none}
+      - {name: shift, offset: 0x0E, kind: u8, min: 4, max: 4, edges: none}
+      - {name: page, offset: 0x10, kind: int, min: 16, max: 16, edges: none}
+      - {name: index, offset: 0x1C, kind: ptr, to: index}
+      - {name: pages, offset: 0x20, kind: ptr, to: pages}
+  # 0x407610 reads the word after the last slot before it compares with the count.
+  - name: index
+    kind: heap
+    size: 0x14
+    fields:
+      - {name: k0, offset: 0x0, kind: int, min: 0x11, max: 0x11, edges: none}
+      - {name: hole, offset: 0x4, kind: int, min: -1, max: -1, edges: none}
+      - {name: k2, offset: 0x8, kind: int, min: 0x33, max: 0x33, edges: none}
+      - {name: k3, offset: 0xC, kind: int, min: 0x44, max: 0x44, edges: none}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: rows}]}
+  - name: rows
+    kind: heap
+    size: 0xC0
+    fields:
+      - {name: c0, offset: 0x00, kind: ptr, to: cont}
+      - {name: fk0, offset: 0x04, kind: int, min: 0x6001, max: 0x6001, edges: none}
+      - {name: fg0, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: fc0, offset: 0x0C, kind: ptr, to: model}
+      - {name: d0, offset: 0x10, kind: ptr, to: cont}
+      - {name: mk0, offset: 0x14, kind: int, min: 0x7001, max: 0x7001, edges: none}
+      - {name: mg0, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: mc0, offset: 0x1C, kind: ptr, to: model}
+      - {name: f0, offset: 0x20, kind: u8, min: 0, max: 7, default: 0}
+      - {name: h0, offset: 0x24, kind: f32, min: 0, max: 1, default: 0.5}
+      - {name: r0, offset: 0x28, kind: f32, min: 0, max: 1, default: 0.4}
+      - {name: c2, offset: 0x60, kind: ptr, to: cont}
+      - {name: fk2, offset: 0x64, kind: int, min: 0x6003, max: 0x6003, edges: none}
+      - {name: fg2, offset: 0x68, kind: int, min: 5, max: 5, edges: none}
+      - {name: fc2, offset: 0x6C, kind: ptr, to: model2}
+      - {name: d2, offset: 0x70, kind: ptr, to: cont}
+      - {name: mk2, offset: 0x74, kind: int, min: 0x7003, max: 0x7003, edges: none}
+      - {name: mg2, offset: 0x78, kind: int, min: 5, max: 5, edges: none}
+      - {name: mc2, offset: 0x7C, kind: ptr, to: model2}
+      - {name: f2, offset: 0x80, kind: u8, min: 0, max: 7, default: 0}
+      - {name: h2, offset: 0x84, kind: f32, min: 0, max: 1, default: 0.6}
+      - {name: r2, offset: 0x88, kind: f32, min: 0, max: 1, default: 0.05}
+      - {name: c3, offset: 0x90, kind: ptr, to: cont}
+      - {name: fk3, offset: 0x94, kind: int, min: 0x6004, max: 0x6004, edges: none}
+      - {name: fg3, offset: 0x98, kind: int, min: 5, max: 5, edges: none}
+      - {name: fc3, offset: 0x9C, kind: ptr, to: model}
+      - {name: d3, offset: 0xA0, kind: ptr, to: cont}
+      - {name: mk3, offset: 0xA4, kind: int, min: 0x7004, max: 0x7004, edges: none}
+      - {name: mg3, offset: 0xA8, kind: int, min: 5, max: 5, edges: none}
+      - {name: mc3, offset: 0xAC, kind: ptr, to: model}
+      - {name: f3, offset: 0xB0, kind: u8, min: 0, max: 7, default: 0}
+      - {name: h3, offset: 0xB4, kind: f32, min: 0, max: 1, default: 0.02}
+      - {name: r3, offset: 0xB8, kind: f32, min: 0, max: 1, default: 0.3}
+  - name: cont
+    kind: heap
+    size: 0x4C
+    fields:
+      - {name: g30, offset: 0x30, kind: int, min: 5, max: 5, edges: none}
+      - {name: g48, offset: 0x48, kind: int, min: 5, max: 5, edges: none}
+  - name: model
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -80, max: 80, default: 3.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -80, max: 80, default: 50.0}
+      - {name: stamp, offset: 0x0C, kind: int, min: 1, max: 9, default: 2, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.8}
+      - {name: box, offset: 0x34, kind: ptr, to: box}
+  - name: model2
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -80, max: 80, default: -9.0}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 1.0}
+      - {name: box, offset: 0x34, kind: ptr, to: box2}
+  - name: box
+    kind: heap
+    size: 0xB0
+    fields:
+      - {name: min_x, offset: 0x94, kind: f32, min: -10, max: 0, default: -1.0}
+      - {name: max_x, offset: 0xA0, kind: f32, min: 0, max: 10, default: 3.0}
+      - {name: max_y, offset: 0xA4, kind: f32, min: 0, max: 10, default: 2.0}
+      - {name: max_z, offset: 0xA8, kind: f32, min: 0, max: 10, default: 8.0}
+  - name: box2
+    kind: heap
+    size: 0xB0
+    fields: [{name: max_x, offset: 0xA0, kind: f32, min: 0, max: 10, default: 5.0}]
+capture: ["out:records", "out:count"]
+cases:
+  - {}
+  - {heat: 0.55, radar: 0.35}
+  - {heat: 0.55, radar: 0.9}
+  - {heat: 0.9, radar: 0.9}
+  - {rows: {f0: 4, f2: 5, f3: 1}}
+  - {rows: {f0: 2, f2: 6, f3: 7}}
+  - {model2: null}
+  - {box2: null}
+  - {heat: "nan", radar: 0.9}
+  - {heat: 0.9, radar: "nan"}
+  - {rows: {h0: "nan"}, heat: 0.9, radar: 0.9}
+generate: {seed: 13, count: 60, edges: false}
