@@ -255,8 +255,10 @@ impl<'a> AsMut<FxActorInstance<'a>> for FxActorInstance<'a> {
 pub struct FxActorRuntime<'a> {
     /// The archive's actor: group 0 is the default group (`+0x4C`), the rest are the array at `+0x5C`.
     pub actor: &'a Actor,
-    /// `+0x68` (list), `+0x6C` (size): the groups added by [`FxActorRuntime::add_anim_group`].
-    pub added_groups: Vec<AnimGroup>,
+    /// `+0x68` (list), `+0x6C` (size): the groups added by [`FxActorRuntime::add_anim_group`], shared by every
+    /// instance of the actor. The exe holds copies; the port refers to the loaded sets' groups, so that a player
+    /// can keep playing an anim of one while the list changes.
+    pub added_groups: Vec<&'a AnimGroup>,
     /// `+0x70` (list), `+0x74` (size): the registered instances, as indices into the slice the caller passes.
     pub instances: Vec<usize>,
     /// `+0x78` (data), `+0x7C` (capacity), `+0x80` (count): the user nodes (indices into `actor.nodes`).
@@ -269,17 +271,17 @@ impl<'a> FxActorRuntime<'a> {
     }
 
     /// `AddAnimGroup` (`0x726430`, the group's anim set in `eax`; its caller is the Lua binding `0x5ada90`): false
-    /// when a group of that name is in the added list, the array or the default group; else append a copy of the
-    /// group to the added list and return true. The exe then links the group's anims to the actor's nodes
+    /// when a group of that name is in the added list, the array or the default group; else append the group to
+    /// the added list and return true. The exe then links the group's anims to the actor's nodes
     /// (`0x72b900`); the port binds a curve to its node per use ([`crate::facefx::FaceRig::bind`]).
     ///
     /// [`FxPlayer::start_in`] searches the added list first.
-    pub fn add_anim_group(&mut self, group: &AnimGroup) -> bool {
+    pub fn add_anim_group(&mut self, group: &'a AnimGroup) -> bool {
         let known = self.added_groups.iter().any(|g| g.name == group.name) || self.actor.groups.iter().any(|g| g.name == group.name);
         if known {
             return false;
         }
-        self.added_groups.push(group.clone());
+        self.added_groups.push(group);
         true
     }
 
