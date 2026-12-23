@@ -1,0 +1,27 @@
+# 0x8417C0: the receive callback, vtable 0xBE2718 +4. ecx = the object +4; stack: sender, data, length, a fourth word;
+# ret 0x10. When length <= [0x01176420] (signed) and length != 0: 0x843390 (eax = [object +0x7444]; stack: sender, data,
+# length). Else nothing.
+# Branches: length 1, the node size, above it, 0.
+function: 0x008417C0
+name: fn_008417c0
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+stubs: [{name: push, convention: stdcall, at: 0x00843390, args: [{name: ring, reg: eax}, {name: id}, {name: data}, {name: len}], returns: 0}]
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x017C8004, max: 0x017C8004, default: 0x017C8004}
+  - {name: sender, kind: int, default: 0x11111111}
+  - {name: data, kind: int, default: 0x017D3200}
+  - {name: len, kind: int, default: 4}
+  - {name: fourth, kind: int, default: 0x44444444}
+  - {name: ringp, kind: global, address: 0x017CF444, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D3000}]}
+  - {name: size, kind: global, address: 0x01176420, size: 4, fields: [{name: n, offset: 0, kind: int, default: 8}]}
+capture: [calls]
+cases:
+  - {}
+  - {len: 1}
+  - {len: 8}
+  - {len: 9}
+  - {len: 0}
+  - {len: 0x7FFFFFFF}
+  - {len: 4, size: {n: 0}}
