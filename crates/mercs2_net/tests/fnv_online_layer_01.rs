@@ -107,9 +107,12 @@ mod support {
         calls(v, out)
             .into_iter()
             .map(|(at, w, b)| match at {
-                0x004B_DD10 | 0x0042_3D10 | 0x006B_A170 | 0x006F_8650 | 0x006F_86E0 | 0x006B_A0F0 | 0x0087_4150
-                | 0x0085_D9F0 | 0x0087_32D0 | 0x006F_A8A0 => call(at, &[], &b[0]),
+                0x004B_DD10 | 0x0042_3D10 | 0x006B_A170 | 0x006F_8650 | 0x006F_86E0 | 0x0087_4150
+                | 0x0085_D9F0 | 0x0087_32D0 | 0x006F_A8A0 | 0x006F_AF60 | 0x006F_4430 | 0x006B_6620 => call(at, &[], &b[0]),
                 0x006B_A070 => call(at, &[w[1]], &b[0]),
+                0x006B_A0F0 => call(at, &[w[1]], &b[0]),
+                0x006F_B3E0 => call(at, &[], &[b[0].as_slice(), b[1].as_slice()].concat()),
+                0x0044_1810 => call(at, &w[..1], &[]),
                 0x006C_DAF0 | 0x006C_7620 | 0x006C_76D0 | 0x0043_2740 | 0x0066_5AF0 | 0x004B_1270 => call(at, &w[..1], &[]),
                 0x006B_A2B0 => call(at, &[w[0], w[1] & 0xFF], &[]),
                 0x0053_8E40 | 0x006C_7740 => call(at, &w, &[]),
@@ -251,8 +254,8 @@ impl FactionHost for Host {
         Host::next(&mut self.used, 0x006F_86E0, &self.answers.done, repeat)
     }
 
-    fn send_faction(&mut self, message: &[u8; FACTION_MESSAGE]) -> bool {
-        self.say(0x006B_A0F0, &[], message);
+    fn send_faction(&mut self, player: i32, message: &[u8; FACTION_MESSAGE]) -> bool {
+        self.say(0x006B_A0F0, &[player as u32], message);
         let repeat = self.answers.send.len() == 1;
         Host::next(&mut self.used, 0x006B_A0F0, &self.answers.send, repeat)
     }
@@ -381,11 +384,11 @@ impl WeaponHost for Host {
 }
 
 impl StreamHost for Host {
-    fn serialize_key(&mut self, _stream: &mut BitStream, _key: &mut u32) {
-        self.say(0x006F_4430, &[], &[]);
+    fn serialize_key(&mut self, _stream: &mut BitStream, key: &mut u32) {
+        self.say(0x006F_4430, &[], &key.to_le_bytes());
     }
-    fn serialize_handle(&mut self, _stream: &mut BitStream, _handle: &mut u32) {
-        self.say(0x006B_6620, &[], &[]);
+    fn serialize_handle(&mut self, _stream: &mut BitStream, handle: &mut u32) {
+        self.say(0x006B_6620, &[], &handle.to_le_bytes());
     }
     fn write_bits(&mut self, value: u32, bits: u32) {
         self.say(0x0084_0A80, &[value, bits], &[]);
@@ -400,24 +403,25 @@ impl StreamHost for Host {
 }
 
 impl ReplicaHost for Host {
-    fn same_list(&mut self, _current: &[u8; BODY], _incoming: &[u8; BODY]) -> bool {
-        self.say(0x006F_B3E0, &[], &[]);
+    fn same_list(&mut self, current: &[u8; BODY], incoming: &[u8; BODY]) -> bool {
+        // the exe passes each half from `+4`
+        self.say(0x006F_B3E0, &[], &[&incoming[4..], &current[4..]].concat());
         self.answers.list
     }
-    fn remove(&mut self, _current: &[u8; BODY]) {
-        self.say(0x006F_AF60, &[], &[]);
+    fn remove(&mut self, current: &[u8; BODY]) {
+        self.say(0x006F_AF60, &[], current);
     }
     fn has_transform(&mut self, object: u32) -> bool {
         self.say(0x0066_5AF0, &[object], &[]);
         self.answers.transform
     }
-    fn resource_known(&mut self, name: [u32; 2]) -> bool {
+    fn resource(&mut self, name: [u32; 2]) -> u32 {
         let bytes: Vec<u8> = name.iter().flat_map(|w| w.to_le_bytes()).collect();
         self.say(0x0087_32D0, &[], &bytes);
-        self.answers.known
+        if self.answers.known { 0x00A0_1234 } else { 0 }
     }
-    fn resource_ready(&mut self) -> bool {
-        self.say(0x0044_1810, &[], &[]);
+    fn resource_ready(&mut self, resource: u32) -> bool {
+        self.say(0x0044_1810, &[resource], &[]);
         self.answers.ready
     }
     fn build(&mut self, incoming: &[u8; BODY]) {
