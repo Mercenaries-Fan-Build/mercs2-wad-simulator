@@ -3,7 +3,7 @@
 # image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
 # image_layout: pe
 # function: 0x004a70e0
-# spec_sha256: 96345c7b1d4b2a2ee503fddec2cd15f516a426cc0caaccda9476ac26a9f7c998
+# spec_sha256: 8cd2828af550d64792a5e96274ec5bce77939c4a57620812cd29848595d512bd
 # convention: thiscall
 # pops: 4
 # fpu_cw: 0x007f
