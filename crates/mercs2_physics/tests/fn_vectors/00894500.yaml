@@ -1,0 +1,17 @@
+# 0x00894500 (PC v1.0): matrix product, thiscall, `ret 8` (0x8945E8): ecx = the result (0x30 bytes), [esp+4] = a, [esp+8] = b
+# (matrices of three 16-byte rows). Each result row k (2, 1, 0) is b's row k times a, with the exe's grouping; w lanes 0.
+# Reads x, y, z of the rows of a and b. The loop's `jge` back is the only branch: every case runs it three times.
+function: 0x00894500
+name: fn_00894500
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: res, kind: this, size: 0x30}
+  - {name: a, kind: in, size: 0x30, fields: [{name: m0_0, offset: 0, kind: f32, min: -4, max: 4}, {name: m0_1, offset: 4, kind: f32, min: -4, max: 4}, {name: m0_2, offset: 8, kind: f32, min: -4, max: 4}, {name: m1_0, offset: 16, kind: f32, min: -4, max: 4}, {name: m1_1, offset: 20, kind: f32, min: -4, max: 4}, {name: m1_2, offset: 24, kind: f32, min: -4, max: 4}, {name: m2_0, offset: 32, kind: f32, min: -4, max: 4}, {name: m2_1, offset: 36, kind: f32, min: -4, max: 4}, {name: m2_2, offset: 40, kind: f32, min: -4, max: 4}]}
+  - {name: b, kind: in, size: 0x30, fields: [{name: m0_0, offset: 0, kind: f32, min: -4, max: 4}, {name: m0_1, offset: 4, kind: f32, min: -4, max: 4}, {name: m0_2, offset: 8, kind: f32, min: -4, max: 4}, {name: m1_0, offset: 16, kind: f32, min: -4, max: 4}, {name: m1_1, offset: 20, kind: f32, min: -4, max: 4}, {name: m1_2, offset: 24, kind: f32, min: -4, max: 4}, {name: m2_0, offset: 32, kind: f32, min: -4, max: 4}, {name: m2_1, offset: 36, kind: f32, min: -4, max: 4}, {name: m2_2, offset: 40, kind: f32, min: -4, max: 4}]}
+capture: ["out:res"]
+cases:
+  - {}
+  - {a: {m0_0: "0x7fc00000"}, b: {m0_0: "0xffe00000"}}
+  - {a: {m0_0: "0xffe00000"}, b: {m0_0: "0x7fc00000"}}
+generate: {seed: 64, count: 250, edges: true}
