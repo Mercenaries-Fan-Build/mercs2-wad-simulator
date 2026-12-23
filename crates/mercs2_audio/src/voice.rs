@@ -162,6 +162,9 @@ pub struct Voice {
     pub wave_volume: f32,
     /// Position in the order the voices were started: the order [`VoicePool::tick`] gives out waves in.
     started: u64,
+    /// The state a [`Paused`](InstanceState::Paused) voice goes back to ([`VoicePool::resume`]). The exe's pause leaves
+    /// the instance state byte `+0x88` as it is (`0x00835680`).
+    resume: InstanceState,
 }
 
 impl Voice {
@@ -181,6 +184,7 @@ impl Voice {
             wave_priority: 0.0,
             wave_volume: 1.0,
             started: 0,
+            resume: InstanceState::Playing,
         }
     }
 
@@ -343,17 +347,18 @@ impl VoicePool {
     /// goes back to waiting for a wave when it loops forever (state 0, `0x00837CD2`) and is over otherwise (state 3,
     /// `0x00837CDE`); one already stopping is over (state 2, `0x00837CEA`). A paused voice stays paused and keeps its
     /// slot: the exe finishes or restarts an instance in its cue's update, which a paused cue does not run, so the
-    /// [`tick`](Self::tick) after it is resumed does.
+    /// state written here is the one it resumes to.
     pub fn steal_wave(&mut self, id: VoiceId) {
         if !self.holds_wave(id) {
             return;
         }
         self.release_wave(id);
         let Some(v) = self.get_mut(id) else { return };
-        v.state = match v.state {
-            InstanceState::Paused => InstanceState::Paused,
+        let looping = v.looping;
+        let state = if v.state == InstanceState::Paused { &mut v.resume } else { &mut v.state };
+        *state = match *state {
             InstanceState::CreatingWave | InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => {
-                if v.looping {
+                if looping {
                     InstanceState::CreatingWave
                 } else {
                     InstanceState::StealPending
@@ -361,6 +366,25 @@ impl VoicePool {
             }
             _ => InstanceState::Stopping,
         };
+    }
+
+    /// Pause a voice (`0x00835680`): it keeps its wave, and [`resume`](Self::resume) gives it the state it had, the
+    /// fade of a stop with it. A voice already paused or on its way out is left as it is.
+    pub fn pause(&mut self, id: VoiceId) {
+        use InstanceState::{Paused, StealPending, Stopping};
+        let Some(v) = self.get_mut(id) else { return };
+        if !matches!(v.state, Paused | StealPending | Stopping) && !v.state.is_terminal() {
+            v.resume = v.state;
+            v.state = Paused;
+        }
+    }
+
+    /// Resume a paused voice.
+    pub fn resume(&mut self, id: VoiceId) {
+        let Some(v) = self.get_mut(id) else { return };
+        if v.state == InstanceState::Paused {
+            v.state = v.resume;
+        }
     }
 
     /// `PalSoundInstance::CreateWave` (`FUN_00837830`) for a voice due to start:
