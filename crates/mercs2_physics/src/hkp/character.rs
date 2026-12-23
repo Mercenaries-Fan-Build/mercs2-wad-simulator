@@ -107,7 +107,7 @@ pub struct CharacterProxyCinfo {
 /// empty with capacity flag `0x80000000`), then calls setCinfo `0x94DD30`; the game constructor
 /// `0x4241C0` then puts the game vtables in and writes `+0xC0`..`+0xE0`. The listener array gets the actor's
 /// listener (`0x425F5F`, `FUN_0094EAE0`, vtable `0xBA8F88`), whose one callback with a body is the
-/// objectInteraction `0x424C30` that the push runs; the body and phantom arrays say whose deletion the proxy
+/// objectInteraction `0x424C30` that the push runs; the body and phantom arrays say whose removal the proxy
 /// hears of. The words `+0xB4`..`+0xBC` and `+0xE4`..`+0xEC` are written by none of the three (`0x4241C0` listing).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterController {
