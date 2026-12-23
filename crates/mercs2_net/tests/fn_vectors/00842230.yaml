@@ -1,0 +1,23 @@
+# 0x842230: constructor of the endpoint class. edi = the endpoint, stack: context, role, count; ret 0xC; eax = the
+# endpoint. Vtables, 256 slots from +0x10 (0x401860 with 0x843180), +0x7418 the own handler (vtable 0xBE2784), +0x7430 =
+# two steps of the generator [0x00DFCBAC] mixed and xored with 0xC71C2830, +0x742C and +0x743C 0.0, the send queue at
+# +0x7440 empty, +0x7424 and +0x7428 0, then this + 4 is appended to the listener array 0x00FF34B0 [0x01176424].
+# Branches: none; two seeds, counts 1 and 2, the array empty and holding one.
+function: 0x00842230
+name: fn_00842230
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+max_steps: 400000
+args:
+  - {name: self, kind: inout, reg: edi, size: 0x745C, fill: 0xA5, fields: [{name: tail, offset: 0x7438, kind: int, default: 0x5A5A5A5A}]}
+  - {name: context, kind: int, default: 0x0C0C0C0C}
+  - {name: role, kind: int, default: 1}
+  - {name: count, kind: int, default: 2}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: s, offset: 0, kind: int, default: 0x12345678}]}
+  - {name: arr, kind: global, address: 0x00FF34B0, size: 8, fields: [{name: i0, offset: 0, kind: int, default: 0x11111111}]}
+  - {name: n, kind: global, address: 0x01176424, size: 4, fields: [{name: c, offset: 0, kind: int, default: 1}]}
+capture: ["out:self", "out:seed", "out:arr", "out:n"]
+cases:
+  - {}
+  - {seed: {s: 0xFFFFFFFF}, role: 0, count: 1, n: {c: 0}, context: 0}
