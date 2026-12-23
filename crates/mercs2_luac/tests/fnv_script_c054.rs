@@ -355,7 +355,7 @@ fn tstring(b: &[u8]) -> Vec<u8> {
 // 0x8697E0 luaH_getnum (ltable.c, public)
 
 /// `0x008697E0` `luaH_getnum`: the value the vendored `luaH_getnum` finds for an integer key, as the exe's pointer says it:
-/// an array slot, a node, or the nil object (a dead key, a nil array slot and an absent key are told apart).
+/// a slot (of the array part or a node, with its value or nil) or the nil object of an absent key.
 #[test]
 fn fn_008697e0_luah_getnum() {
     let v = load(include_str!("fn_vectors/008697e0.vec"), "0x008697e0");
@@ -449,7 +449,11 @@ fn getn_check(c: &Case, dummy: bool, tab_i: usize, arr_i: usize, nodes_i: Option
     // SAFETY: a live state; the table stays on its stack.
     let got = unsafe {
         let mut w = World::new(&none);
-        let t = build_table(st.0, &content(tab, arr, nodes, dummy), &mut w);
+        let content = content(tab, arr, nodes, dummy);
+        let t = build_table(st.0, &content, &mut w);
+        // the border depends on the layout: the table must be the case's, not one a rehash made
+        let made = t as *const VTable;
+        assert_eq!(((*made).sizearray as u32, vendored_nodes(st.0, made)), (content.sizearray, content.nrec), "case {}", c.index);
         luaH_getn(t)
     };
     verdict(&format!("sizearray {}", word_at(tab, 0x1c)), c.output_u32(0) as i32, got)
@@ -513,6 +517,8 @@ fn fn_0086a090_luat_gettmbyobj() {
         let strs = |w: u32| words.iter().position(|x| *x == w).map(|i| texts[i].clone());
         let want = exe_found(c.output_u32(0), 0, &[], word_at(mt, 0x10), nodes);
         let tag = word_at(o, 4);
+        // the metatable word of the table or userdata
+        let has_mt = word_at(&c.inputs[4], 8) != 0;
         let st = State::new();
         // SAFETY: a live state inside the calls; every object stays on its stack.
         let got = unsafe {
@@ -525,14 +531,18 @@ fn fn_0086a090_luat_gettmbyobj() {
                 5 => {
                     lua_createtable(l, 0, 0);
                     obj_idx = lua_gettop(l);
-                    lua_pushvalue(l, mt_idx);
-                    lua_setmetatable(l, obj_idx);
+                    if has_mt {
+                        lua_pushvalue(l, mt_idx);
+                        lua_setmetatable(l, obj_idx);
+                    }
                 }
                 7 => {
                     lua_newuserdata(l, 4);
                     obj_idx = lua_gettop(l);
-                    lua_pushvalue(l, mt_idx);
-                    lua_setmetatable(l, obj_idx);
+                    if has_mt {
+                        lua_pushvalue(l, mt_idx);
+                        lua_setmetatable(l, obj_idx);
+                    }
                 }
                 3 | 4 => {
                     push_value(l, &mut w, tag, if tag == 3 { 0x3f800000 } else { words[0] });
@@ -557,8 +567,9 @@ fn fn_0086a090_luat_gettmbyobj() {
 // 0x86A040 luaT_init
 
 /// `0x0086A040` `luaT_init` (`ltm.c:33`): the exe names, in order, the strings `luaS_newlstr` is asked for (recorded stub), puts the
-/// answer of each in `G->tmname[i]` and sets the fixed bit of each string; the vendored state's `tmname[i]` must be the string
-/// with that name, which Lua sees as the key `luaT_gettmbyobj` looks up in a metatable for event `i`.
+/// answer of each in `G->tmname[i]` and sets the fixed bit of each string. The vendored state's `tmname[i]` must be the string
+/// with that name, which Lua sees as the key `luaT_gettmbyobj` looks up in a metatable for event `i`, and the vendored string of
+/// each name must have the `marked` byte the exe leaves.
 #[test]
 fn fn_0086a040_luat_init() {
     let v = load(include_str!("fn_vectors/0086a040.vec"), "0x0086a040");
@@ -575,10 +586,15 @@ fn fn_0086a040_luat_init() {
             let len = args[2].0 as usize;
             let name = text(&args[1].1);
             assert_eq!(name.len(), len, "the length the exe passes is the name's");
-            assert_eq!(word_at(g, 0xa0 + 4 * i), ts, "G->tmname[{i}] holds the string the call answered");
+            assert_eq!(word_at(g, 0xa0 + 4 * i), ts + 0x10 * i as u32, "G->tmname[{i}] holds the string the call answered");
             names.push(name);
         }
-        assert_eq!(c.outputs[2][5], 0x20, "the fixed bit is set on the string's marked byte");
+        // the 17 strings are white (0x01) on entry; nothing but the fixed bit is added, to their `marked` bytes only
+        let mut marked = c.inputs[2].clone();
+        for i in 0..17 {
+            marked[0x10 * i + 5] |= 0x20;
+        }
+        assert_eq!(c.outputs[2], marked, "the fixed bit is set on each string's marked byte");
         let st = State::new();
         // SAFETY: a live state; the metatable and the object stay on its stack.
         unsafe {
@@ -600,6 +616,8 @@ fn fn_0086a040_luat_init() {
             for (i, name) in names.iter().enumerate() {
                 let got = port_found(luaT_gettmbyobj(l, &tv, i as c_int));
                 assert_eq!(got, Found::Slot(3, (i as f32).to_bits()), "event {i} is looked up under the name {name}");
+                let string = luaS_newlstr(l, name.as_ptr().cast(), name.len()).cast::<u8>();
+                assert_eq!(*string.add(MARKED), c.outputs[2][0x10 * i + 5], "the marked byte of {name}");
             }
         }
     }
@@ -608,8 +626,11 @@ fn fn_0086a040_luat_init() {
 // ---------------------------------------------------------------------------------------------------------------------
 // The allocator of a vendored state, recorded
 
+/// One allocator call: `(osize, nsize, block in, block out)`.
+type Alloc = (usize, usize, usize, usize);
+
 thread_local! {
-    static ALLOC_LOG: std::cell::RefCell<Option<Vec<(usize, usize)>>> = const { std::cell::RefCell::new(None) };
+    static ALLOC_LOG: std::cell::RefCell<Option<Vec<Alloc>>> = const { std::cell::RefCell::new(None) };
 }
 
 extern "C" {
@@ -617,19 +638,21 @@ extern "C" {
     fn free(p: *mut c_void);
 }
 
-/// A `lua_Alloc` that behaves as `realloc`/`free` and, while `ALLOC_LOG` holds a vector, records `(osize, nsize)` of each call.
+/// A `lua_Alloc` that behaves as `realloc`/`free` and, while `ALLOC_LOG` holds a vector, records each call.
 unsafe extern "C-unwind" fn logging_alloc(_ud: *mut c_void, ptr: *mut c_void, osize: usize, nsize: usize) -> *mut c_void {
-    ALLOC_LOG.with(|l| {
-        if let Some(v) = l.borrow_mut().as_mut() {
-            v.push((osize, nsize));
-        }
-    });
-    if nsize == 0 {
+    let block = ptr as usize;
+    let out = if nsize == 0 {
         free(ptr);
         std::ptr::null_mut()
     } else {
         realloc(ptr, nsize)
-    }
+    };
+    ALLOC_LOG.with(|l| {
+        if let Some(v) = l.borrow_mut().as_mut() {
+            v.push((osize, nsize, block, out as usize));
+        }
+    });
+    out
 }
 
 /// A vendored state whose allocator is `logging_alloc`.
@@ -650,7 +673,7 @@ impl Drop for LoggedState {
 }
 
 /// Run `f` with the allocator log on and return what it recorded.
-fn record<R>(f: impl FnOnce() -> R) -> (R, Vec<(usize, usize)>) {
+fn record<R>(f: impl FnOnce() -> R) -> (R, Vec<Alloc>) {
     ALLOC_LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
     let r = f();
     let log = ALLOC_LOG.with(|l| l.borrow_mut().take()).unwrap_or_default();
@@ -675,30 +698,39 @@ fn vendored_sizes() -> (usize, usize, usize) {
 // ---------------------------------------------------------------------------------------------------------------------
 // 0x869670 luaH_free
 
+/// Which of a table's blocks a free names.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Block {
+    Nodes,
+    Array,
+    Table,
+}
+
 /// What the vendored `luaH_free` releases for a table of `narr` array slots and `1 << lsize` nodes (or the dummy node vector):
-/// the `(osize / element size)` of each call that frees (`nsize == 0`), in order: node vector, array, table. The table is
-/// dropped and a full collection frees it through `luaH_free` (`lgc.c freeobj`).
-fn vendored_free_counts(narr: u32, lsize: u32, dummy: bool) -> Vec<usize> {
+/// per call that frees (`nsize == 0`), in order, which of the table's blocks it names and its `osize / element size`. The
+/// table is dropped and a full collection frees it through `luaH_free` (`lgc.c freeobj`).
+fn vendored_frees(narr: u32, lsize: u32, dummy: bool) -> Vec<(Block, usize)> {
     let (node, tv, table) = vendored_sizes();
     let st = LoggedState::new();
-    // SAFETY: a live state; the table is created, dropped and collected.
-    let (_, log) = unsafe {
+    // SAFETY: a live state; the table is read while referenced, then dropped and collected.
+    let (blocks, log) = unsafe {
         let l = st.0;
         lua_gc(l, LUA_GCCOLLECT, 0);
         lua_createtable(l, narr as c_int, if dummy { 0 } else { 1 << lsize });
+        let t = lua_topointer(l, -1) as *const VTable;
+        let blocks = [(Block::Nodes, (*t).node as usize, node), (Block::Array, (*t).array as usize, tv), (Block::Table, t as usize, table)];
         lua_settop(l, 0);
-        record(|| lua_gc(l, LUA_GCCOLLECT, 0))
+        (blocks, record(|| lua_gc(l, LUA_GCCOLLECT, 0)).1)
     };
-    let frees: Vec<usize> = log.iter().filter(|x| x.1 == 0).map(|x| x.0).collect();
-    let mut out = Vec::new();
-    let mut it = frees.iter();
-    if !dummy {
-        out.push(it.next().expect("the node vector is freed") / node);
-    }
-    out.push(it.next().expect("the array is freed") / tv);
-    out.push(it.next().expect("the table is freed") / table);
-    assert!(it.next().is_none(), "nothing else is freed: {frees:?}");
-    out
+    log.iter()
+        .filter(|x| x.1 == 0)
+        .map(|x| {
+            // a NULL array (no slots) is still passed to the allocator
+            let (what, _, unit) = *blocks.iter().find(|b| b.1 == x.2).unwrap_or_else(|| panic!("a free of another block: {x:?}"));
+            assert_eq!(x.0 % unit, 0, "whole elements of {what:?}");
+            (what, x.0 / unit)
+        })
+        .collect()
 }
 
 fn free_check(c: &Case, dummy: bool) -> Result<(), String> {
@@ -706,22 +738,28 @@ fn free_check(c: &Case, dummy: bool) -> Result<(), String> {
     let tab = &c.inputs[1];
     let (lsize, sizearray) = (tab[7] as u32, word_at(tab, 0x1c));
     assert!(lsize <= 6 && sizearray <= 128, "case {}: 2^{lsize} nodes and {sizearray} slots are past the spec's sizes", c.index);
+    // the table is the first buffer of the case (ESI; `L` is a plain word), at POOL_BASE + 0x100
+    let (table_at, array_at, nodes_at) = (0x0E00_0100, word_at(tab, 0xc), word_at(tab, 0x10));
     let mut want = Vec::new();
     for (i, (_, a)) in rec.iter().enumerate() {
-        let (osize, nsize) = (a[2].0 as usize, a[3].0);
+        let (block, osize, nsize) = (a[1].0, a[2].0 as usize, a[3].0);
         assert_eq!(nsize, 0, "call {i} frees");
         assert_eq!(a[0].0, 0x1234, "call {i} passes the case's L");
-        want.push(osize);
+        // the exe's element sizes: a node 20 bytes, a TValue 8, a table 32
+        let (what, unit) = match block {
+            b if b == table_at => (Block::Table, 0x20),
+            b if b == array_at => (Block::Array, 8),
+            b if b == nodes_at => (Block::Nodes, 20),
+            b => return Err(format!("call {i} frees {b:#x}, no block of the case")),
+        };
+        assert_eq!(osize % unit, 0, "call {i}: whole elements");
+        want.push((what, osize / unit));
     }
     let n_calls = if dummy { 2 } else { 3 };
     if rec.len() != n_calls {
         return Err(format!("the exe made {} calls, expected {n_calls}", rec.len()));
     }
-    // the exe's element sizes: a node 20 bytes, a TValue 8, a table 32; the vendored counts in the same units must give the
-    // exe's byte sizes exactly
-    let units: &[usize] = if dummy { &[8, 0x20] } else { &[20, 8, 0x20] };
-    let got: Vec<usize> = vendored_free_counts(sizearray, lsize, dummy).iter().zip(units).map(|(n, u)| n * u).collect();
-    verdict(&format!("lsize {lsize} sizearray {sizearray}"), want, got)
+    verdict(&format!("lsize {lsize} sizearray {sizearray}"), want, vendored_frees(sizearray, lsize, dummy))
 }
 
 #[test]
@@ -834,12 +872,29 @@ fn new_check(c: &Case) -> Result<(), String> {
     // SAFETY: a live state; the new table is read before anything else runs, and freed with the state.
     unsafe {
         let l = st.0;
-        let (t, log) = record(|| luaH_new(l, narray as c_int, nhash as c_int));
+        // the shared dummy node (read first: `vendored_dummy` makes a table of its own)
+        let dummy = vendored_dummy(l) as usize;
+        // the newest collectable object before the call: the head of `rootgc`
+        lua_createtable(l, 0, 0);
+        let before = lua_topointer(l, -1) as *const VTable;
+        let (made, log) = record(|| luaH_new(l, narray as c_int, nhash as c_int));
         let port_calls: Vec<(usize, usize)> = log.iter().zip([table, tv, node]).map(|(x, u)| (x.0, x.1 / u)).collect();
         verdict("allocator calls (table, array, nodes)", exe_calls, port_calls)?;
-        let t = &*t;
+        let t = &*made;
+        // the exe's blocks are the stub's answers: the table first, then the array (NULL for no slots), then the nodes
+        let (table_at, array_at, nodes_at) = (0x0E00_03C0, if narray == 0 { 0 } else { 0x0E00_0500 }, 0x0E00_0700);
+        verdict("the returned table is the first block", c.output_u32(0), table_at)?;
+        verdict("the answer is that block", made as usize, log[0].3)?;
+        verdict("rootgc is the table", word_at(&c.outputs[1], 0x1c), table_at)?;
+        verdict("next is the old rootgc", (word_at(tb, 0), t.next as usize), (word_at(&c.inputs[3], 0x1c), before as usize))?;
+        verdict("array is the second block", (word_at(tb, 0xc), t.array as usize), (array_at, log[1].3))?;
+        let port_nodes = if nhash == 0 { dummy } else { log[2].3 };
+        verdict("node vector", (word_at(tb, 0x10), t.node as usize), (if nhash == 0 { 0xB92294 } else { nodes_at }, port_nodes))?;
+        lua_createtable(l, 0, 0);
+        verdict("the next object links to the table", (*(lua_topointer(l, -1) as *const VTable)).next, made.cast::<c_void>())?;
         verdict("type", tb[4], t.tt)?;
-        verdict("white", tb[5] != 0 && tb[5] & BLACK == 0, t.marked != 0 && t.marked & BLACK == 0)?;
+        verdict("marked", tb[5], t.marked)?;
+        verdict("lsizenode", tb[7], t.lsizenode)?;
         verdict("flags", tb[6], t.flags)?;
         verdict("metatable", word_at(tb, 8) == 0, t.metatable.is_null())?;
         verdict("sizearray", word_at(tb, 0x1c), t.sizearray as u32)?;
@@ -1005,7 +1060,7 @@ fn fstring_check(c: &Case) -> Result<Vec<u32>, String> {
         let got = vendored_fstring(l, fmt, a1, a2);
         verdict("values left on the stack", slots, (lua_gettop(l) - before) as u32)?;
         verdict("the returned chars are those of the first slot", ret, word_at(stk, 0) + 0x10)?;
-        verdict(&format!("format {fmt:?}"), String::from_utf8_lossy(&joined), String::from_utf8_lossy(&got))?;
+        verdict(&format!("format {fmt:?}"), joined, got)?;
     }
     Ok(grows)
 }
@@ -1045,7 +1100,8 @@ fn fn_00869ec0_pointer_format_known_difference() {
 
 /// The stack check of the same pushes with `stack_last - top == 8`, the boundary: the exe asks for `2 * stacksize` slots
 /// (`stacksize + 1` below 1) at every push, the rule of `luaD_growstack` for one slot (`ldo.c`), and the pieces still are
-/// the vendored string.
+/// the vendored string. At the case of a fresh state's stack size (45) the vendored function is run at the same boundary and
+/// its allocator is asked for the stack of as many slots.
 #[test]
 fn fn_00869ec0_grow_luao_pushvfstring_stack_check() {
     let v = load(include_str!("fn_vectors/00869ec0_grow.vec"), "0x00869ec0");
@@ -1057,6 +1113,22 @@ fn fn_00869ec0_grow_luao_pushvfstring_stack_check() {
         verdict("sizes asked", grows, vec![if size < 1 { size + 1 } else { 2 * size }; pushes])
     });
     assert_eq!(n, v.cases.len());
+
+    // a fresh state's stack: 45 `TValue`s, `stack_last` at slot 39; with 37 values pushed one slot is free
+    let fresh = v.cases.iter().find(|c| word_at(&c.inputs[0], 0x2c) == 45).expect("a case with the fresh stack size");
+    let asked = fstring_check(fresh).expect("the case agrees")[0] as usize;
+    let st = LoggedState::new();
+    // SAFETY: a live state; the pushes stay inside the stack.
+    let log = unsafe {
+        for _ in 0..37 {
+            lua_pushnil(st.0);
+        }
+        record(|| vendored_fstring(st.0, poked(fresh.input_u32(1)), 0, 0)).1
+    };
+    let tvalue = std::mem::size_of::<Tv>();
+    let stacks: Vec<usize> = log.iter().filter(|x| x.0 == 45 * tvalue).map(|x| x.1).collect();
+    // `luaD_reallocstack` allocates the slots asked for, one more and EXTRA_STACK (5)
+    assert_eq!(stacks, [(asked + 1 + 5) * tvalue], "the vendored function grows the stack to the size the exe asks");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1071,6 +1143,8 @@ fn fn_008694b0_rehash() {
         let (tab, ek, arr, nodes) = (&c.inputs[0], &c.inputs[2], &c.inputs[3], &c.inputs[4]);
         let rec = calls(&c.outputs[0], &[&[0; 4]]);
         let [(_, ref a)] = rec[..] else { return Err(format!("{} resize calls", rec.len())) };
+        // the case's table (EAX, its first buffer) and L
+        verdict("resize is given the table and L", (a[0].0, a[1].0), (0x0E00_0100, 0x1234))?;
         let (nasize, nhsize) = (a[2].0, a[3].0);
         assert!(nasize <= 64 && nhsize <= 64, "case {}: sizes {nasize}, {nhsize} are past the spec's", c.index);
         let sizearray = word_at(tab, 0x1c);
@@ -1193,8 +1267,52 @@ unsafe fn build_insert(l: *mut lua_State, i: &Insert) -> Built {
         (*t).lastfree = node.add(free as usize / 20);
     }
     (*t).flags = i.tab[6];
-    (*t).marked = if i.tab[5] == 0 { (*t).marked } else { i.tab[5] };
+    (*t).marked = i.tab[5];
     b
+}
+
+/// A black table that has just had a white string stored in it (the write barrier puts it at the head of `grayagain`), left on
+/// the stack. Its `gclist` then names the head before it.
+unsafe fn barriered_table(l: *mut lua_State, name: &[u8]) -> *mut VTable {
+    lua_createtable(l, 0, 1);
+    let t = lua_topointer(l, -1) as *mut VTable;
+    (*t).marked = BLACK;
+    lua_pushboolean(l, 1);
+    lua_pushlstring(l, name.as_ptr().cast(), name.len());
+    lua_rawset(l, -3);
+    assert_eq!((*t).marked & BLACK, 0, "the barrier ran");
+    t
+}
+
+/// The write barrier of an insertion: run `insert` on `b` between two barriered tables, so that the chain of `grayagain` shows
+/// whether `b` was put on it. The exe's side: on the barrier, `t->gclist` is the old head, `G->grayagain` is the table (at
+/// `table_address`) and nothing else of `G` changes; without it, both are as before.
+unsafe fn with_barrier_check(
+    l: *mut lua_State,
+    b: &Built,
+    (tab_in, tab_out): (&[u8], &[u8]),
+    (g_in, g_out): (&[u8], &[u8]),
+    table_address: u32,
+    insert: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let exe_barrier = tab_in[5] & BLACK != 0 && tab_out[5] & BLACK == 0;
+    let mut g_want = g_in.to_vec();
+    let mut gclist_want = word_at(tab_in, 0x18);
+    if exe_barrier {
+        g_want[0x28..0x2c].copy_from_slice(&table_address.to_le_bytes());
+        gclist_want = word_at(g_in, 0x28);
+    }
+    verdict("G", g_want.as_slice(), g_out)?;
+    verdict("gclist", gclist_want, word_at(tab_out, 0x18))?;
+    let untouched = std::ptr::without_provenance_mut::<c_void>(8);
+    let first = barriered_table(l, b"first");
+    (*b.t).gclist = untouched;
+    // the helper leaves tables on the stack: keep the insertion's table as it was found
+    insert()?;
+    let last = barriered_table(l, b"last");
+    let (want_gclist, want_head) = if exe_barrier { (first.cast::<c_void>(), b.t) } else { (untouched, first) };
+    verdict("vendored gclist", want_gclist, (*b.t).gclist)?;
+    verdict("vendored grayagain head", want_head.cast::<c_void>(), (*last).gclist)
 }
 
 /// The slot an insertion returned: node `.1` of the node vector or slot `.1` of the array part.
@@ -1229,7 +1347,7 @@ unsafe fn same_table(i: &Insert, b: &Built, tab_out: &[u8], nodes_out: &[u8]) ->
     let t = &*b.t;
     let base = word_at(i.tab, 0x10);
     let ks_address = i.ks.map_or(0, |k| k.1);
-    verdict("black", tab_out[5] & BLACK, t.marked & BLACK)?;
+    verdict("marked", tab_out[5], t.marked)?;
     if b.dummy {
         return Ok(());
     }
@@ -1284,7 +1402,7 @@ unsafe fn refused_message(tag: u32, word: u32) -> String {
 }
 
 /// `0x00869950` `luaH_set` (`ltable.c:503`): the slot returned, the flags, the table left behind (every node, `lastfree`,
-/// the black bit of the write barrier) and the two refused keys' messages.
+/// `marked`), the write barrier's `gclist` and `grayagain`, and the two refused keys' messages.
 #[test]
 fn fn_00869950_luah_set() {
     let v = load(include_str!("fn_vectors/00869950.vec"), "0x00869950");
@@ -1304,10 +1422,13 @@ fn fn_00869950_luah_set() {
             let l = st.0;
             let b = build_insert(l, &i);
             let tv = insert_key(&b, word_at(l_block, 0), key);
-            let got = luaH_set(l, b.t, &tv);
-            verdict("slot", exe_place(c.output_u32(0), tab), port_place(got, b.t))?;
-            verdict("flags", c.outputs[1][6], (*b.t).flags)?;
-            same_table(&i, &b, &c.outputs[1], &c.outputs[2])
+            // the table is the case's first buffer (EAX), at POOL_BASE + 0x100
+            with_barrier_check(l, &b, (tab, &c.outputs[1]), (&c.inputs[4], &c.outputs[3]), 0x0E00_0100, || {
+                let got = luaH_set(l, b.t, &tv);
+                verdict("slot", exe_place(c.output_u32(0), tab), port_place(got, b.t))?;
+                verdict("flags", c.outputs[1][6], (*b.t).flags)?;
+                same_table(&i, &b, &c.outputs[1], &c.outputs[2])
+            })
         }
     });
     assert_eq!(n, v.cases.len());
@@ -1353,13 +1474,19 @@ fn fn_008696e0_newkey() {
             let b = build_insert(l, &i);
             let tv = insert_key(&b, ks_address, key);
             if rec.is_empty() {
-                let got = luaH_set(l, b.t, &tv);
-                verdict("slot", exe_place(c.output_u32(0), tab), port_place(got, b.t))?;
-                return same_table(&i, &b, &c.outputs[1], &c.outputs[2]);
+                // the table is the case's second buffer, after L's
+                return with_barrier_check(l, &b, (tab, &c.outputs[1]), (&c.inputs[4], &c.outputs[3]), 0x0E00_0220, || {
+                    let got = luaH_set(l, b.t, &tv);
+                    verdict("slot", exe_place(c.output_u32(0), tab), port_place(got, b.t))?;
+                    same_table(&i, &b, &c.outputs[1], &c.outputs[2])
+                });
             }
             let stubs: Vec<u32> = rec.iter().map(|r| r.0).collect();
             verdict("calls (rehash, then luaH_set)", stubs, vec![0, 1])?;
-            verdict("rehash is given the table and key", (rec[0].1[0].0, rec[0].1[2].0), (rec[1].1[0].0, rec[1].1[1].0))?;
+            // the case's own L, table and key: its three first buffers
+            let (l_at, table_at, key_at) = (0x0E00_0100, 0x0E00_0220, 0x0E00_0340);
+            verdict("rehash(t, L, key)", [rec[0].1[0].0, rec[0].1[1].0, rec[0].1[2].0], [table_at, l_at, key_at])?;
+            verdict("luaH_set(t, key, L)", [rec[1].1[0].0, rec[1].1[1].0, rec[1].1[2].0], [table_at, key_at, l_at])?;
             verdict("the answer of luaH_set", c.output_u32(0), 0x12345678)?;
             let before = ((*b.t).node, (*b.t).sizearray);
             let got = luaH_set(l, b.t, &tv);
