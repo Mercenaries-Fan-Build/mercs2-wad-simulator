@@ -2357,12 +2357,15 @@ mod world_listeners_scenes {
         }
         let mut w = HavokWorld::default();
         let mut blocks: Vec<(usize, usize)> = (0..6).map(|i| (i, block_at(&mut w, i))).collect();
-        let mut actors = [human(&mut w), human(&mut w)];
+        // one counter, so the two have system groups of their own and collide with each other
+        let mut counter = 1;
+        let mut actors = [(); 2].map(|()| HumanPhysicsActor::activate(&mut w, &record(CHRIS), Vec3::ZERO, &mut counter));
         for (k, a) in actors.iter_mut().enumerate() {
-            a.set_position(&mut w, Vec3::new(0.0, 0.02, 2.0 * k as f32 - 1.0), &mut NoListener);
+            a.set_position(&mut w, Vec3::new(0.0, 0.02, 0.84 * k as f32 - 0.42), &mut NoListener);
             assert!(w.add_phantom(a.phantom(), &mut NoListener));
         }
         let (mut next, mut freed, mut reused, mut listed_removals, mut empty_passes, mut most) = (6, Vec::new(), 0, 0, 0, 0);
+        let mut phantom_passes = 0;
         for step in 0..600 {
             let x = 0.1 * step as f32;
             // the blocks ahead, none for 12 m to 24 m
@@ -2386,8 +2389,8 @@ mod world_listeners_scenes {
             }
             let [a, b] = &mut actors;
             let mut humans = [
-                HumanMove { actor: a, from: None, target: Vec3::new(x, -0.05, -1.0), gravity: 16.5, floor: None, on_body: false },
-                HumanMove { actor: b, from: None, target: Vec3::new(x, -0.05, 1.0), gravity: 16.5, floor: None, on_body: false },
+                HumanMove { actor: a, from: None, target: Vec3::new(x, -0.05, -0.42), gravity: 16.5, floor: None, on_body: false },
+                HumanMove { actor: b, from: None, target: Vec3::new(x, -0.05, 0.42), gravity: 16.5, floor: None, on_body: false },
             ];
             let (_, refused) = character_pass(&mut w, &mut humans, 1.0 / 60.0, &mut NoListener);
             assert!(refused.is_empty(), "step {step}: {refused:?}");
@@ -2405,8 +2408,17 @@ mod world_listeners_scenes {
                 assert!(p.bodies.iter().all(|e| blocks.iter().any(|&(_, b)| b == *e)), "step {step}: a removed body is listed");
             }
             assert!(blocks.iter().all(|&(_, e)| block(&w, e).map_or(0, |b| b.len()) <= 2), "step {step}: a block's array grew");
+            // each character's phantom holds the other's listener exactly when the other lists it
+            for (me, other) in [(0, 1), (1, 0)] {
+                let lists = actors[other].proxy.phantoms.contains(&actors[me].phantom());
+                let holds: &[u32] = &w.phantom(actors[me].phantom()).phantom_listeners;
+                let want = if lists { vec![actors[other].proxy.listener_id()] } else { Vec::new() };
+                assert_eq!(holds, &want[..], "step {step}: the phantom of character {me}");
+                phantom_passes += usize::from(lists);
+            }
         }
         assert!(listed_removals > 10 && reused > 10 && empty_passes > 20 && most >= 2, "removed while listed {listed_removals}, reused {reused}, empty {empty_passes}, most {most}");
+        assert!(phantom_passes > 20, "phantom listed in {phantom_passes} passes");
         let ids: Vec<u32> = actors.iter().map(|a| a.proxy.listener_id()).collect();
         for a in actors {
             assert!(w.remove_phantom(a.phantom(), &mut NoListener));
