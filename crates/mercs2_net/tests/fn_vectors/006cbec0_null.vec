@@ -3,8 +3,8 @@
 # image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
 # image_layout: pe
 # function: 0x006cbec0
-# name: network manager controller input, 0x6CBEC0 (Session::controller_input)
-# spec_sha256: e5402c2f7f42070494beacbdb294159afeeabe1e3c611f14fb09c0af45d6076b
+# name: network manager controller input, 0x6CBEC0 (Session::controller_input), no node, the box answering 0
+# spec_sha256: 06ef1e6e9923491279a72c04764c96b7d57b407c9327bfd8279c16d973131c02
 # convention: thiscall
 # pops: 8
 # fpu_cw: 0x027f
