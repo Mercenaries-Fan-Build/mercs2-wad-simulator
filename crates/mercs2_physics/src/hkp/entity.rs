@@ -97,6 +97,12 @@ pub struct RigidBody {
     /// `+0x1F0` the contact listeners; their number (`+0x1F4`) decides whether a new point's impulse
     /// is seeded at once (none on either body) or by the deferred pass.
     pub contact_listeners: Vec<Box<dyn ContactListener>>,
+    /// The second array of the listener block at `+0xCC` (data `+8`, u16 count `+0xC`, u16 capacity word `+0xE`):
+    /// the entity listeners, each named by the word the exe stores (the listener object's address; here the id its
+    /// owner gives it), 0 an emptied slot. `None` until the first add or removal allocates the block. The port's
+    /// registrants are the character proxies ([`super::HavokWorld::register_proxy`]); the block's first array (the
+    /// activation listeners) and the game's link in this one are the engine's `EntityListener`.
+    pub entity_listeners: Option<Vec<u32>>,
     /// `+0x98` constraintsMaster: the constraints this body owns in its island, sorted by
     /// `FUN_008E1030`'s key (the island step walks them in this order, `FUN_008FD040` 0x8FD338).
     pub(crate) constraints_master: Vec<ConstraintRef>,
@@ -200,6 +206,7 @@ impl RigidBody {
             uid,
             process_contact_callback_delay,
             contact_listeners: Vec::new(),
+            entity_listeners: None,
             constraints_master: Vec::new(),
             constraints_slave: Vec::new(),
             actions: Vec::new(),
@@ -210,6 +217,41 @@ impl RigidBody {
             properties: Vec::new(),
             saved_motion: None,
             saved_quality: 0,
+        }
+    }
+
+    /// addEntityListener `0x8DDDD0(listener)` (`thiscall`, `ret 4`), and `0x42CC60` (`eax` = the entity, a SecuROM
+    /// slot to a copy of the same code): allocates the `+0xCC` block when there is none, then puts the listener in the
+    /// first emptied slot, or appends it when there is none (the array grows through `0x894830`; the `Vec` grows
+    /// itself).
+    pub fn add_entity_listener(&mut self, listener: u32) {
+        let array = self.entity_listeners.get_or_insert_with(Vec::new);
+        match array.iter().position(|l| *l == 0) {
+            Some(i) => array[i] = listener,
+            None => array.push(listener),
+        }
+    }
+
+    /// removeEntityListener `0x8DDEB0(listener)` (`thiscall`, `ret 4`, through the SecuROM slot `0x244F9F4`), and
+    /// `0x42CD40` (`eax` = the entity, a slot to a copy of the same code): allocates the `+0xCC` block when there is
+    /// none, then writes 0 over the first slot that holds the listener, the count unchanged. For a listener that is not
+    /// there the exe writes 0 to the word before the array (`data[-1]`), which is outside the array and is left out.
+    pub fn remove_entity_listener(&mut self, listener: u32) {
+        let array = self.entity_listeners.get_or_insert_with(Vec::new);
+        if let Some(slot) = array.iter_mut().find(|l| **l == listener) {
+            *slot = 0;
+        }
+    }
+
+    /// The walk the entity broadcasts share: `0x8F4930` (entity added, slot `+4`), `0x8F49E0` (removed, slot `+8`, at
+    /// `0x8F49EF`), `0x8F4C20` (shape set, slot `+0xC`) and `0x8F4CD0` (deleted, slot `+0x10`, from the destructor
+    /// `0x8DE450`): from the last entry to the first, each that is not 0 is a listener whose slot is called with the
+    /// entity; `call` stands for that call.
+    pub fn each_entity_listener(&self, mut call: impl FnMut(u32)) {
+        for listener in self.entity_listeners.iter().flatten().rev() {
+            if *listener != 0 {
+                call(*listener);
+            }
         }
     }
 
@@ -573,5 +615,189 @@ mod fn_vectors_world_ops {
             }
         }
         assert!(kinds.iter().all(|&k| k >= 1) && kinds[0] > 40, "{kinds:?}");
+    }
+}
+
+/// The exe's runs of the entity's listener block at `+0xCC`.
+#[cfg(test)]
+mod fn_vectors_listeners_g1 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The array slots every case's buffer holds; no count is read past them.
+    const SLOTS: usize = 8;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> usize {
+        usize::from(u16::from_le_bytes([b[off], b[off + 1]]))
+    }
+
+    fn load(text: &'static str, function: &str, least: usize) -> (Vectors, Vec<Case>) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let cases = v.cases.clone();
+        assert!(cases.len() >= least, "{} rows", cases.len());
+        for c in &cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        (v, cases)
+    }
+
+    fn body() -> RigidBody {
+        let motion = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+        RigidBody::new(motion, Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 0.3, restitution: 0.0 }, 1, 0)
+    }
+
+    /// The block's array of a case: `None` when the block pointer was null (the harness gives it no buffer).
+    fn block(c: &Case, blk: usize, arr: usize, data_at: usize) -> Option<Vec<u32>> {
+        if c.inputs[blk].is_empty() {
+            return None;
+        }
+        let count = half(&c.inputs[blk], 0xC);
+        assert!(count <= SLOTS, "case {}: count {count}", c.index);
+        Some((0..count).map(|k| word(&c.inputs[arr], data_at + 4 * k)).collect())
+    }
+
+    /// Inputs: [0] = the entity (0xD0), [1] = the listener, [2] = the block (16), [3] = the array buffer; outputs: the
+    /// entity, the block, the array and the block the pool hands out. Every word of the first three is compared. Where the
+    /// exe allocates the block (a null `+0xCC`) the array it then grows is in its allocator's memory, so only the count of
+    /// the new block is compared.
+    fn add_rows(text: &'static str, function: &str, allocating: usize) {
+        let (mut reused, mut appended, mut allocated) = (0, 0, 0);
+        for c in load(text, function, 60).1 {
+            let mut b = body();
+            b.entity_listeners = block(&c, 2, 3, 0);
+            let before = b.entity_listeners.clone();
+            b.add_entity_listener(word(&c.inputs[1], 0));
+            let after = b.entity_listeners.expect("the block is there after an add");
+            match before {
+                None => {
+                    assert_ne!(word(&c.outputs[0], 0xCC), 0, "case {} the block is allocated", c.index);
+                    assert_eq!(half(&c.outputs[3], 0xC), after.len(), "case {} the new block's count", c.index);
+                    assert_eq!(word(&c.outputs[3], 4), 0x8000_0000, "case {} the first array is empty", c.index);
+                    allocated += 1;
+                }
+                Some(before) => {
+                    reused += usize::from(after.len() == before.len());
+                    appended += usize::from(after.len() == before.len() + 1);
+                    assert_eq!(c.outputs[0], c.inputs[0], "case {} the entity", c.index);
+                    let mut blk = c.inputs[2].clone();
+                    blk[0xC..0xE].copy_from_slice(&(after.len() as u16).to_le_bytes());
+                    // the data word is an address: the same buffer before and after
+                    assert_eq!(c.outputs[1], blk, "case {} the block", c.index);
+                    let mut arr = c.inputs[3].clone();
+                    for (k, l) in after.iter().enumerate() {
+                        arr[4 * k..4 * k + 4].copy_from_slice(&l.to_le_bytes());
+                    }
+                    assert_eq!(c.outputs[2], arr, "case {} the array", c.index);
+                }
+            }
+        }
+        assert!(reused > 0 && appended > 0 && allocated == allocating, "reused {reused}, appended {appended}, allocated {allocated}");
+    }
+
+    /// `0x8DDDD0`, `add_entity_listener`.
+    #[test]
+    fn fn_008dddd0_add_entity_listener() {
+        add_rows(include_str!("../../tests/fn_vectors/008dddd0.vec"), "0x008dddd0", 1);
+    }
+
+    /// `0x42CC60`, the proxy's copy of the same code with the entity in `eax`.
+    #[test]
+    fn fn_0042cc60_add_entity_listener() {
+        add_rows(include_str!("../../tests/fn_vectors/0042cc60.vec"), "0x0042cc60", 0);
+    }
+
+    /// Inputs as [`add_rows`], the array 4 bytes into its buffer. For a listener that is not there the exe writes the word
+    /// before the array, which the port does not hold.
+    fn remove_rows(text: &'static str, function: &str) {
+        let (mut found, mut missed) = (0, 0);
+        for c in load(text, function, 60).1 {
+            let mut b = body();
+            b.entity_listeners = block(&c, 2, 3, 4);
+            let before = b.entity_listeners.clone().expect("every case has a block");
+            let listener = word(&c.inputs[1], 0);
+            b.remove_entity_listener(listener);
+            let after = b.entity_listeners.expect("the block stays");
+            assert_eq!(c.outputs[0], c.inputs[0], "case {} the entity", c.index);
+            assert_eq!(c.outputs[1], c.inputs[2], "case {} the block", c.index);
+            let mut arr = c.inputs[3].clone();
+            for (k, l) in after.iter().enumerate() {
+                arr[4 + 4 * k..8 + 4 * k].copy_from_slice(&l.to_le_bytes());
+            }
+            if before.contains(&listener) {
+                found += 1;
+            } else {
+                arr[0..4].copy_from_slice(&0u32.to_le_bytes());
+                missed += 1;
+            }
+            assert_eq!(c.outputs[2], arr, "case {} the array", c.index);
+        }
+        assert!(found > 10 && missed > 5, "found {found}, missed {missed}");
+    }
+
+    /// `0x8DDEB0`, `remove_entity_listener`.
+    #[test]
+    fn fn_008ddeb0_remove_entity_listener() {
+        remove_rows(include_str!("../../tests/fn_vectors/008ddeb0.vec"), "0x008ddeb0");
+    }
+
+    /// `0x42CD40`, the proxy's copy of the same code with the entity in `eax`.
+    #[test]
+    fn fn_0042cd40_remove_entity_listener() {
+        remove_rows(include_str!("../../tests/fn_vectors/0042cd40.vec"), "0x0042cd40");
+    }
+
+    /// Inputs: [1] = the entity, [2] = the block, [3] = the eight entries; output 2 the calls. Entry `k` of the buffer
+    /// points to the listener object of id `k % 4 + 1`, so a non-null entry is named by that id.
+    fn walk_rows(text: &'static str, function: &str) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut skipped, mut called, mut none) = (0, 0, 0);
+        for (row, c) in v.cases.iter().enumerate() {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let ids: Vec<u32> = (0..SLOTS).map(|k| if word(&c.inputs[3], 4 * k) == 0 { 0 } else { k as u32 % 4 + 1 }).collect();
+            let mut b = body();
+            if !c.inputs[2].is_empty() {
+                let count = half(&c.inputs[2], 0xC);
+                assert!(count <= SLOTS, "case {}: count {count}", c.index);
+                b.entity_listeners = Some(ids[..count].to_vec());
+            }
+            let mut got = Vec::new();
+            b.each_entity_listener(|l| got.push(l));
+            let exe: Vec<u32> = v.calls(row, 2).expect("calls decode").iter().map(|call| word(&call.args[0].bytes, 4)).collect();
+            assert_eq!(got, exe, "case {} the listeners called, in order", c.index);
+            assert_eq!(c.outputs[0], c.inputs[2], "case {} the block is not written", c.index);
+            assert_eq!(c.outputs[1], c.inputs[3], "case {} the entries are not written", c.index);
+            skipped += b.entity_listeners.iter().flatten().filter(|l| **l == 0).count();
+            called += got.len();
+            none += usize::from(got.is_empty());
+        }
+        assert!(v.cases.len() >= 8 && skipped > 0 && called > 0 && none > 0, "rows {}, skipped {skipped}, called {called}, none {none}", v.cases.len());
+    }
+
+    /// `0x8F4930` entity added, slot `+4`.
+    #[test]
+    fn fn_008f4930_each_entity_listener() {
+        walk_rows(include_str!("../../tests/fn_vectors/008f4930.vec"), "0x008f4930");
+    }
+
+    /// `0x8F4C20` shape set, slot `+0xC`.
+    #[test]
+    fn fn_008f4c20_each_entity_listener() {
+        walk_rows(include_str!("../../tests/fn_vectors/008f4c20.vec"), "0x008f4c20");
+    }
+
+    /// `0x8F4CD0` entity deleted, slot `+0x10`.
+    #[test]
+    fn fn_008f4cd0_each_entity_listener() {
+        walk_rows(include_str!("../../tests/fn_vectors/008f4cd0.vec"), "0x008f4cd0");
     }
 }
