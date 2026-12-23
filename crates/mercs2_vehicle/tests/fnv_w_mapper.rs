@@ -86,6 +86,8 @@ mod support {
         pub fn with_relation(tab: &[u8], context: u32) -> Recorder {
             let count = word(tab, 0xC) as usize;
             let buckets = word(tab, 0x14) as usize;
+            // Both counts come from the vectors row and size a list: the specs' table has room for 3 keys and 4 buckets.
+            assert!(count <= 3 && buckets <= 4, "relation counts {count} keys, {buckets} buckets");
             let keys = (0..count).map(|i| word(tab, 0x3C + 4 * i)).collect();
             let slots = (0..buckets).map(|i| word(tab, 0x4C + 4 * i) as i32).collect();
             let values = (0..4).map(|i| word(tab, 0x2C + 4 * i)).collect();
@@ -168,6 +170,8 @@ fn fn_00698680_expire_hint() {
         let mut rec = Recorder::with_relation(&c.inputs[2], word(&c.inputs[1], 0));
         m.expire_hint(&mut rec);
         check_prompt_calls(c, &rec, 0x0069_86D5);
+        // The port item leaves the timer and the key alone, as the exe does.
+        assert_eq!([m.hint_timer.to_bits(), m.hint_key], [word(block, 0), word(block, 4)], "case {}", c.index);
         let mut want = block.clone();
         want[8] = u8::from(m.hint_active);
         assert_eq!(c.outputs[1], want, "case {} hint record", c.index);
@@ -195,6 +199,8 @@ fn fn_006986e0_tick_hint() {
         let mut rec = Recorder::with_relation(&c.inputs[3], word(&c.inputs[2], 0));
         m.tick_hint(dt, &mut rec);
         check_prompt_calls(c, &rec, 0x0069_873E);
+        // The port item leaves the key and the active byte alone (the test set the latter).
+        assert!(m.hint_active && m.hint_key == word(block, 4), "case {}", c.index);
         let mut want = block.clone();
         want[0..4].copy_from_slice(&m.hint_timer.to_bits().to_le_bytes());
         assert_eq!(c.outputs[1], want, "case {} hint record", c.index);
