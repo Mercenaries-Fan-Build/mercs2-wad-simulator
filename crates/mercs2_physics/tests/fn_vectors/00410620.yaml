@@ -1,0 +1,82 @@
+name: "0x410620: one gate row's update"
+# ESI = the row. Returns at once when +0x26 is set, without a PhysicsActor row (0x5857E0, stubbed to 0x00DFE000,
+# whose word is the instance) or without body B's link (0x433690, a slot). Body B's velocities: 0x41D780 / 0x41D840
+# (link +0x38, body +0x1A0 / +0x1B0). The position 0x410D50 is replaced by the case's word at 0x00DFE004 (poke:
+# movss xmm0,[0x00DFE004]; ret), 0x410490 runs as it is. The sounds (0x5FB1F0, 0x5FB2B0) and the event helpers
+# (0x410D10, 0x410BC0, 0x410B80, 0x410CD0) are stubbed and recorded.
+function: 0x00410620
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+poke:
+  - {address: 0x00410D50, bytes: "F30F100504E0DF00C3"}
+stubs:
+  - {name: physics_row, at: 0x005857E0, convention: cdecl, args: [], returns: 0x00DFE000}
+  - {name: unstuck, at: 0x00410D10, convention: cdecl, args: [], returns: 0}
+  - {name: opened, at: 0x00410BC0, convention: cdecl, args: [], returns: 0}
+  - {name: closed, at: 0x00410B80, convention: cdecl, args: [], returns: 0}
+  - {name: stuck, at: 0x00410CD0, convention: cdecl, args: [], returns: 0}
+  - {name: started, at: 0x005FB1F0, convention: stdcall, args: [{name: entity}], returns: 0}
+  - {name: stopped, at: 0x005FB2B0, convention: stdcall, args: [{name: entity}], returns: 0}
+args:
+  - name: row
+    kind: this
+    size: 0x30
+    fill: 0
+    reg: esi
+    fields:
+      - {name: entity, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}
+      - {name: body_b, offset: 0x10, kind: int, min: 101, max: 101, edges: none, default: 101}
+      - {name: kind, offset: 0x18, kind: int, min: 4, max: 7, edges: none, default: 4}
+      - {name: open_target, offset: 0x1C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: closed_target, offset: 0x20, kind: f32, min: -8, max: 8, edges: none}
+      - {name: open, offset: 0x24, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: moving, offset: 0x25, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: done, offset: 0x26, kind: u8, min: 0, max: 0, edges: none}
+      - {name: stuck, offset: 0x27, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: rest, offset: 0x28, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: stuck_at, offset: 0x2C, kind: f32, min: -8, max: 8, edges: none}
+  - {name: pool_row, kind: global, address: 0x00DFE000, size: 8, fields: [{name: instance, offset: 0, kind: ptr, to: inst}, {name: position, offset: 4, kind: f32, min: -8, max: 8, edges: none}]}
+  - {name: inst, kind: heap, size: 0x58, fields: [{name: links, offset: 0x4C, kind: ptr, to: array}, {name: count, offset: 0x50, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: flag, offset: 0x54, kind: int, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: array, kind: heap, size: 4, fields: [{name: l0, offset: 0, kind: ptr, to: link}]}
+  - {name: link, kind: heap, size: 0x64, fields: [{name: body, offset: 0x38, kind: ptr, to: body}, {name: id, offset: 0x60, kind: int, min: 101, max: 101, edges: none, default: 101}]}
+  - name: body
+    kind: heap
+    size: 0x1C0
+    fill: 0
+    fields:
+      - {name: vx, offset: 0x1A0, kind: f32, min: -0.04, max: 0.04, edges: none}
+      - {name: vy, offset: 0x1A4, kind: f32, min: -0.04, max: 0.04, edges: none}
+      - {name: vz, offset: 0x1A8, kind: f32, min: -0.04, max: 0.04, edges: none}
+      - {name: wx, offset: 0x1B0, kind: f32, min: -0.08, max: 0.08, edges: none}
+      - {name: wy, offset: 0x1B4, kind: f32, min: -0.08, max: 0.08, edges: none}
+      - {name: wz, offset: 0x1B8, kind: f32, min: -0.08, max: 0.08, edges: none}
+capture: [this, calls]
+cases:
+  # Done: nothing. Still and was still. Starts to move (each velocity alone). Keeps moving.
+  - {row: {done: 1, moving: 1}}
+  - {row: {kind: 7}}
+  - {body: {vx: 0.06}}
+  - {body: {wz: 0.11}}
+  - {row: {moving: 1}, body: {vx: 1}}
+  # On and just past the two squared thresholds.
+  - {body: {vx: 0.05}}
+  - {body: {wx: 0.1}}
+  - {body: {vy: "nan"}}
+  # Comes to rest at the target (arrived open, arrived closed), short of it (stuck), and with a NaN (stuck).
+  - {row: {kind: 7, moving: 1, open: 1, open_target: -7, closed_target: 0}, pool_row: {position: -6.9}}
+  - {row: {kind: 7, moving: 1, open_target: -7, closed_target: 0}, pool_row: {position: -0.5}}
+  - {row: {kind: 7, moving: 1, open: 1, open_target: -7, closed_target: 0}, pool_row: {position: -3}}
+  - {row: {kind: 7, moving: 1, open: 1, open_target: -7, closed_target: 0}, pool_row: {position: "nan"}}
+  - {row: {kind: 4, moving: 1, open: 1, open_target: 1.5707964, closed_target: 0}, pool_row: {position: 1.5}}
+  - {row: {kind: 4, moving: 1, open_target: 1.5707964, closed_target: 0}, pool_row: {position: 6.2}}
+  # Stuck: moving again far enough (unstuck), not far enough (stays stuck), and at rest (at_rest written).
+  - {row: {kind: 7, stuck: 1, open_target: -7, closed_target: 0, stuck_at: -3}, pool_row: {position: -5}, body: {vy: 1}}
+  - {row: {kind: 7, stuck: 1, open_target: -7, closed_target: 0, stuck_at: -3}, pool_row: {position: -3.1}, body: {vy: 1}}
+  - {row: {kind: 7, stuck: 1, moving: 1, open_target: -7, closed_target: 0, stuck_at: -3}, pool_row: {position: -5}}
+generate: {seed: 4106, count: 250, edges: true}
