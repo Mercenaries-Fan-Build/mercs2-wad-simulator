@@ -723,7 +723,7 @@ fn fn_004efe40_construct_the_manager() {
         let mut poll = chatter.at_ef7c.to_le_bytes().to_vec();
         poll.push(chatter.at_ef80);
         assert_eq!(c.outputs[13], poll, "case {}: +0xEF7C", c.index);
-        assert_eq!(c.outputs[14], chatter.missions, "case {}: +0xF004", c.index);
+        assert_eq!(c.outputs[14], chatter.mission_keys, "case {}: +0xF004", c.index);
         assert_eq!(c.outputs[15][0], chatter.at_f244, "case {}", c.index);
         assert_eq!(c.outputs[15][1], u8::from(chatter.unlocked), "case {}", c.index);
         assert_eq!(c.outputs[15][4..8], chatter.quiet.to_le_bytes(), "case {}", c.index);
@@ -1242,7 +1242,7 @@ fn poll_cleared(v: &Vectors, n: usize, chatter: &Chatter, engine: &Engine) {
         w
     });
     assert_eq!(exe, engine.calls, "case {}: the assets", c.index);
-    assert_eq!(c.outputs[1], chatter.missions, "case {}: +0xF004", c.index);
+    assert_eq!(c.outputs[1], chatter.mission_keys, "case {}: +0xF004", c.index);
     assert_eq!(c.outputs[2], chatter.at_ef7c.to_le_bytes(), "case {}: +0xEF7C", c.index);
     assert_eq!(c.outputs[3][0], chatter.at_f244, "case {}: +0xF244", c.index);
     assert_eq!(c.outputs[3][4..8], chatter.quiet.to_le_bytes(), "case {}: +0xF248", c.index);
@@ -1250,7 +1250,7 @@ fn poll_cleared(v: &Vectors, n: usize, chatter: &Chatter, engine: &Engine) {
 
 /// A manager whose poll members all hold something.
 fn polled() -> Chatter {
-    Chatter { missions: vec![7; 0x200], at_ef7c: 5, at_f244: 3, quiet: 8.0, ..Chatter::default() }
+    Chatter { mission_keys: vec![7; 0x200], at_ef7c: 5, at_f244: 3, quiet: 8.0, ..Chatter::default() }
 }
 
 /// `0x4F0D20`: the 22 requests, unless the game's byte says not, and the clears.
