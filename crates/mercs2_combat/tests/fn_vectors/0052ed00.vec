@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x0052ed00
 # name: where a launcher aims from and along, 0x52ED00 (FUN_0052ED00, homing::aim_source)
-# spec_sha256: 39861690aed6f0a133e5cc20fc716f05886a86938642f9a92592fb48bfbc6287
+# spec_sha256: 6601a7099cbe1e2d0170c2b216128a004fb42163cbe13cf138ba0a5f0b6530b6
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
