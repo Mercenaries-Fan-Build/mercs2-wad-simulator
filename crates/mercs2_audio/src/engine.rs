@@ -2338,6 +2338,9 @@ impl AudioEngine {
             self.pool.tick(dt);
             self.sync_waves(&due);
         }
+        // An emitter's source goes with its holder: a cue's own with the cue, an object's with its record.
+        let holders = &self.holders;
+        self.mixer.retain_emitters(|key| holders.contains_key(&key));
         self.streams.worker().lock().expect("the worker's lock is never held across a panic").step_waves();
     }
 
