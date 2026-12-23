@@ -40,6 +40,7 @@ pub mod category;
 pub mod event_queue;
 pub mod game_list;
 pub mod game_session;
+pub mod layer_sync;
 pub mod lobby;
 pub mod message;
 pub mod module_pull;
