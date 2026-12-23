@@ -1363,7 +1363,6 @@ impl WidgetPass {
         self.textures.clear();
         self.ranges.clear();
         let mut vertices: Vec<f32> = Vec::with_capacity(quads.len() * 32);
-        let ndc = |p: [f32; 2]| [p[0] / target[0] as f32 * 2.0 - 1.0, 1.0 - p[1] / target[1] as f32 * 2.0];
         for q in quads {
             if let Some(name) = &q.texture {
                 if !self.views.contains_key(name) {
@@ -1388,7 +1387,7 @@ impl WidgetPass {
             }
             let first = (vertices.len() / 8) as u32;
             for (p, uv) in q.vertices() {
-                let n = ndc(p);
+                let n = crate::gfx_pass::d3d9_clip_position(p, target);
                 vertices.extend([n[0], n[1], uv[0], uv[1], q.color[0], q.color[1], q.color[2], q.color[3]]);
             }
             self.ranges.push(first..(vertices.len() / 8) as u32);
