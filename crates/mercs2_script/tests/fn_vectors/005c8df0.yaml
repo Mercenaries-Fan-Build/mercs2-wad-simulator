@@ -56,7 +56,8 @@ cases:
   - {gate: {b74: 255}, stk: {v2: 300.0}}
   - {stk: {t1: 0}}
   - {stk: {t2: 1}}
-  - {slot: {p: 0}}
+  # no object for the guid
+  - {obj: null}
   - {obj: {id: -1}}
   - {obj: {live: 0}}
   - {p1: {id: -1}}
