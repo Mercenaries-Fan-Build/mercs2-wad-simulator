@@ -1,0 +1,20 @@
+name: "0x8455E0: status -602 and the core has no slot 0x40 object"
+function: 0x008455e0
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: x96bf70, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0, at: 0x0096BF70}
+  - {name: x96c700, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0096C700}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: self, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: listener, kind: int}
+  - {name: status, kind: int}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200}
+  - {name: info, kind: global, address: 0x017D6200, size: 12}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+capture: [calls, "mem:0x017D0000:0x200"]
+cases:
+  - {status: -602}
