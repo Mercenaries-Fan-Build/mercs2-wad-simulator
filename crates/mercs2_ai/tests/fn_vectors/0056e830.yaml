@@ -1,0 +1,27 @@
+# 0x56E830 mind::Known::feeling: eax = entry, xmm0 = its +0xE4; with bit 9 of +0xE8 and +0xE4 > [0xBEACA4] (-38), -38.
+# Cases: bit 9 on and off (and every other bit set); at, under and over -38; NaN and the infinities.
+name: fn_0056e830_feeling
+function: 0x0056e830
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: k
+    kind: in
+    size: 0xF0
+    reg: eax
+    fields:
+      - {name: e4, offset: 0xE4, kind: f32, default: 0}
+      - {name: e8, offset: 0xE8, kind: int, default: 0x200}
+capture: [xmm0_lo32]
+cases:
+  - {k: {e4: -38}}
+  - {k: {e4: -37.999996}}
+  - {k: {e4: -38.000004}}
+  - {k: {e4: 40, e8: 0}}
+  - {k: {e4: 40, e8: 0xFFFFFDFF}}
+  - {k: {e4: 40, e8: 0xFFFFFFFF}}
+  - {k: {e4: -100}}
+  - {k: {e4: "nan"}}
+  - {k: {e4: "inf"}}
+  - {k: {e4: "-inf"}}
+generate: {seed: 3, count: 40, edges: true}
