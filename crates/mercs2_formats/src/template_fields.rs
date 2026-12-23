@@ -1,6 +1,7 @@
 //! Template component loaders: the functions registered per component class (the table at `0x651600..0x6546xx`,
 //! class name hash + function) that read a class's named fields through the field readers `FUN_00656210` (int),
-//! `FUN_00656320` (float), `FUN_00656720` (enum) and `FUN_00656890` (bit field), then seek back to the record
+//! `FUN_00656320` (float), `FUN_00656720` (enum), `FUN_00656890` (bit field) and `FUN_00656610` (three floats), then
+//! seek back to the record
 //! (`base 0xEDC6C8 + 0xEDBABC`) and insert the record into the class's container: `FUN_0064A600` (keyed by the entity
 //! alone) or `FUN_00649180` (a multi-row container keyed by the entity and one of the record's own words).
 //!
