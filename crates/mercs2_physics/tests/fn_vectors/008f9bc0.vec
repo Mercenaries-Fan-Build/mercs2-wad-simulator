@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x008f9c00
 # name: 0x8F9BC0's routine at its plain twin 0x8F9C00: remove the null entries of the array at eax (data +0, count +4, capacity +8)
-# spec_sha256: d4d5694a32199d30fbc8d5a7ec1ec0046ddf8042ae859e19aa9facd6e1db368a
+# spec_sha256: b77e416e9b71ae0bac68d0fb48442c0812ae45dd1edf1c9488167b38bdf39308
 # convention: stdcall
 # pops: 0
 # fpu_cw: 0x027f
