@@ -8,7 +8,9 @@ use mercs2_formats::ffcs::{load_ffcs_archive, FfcsArchive};
 use mercs2_formats::sges::{decompress_block, decompress_block_head};
 use mercs2_formats::types::TYPE_ID_ANIMATION;
 use mercs2_formats::ucfx::parse_block_entry_table;
+use std::collections::HashMap;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 
 pub const MODEL_TYPE_HASH: u32 = 0x5B72_4250; // pandemic_hash_m2("model")
 pub const MODEL_ASET_TYPE_ID: u32 = 19;
@@ -29,6 +31,67 @@ pub struct Wad {
     /// The archives mounted over this one, in mount order ([`open_stack`]). A lookup by asset hash asks
     /// them first, the last mounted before the rest; everything keyed by a block index is this archive's.
     over: Vec<Wad>,
+    /// The reader's hash table (`0x8751D0`): [`asset_key`] to the ASET row that carries it, the first in table
+    /// order (rows are inserted in that order into an open-addressing table, without a duplicate check, and the
+    /// probe `0x8242B0` answers the first match).
+    keys: HashMap<u32, usize>,
+}
+
+/// The key an asset is looked up by, from `[name_hash, type_hash]`: their exclusive or, or the name when that
+/// is zero (`0x874E71`, and `0x875328` as a reader builds its table).
+pub fn asset_key(key: [u32; 2]) -> u32 {
+    match key[0] ^ key[1] {
+        0 => key[0],
+        k => k,
+    }
+}
+
+/// The reader's hash table of an archive's ASET rows (`0x8751D0`). `types` is the archive's own type table: the
+/// header words from `0x48`, as many as the DATA row counts at `0x20`. A row's type hash is the entry its
+/// type byte (`+0xC`) indexes; a row whose byte is past the table is not inserted (`0x875317`).
+fn key_table(aset: &[mercs2_formats::ffcs::AsetEntry], types: &[u32]) -> HashMap<u32, usize> {
+    let mut keys = HashMap::with_capacity(aset.len());
+    for (row, e) in aset.iter().enumerate() {
+        if let Some(&type_hash) = types.get((e.type_id & 0xFF) as usize) {
+            keys.entry(asset_key([e.asset_hash, type_hash])).or_insert(row);
+        }
+    }
+    keys
+}
+
+/// The archive's own row for `[name_hash, type_hash]`, if it carries one.
+pub fn key_row(wad: &Wad, key: [u32; 2]) -> Option<&mercs2_formats::ffcs::AsetEntry> {
+    wad.keys.get(&asset_key(key)).map(|&row| &wad.archive.aset[row])
+}
+
+/// Reader slot 1 (`0x874E20`) of a mounted archive: `1` when it carries the key, `0` when it does not, `-2`
+/// when its row names no `_P000` block (the word at `+0xA` is `0xFFFF`, `0x875336`).
+pub fn key_lookup(wad: &Wad, key: [u32; 2]) -> i32 {
+    // The probe answers "no row" for a zero key (`0x8242B9`).
+    match key_row(wad, key).filter(|_| asset_key(key) != 0) {
+        None => 0,
+        Some(e) if e.block_index() == 0xFFFF => -2,
+        Some(_) => 1,
+    }
+}
+
+/// The block a row names at `priority` (reader slot 6, `0x875530`, and slot 2, `0x875760`). Positions 3 down to 0
+/// are the words at `+0xA`, `+0x8`, `+0x6`, `+0x4` (`_P000` to `_P003`); counted down from 3, the first unused word
+/// ends the chain, and a priority below the chain's last position answers that position's block.
+pub fn row_block(row: &mercs2_formats::ffcs::AsetEntry, priority: usize) -> u16 {
+    let words = [row.secondary_ref as u16, (row.secondary_ref >> 16) as u16, row.packed_block_ref as u16, row.block_index()];
+    let lowest = words.iter().rposition(|&w| w == 0xFFFF).map_or(0, |unused| unused + 1);
+    // With `_P000` itself unused `lowest` is 4, past the record; `key_lookup` answers -2 for such a row.
+    words.get(priority.max(lowest)).copied().unwrap_or(0xFFFF)
+}
+
+/// The type table of an archive header ([`key_table`]).
+fn type_table(file: &mut File, archive: &FfcsArchive) -> Result<Vec<u32>, String> {
+    let count = mercs2_formats::ffcs::find_chunk(&archive.chunks, b"DATA").ok_or("no DATA row")?.meta as usize;
+    let mut header = [0u8; mercs2_formats::ffcs::FFCS_HEADER_SIZE];
+    file.seek(SeekFrom::Start(0)).and_then(|_| file.read_exact(&mut header)).map_err(|e| format!("read header: {e}"))?;
+    let words = header.get(0x48..0x48 + count.saturating_mul(4)).ok_or_else(|| format!("a type table of {count} does not fit the header"))?;
+    Ok((0..count).map(|i| archive.endian.u32(words, 4 * i)).collect())
 }
 
 /// The archive a hash lookup reads: the last mounted over `wad` that `holds` the asset, else `wad` itself.
@@ -132,7 +195,9 @@ pub fn open(path: &str) -> Result<Wad, String> {
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     let archive =
         load_ffcs_archive(&mut file, size).map_err(|e| format!("parse FFCS archive: {e}"))?;
-    Ok(Wad { file, archive, path: path.to_string(), block_cache: Vec::new(), over: Vec::new() })
+    let types = type_table(&mut file, &archive).map_err(|e| format!("{path}: {e}"))?;
+    let keys = key_table(&archive.aset, &types);
+    Ok(Wad { file, archive, path: path.to_string(), block_cache: Vec::new(), over: Vec::new(), keys })
 }
 
 /// Open `paths[0]` with the rest mounted over it, in mount order: a lookup by asset hash answers the last
@@ -178,10 +243,8 @@ pub fn aset_types(wad: &Wad, name_hash: u32) -> Vec<(u32, bool, u16)> {
 /// Every block carrying an ASET row of `type_id`, primaries first, in table order, deduped.
 ///
 /// The lookup path for the **singleton** asset classes (ASET `type_id` 0 — `watermap`,
-/// `materialtable`, `0x34612F86`). Those cannot be found by name: their ASET row's `asset_hash` names
-/// the *containing* resident group, not the chunk, and the chunk's own `name_hash` is an unrelated
-/// authored hash. The engine finds them the way this does — walk the block's UCFX entry table and take
-/// the row whose `type_hash` is the wanted class.
+/// `materialtable`, `0x34612F86`), for callers with no name to ask for: a chunk's `name_hash` is an
+/// authored hash. The block's entry table is then walked for the `type_hash` of the wanted class.
 pub fn aset_blocks_for_type_id(wad: &Wad, type_id: u32) -> Vec<u16> {
     let rows = || wad.archive.aset.iter().filter(|e| e.type_id == type_id);
     let mut v: Vec<u16> = rows().filter(|e| e.is_primary()).map(|e| e.block_index()).collect();
