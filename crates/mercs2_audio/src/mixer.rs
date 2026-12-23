@@ -1206,6 +1206,11 @@ impl Mixer {
         self.emitters.retain(|e| held(e.key) || voices.values().any(|v| v.key == SourceKey::Emitter(e.key)));
     }
 
+    /// Number of emitters placed.
+    pub fn emitter_count(&self) -> usize {
+        self.emitters.len()
+    }
+
     /// Set the listener the mix reads (slot 0).
     pub fn set_listener(&mut self, listener: Listener) {
         self.listener = listener;
