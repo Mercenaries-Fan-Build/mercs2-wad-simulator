@@ -1,0 +1,15 @@
+# 0x482510: the wake object (eax) looks up WaterFoamMask by name hash; +0x20 gets the hash, +0x24 the pool entry.
+function: 0x00482510
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x00CE8D04, bytes: "10000000"}
+  - {address: 0x01176630, bytes: "00000000"}
+stubs:
+  - {name: find, convention: stdcall, at: 0x00873140, args: [{name: pool, reg: eax}, {name: key, bytes: 8}], returns: 0x01700000}
+args:
+  - {name: self, kind: inout, size: 0x80, reg: eax, fill: 0xCD, fields: [{name: head, offset: 0, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+capture: ["out:self", calls]
+cases:
+  - {self: {head: 0}}
