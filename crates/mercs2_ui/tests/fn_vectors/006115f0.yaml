@@ -1,0 +1,22 @@
+# 0x6115F0: EAX = the projected point (x, y, z), [esp+4] = the alpha float; ret 4. EAX leaves as the constant
+# 0x9FB8A257, which the only caller (0x611860) overwrites. Branches: z > 1.0001 (mirrored), each clamp edge,
+# alpha written on each of the four edges, NaNs.
+function: 0x006115f0
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: ndc, kind: inout, reg: eax, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -2, max: 2}, {name: y, offset: 4, kind: f32, min: -2, max: 2}, {name: z, offset: 8, kind: f32, min: 0, max: 2}]}
+  - {name: alpha, kind: inout, size: 4, fields: [{name: a, offset: 0, kind: f32, min: 0, max: 0.9}]}
+capture: ["out:ndc", "out:alpha"]
+cases:
+  - {ndc: {x: 0, y: 0, z: 0.5}, alpha: {a: 0.25}}
+  - {ndc: {x: -1, y: 0, z: 0.5}, alpha: {a: 0.25}}
+  - {ndc: {x: 1, y: 0, z: 0.5}, alpha: {a: 0.25}}
+  - {ndc: {x: 0, y: 1, z: 0.5}, alpha: {a: 0.25}}
+  - {ndc: {x: 0, y: -1, z: 0.5}, alpha: {a: 0.25}}
+  - {ndc: {x: 0.3, y: 0.2, z: 1.5}, alpha: {a: 0.25}}
+  - {ndc: {x: 0, y: 0, z: 1.00010001}, alpha: {a: 0.25}}
+  - {ndc: {x: "0x3F4CCCCD", y: 0, z: 0}, alpha: {a: 0.25}}
+  - {ndc: {x: "nan", y: "nan", z: "nan"}, alpha: {a: 0.25}}
+  - {ndc: {x: "nan", y: 0, z: 3}, alpha: {a: 0.25}}
+generate: {seed: 63, count: 120, edges: true}
