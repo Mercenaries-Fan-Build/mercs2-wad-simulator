@@ -1,0 +1,22 @@
+# 0x8418E0: vtable 0xBE2718 +0x14. ecx = the object +4, one stack word, ret 4. With a handler at object +0x34: the byte at
+# object +0xA goes into a stack word (upper bytes: the pushed ecx) and is cleared; the handler's virtual +0x2C gets the
+# word and that.
+# Branches: handler present (byte 1 and 0), null.
+function: 0x008418E0
+name: fn_008418e0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, at: 4, reg: ecx}
+  - {name: a, kind: int, default: 0x11111111}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: pad, offset: 0xA, kind: u8, default: 1}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x2C, kind: stub, to: h}]}
+capture: ["out:obj", calls]
+cases:
+  - {}
+  - {obj: {pad: 0}}
+  - {obj: {pad: 0xFF}, a: 0}
+  - {obj: {h: 0}}
