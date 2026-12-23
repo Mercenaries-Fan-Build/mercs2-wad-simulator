@@ -362,6 +362,64 @@ mod impulse {
     }
 }
 
+mod feed {
+    use super::support::*;
+    use mercs2_physics::hkp::ground_collector::{feed_cast_and_start, CollectorPoint, GroundCollector};
+
+    fn points(data: &[u8], count: i32, case: u32) -> Vec<CollectorPoint> {
+        // the count is signed in the exe (`jle`)
+        let n = count.max(0) as usize;
+        assert!(n <= 3, "case {case}: {n} points");
+        (0..n)
+            .map(|i| {
+                let f = |o: usize| float(data, 0x30 * i + o);
+                let w = |o: usize| word(data, 0x30 * i + o);
+                CollectorPoint { position: [f(0), f(4), f(8), f(12)], normal: [f(16), f(20), f(24), f(28)], root_a: w(32), key_a: w(36), root_b: w(40), key_b: w(44) }
+            })
+            .collect()
+    }
+
+    fn bytes(p: &CollectorPoint) -> Vec<u8> {
+        let floats = p.position.iter().chain(p.normal.iter()).map(|v| v.to_bits());
+        floats.chain([p.root_a, p.key_a, p.root_b, p.key_b]).flat_map(u32::to_le_bytes).collect()
+    }
+
+    /// `0x42CA10` with `0x42C9E0`, `feed_cast_and_start` / `GroundCollector::feed`: which collector gets which points, in order.
+    #[test]
+    fn fn_0042ca10_feed_cast_and_start() {
+        let v = load(include_str!("fn_vectors/0042ca10.vec"), "0x0042ca10");
+        let (mut both, mut one, mut empty) = (0, 0, 0);
+        for c in &v.cases {
+            let [pair, first, second, spts, cpts, _vt] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+            let start_points = points(spts, word(pair, 0x14) as i32, c.index);
+            let cast_hits = points(cpts, word(pair, 0x1B4) as i32, c.index);
+            // the second collector's buffer is empty when the case passes a null pointer for it
+            let mut a = GroundCollector::new(word(first, 4));
+            let mut b = (!second.is_empty()).then(|| GroundCollector::new(word(second, 4)));
+            if let Some(b) = &b {
+                assert_ne!(a.owner, b.owner, "case {}: the tags must tell the collectors apart", c.index);
+            }
+            let tag_a = a.owner;
+            let mut port = Vec::new();
+            feed_cast_and_start(&cast_hits, &start_points, &mut a, b.as_mut(), |to, p| port.push((to.owner == tag_a, bytes(p))));
+
+            let calls = v.calls(row(c), 0).expect("calls decode");
+            // the exe's `this` is the collector's address: the first call's, when there are cast hits, is the first collector's
+            let first_this = calls.first().filter(|_| !cast_hits.is_empty()).map(|x| x.args[0].word);
+            let exe: Vec<(bool, Vec<u8>)> = calls.iter().map(|x| (Some(x.args[0].word) == first_this, x.args[1].bytes.clone())).collect();
+            assert_eq!(port, exe, "case {}", c.index);
+            if port.is_empty() {
+                empty += 1;
+            } else if b.is_some() && !cast_hits.is_empty() && !start_points.is_empty() {
+                both += 1;
+            } else {
+                one += 1;
+            }
+        }
+        assert!(both > 3 && one > 1 && empty > 0, "both {both} one {one} empty {empty}");
+    }
+}
+
 mod filter {
     use super::support::*;
     use mercs2_formats::fn_vectors::RecordedCall;
