@@ -1,0 +1,658 @@
+//! The joints of a prop's `PHY2` model and the powered gates over them.
+//!
+//! ```text
+//! FUN_0041B0D0           body build; when 0x41B040 does not merge: 0x41A570 -> 0x68F940
+//!   0x68F940             every joint record of every node that holds one: body A the node's, body B the
+//!                        record's other node, both of this instance
+//!     0x41A1D0           the data of the record, built once and shared (record +0x110), and the instance
+//! FUN_004101C0           once the entity's bodies are in a world: a row per joint of kind 4 or 7
+//!   0x4100F0 0x4108E0 0x410870
+//! Object.OpenGate 0x5D18E0 -> 0x4103E0, Object.CloseGate 0x5D19E0: the data's target
+//! FUN_00410620           per row and frame: moving, stuck, arrived
+//!   0x410D50             the position (0x401200 hinge, 0x401080 slider, both over 0x401000)
+//!   0x410490             the share of the travel between it and another position
+//! ```
+//!
+//! The constraint data belongs to the joint record, so it belongs to every instance of the model: opening one
+//! gate gives the new target to every loaded gate built from the same record. A [`super::Joint`] holds its data
+//! by value, so [`PoweredGates`] keeps each record's data and writes every change to all the joints made from
+//! it.
+//!
+//! The kind-7 (prismatic) builder `0x419DA0` is not ported: a kind-7 record makes no constraint, so it gets no
+//! row. Its row targets, motor values and position reader are here.
+
+use std::collections::HashMap;
+
+use mercs2_formats::phy2_wrapper::JointRecord;
+
+use super::body::{instance_body, merges, node_world_matrix, BuildArgs, InstanceBody, Matrix, ModelPhysics, RCPPS_ONE_CAPTURE_CPU};
+use super::joint::{JointData, PositionMotor};
+use super::motion::Motion;
+use super::ragdoll::{hinge_joint, ragdoll_joint};
+use super::x87::{ld, st};
+use super::{Deactivator, EntityListener, HavokWorld, DO_NOT_ACTIVATE};
+
+/// The joint kinds that get a gate row (`0x410133`–`0x410141`).
+pub const KIND_HINGE: u32 = 4;
+pub const KIND_SLIDER: u32 = 7;
+
+/// `[0xBEB5E4]`, `[0xBA9050]`: the squared linear and angular speeds above which body B counts as moving.
+const MOVING_LINEAR_SQ: f32 = f32::from_bits(0x3B23_D70B);
+const MOVING_ANGULAR_SQ: f32 = f32::from_bits(0x3C23_D70B);
+/// `[0xB92B58]`: the share of the travel that counts as arrived (below) and as unstuck (above).
+const TRAVEL_TOLERANCE: f32 = 0.1;
+/// `[0xD69ABC]`: π/180.
+const DEGREE: f32 = f32::from_bits(0x3C8E_FA35);
+/// `[0xB9285C]`, `[0x17D40B8]` (set once by the initializer `0xA7DEC0`), `[0xDFCB90]` = `[0xD69AB8]` = `[0xD2FA50]`.
+const PI: f32 = f32::from_bits(0x4049_0FDB);
+const INVERSE_TWO_PI: f32 = f32::from_bits(0x3E22_F983);
+const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
+/// `[0xB977F8]`, `[0xB9B664]`: an angular travel below the first counts as the second.
+const ANGLE_TRAVEL_FLOOR: f32 = f32::from_bits(0x38D1_B717);
+/// `[0xB97EEC]`: how far a squared length may be from 1 before the readers normalize the axis.
+const AXIS_LENGTH_TOLERANCE: f32 = f32::from_bits(0x3C23_D70A);
+/// `[0xB984AC]`, `[0xBEAB30]`: the motor's maxForce is the mass of body B times the first, at least the second.
+const FORCE_PER_MASS: f32 = 50.0;
+const FORCE_FLOOR: f32 = 5000.0;
+/// `[0xB59524]`: the minForce the motor's constructor `0x8DF700` leaves.
+const MOTOR_MIN_FORCE: f32 = -1_000_000.0;
+/// `[0xD2D840]`, `[0xB92B58]`: a hinge gate's tau and constant recovery velocity.
+const HINGE_TAU: f32 = 0.6;
+const HINGE_CONSTANT_RECOVERY: f32 = 0.1;
+/// The priority `0x41A353` gives the instance.
+const JOINT_PRIORITY: u8 = 1;
+
+/// The record a joint's data belongs to: the model's name hash and the joint record's index.
+pub type RecordKey = (u32, usize);
+
+/// One joint of one instance (the 0x28-byte record `0x41A1D0` answers: bodies A and B, the joint record, the
+/// instance), with what the position readers take from the record and the two nodes.
+#[derive(Clone, Debug)]
+pub struct PropJoint {
+    pub body_a: usize,
+    pub body_b: usize,
+    pub record: RecordKey,
+    /// The instance in the world ([`super::Entities::joints`]).
+    pub joint: usize,
+    reader: Reader,
+}
+
+/// The record's and the nodes' part of a position reading.
+#[derive(Clone, Copy, Debug)]
+struct Reader {
+    kind: u32,
+    pivot: [f32; 3],
+    axis: [f32; 3],
+    rest_a: Matrix,
+    rest_b: Matrix,
+}
+
+/// A record's data (`record +0x110`) and the instances that use it.
+struct Shared {
+    data: JointData,
+    joints: Vec<usize>,
+}
+
+/// One powered joint (`RtPoweredGate`, pool `0xDF9890`, stride 0x30).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GateRow {
+    /// `+0x00`.
+    pub entity: u32,
+    /// `+0x04` the instance, and with it `+0x08` the data; `None` once released (`0x410360`).
+    pub joint: Option<usize>,
+    /// `+0x0C`, `+0x10` the bodies A and B.
+    pub body_a: usize,
+    pub body_b: usize,
+    /// `+0x14`.
+    pub motor: Option<usize>,
+    /// `+0x18`: [`KIND_HINGE`] or [`KIND_SLIDER`].
+    pub kind: u32,
+    /// `+0x1C`, `+0x20`.
+    pub open_target: f32,
+    pub closed_target: f32,
+    /// `+0x24` told to open.
+    pub open: bool,
+    /// `+0x25` body B moved at the last update.
+    pub moving: bool,
+    /// `+0x26` arrived.
+    pub done: bool,
+    /// `+0x27` stopped short.
+    pub stuck: bool,
+    /// `+0x28` at rest at the last update.
+    pub at_rest: bool,
+    /// `+0x2C` the position where it stuck.
+    pub stuck_position: f32,
+}
+
+impl GateRow {
+    /// A row as `0x4101C0` clears it before `0x4100F0` fills it: told nothing.
+    pub fn new(entity: u32, kind: u32, body_a: usize, body_b: usize, targets: (f32, f32)) -> GateRow {
+        GateRow { entity, joint: None, body_a, body_b, motor: None, kind, open_target: targets.0, closed_target: targets.1, open: false, moving: false, done: false, stuck: false, at_rest: false, stuck_position: 0.0 }
+    }
+}
+
+/// What one [`PoweredGates::update`] reports, for the sound messages (`Started` `0x5FB1F0`, `Stopped` `0x5FB2B0`)
+/// and the event queue `0x410DB0` (`Open` 1, `Closed` 2, `Stuck` 3, `Unstuck` 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateEventKind {
+    Started,
+    Stopped,
+    Open,
+    Closed,
+    Stuck,
+    Unstuck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GateEvent {
+    pub entity: u32,
+    pub kind: GateEventKind,
+}
+
+/// `0x4100F0`'s targets (open, closed) for a record of a gate kind: a slider `-rec[0x9C]` and `rec[0x98]`, a
+/// hinge `rec[0x64]` in radians and 0. `None` for any other kind.
+pub fn row_targets(record: &JointRecord) -> Option<(f32, f32)> {
+    match record.kind {
+        KIND_HINGE => Some((record.hinge[1] * DEGREE, 0.0)),
+        KIND_SLIDER => Some((-0.0 - record.slider_limits[1], record.slider_limits[0])),
+        _ => None,
+    }
+}
+
+/// The position motor `0x4108E0` gives a row whose body B weighs `mass`; `None` for a kind that gets none.
+pub fn gate_motor(kind: u32, mass: f32) -> Option<PositionMotor> {
+    let (tau, constant) = match kind {
+        KIND_HINGE => (HINGE_TAU, HINGE_CONSTANT_RECOVERY),
+        KIND_SLIDER => (1.0, 1.0),
+        _ => return None,
+    };
+    let scaled = mass * FORCE_PER_MASS;
+    // `comiss floor, scaled; jbe`: a NaN stays.
+    let max_force = if FORCE_FLOOR > scaled { FORCE_FLOOR } else { scaled };
+    Some(PositionMotor::new(MOTOR_MIN_FORCE, max_force, tau, 1.0, 1.0, constant))
+}
+
+/// `0x401630`: `v` over its length (the squares summed in singles), the zero vector for a length of 0.
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    let length = st(ld((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]).sqrt());
+    if length == 0.0 {
+        return [0.0; 3];
+    }
+    let inverse = 1.0 / length;
+    v.map(|x| inverse * x)
+}
+
+/// The readers' axis in world space: turned by body A, and normalized when its squared length is off 1.
+fn world_axis(axis: [f32; 3], a: &Matrix) -> [f32; 3] {
+    let w = super::body::d3dx_vec3_transform_normal(axis, a);
+    let off = ((w[1] * w[1] + w[2] * w[2]) + w[0] * w[0]) - 1.0;
+    if off.abs() > AXIS_LENGTH_TOLERANCE {
+        unit(w)
+    } else {
+        w
+    }
+}
+
+/// `D3DXVec3TransformCoord`. A w with no reciprocal makes the DLL's refinement step NaN.
+fn point(v: [f32; 3], m: &Matrix) -> [f32; 3] {
+    super::body::d3dx_vec3_transform_coord(v, m, RCPPS_ONE_CAPTURE_CPU).unwrap_or([f32::NAN; 3])
+}
+
+/// `0x892FA0` through `0x41DC50`: a body's world matrix, the rotation's columns as rows and the translation in
+/// row 3.
+pub fn body_matrix(m: &Motion) -> Matrix {
+    let (r, t) = (&m.rotation, &m.translation);
+    [r[0][0], r[0][1], r[0][2], 0.0, r[1][0], r[1][1], r[1][2], 0.0, r[2][0], r[2][1], r[2][2], 0.0, t[0], t[1], t[2], 1.0]
+}
+
+/// `0x4017A0`: the inverse of a rigid matrix: the rotation transposed, the translation turned by it and negated.
+pub fn rigid_inverse(m: &Matrix) -> Matrix {
+    let mut out = *m;
+    for (i, j) in [(1, 4), (2, 8), (6, 9)] {
+        out.swap(i, j);
+    }
+    let t = super::body::d3dx_vec3_transform_normal([m[12], m[13], m[14]], &out);
+    for k in 0..3 {
+        out[12 + k] = -0.0 - t[k];
+    }
+    out[15] = 1.0;
+    out
+}
+
+/// `0x401000`: where body B now carries what was authored in body A's rest frame:
+/// `(rest A · rest B⁻¹) · world B`.
+pub fn carried_by_b(rest_a: &Matrix, rest_b: &Matrix, world_b: &Matrix) -> Matrix {
+    let relative = super::body::d3dx_matrix_multiply(rest_a, &rigid_inverse(rest_b));
+    super::body::d3dx_matrix_multiply(&relative, world_b)
+}
+
+/// `0x401080`: how far the slider of a kind-7 record has slid: the record's pivot as body A holds it minus the
+/// same point as body B carries it, along the record's axis.
+pub fn slider_position(pivot: [f32; 3], axis: [f32; 3], rest_a: &Matrix, rest_b: &Matrix, world_a: &Matrix, world_b: &Matrix) -> f32 {
+    let axis = world_axis(axis, world_a);
+    let a = point(pivot, world_a);
+    let b = point(pivot, &carried_by_b(rest_a, rest_b, world_b));
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[1] * axis[1] + d[2] * axis[2]) + d[0] * axis[0]
+}
+
+/// `0x401200`: the angle of the hinge of a kind-4 record, 0 to 2π: between a vector square to the record's axis
+/// as body A turns it and as body B carries it.
+pub fn hinge_position(axis: [f32; 3], rest_a: &Matrix, rest_b: &Matrix, world_a: &Matrix, world_b: &Matrix) -> f32 {
+    let turned_axis = world_axis(axis, world_a);
+    let size = axis.map(f32::abs);
+    // `i` the larger of x and y, `j` the other of them when it is above |z|, else z (`0x401353`–`0x4013AE`).
+    let (i, other) = if size[0] > size[1] { (0, 1) } else { (1, 0) };
+    let j = if size[other] > size[2] { other } else { 2 };
+    let mut v = [0.0f32; 3];
+    v[j] = -0.0 - axis[i];
+    v[i] = axis[j];
+    let c = unit([axis[1] * v[2] - axis[2] * v[1], axis[2] * v[0] - v[2] * axis[0], v[1] * axis[0] - axis[1] * v[0]]);
+    let a = super::body::d3dx_vec3_transform_normal(c, world_a);
+    let b = super::body::d3dx_vec3_transform_normal(c, &carried_by_b(rest_a, rest_b, world_b));
+    let dot = (b[2] * a[2] + b[1] * a[1]) + b[0] * a[0];
+    let angle = st(f64::from(dot).acos());
+    let x = (b[2] * a[1] - b[1] * a[2]) * turned_axis[0];
+    let y = (a[2] * b[0] - b[2] * a[0]) * turned_axis[1];
+    let z = (b[1] * a[0] - a[1] * b[0]) * turned_axis[2];
+    if 0.0 > (y + z) + x {
+        TWO_PI - angle
+    } else {
+        angle
+    }
+}
+
+/// `0x410490`: the distance from `position` to `reference` as a share of the travel from `open` to `closed`.
+/// For angles both differences are taken between the angles brought into (−π, π] and then the short way round,
+/// and a travel below 1e-4 counts as 1. The answer stays on the x87 stack, so it is not rounded to a single.
+pub fn travel_fraction(position: f32, reference: f32, open: f32, closed: f32, angle: bool) -> f64 {
+    if !angle {
+        return ld((position - reference).abs()) / ld((closed - open).abs());
+    }
+    // `floor((x + π) · 1/2π) · 2π`, the argument of floor rounded to a single.
+    let turns = |x: f32| ld((x + PI) * INVERSE_TWO_PI).floor() * ld(TWO_PI);
+    let short = |d: f32| if d > PI { TWO_PI - d } else { d };
+    let wrapped = st(ld(position) - turns(position));
+    let distance = short(st(ld(wrapped) - (ld(reference) - turns(reference))).abs());
+    let closed = st(ld(closed) - turns(closed));
+    let mut travel = short(st(ld(closed) - (ld(open) - turns(open))).abs());
+    if ANGLE_TRAVEL_FLOOR > travel {
+        travel = 1.0;
+    }
+    ld(distance) / ld(travel)
+}
+
+/// What one update of one row did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowStep {
+    /// The stuck mark came off (`0x410D10`).
+    pub unstuck: bool,
+    /// Body B began to move (`0x5FB1F0`).
+    pub started: bool,
+    /// Body B came to rest (`0x5FB2B0`).
+    pub stopped: bool,
+    /// The row arrived (`0x410BC0` open, `0x410B80` closed): the direction it was told.
+    pub arrived: Option<bool>,
+    /// The row stopped short (`0x410CD0`).
+    pub stuck: bool,
+}
+
+/// `0x410620` for one row whose body B has these velocities; `position` is `0x410D50`, asked at most once.
+pub fn step_row(row: &mut GateRow, linear: [f32; 3], angular: [f32; 3], mut position: impl FnMut() -> f32) -> RowStep {
+    let mut step = RowStep::default();
+    if row.done {
+        return step;
+    }
+    let square = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
+    let was_moving = row.moving;
+    row.moving = square(linear) > MOVING_LINEAR_SQ || square(angular) > MOVING_ANGULAR_SQ;
+    let angle = row.kind == KIND_HINGE;
+    let mut here = None;
+    if row.stuck && row.moving {
+        let at = position();
+        here = Some(at);
+        if travel_fraction(at, row.stuck_position, row.open_target, row.closed_target, angle) > ld(TRAVEL_TOLERANCE) {
+            row.stuck = false;
+            row.stuck_position = 0.0;
+            step.unstuck = true;
+        }
+    }
+    row.at_rest = !row.moving;
+    if row.stuck {
+        return step;
+    }
+    if !was_moving {
+        step.started = row.moving;
+        return step;
+    }
+    if row.moving {
+        return step;
+    }
+    step.stopped = true;
+    let at = here.unwrap_or_else(&mut position);
+    let target = if row.open { row.open_target } else { row.closed_target };
+    if travel_fraction(at, target, row.open_target, row.closed_target, angle) < ld(TRAVEL_TOLERANCE) {
+        row.done = true;
+        step.arrived = Some(row.open);
+    } else {
+        row.stuck = true;
+        row.stuck_position = at;
+        step.stuck = true;
+    }
+    step
+}
+
+/// The joints of the loaded props and the rows of the powered gates among them.
+#[derive(Default)]
+pub struct PoweredGates {
+    shared: HashMap<RecordKey, Shared>,
+    joints: Vec<PropJoint>,
+    rows: Vec<GateRow>,
+}
+
+impl PoweredGates {
+    /// The joints of the loaded props.
+    pub fn joints(&self) -> &[PropJoint] {
+        &self.joints
+    }
+
+    /// The gate rows, in the order they were made.
+    pub fn rows(&self) -> &[GateRow] {
+        &self.rows
+    }
+
+    /// The joint loop `0x68F940`, which `0x41B0D0` runs (`0x41B1C2`) for a build that does not merge: every joint
+    /// record of every node that holds one, in node order, between the instance's body of that node and of the
+    /// record's other node. A record with a body missing, or whose body A has a constraint from it already, is
+    /// passed over. `bodies` are the instance's bodies in the order the build gave them.
+    pub fn make_prop_joints(&mut self, world: &mut HavokWorld, model: &ModelPhysics, args: &BuildArgs, bodies: &[InstanceBody], l: &mut dyn EntityListener) -> Result<(), String> {
+        if merges(model, args)? {
+            return Ok(());
+        }
+        for (node, record) in chains(model) {
+            let other = model.records.joints[record].other;
+            let (Some(a), Some(b)) = (instance_body(bodies, node), other.and_then(|n| instance_body(bodies, n))) else { continue };
+            let key = (model.records.header.name_hash, record);
+            if self.joints.iter().any(|j| j.body_a == a && j.record == key) {
+                continue;
+            }
+            self.make_joint(world, model, record, (node, a), b, l);
+        }
+        Ok(())
+    }
+
+    /// The factory `0x41A1D0` on the path a prop takes (no motor, no physics system, not breakable): the record's
+    /// data, built from these two bodies if no instance has built it yet, an instance of it in the world, and both
+    /// bodies woken. A record of a kind whose builder is not ported logs it and makes nothing. A body that is in
+    /// no world yet is added first, as `0x416A50` does.
+    fn make_joint(&mut self, world: &mut HavokWorld, model: &ModelPhysics, record: usize, (node_a, a): (usize, usize), b: usize, l: &mut dyn EntityListener) -> Option<usize> {
+        let j = &model.records.joints[record];
+        let node_b = j.other?;
+        let key = (model.records.header.name_hash, record);
+        if !self.shared.contains_key(&key) {
+            let data = build_data(key, j, world.motion(a), world.motion(b))?;
+            self.shared.insert(key, Shared { data, joints: Vec::new() });
+        }
+        let shared = self.shared.get_mut(&key)?;
+        let joint = world.entities.create_joint(a, b, shared.data, JOINT_PRIORITY);
+        shared.joints.push(joint);
+        let outside: Vec<usize> = [a, b].into_iter().filter(|&e| !world.entities.bodies[e].in_world).collect();
+        for e in outside {
+            world.add_entity(e, DO_NOT_ACTIVATE, l);
+        }
+        world.add_joint(joint, l);
+        world.activate(a);
+        world.activate(b);
+        let nodes = &model.records.nodes;
+        let axis = if j.kind == KIND_SLIDER { j.slider_axis } else { j.hinge_axis };
+        let reader = Reader { kind: j.kind, pivot: j.pivot, axis, rest_a: node_world_matrix(nodes, Some(node_a)), rest_b: node_world_matrix(nodes, Some(node_b)) };
+        self.joints.push(PropJoint { body_a: a, body_b: b, record: key, joint, reader });
+        Some(joint)
+    }
+
+    /// `0x4101C0`, which `0x4324A0` calls for an entity with a `PoweredGate` row once its bodies are in a world:
+    /// unless the entity has rows already, one for each joint of kind 4 or 7 its instance has, with its motor,
+    /// its bodies woken and body B never to sleep.
+    pub fn create_rows(&mut self, world: &mut HavokWorld, entity: u32, model: &ModelPhysics, bodies: &[InstanceBody]) {
+        if self.rows.iter().any(|r| r.entity == entity) {
+            return;
+        }
+        for (node, record) in chains(model) {
+            let j = &model.records.joints[record];
+            // 0x4100F0.
+            let (Some(a), Some(b)) = (instance_body(bodies, node), j.other.and_then(|n| instance_body(bodies, n))) else { continue };
+            let Some(targets) = row_targets(j) else { continue };
+            let key = (model.records.header.name_hash, record);
+            let Some(joint) = self.joints.iter().find(|p| p.body_a == a && p.record == key).map(|p| p.joint) else { continue };
+            let mut row = GateRow::new(entity, j.kind, a, b, targets);
+            row.joint = Some(joint);
+            world.entities.joints[joint].references += 1;
+            self.give_motor(world, key, &mut row);
+            // 0x410870.
+            world.activate(a);
+            world.activate(b);
+            world.entities.bodies[b].set_deactivator(Deactivator::Never, None);
+            self.rows.push(row);
+        }
+    }
+
+    /// `0x4108E0`: the row's motor into the record's data, and the data's motor on.
+    fn give_motor(&mut self, world: &mut HavokWorld, key: RecordKey, row: &mut GateRow) {
+        let Some(joint) = row.joint else { return };
+        if row.kind != KIND_HINGE {
+            eprintln!("[unported] 0x008E0430: the motor of the slider joint of model 0x{:08X} record {} is not set", key.0, key.1);
+            return;
+        }
+        let Some(motor) = gate_motor(row.kind, world.motion(row.body_b).mass()) else { return };
+        let motor = world.entities.create_motor(motor);
+        row.motor = Some(motor);
+        let Some(shared) = self.shared.get_mut(&key) else { return };
+        // setMotor `0x8DFB20`: the data holds its own reference, so the motor outlives the row for the next instance.
+        world.entities.motors[motor].references += 1;
+        if let JointData::LimitedHinge(h) = &mut shared.data {
+            if let Some(old) = h.motor.replace(motor) {
+                world.entities.release_motor(old);
+            }
+            // setMotorsActive `0x8DFF10`.
+            h.motor_enabled = true;
+            h.friction.enabled = false;
+        }
+        for &other in &shared.joints {
+            world.entities.set_joint_motor(other, 0, Some(motor));
+            // `0x8DFF10` clears the runtime of the instance it is handed only.
+            if other == joint {
+                world.entities.joints[other].set_motors_active(true);
+            } else if let JointData::LimitedHinge(h) = &mut world.entities.joints[other].data {
+                h.motor_enabled = true;
+                h.friction.enabled = false;
+            }
+        }
+    }
+
+    /// `Object.OpenGate` `0x5D18E0`: each of the entity's rows told to open (`0x4103E0`).
+    ///
+    /// The exe also counts opened rows and, at the thirtieth, stores a computed word that can later make
+    /// `OpenGate` do nothing (`[0x117504C]+0x23B0`, `0x2490C75`, `0x410BF1`). That is read as an anti-tamper check
+    /// a genuine game passes (INFERRED) and is not ported.
+    pub fn open(&mut self, world: &mut HavokWorld, entity: u32) {
+        self.command(world, entity, true);
+    }
+
+    /// `Object.CloseGate` `0x5D19E0`: each of the entity's rows told to close. Neither command wakes a body, and
+    /// neither takes off the stuck mark.
+    pub fn close(&mut self, world: &mut HavokWorld, entity: u32) {
+        self.command(world, entity, false);
+    }
+
+    fn command(&mut self, world: &mut HavokWorld, entity: u32, open: bool) {
+        for row in self.rows.iter_mut().filter(|r| r.entity == entity) {
+            let Some(joint) = row.joint else { continue };
+            row.open = open;
+            row.done = false;
+            row.at_rest = false;
+            let target = if open { row.open_target } else { row.closed_target };
+            let Some(key) = self.joints.iter().find(|p| p.joint == joint).map(|p| p.record) else { continue };
+            set_target(world, &mut self.shared, key, row.kind, target);
+        }
+    }
+
+    /// `0x410620` for every row that still has its instance (`0x6766D4`), in row order; what happened goes to
+    /// `events`. A row's entity is reported open or closed when all its rows are done (`0x410AB0`), stuck when
+    /// exactly one of its rows is (`0x552E40`), unstuck when none is.
+    pub fn update(&mut self, world: &HavokWorld, events: &mut Vec<GateEvent>) {
+        for i in 0..self.rows.len() {
+            let row = &self.rows[i];
+            let Some(joint) = row.joint else { continue };
+            let Some(prop) = self.joints.iter().find(|p| p.joint == joint) else { continue };
+            if world.entities.bodies.get(row.body_b).is_none() {
+                continue;
+            }
+            let (a, b) = (world.motion(row.body_a), world.motion(row.body_b));
+            let velocity = |v: [f32; 4]| [v[0], v[1], v[2]];
+            let (linear, angular) = (velocity(b.linear_velocity), velocity(b.angular_velocity));
+            let reader = prop.reader;
+            let entity = row.entity;
+            let step = step_row(&mut self.rows[i], linear, angular, || position(&reader, a, b));
+            let mut report = |kind| events.push(GateEvent { entity, kind });
+            let stuck = || self.rows.iter().filter(|r| r.entity == entity && r.stuck).count();
+            if step.unstuck && stuck() == 0 {
+                report(GateEventKind::Unstuck);
+            }
+            if step.started {
+                report(GateEventKind::Started);
+            }
+            if step.stopped {
+                report(GateEventKind::Stopped);
+            }
+            if let Some(open) = step.arrived {
+                if self.rows.iter().filter(|r| r.entity == entity).all(|r| r.done) {
+                    report(if open { GateEventKind::Open } else { GateEventKind::Closed });
+                }
+            }
+            if step.stuck && stuck() == 1 {
+                report(GateEventKind::Stuck);
+            }
+        }
+    }
+
+    /// `0x410360` on the rows of `entity` whose bodies are no longer both among `present` (`0x403180`): the row
+    /// lets go of its motor and instance and stays.
+    pub fn release_missing(&mut self, world: &mut HavokWorld, entity: u32, present: &[usize]) {
+        for row in self.rows.iter_mut().filter(|r| r.entity == entity) {
+            if !present.contains(&row.body_a) || !present.contains(&row.body_b) {
+                release_row(world, row);
+            }
+        }
+    }
+
+    /// `0x410040`: every row of `entity` released and gone.
+    pub fn release(&mut self, world: &mut HavokWorld, entity: u32) {
+        for row in self.rows.iter_mut().filter(|r| r.entity == entity) {
+            release_row(world, row);
+        }
+        self.rows.retain(|r| r.entity != entity);
+    }
+
+    /// The instances on any of `bodies` out of the world and released, for a prop whose bodies are going. The
+    /// records keep their data.
+    pub fn remove_joints(&mut self, world: &mut HavokWorld, bodies: &[usize], l: &mut dyn EntityListener) {
+        let (gone, kept): (Vec<PropJoint>, Vec<PropJoint>) = std::mem::take(&mut self.joints).into_iter().partition(|p| bodies.contains(&p.body_a) || bodies.contains(&p.body_b));
+        self.joints = kept;
+        for p in gone {
+            if let Some(shared) = self.shared.get_mut(&p.record) {
+                shared.joints.retain(|&j| j != p.joint);
+            }
+            for row in self.rows.iter_mut().filter(|r| r.joint == Some(p.joint)) {
+                release_row(world, row);
+            }
+            if world.entities.joints[p.joint].island().is_some() {
+                world.remove_joint(p.joint, l);
+            }
+            world.release_joint(p.joint);
+        }
+    }
+
+    /// The data of a model's records, for a model that is unloaded: the data word lives in the loaded records, so
+    /// a model loaded again builds its data anew. Records still in use keep theirs.
+    pub fn forget_model(&mut self, world: &mut HavokWorld, model: u32) {
+        self.shared.retain(|key, shared| {
+            if key.0 != model || !shared.joints.is_empty() {
+                return true;
+            }
+            if let JointData::LimitedHinge(h) = shared.data {
+                if let Some(m) = h.motor {
+                    world.entities.release_motor(m);
+                }
+            }
+            false
+        });
+    }
+}
+
+/// The nodes that hold a joint with each record of their chains, in node order.
+fn chains(model: &ModelPhysics) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (n, node) in model.records.nodes.iter().enumerate() {
+        let mut next = node.joint;
+        while let Some(j) = next {
+            // A chain cannot be longer than the records there are.
+            if out.len() >= model.records.joints.len() {
+                break;
+            }
+            out.push((n, j));
+            next = model.records.joints[j].next;
+        }
+    }
+    out
+}
+
+/// The builders `0x41A1D0` switches to (table `0x41A550`).
+fn build_data(key: RecordKey, j: &JointRecord, a: &Motion, b: &Motion) -> Option<JointData> {
+    let builder = match j.kind {
+        KIND_HINGE if j.limited => return Some(JointData::LimitedHinge(hinge_joint(j, a, b))),
+        5 => return Some(JointData::Ragdoll(ragdoll_joint(j, a, b))),
+        KIND_HINGE => "0x008E5D80",
+        3 | 8 => "0x00418B80",
+        KIND_SLIDER => "0x00419DA0",
+        9 => "0x00419990",
+        _ => return None,
+    };
+    eprintln!("[unported] {builder}: the kind-{} joint of model 0x{:08X} record {} gets no constraint", j.kind, key.0, key.1);
+    None
+}
+
+/// The target into the record's data, so into every instance of it (`0x410471`, `0x41047F`, `0x5D1AAE`).
+fn set_target(world: &mut HavokWorld, shared: &mut HashMap<RecordKey, Shared>, key: RecordKey, kind: u32, target: f32) {
+    let Some(shared) = shared.get_mut(&key) else { return };
+    if kind != KIND_HINGE {
+        eprintln!("[unported] 0x00419DA0: the slider data of model 0x{:08X} record {} holds no target", key.0, key.1);
+        return;
+    }
+    if let JointData::LimitedHinge(h) = &mut shared.data {
+        h.target_angle = target;
+    }
+    for &j in &shared.joints {
+        if let JointData::LimitedHinge(h) = &mut world.entities.joints[j].data {
+            h.target_angle = target;
+        }
+    }
+}
+
+/// `0x410D50`.
+fn position(reader: &Reader, a: &Motion, b: &Motion) -> f32 {
+    let (wa, wb) = (body_matrix(a), body_matrix(b));
+    match reader.kind {
+        KIND_HINGE => hinge_position(reader.axis, &reader.rest_a, &reader.rest_b, &wa, &wb),
+        KIND_SLIDER => slider_position(reader.pivot, reader.axis, &reader.rest_a, &reader.rest_b, &wa, &wb),
+        _ => 0.0,
+    }
+}
+
+/// `0x410360`: the row's references dropped.
+fn release_row(world: &mut HavokWorld, row: &mut GateRow) {
+    let Some(joint) = row.joint.take() else { return };
+    if let Some(m) = row.motor.take() {
+        world.entities.release_motor(m);
+    }
+    world.release_joint(joint);
+}
