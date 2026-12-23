@@ -1,0 +1,50 @@
+# 0x004A70E0: a light node's registration (vtable slot +0x20). ecx = the node, one stack word (the scene), ret 4. Calls
+# 0x0046E500 (esi = the node, ecx = the scene), which calls the node's slot +0x2C (0x004A5D50 -> 0x004A6690 on the list at
+# [[0x00E7ADFC]+0x104]+0x430) when the scene's +0x0C differs from the node's +0x30 and flag bit 1 is set, then writes the
+# view's row at 0x00E8C220 + [0x011759C8]*16 and, when its byte 4 or 6 is set, calls 0x0046E850 (the job post: a recording
+# stub here). The vtable is the image's point-light one, 0x00BACA38.
+# Flag bit 4 (the budget branch) is kept clear: the light constructors set 0x82 and the port does not have the branch.
+# Branches: same scene / new scene; bit 1 set / clear; the node absent from the list / in it (0x004A6690's own branches are
+# covered by 004a6690.yaml).
+function: 0x004a70e0
+convention: thiscall
+fpu_cw: 0x007F
+stubs:
+  - {name: post, convention: cdecl, at: 0x0046e850, args: [], returns: 0}
+args:
+  - name: ecx
+    kind: this
+    size: 0x260
+    fields:
+      - {name: vt, offset: 0, kind: int, default: 12241464, min: 12241464, max: 12241464, edges: none}
+      - {name: flags, offset: 0x10, kind: u16, default: 130, min: 0, max: 15, edges: bounded}
+      - {name: f12, offset: 0x12, kind: u16, min: 0, max: 65535}
+      - {name: f14, offset: 0x14, kind: u16, min: 0, max: 65535}
+      - {name: f16, offset: 0x16, kind: u16, min: 0, max: 65535}
+      - {name: stamp, offset: 0x30, kind: int, default: 7, min: 0, max: 3, edges: bounded}
+      - {name: q0, offset: 0x1c0, kind: u16, default: 1, min: 0, max: 65535}
+      - {name: q1, offset: 0x1c2, kind: u16, default: 0, min: 0, max: 65535}
+      - {name: id0, offset: 0x1c4, kind: int, min: 0, max: 1023}
+      - {name: id1, offset: 0x1c8, kind: int, min: 0, max: 1023}
+      - {name: id2, offset: 0x1cc, kind: int, min: 0, max: 1023}
+      - {name: slot, offset: 0x1f4, kind: int, default: -1, min: -1, max: -1, edges: none}
+      - {name: type, offset: 0x1e0, kind: int, default: 2, min: 2, max: 2, edges: none}
+  - {name: scene, kind: in, size: 16, fields: [{name: stamp, offset: 12, kind: int, default: 1, min: 0, max: 3, edges: bounded}]}
+  - {name: n0, kind: heap, size: 0x200, fields: [{name: slot, offset: 0x1f4, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: n1, kind: heap, size: 0x200, fields: [{name: slot, offset: 0x1f4, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  # The list: its first four entries at 0x017E1000 and its count at 0x017E3000 (= list + 0x2000), so the holder's +0x104
+  # is 0x017E1000 - 0x430 = 0x017E0BD0.
+  - {name: entries, kind: global, address: 0x017e1000, size: 16, fields: [{name: e0, offset: 0, kind: ptr, to: n0}, {name: e1, offset: 4, kind: ptr, to: n1}]}
+  - {name: count, kind: global, address: 0x017e3000, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2, min: 2, max: 2, edges: none}]}
+  - {name: holder, kind: heap, size: 0x108, fields: [{name: p, offset: 0x104, kind: int, default: 25037776, min: 25037776, max: 25037776, edges: none}]}
+  - {name: root, kind: global, address: 0x00e7adfc, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+  # The node's own address, so the test knows the handle the list takes. Nothing reads it.
+  - {name: self, kind: global, address: 0x017e4000, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ecx}]}
+capture: ["out:ecx", "out:n0", "out:n1", "mem:0x017E1000:16", "mem:0x017E3000:4", calls]
+cases:
+  - {ecx: {stamp: 1}, scene: {stamp: 1}}
+  - {ecx: {stamp: 0}, scene: {stamp: 1}}
+  - {ecx: {stamp: 0, flags: 128}, scene: {stamp: 1}}
+  - {ecx: {stamp: 0, flags: 2, q0: 2, q1: 2}, scene: {stamp: 1}}
+  - {ecx: {stamp: 0, q0: 65535, q1: 65535}, scene: {stamp: 1}}
+generate: {seed: 6, count: 60}
