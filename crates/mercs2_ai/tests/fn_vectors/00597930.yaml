@@ -1,0 +1,78 @@
+# 0x597930: `behaviours::flee_body`, the body of "Flee". ECX = the node, stack dt; `ret 4`; EAX = 1 when done.
+# 0x593FB0(EAX = the guid): when AL, the node named "Cower" in the actor's table (FNV inline, probe 0x8242B0 on +0x7C/+0x84/+0x88, a miss
+# answers +0x8C) has its +0x70 raised to clock + [0xBAAFA4] (8.0). Then 0x597A50(dt), 0x665AF0(EDI = guid, ESI = out) (zeros when false),
+# 0x59B3F0(position, [0xB9C174] = 10.0, 0), 0x59B2A0(guid). Answers 0 while +0x74 is above clock - +0x28 (COMISS / JBE).
+# 0x593FB0, 0x665AF0, 0x59B3F0, 0x59B2A0, 0x4F30D0, 0x596BD0 are replaced by jumps to functions poked into unused image memory that log
+# (tag, value) at 0x011A5000: 593FB0 (0x0F, eax), answers the byte 0x011A5300; 665AF0 (0x10, edi), copies 0x011A5310..1B to [esi] and
+# answers 0x011A531C; 59B3F0 (0x11, x) (0x11, y) (0x11, z) (0x12, radius) (0x13, force); 59B2A0 (0x14, guid); 4F30D0 (0x0D, [esi]);
+# 596BD0 (0x0E, esi).
+function: 0x00597930
+name: fn_00597930
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00593FB0, bytes: "e94b0dc100"}
+  - {address: 0x00665AF0, bytes: "e98bf2b300"}
+  - {address: 0x0059B3F0, bytes: "e94b9ac000"}
+  - {address: 0x0059B2A0, bytes: "e9db9cc000"}
+  - {address: 0x004F30D0, bytes: "e92b1bcb00"}
+  - {address: 0x00596BD0, bytes: "e9abe0c000"}
+  - {address: 0x011A4C00, bytes: "8b1500501a01c704d504501a010d0000008b068904d508501a01ff0500501a01c3"}
+  - {address: 0x011A4C80, bytes: "8b1500501a01c704d504501a010e0000008934d508501a01ff0500501a01c3"}
+  - {address: 0x011A4D00, bytes: "8b1500501a01c704d504501a010f0000008904d508501a01ff0500501a01a000531a01c3"}
+  - {address: 0x011A4D80, bytes: "8b1500501a01c704d504501a0110000000893cd508501a01ff0500501a01a110531a018906a114531a01894604a118531a01894608a01c531a01c3"}
+  - {address: 0x011A4E40, bytes: "8b4c24048b1500501a01c704d504501a01110000008b018904d508501a01ff0500501a018b1500501a01c704d504501a01110000008b41048904d508501a01ff0500501a018b1500501a01c704d504501a01110000008b41088904d508501a01ff0500501a018b4424088b1500501a01c704d504501a01120000008904d508501a01ff0500501a018b44240c8b1500501a01c704d504501a01130000008904d508501a01ff0500501a01c3"}
+  - {address: 0x011A4F80, bytes: "8b4424048b1500501a01c704d504501a01140000008904d508501a01ff0500501a01c3"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: dt, kind: f32, min: 0, max: 2, edges: none, default: 0.1}
+  - name: p
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: since, offset: 0x28, kind: f32, min: 0, max: 100, edges: none, default: 0}
+      - {name: actor, offset: 0x68, kind: ptr, to: a}
+      - {name: duration, offset: 0x74, kind: f32, min: 0, max: 40, default: 30}
+      - {name: unseen, offset: 0x78, kind: f32, min: 0, max: 5, edges: none, default: 0}
+      - {name: seen, offset: 0x7C, kind: f32, min: 0, max: 20, edges: none, default: 0}
+      - {name: gone, offset: 0x80, kind: u8, edges: none, min: 0, max: 1, default: 0}
+  - name: a
+    kind: inout
+    size: 0x98
+    fields:
+      - {name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1000, default: 7}
+      - {name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 3, default: 3}
+      - {name: near, offset: 0x78, kind: u8, edges: none, min: 0, max: 1, default: 1}
+      - {name: slots, offset: 0x7C, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: values, offset: 0x84, kind: ptr, to: values}
+      - {name: keys, offset: 0x88, kind: ptr, to: keys}
+      - {name: miss, offset: 0x8C, kind: int, edges: none, min: 0, max: 0, default: 0}
+  - {name: keys, kind: heap, size: 8, fields: [{name: k, offset: 0, kind: int, edges: none, min: 0x1E5B33F7, max: 0x1E5B33F7, default: 0x1E5B33F7}]}
+  - {name: values, kind: heap, size: 8, fields: [{name: v, offset: 0, kind: ptr, to: cower}]}
+  - {name: cower, kind: inout, size: 0x80, fields: [{name: until, offset: 0x70, kind: f32, min: 0, max: 40, default: 0}]}
+  - {name: clock, kind: global, address: 0x01175E6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 60, edges: none, default: 5}]}
+  - {name: bars, kind: global, address: 0x011A5300, size: 1, fields: [{name: v, offset: 0, kind: u8, edges: none, min: 0, max: 1, default: 1}]}
+  - name: at
+    kind: global
+    address: 0x011A5310
+    size: 13
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1}
+      - {name: y, offset: 4, kind: f32, min: -100, max: 100, edges: none, default: 2}
+      - {name: z, offset: 8, kind: f32, min: -100, max: 100, edges: none, default: 3}
+      - {name: ok, offset: 12, kind: u8, edges: none, min: 0, max: 1, default: 1}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x54, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: [eax, "out:p", "out:cower", "mem:0x011A5000:0x54"]
+cases:
+  - {}
+  - {bars: {v: 0}}
+  - {cower: {until: 100}}
+  - {keys: {k: 0}}
+  - {a: {near: 0}, p: {unseen: 5}}
+  - {p: {seen: 20}}
+  - {p: {duration: 5}, clock: {v: 5}}
+  - {p: {duration: 5}, clock: {v: 4.999}}
+  - {p: {duration: "nan"}}
+  - {at: {ok: 0}}
+generate: {seed: 56, count: 70, edges: true}
