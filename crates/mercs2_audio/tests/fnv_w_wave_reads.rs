@@ -335,8 +335,8 @@ fn engine_cues_start_and_do_not_stall() {
     }
 
     let starts = |h: &[CueHeard]| h.iter().map(|h| h.start.expect("every cue starts")).collect::<Vec<_>>();
-    assert_eq!(starts(&resident), [2], "a resident wave");
-    assert_eq!(starts(&alone), [3], "one stream alone: one update later");
+    assert_eq!(starts(&resident), [1], "a resident wave, made in the cue's first update (0x00836FC4)");
+    assert_eq!(starts(&alone), [3], "one stream alone: two updates later");
     assert_eq!(starts(&together), [3, 5, 7, 9, 11, 13], "each stream behind another: two more");
     for h in alone.iter().chain(&together) {
         assert!(h.stood.iter().all(|&u| Some(u + 1) == h.ended), "stands only as it ends: {h:?}");
