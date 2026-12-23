@@ -1702,6 +1702,8 @@ pub fn human_animation_complete(
 ) -> Result<(), String> {
     let Idx42Human { physics, orientation, table } = human;
     let guid = controller.guid;
+    // A new controller has a new face component (`0x684E4B`): the one of an earlier controller goes.
+    crate::faces::with(ecs, |f| f.destroy(guid));
     let q = mercs2_core::glam::Quat::from_array(orientation);
     ecs.insert_one(entity, mercs2_core::RtHuman::at_creation(Some(q), CARRIED))
         .map_err(|e| format!("idx42 (0x6680AC): human 0x{guid:08X}'s entity {entity:?}: {e}"))?;
@@ -2183,10 +2185,19 @@ pub fn update_human_controllers(
 ) -> Result<Vec<ControllerPass>, String> {
     let Transitions { unported: mut delivered, ragdolls: ragdoll_transitions, turns } = drain_transitions(ecs, queue)?;
     let entities: Vec<Entity> = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().map(|(e, _)| e).collect();
+    // A face component goes with its human's controller (`0x686C20`).
+    crate::faces::with(ecs, |f| f.retain(&ecs.query::<&HumanAnimationControllerNEW>().iter().map(|c| c.guid).collect()));
     let mut out = Vec::with_capacity(entities.len());
     for entity in entities {
         let mut c = ecs.get::<&mut HumanAnimationControllerNEW>(entity).map_err(|e| format!("0x689980: {entity:?}: {e}"))?;
         let guid = c.guid;
+        // The face component's update (`0x686C60`), then its face held for this human's pose (`0x686CE0`). The model
+        // word is only compared with 0: whether the human has a model instance (`0x649F00`).
+        if crate::faces::with(ecs, |f| f.has_face(guid)) == Some(true) {
+            let model = u32::from(world.pose_records(guid).is_ok());
+            crate::faces::with(ecs, |f| f.tick(guid, dt, model));
+        }
+        let _face = crate::faces::posing(ecs, guid);
         let primary = ecs.get::<&crate::combat::components::RuntimeInventory>(entity).ok().and_then(|inv| inv.equipped_primary);
         let thrown = match primary {
             Some(item) => world.thrown(ecs, item)?,
@@ -2609,6 +2620,8 @@ pub fn instance_pose_records(guids: &std::cell::RefCell<mercs2_core::GuidMap>, g
 /// their bind local, then `InvBind · model` ([`crate::pose::skin_palette`]).
 pub fn civ_palette_of(sk: &CivSkeleton, records: &mut [mercs2_core::PoseRecord], local: &[mercs2_anim::graph::BonePose]) -> Result<Vec<[[f32; 4]; 4]>, String> {
     let mut skel = mercs2_anim::pose::HkaPose::from_local(sk.parents.clone(), local)?;
+    // The face component (priority 100) writes its bones' locals after the clip's controller (priority 8).
+    crate::faces::write_current(sk, &mut skel)?;
     let model = skel.sync_model_space();
     mercs2_anim::pose::pose_record_update(records, model)?;
     let layer = crate::pose::PoseLayer {
