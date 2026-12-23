@@ -2340,4 +2340,153 @@ mod world_listeners_scenes {
         assert!(!off.touched, "{off:?}");
         assert!(actor.proxy.manifold.is_empty() && actor.proxy.bodies.is_empty());
     }
+
+    /// Two characters walk side by side over a long row of blocks with a stretch of none, while blocks are removed
+    /// under and behind them and new blocks take the freed handles. After every pass a block holds a proxy's listener
+    /// exactly once when the proxy lists the block and not at all otherwise, no array grows past the two proxies, and
+    /// nothing is left queued; after both releases no block holds a listener.
+    #[test]
+    fn a_long_walk_leaves_no_listener_behind() {
+        const HALF: f32 = 1.0;
+        fn block_at(w: &mut HavokWorld, i: usize) -> usize {
+            let body = RigidBody::new(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2), material(), 0, 0);
+            let shape = RootShape::Convex(Convex::Vertices(box_hull([2.0 * HALF * i as f32, -0.5, 0.0], [HALF, 0.5, 3.0])));
+            let e = w.create_entity(body, shape, 0, 1);
+            assert!(w.add_entity(e, DO_NOT_ACTIVATE, &mut NoListener));
+            e
+        }
+        let mut w = HavokWorld::default();
+        let mut blocks: Vec<(usize, usize)> = (0..6).map(|i| (i, block_at(&mut w, i))).collect();
+        let mut actors = [human(&mut w), human(&mut w)];
+        for (k, a) in actors.iter_mut().enumerate() {
+            a.set_position(&mut w, Vec3::new(0.0, 0.02, 2.0 * k as f32 - 1.0), &mut NoListener);
+            assert!(w.add_phantom(a.phantom(), &mut NoListener));
+        }
+        let (mut next, mut freed, mut reused, mut listed_removals, mut empty_passes, mut most) = (6, Vec::new(), 0, 0, 0, 0);
+        for step in 0..600 {
+            let x = 0.1 * step as f32;
+            // the blocks ahead, none for 12 m to 24 m
+            while 2.0 * HALF * (next as f32) < x + 8.0 {
+                if !(12..24).contains(&next) {
+                    let e = block_at(&mut w, next);
+                    reused += usize::from(freed.contains(&e));
+                    blocks.push((next, e));
+                }
+                next += 1;
+            }
+            // every 25th pass the block nearest the characters goes, listed or not; blocks well behind go too
+            let nearest = blocks.iter().position(|&(i, _)| (2.0 * HALF * i as f32 - x).abs() <= HALF);
+            let behind = blocks.iter().position(|&(i, _)| 2.0 * HALF * (i as f32) < x - 6.0);
+            for k in [nearest.filter(|_| step % 25 == 24), behind].into_iter().flatten().collect::<std::collections::BTreeSet<_>>().into_iter().rev() {
+                let (_, e) = blocks.remove(k);
+                listed_removals += usize::from(actors.iter().any(|a| a.proxy.bodies.contains(&e)));
+                assert!(w.remove_entity(e, &mut NoListener));
+                w.release_entity(e);
+                freed.push(e);
+            }
+            let [a, b] = &mut actors;
+            let mut humans = [
+                HumanMove { actor: a, from: None, target: Vec3::new(x, -0.05, -1.0), gravity: 16.5, floor: None, on_body: false },
+                HumanMove { actor: b, from: None, target: Vec3::new(x, -0.05, 1.0), gravity: 16.5, floor: None, on_body: false },
+            ];
+            let (_, refused) = character_pass(&mut w, &mut humans, 1.0 / 60.0, &mut NoListener);
+            assert!(refused.is_empty(), "step {step}: {refused:?}");
+            for a in &actors {
+                let p = &a.proxy;
+                let id = p.listener_id();
+                assert!(w.take_proxy_removals(id).is_empty(), "step {step}: a removal left unheard");
+                assert!(p.manifold.len() <= 8 && p.bodies.len() <= 8 && p.phantoms.len() <= 1, "step {step}: {} {} {}", p.manifold.len(), p.bodies.len(), p.phantoms.len());
+                empty_passes += usize::from(p.bodies.is_empty());
+                most = most.max(p.bodies.len());
+                for &(i, e) in &blocks {
+                    let holds = block(&w, e).map_or(0, |b| b.iter().filter(|&&l| l == id).count());
+                    assert_eq!(holds, usize::from(p.bodies.contains(&e)), "step {step} block {i}");
+                }
+                assert!(p.bodies.iter().all(|e| blocks.iter().any(|&(_, b)| b == *e)), "step {step}: a removed body is listed");
+            }
+            assert!(blocks.iter().all(|&(_, e)| block(&w, e).map_or(0, |b| b.len()) <= 2), "step {step}: a block's array grew");
+        }
+        assert!(listed_removals > 10 && reused > 10 && empty_passes > 20 && most >= 2, "removed while listed {listed_removals}, reused {reused}, empty {empty_passes}, most {most}");
+        let ids: Vec<u32> = actors.iter().map(|a| a.proxy.listener_id()).collect();
+        for a in actors {
+            assert!(w.remove_phantom(a.phantom(), &mut NoListener));
+            a.release(&mut w);
+        }
+        for &(i, e) in &blocks {
+            assert!(block(&w, e).map_or(true, |b| b.iter().all(|l| !ids.contains(l))), "block {i} after release");
+        }
+    }
+}
+
+/// `0x94F350`, the proxy's destructor, against [`HumanPhysicsActor::release`]'s unregistration.
+#[cfg(test)]
+mod fn_vectors_listeners_g1 {
+    use super::tests::{record, CHRIS};
+    use super::*;
+    use crate::hkp::motion::Motion;
+    use crate::hkp::narrowphase_scenes::{box_hull, material};
+    use crate::hkp::phantom::CachingShapePhantom;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// Inputs: [0] = the proxy's address, [1] = the proxy, [7]/[8] = the two bodies' listener blocks, [9]/[10] their
+    /// arrays (4 bytes into the buffer), [11]/[12] = the two phantoms, [13]/[14] their arrays. Outputs: block, array,
+    /// block, array, phantom, array, phantom, array. In the exe the entity listener is `proxy + 8` and the phantom
+    /// listener `proxy + 0xC`; the port's one id stands for each in its own arrays. The words a removal from a phantom's
+    /// array leaves after its new count are not held by the port.
+    #[test]
+    fn fn_0094f350_release_takes_the_listeners_off() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0094f350.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0094f350"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let (mut bodies, mut phantoms) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let proxy = word(&c.inputs[0], 0);
+            let mut w = HavokWorld::default();
+            let mut counter = 1;
+            let mut actor = HumanPhysicsActor::activate(&mut w, &record(CHRIS), Vec3::ZERO, &mut counter);
+            let id = actor.proxy.listener_id();
+            let port = |exe: u32, mine: u32| if exe == proxy + mine { id } else { exe };
+            let (nb, np) = (word(&c.inputs[1], 0x90) as usize, word(&c.inputs[1], 0x9C) as usize);
+            assert!(nb <= 2 && np <= 2, "case {}: {nb} bodies, {np} phantoms", c.index);
+            let mut entities = Vec::new();
+            let mut others = Vec::new();
+            for k in 0..2 {
+                let count = usize::from(u16::from_le_bytes([c.inputs[7 + k][0xC], c.inputs[7 + k][0xD]]));
+                assert!(count <= 3, "case {}: block count {count}", c.index);
+                let mut body = RigidBody::new(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2), material(), 0, 0);
+                body.entity_listeners = Some((0..count).map(|j| port(word(&c.inputs[9 + k], 4 + 4 * j), 8)).collect());
+                entities.push(w.create_entity(body, RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], [1.0; 3]))), 0, 1));
+                let count = word(&c.inputs[11 + k], 0x90) as usize;
+                assert!(count <= 3, "case {}: phantom count {count}", c.index);
+                let identity: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                let shape = RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], [1.0; 3])));
+                let mut phantom = CachingShapePhantom::new(shape, &identity, 0);
+                phantom.phantom_listeners = (0..count).map(|j| port(word(&c.inputs[13 + k], 4 * j), 0xC)).collect();
+                others.push(w.create_phantom(phantom));
+            }
+            actor.proxy.bodies = entities[..nb].to_vec();
+            actor.proxy.phantoms = others[..np].to_vec();
+            actor.release(&mut w);
+            for k in 0..2 {
+                let (blk, arr) = (&c.outputs[2 * k], &c.outputs[2 * k + 1]);
+                let got = w.entities.bodies[entities[k]].entity_listeners.clone().expect("the block stays");
+                assert_eq!(got.len(), usize::from(u16::from_le_bytes([blk[0xC], blk[0xD]])), "case {} body {k} count", c.index);
+                let want: Vec<u32> = (0..got.len()).map(|j| port(word(arr, 4 + 4 * j), 8)).collect();
+                assert_eq!(got, want, "case {} body {k}", c.index);
+                let (ph, arr) = (&c.outputs[4 + 2 * k], &c.outputs[5 + 2 * k]);
+                let got = &w.phantom(others[k]).phantom_listeners;
+                assert_eq!(got.len(), word(ph, 0x90) as usize, "case {} phantom {k} count", c.index);
+                let want: Vec<u32> = (0..got.len()).map(|j| port(word(arr, 4 * j), 0xC)).collect();
+                assert_eq!(*got, want, "case {} phantom {k}", c.index);
+            }
+            bodies += nb;
+            phantoms += np;
+        }
+        assert!(bodies >= 6 && phantoms >= 6, "bodies {bodies}, phantoms {phantoms}");
+    }
 }
