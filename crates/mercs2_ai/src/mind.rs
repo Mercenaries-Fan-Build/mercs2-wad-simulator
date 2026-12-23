@@ -654,6 +654,177 @@ impl Known {
     }
 }
 
+impl Known {
+    /// `0x580490(eax = eyes, esi = entry)`: the way from the eyes to the entry's place (`+0x50`), how far it is (`+0x5C`)
+    /// and how far on the ground (`+0x60`).
+    pub fn stand_from(&mut self, eyes: [f32; 3]) {
+        let (way, flat, all) = way_to(eyes, self.pos.to_array());
+        self.facing = Vec3::from_array(way);
+        self.distance = all.sqrt();
+        self.flat = flat.sqrt();
+    }
+
+    /// `0x56E4C0(edi = entry; list)` (`ret 4`): its place for a think in which he may not have sensed it. While it is sensed
+    /// and nothing has passed since, the place is only noted (`+0x80`). Otherwise the place where it was last is moved on by
+    /// its velocity: by the seconds unseen, or with bit 26 of the flags by `1 - 1/(unseen + 1)`. When what stands behind it
+    /// ([`Known::linked`]) is known, the entry is renewed from that instead. True when the velocity moved it.
+    pub fn move_on(&mut self, behind: impl FnOnce(u32) -> Option<Known>) -> bool {
+        // `0x56E4C3`: a NaN in `+0x64` needs a time unseen above 0, as a value above 0 does
+        if !(0.0 >= self.sensed || self.unseen > 0.0) {
+            self.seen_at = self.pos;
+            self.flags_e8 &= !2;
+            return false;
+        }
+        if self.flags_e8 & 2 == 0 {
+            self.seen_at = self.pos;
+            self.flags_e8 |= 2;
+        }
+        let linked = self.linked();
+        if linked != 0 && self.flags_4c & 1 == 0 {
+            if let Some(other) = behind(linked) {
+                self.memory_left = self.memory;
+                self.unseen = 0.0;
+                self.renew_from(&other);
+                return false;
+            }
+        }
+        let k = if self.flags & 0x0400_0000 != 0 { 1.0 - 1.0 / (self.unseen + 1.0) } else { self.unseen };
+        let (v, from) = (self.velocity, self.seen_at);
+        self.pos = Vec3::new(v.x * k + from.x, from.y + v.y * k, from.z + v.z * k);
+        self.thinks = self.thinks.wrapping_add(1);
+        true
+    }
+}
+
+/// The way from `from` to `to`, its square on the ground (`dz² + dx²`) and its square (`dy² + ` that), in SSE.
+fn way_to(from: [f32; 3], to: [f32; 3]) -> ([f32; 3], f32, f32) {
+    let way = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let flat = way[2] * way[2] + way[0] * way[0];
+    (way, flat, way[1] * way[1] + flat)
+}
+
+/// What `0x580560` reads of the one who senses (`esi`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Senser {
+    /// `+0x00`
+    pub eyes: [f32; 3],
+    /// `+0x0C`
+    pub facing: [f32; 3],
+    /// `+0x18`, `+0x1C`: how well he hears and sees.
+    pub hearing: f32,
+    pub vision: f32,
+    /// `+0x20`: the cosine of half his field of view.
+    pub view_cos: f32,
+    /// `+0x24`
+    pub gain: f32,
+    /// `+0x28`: what is heard and seen together must be above this.
+    pub least: f32,
+}
+
+/// `[0xB9C650]`: how much further a close look and ear reach.
+const CLOSE_LOOK: f32 = 1.5;
+
+/// `0x580560(ecx = record, edx = first, esi = senser; sense, close)` (`ret 8`): what his eyes and ears have of a record.
+/// `sense` is the `0x78` bytes of a sense: the head of an entry, then the way to it, the distances, `+0x68` clearness,
+/// `+0x6C` heard, `+0x70` seen, and `marks` (`+0x74`: bit 0 a ray is to say whether the way is free). True when there is
+/// enough of it; then the sense has the record's head as well ([`Known::copy_assign`]).
+pub fn measure(sense: &mut Known, marks: &mut u32, record: &Record, senser: &Senser, close: bool, first: bool) -> bool {
+    *marks &= !5;
+    (sense.sensed, sense.clearness, sense.heard, sense.seen) = (0.0, 0.0, 0.0, 0.0);
+    let reach = if close { CLOSE_LOOK } else { 1.0 };
+    sense.flags_4c = (sense.flags_4c & !2) | (record.bits & 2);
+    let (way, flat, all) = way_to(senser.eyes, record.at);
+    sense.facing = Vec3::from_array(way);
+    sense.flat = flat.sqrt();
+    sense.distance = all.sqrt();
+    let distance = sense.distance;
+    let sight = senser.vision * senser.gain;
+    let ray = u32::from(first);
+    if record.heard > 0.0 {
+        let range = senser.hearing * senser.gain * reach * record.heard;
+        if range > distance {
+            *marks = (*marks & !1) | ray;
+            sense.heard = 1.0 - distance / range;
+        }
+    }
+    if record.seen > 0.0 {
+        let range = sight * reach * record.seen;
+        let clear = range * 0.75;
+        let clear = clear * clear;
+        sense.clearness = clear / (clear + all);
+        // `0x5806E5`: within 2 m whatever way he looks and however short his sight
+        let f = senser.facing;
+        if 2.0 > distance || ((f[2] * way[2] + f[1] * way[1]) + f[0] * way[0] > senser.view_cos * distance && range > distance) {
+            *marks = (*marks & !1) | ray;
+            sense.seen = 1.0 - distance / range;
+        }
+    }
+    // what happened needs no ray
+    if record.flags & 1 != 0 {
+        *marks &= !1;
+    }
+    // `0x58079D`: above the least; a NaN is not
+    let enough = sense.heard + sense.seen > senser.least;
+    if record.flags2 & 0x10 != 0 {
+        *marks &= !1;
+        (sense.heard, sense.seen) = (1.0, 1.0);
+    } else if !enough {
+        return false;
+    }
+    sense.copy_assign(&head_of(record));
+    true
+}
+
+/// The head of an entry as its record has it, `+0x00..+0x4C`.
+fn head_of(record: &Record) -> Known {
+    Known {
+        flags: record.flags,
+        flags2: record.flags2,
+        pos: Vec3::from_array(record.at),
+        thinks: record.stamp,
+        block_18: record.rot.map(f32::to_bits),
+        velocity: Vec3::from_array(record.sound),
+        amount: record.amount,
+        blamed: record.blamed,
+        word_3c: record.word_3c,
+        guid: record.id as u32,
+        owner: record.owner,
+        source: record.source,
+        flags_4c: record.bits,
+        ..Known::default()
+    }
+}
+
+/// An entry of the list at `outer + 0x1190` (0x18 bytes, the count at `+0x180` of the list).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Direction {
+    /// `+0x00`
+    pub source: u32,
+    /// `+0x04`
+    pub way: [f32; 3],
+    /// `+0x10`
+    pub kind: u32,
+}
+
+/// `[0xDFDCB4]`, `[0xBEACB0]`: how near the same two ways of kind 1 must be, of another source and of the same.
+const SAME_WAY: f32 = 0.98;
+const SAME_WAY_OF_ONE: f32 = f32::from_bits(0x3F7F_06F7);
+
+/// `0x5548B0(ecx = list, edi = way; source, kind)` (`ret 8`): the first entry of that kind that stands for `way`. Kind 2 by
+/// the source alone, kind 1 by the dot product of the ways; no other kind is ever found.
+pub fn direction_known(list: &[Direction], way: [f32; 3], source: u32, kind: u32) -> Option<usize> {
+    list.iter().position(|d| {
+        if d.kind != kind {
+            return false;
+        }
+        if kind == 2 && d.source == source {
+            return true;
+        }
+        let within = if d.source == source { SAME_WAY_OF_ONE } else { SAME_WAY };
+        kind == 1 && (d.way[2] * way[2] + way[1] * d.way[1]) + d.way[0] * way[0] > within
+    })
+}
+
 /// `0x5441D0`: bit 6 of an entry's second flags word, a player's.
 pub fn is_players(flags2: u32) -> bool {
     flags2 & 0x40 != 0
@@ -679,7 +850,8 @@ pub struct Heeding {
     pub slots: [Option<usize>; 7],
 }
 
-/// What the walk calls on the agent. Places are those of his list of what he knows.
+/// What the walk calls on the agent. Places are those of his list of what he knows; as the exe's pointers do, a place
+/// must keep naming the same entry, readable, until [`walk`] returns, also after [`Notices::lose`].
 pub trait Notices {
     /// The entry he has for `guid` (`0x8242B0` on the table at `outer + 0xA28`).
     fn known(&mut self, guid: u32) -> Option<usize>;
