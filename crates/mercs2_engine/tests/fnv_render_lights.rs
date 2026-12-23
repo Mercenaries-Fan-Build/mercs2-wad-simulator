@@ -156,24 +156,24 @@ fn decode_calls(b: &[u8]) -> Vec<StubCall> {
 }
 
 /// `0x004A66F0`: one draw's light choice and ring row, with `0x4A5DC0` (the box-against-box test, an answer list), `0x4A6B60`
-/// (recorded, not run) and the query's `GetData` (always not-ready) replaced by stubs. Compared per row: the result (AX), the
+/// (recorded, not run) and the query's `GetData` (an answer list) replaced by stubs. Compared per row: the result (AX), the
 /// ring head after, which lights the box test was asked about and in which order, the pointers and counts the packet
 /// builder was given (placeholder nodes `0x144C840` / `0x144CA80` for unfilled slots), whether it was called at all, the
 /// number of `GetData` calls, and the last-visible-frame word of the first four lights. Not covered, and the row is
-/// `ported-part`: a `GetData` that returns `S_OK` (the stub cannot write the pixel count the exe then tests), the packet's own
-/// words (the builder is stubbed here and tested by `fn_004a6b60_draw_light_packet`), the ring row's memory. 22 of 22 rows.
+/// `ported-part`: an `S_OK` with pixels above 0 (the stub cannot write the pixel count the exe then tests), the packet's own
+/// words (the builder is stubbed here and tested by `fn_004a6b60_draw_light_packet`), the ring row's memory. 24 of 24 rows.
 #[test]
 fn fn_004a66f0_draw_light_choice_part() {
-    check_draw_light_choice(include_str!("fn_vectors/004a66f0.vec"), "0x004a66f0", 22, 0, false);
+    check_draw_light_choice(include_str!("fn_vectors/004a66f0.vec"), "0x004a66f0", 24, 0, false);
 }
 
 /// `0x004A68F0` (its code is the slot body at `0x544248` and `0x4A68FC..0x4A6B50`): the same choice with the sphere test, the
 /// centre of the drawn object's bounding sphere (`eax`) put through `D3DXVec3TransformCoord` with the object's matrix (the
 /// port's `mercs2_core::d3dx`, `w` is exactly 1 in every row). Same comparisons and the same parts not covered as
-/// `0x004A66F0`; the sphere test is `light_reaches_sphere`. 19 of 19 rows.
+/// `0x004A66F0`; the sphere test is `light_reaches_sphere`. 21 of 21 rows.
 #[test]
 fn fn_004a68f0_draw_light_choice_with_sphere_part() {
-    check_draw_light_choice(include_str!("fn_vectors/004a68f0.vec"), "0x004a68f0", 19, 1, true);
+    check_draw_light_choice(include_str!("fn_vectors/004a68f0.vec"), "0x004a68f0", 21, 1, true);
 }
 
 /// The comparisons of both choice functions. `shift` is 1 where the spec has the drawn object's sphere before the manager;
@@ -221,8 +221,9 @@ fn check_draw_light_choice(text: &str, function: &str, rows: usize, shift: usize
             frame,
             enabled,
             |_| {
+                // the spec's answer list: not ready on a case's odd calls, S_OK with 0 pixels on its even ones
                 asked += 1;
-                QueryAnswer::NotReady
+                if asked % 2 == 1 { QueryAnswer::NotReady } else { QueryAnswer::Pixels(0) }
             },
             reaches,
             |i| {
