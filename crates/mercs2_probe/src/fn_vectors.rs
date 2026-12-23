@@ -56,7 +56,9 @@
 //! stubs:                                  # code the function calls that records each call and answers with the spec's value
 //!   - name: castray
 //!     convention: thiscall                # cdecl | stdcall | thiscall (first 4-byte argument in ecx) | fastcall (ecx, edx)
-//!     args: [{name: shape}, {name: ray, bytes: 48}, {name: collector}]   # a word each; `bytes: N` also records N bytes behind the pointer; `reg:` names a register
+//!     args: [{name: shape}, {name: ray, bytes: 48}, {name: collector}]   # a word each; `bytes: N` also records N bytes behind the pointer
+//!     # a callee that takes an argument in a register: {name: this_voice, reg: eax}; eax, ecx, edx, ebx, esi, edi or ebp,
+//!     # in the list where the test wants it. It takes no stack word, and `bytes` works on it too.
 //!     returns: 0                          # eax: one value for every call, or a list taken one per call (a call past its end ends the row)
 //!     # at: 0x…                           # absent: 0x0D200000 + 0x10 * its position in the list; an address in the image replaces the code there
 //! args:
@@ -111,6 +113,19 @@
 //! pointer NULL. Buffers sit in a pool, each with unmapped-by-rule gaps: an access outside the case's buffers
 //! is a fault.
 //!
+//! In a case, a `ptr` or `stub` field takes a number or `null` too: the field then holds that word (`null` is 0) in place
+//! of the address. A `ptr` *argument* takes `null` or nothing.
+//!
+//! # Nothing in a spec is ignored
+//!
+//! A spec is refused, naming its line, when it says something that would not be used: a key that does not apply to the
+//! argument's or field's kind (`min` on a buffer, `default` on a `ptr` field, `reg` on a `global`, …), a number that does
+//! not fit where it goes (an int field, a bound, `fill`, a `"0x…"` bound on a float), an empty `min`..`max`, two values
+//! for one place (two arguments in one register, two arguments or fields of one name, overlapping fields, a `poke` under
+//! a global, dump field or stub), a `null` global, and a service key that nothing reads (`win32.tick` without
+//! `GetTickCount` in `imports`, `thread.fls` without `FlsGetValue`, `dump:` with nothing that reads a dump). Explicit
+//! cases that come out identical are one case (as generated ones are).
+//!
 //! Registers: `thiscall` puts the first non-`reg` 4-byte argument in ecx, `fastcall` the first two in ecx and
 //! edx; every other argument is on the stack in order, pushed so the first is nearest the return address.
 //! Registers a case does not set hold sentinels that point at unmapped memory; SSE registers are zero.
@@ -129,6 +144,9 @@
 //! The vectors file documented in [`mercs2_formats::fn_vectors`]. A case that returns with a stack pointer
 //! other than the convention leaves ends `badstack`: the declared convention (or `pops`) is wrong.
 
+mod check;
+
+use check::{at_line, Seg};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -442,6 +460,34 @@ fn value_f64(v: &Value) -> Result<f64, String> {
     }
 }
 
+/// An integer written in decimal or `0x…`, with its sign.
+fn parse_int(s: &str) -> Result<i128, String> {
+    let t = s.trim();
+    let (neg, digits) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t),
+    };
+    let v = i128::from(parse_u64(digits)?);
+    Ok(if neg { -v } else { v })
+}
+
+/// `v` in `width` bytes: unsigned, or negative as two's complement. A value the bytes cannot hold is refused.
+fn int_bits(width: usize, v: i128) -> Result<u64, String> {
+    let bits = 8 * width as u32;
+    if v < -(1i128 << (bits - 1)) || v >= 1i128 << bits {
+        return Err(format!("{v} does not fit {width} byte(s)"));
+    }
+    Ok(v as u64)
+}
+
+/// A finite number as a float kind's bits; one the kind can only hold as an infinity is refused.
+fn finite_bits(kind: Kind, x: f64) -> Result<u64, String> {
+    if kind == Kind::F32 && x.is_finite() && (x as f32).is_infinite() {
+        return Err(format!("{x:e} does not fit an f32"));
+    }
+    Ok(from_f64(kind, x))
+}
+
 /// The little-endian bytes of a scalar from a spec or case value.
 fn scalar_bytes(kind: Kind, v: &Value) -> Result<Vec<u8>, String> {
     let w = kind.width();
@@ -459,15 +505,15 @@ fn scalar_bytes(kind: Kind, v: &Value) -> Result<Vec<u8>, String> {
                 (Kind::F64, "-inf") => f64::NEG_INFINITY.to_bits(),
                 (Kind::F32, "-0") | (Kind::F32, "-0.0") => 0x8000_0000,
                 (Kind::F64, "-0") | (Kind::F64, "-0.0") => 0x8000_0000_0000_0000,
-                _ if t.starts_with("0x") || t.starts_with("0X") => parse_u64(t)?,
-                _ if kind.is_float() => from_f64(kind, t.parse::<f64>().map_err(|e| format!("{t:?}: {e}"))?),
-                _ => parse_u64(t)?,
+                _ if t.starts_with("0x") || t.starts_with("0X") => int_bits(w, parse_int(t)?)?,
+                _ if kind.is_float() => finite_bits(kind, t.parse::<f64>().map_err(|e| format!("{t:?}: {e}"))?)?,
+                _ => int_bits(w, parse_int(t)?)?,
             }
         }
-        Value::Number(n) if kind.is_float() => from_f64(kind, n.as_f64().ok_or_else(|| format!("number {n}"))?),
+        Value::Number(n) if kind.is_float() => finite_bits(kind, n.as_f64().ok_or_else(|| format!("number {n}"))?)?,
         Value::Number(n) => match (n.as_i64(), n.as_u64()) {
-            (Some(i), _) => i as u64,
-            (_, Some(u)) => u,
+            (Some(i), _) => int_bits(w, i.into())?,
+            (_, Some(u)) => int_bits(w, u.into())?,
             _ => return Err(format!("{n} is not an integer")),
         },
         other => return Err(format!("not a scalar: {other:?}")),
@@ -595,7 +641,8 @@ impl Slot {
     }
 
     fn pointer(arg: usize, offset: usize, field: String, to: String, at: usize) -> Slot {
-        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: vec![0; 4], edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: Some(to), ptr_at: at, fixed: false, keep: false }
+        // no bytes: the field holds its target's address, until a case gives it a number of its own
+        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: Vec::new(), edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: Some(to), ptr_at: at, fixed: false, keep: false }
     }
 
     fn draw(&self, rng: &mut Rng) -> Vec<u8> {
@@ -654,7 +701,8 @@ enum Capture {
     Calls(Option<u32>),
 }
 
-fn plan(spec: &Spec) -> Result<Plan, String> {
+fn plan(spec: &Spec, text: &str) -> Result<Plan, String> {
+    check::check(spec, text)?;
     let convention = match spec.convention.as_str() {
         "cdecl" => Convention::Cdecl,
         "stdcall" => Convention::Stdcall,
@@ -682,9 +730,6 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
         };
         if kind == ArgKind::Ptr && a.to.is_none() {
             return Err(format!("arg {}: a ptr argument needs to (the argument whose address it holds)", a.name));
-        }
-        if kind != ArgKind::Ptr && (a.to.is_some() || a.at.is_some()) {
-            return Err(format!("arg {}: to and at belong to the ptr kind", a.name));
         }
         let st0 = a.reg.as_deref() == Some("st0");
         if st0 && !matches!(kind, ArgKind::Scalar(Kind::F32 | Kind::F64)) {
@@ -717,17 +762,9 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
             None => 0,
         };
         let size = if buffer { a.size.ok_or_else(|| format!("arg {}: a buffer needs size", a.name))? } else { 0 };
-        if !buffer && (a.size.is_some() || !a.fields.is_empty()) {
-            return Err(format!("arg {}: size and fields belong to buffer kinds", a.name));
-        }
         match kind {
             ArgKind::Scalar(k) => slots.push(Slot::scalar(i, 0, k, Bounds { min: a.min.as_ref(), max: a.max.as_ref(), default: a.default.as_ref() }, None, EdgesSpec::mode(&a.edges)?)?),
-            ArgKind::Ptr => {}
-            ArgKind::Out => {
-                if !a.fields.is_empty() {
-                    return Err(format!("arg {}: an out buffer has no input fields", a.name));
-                }
-            }
+            ArgKind::Ptr | ArgKind::Out => {}
             ArgKind::Dump if a.fields.is_empty() => {}
             _ if a.fields.is_empty() => slots.push(Slot::raw(i, size, fill, EdgesSpec::mode(&a.edges)?)),
             _ => {
@@ -749,9 +786,6 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
                         slots.push(Slot::pointer(i, f.offset, f.name.clone(), to, f.at.unwrap_or(0)));
                         continue;
                     }
-                    if f.at.is_some() {
-                        return Err(format!("arg {}: field {}: `at` belongs to ptr fields", a.name, f.name));
-                    }
                     let k = Kind::parse(&f.kind)?;
                     if f.offset + k.width() > size {
                         return Err(format!("arg {}: field {} runs past the {size}-byte buffer", a.name, f.name));
@@ -768,7 +802,6 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
         let address = match (&a.address, kind) {
             (Some(n), ArgKind::Global | ArgKind::Dump) => n.get()? as u32,
             (None, ArgKind::Global | ArgKind::Dump) => return Err(format!("arg {}: a {} needs address", a.name, a.kind)),
-            (Some(_), _) => return Err(format!("arg {}: address belongs to the global and dump kinds", a.name)),
             _ => 0,
         };
         args.push(Arg { to: a.to.clone(), target: None, at: a.at.unwrap_or(0), name: a.name.clone(), kind, reg, st0, xmm, size, fill, address });
@@ -915,72 +948,83 @@ struct Explicit {
     null: Vec<bool>,
 }
 
-fn explicit(plan: &Plan, row: &Value, n: usize) -> Result<Explicit, String> {
+fn explicit(plan: &Plan, row: &Value, n: usize, text: &str) -> Result<Explicit, String> {
+    let case = [Seg::Key("cases"), Seg::Index(n)];
+    let fail = |message: String| at_line(text, &case, message);
     // A list gives the call's arguments in order (out, global and heap arguments take none); a map gives
     // any argument by name and leaves the rest at their defaults.
     let positional: Vec<usize> = (0..plan.args.len()).filter(|i| !matches!(plan.args[*i].kind, ArgKind::Out | ArgKind::Global | ArgKind::Heap | ArgKind::Dump)).collect();
-    let given: Vec<(usize, &Value)> = match row {
+    let given: Vec<(usize, Seg, &Value)> = match row {
         Value::Sequence(list) => {
             if list.len() != positional.len() {
-                return Err(format!("case {n}: {} values for {} arguments (out, global and heap arguments take none in a list)", list.len(), positional.len()));
+                return Err(fail(format!("case {n}: {} values for {} arguments (out, global and heap arguments take none in a list)", list.len(), positional.len())));
             }
-            positional.iter().copied().zip(list.iter()).collect()
+            positional.iter().copied().zip(list.iter()).enumerate().map(|(i, (ai, v))| (ai, Seg::Index(i), v)).collect()
         }
         Value::Mapping(m) => {
             let mut v = Vec::new();
             for (k, val) in m {
-                let name = k.as_str().ok_or_else(|| format!("case {n}: argument name {k:?}"))?;
-                let ai = plan.args.iter().position(|a| a.name == name).ok_or_else(|| format!("case {n}: no argument {name:?}"))?;
+                let name = k.as_str().ok_or_else(|| fail(format!("case {n}: argument name {k:?}")))?;
+                let ai = plan.args.iter().position(|a| a.name == name).ok_or_else(|| fail(format!("case {n}: no argument {name:?}")))?;
                 if plan.args[ai].kind == ArgKind::Out {
-                    return Err(format!("case {n}: {name} is an out argument"));
+                    return Err(fail(format!("case {n}: {name} is an out argument")));
                 }
-                v.push((ai, val));
+                v.push((ai, Seg::Key(name), val));
             }
             v
         }
-        other => return Err(format!("case {n}: a list or a map, not {other:?}")),
+        other => return Err(fail(format!("case {n}: a list or a map, not {other:?}"))),
     };
     let mut values: Case = plan.slots.iter().map(|s| s.default.clone()).collect();
     let mut null = vec![false; plan.args.len()];
-    for (ai, v) in given {
+    for (ai, seg, v) in given {
+        let fail = |message: String| at_line(text, &[case[0], case[1], seg], message);
+        let arg = &plan.args[ai].name;
         let arg_slots: Vec<usize> = (0..plan.slots.len()).filter(|s| plan.slots[*s].arg == ai).collect();
         if matches!(v, Value::Null) {
-            if matches!(plan.args[ai].kind, ArgKind::Scalar(_)) {
-                return Err(format!("case {n}: null for scalar {}", plan.args[ai].name));
-            }
-            if plan.args[ai].kind == ArgKind::Dump {
-                return Err(format!("case {n}: {} is a range of the dump: it cannot be null", plan.args[ai].name));
+            match plan.args[ai].kind {
+                ArgKind::Scalar(_) => return Err(fail(format!("case {n}: null for scalar {arg}"))),
+                ArgKind::Dump => return Err(fail(format!("case {n}: {arg} is a range of the dump: it cannot be null"))),
+                ArgKind::Global => return Err(fail(format!("case {n}: {arg} is a global, written at its address: it cannot be null"))),
+                _ => {}
             }
             null[ai] = true;
             continue;
         }
         match plan.args[ai].kind {
-            ArgKind::Ptr => return Err(format!("case {n} {}: a ptr argument takes null (or nothing)", plan.args[ai].name)),
-            ArgKind::Scalar(k) => values[arg_slots[0]] = scalar_bytes(k, v).map_err(|e| format!("case {n} {}: {e}", plan.args[ai].name))?,
+            ArgKind::Ptr => return Err(fail(format!("case {n} {arg}: a ptr argument takes null (or nothing)"))),
+            ArgKind::Scalar(k) => values[arg_slots[0]] = scalar_bytes(k, v).map_err(|e| fail(format!("case {n} {arg}: {e}")))?,
             _ => match v {
                 Value::String(h) => {
-                    let b = mercs2_formats::fn_vectors::decode_hex(h).map_err(|e| format!("case {n} {}: {e}", plan.args[ai].name))?;
+                    let b = mercs2_formats::fn_vectors::decode_hex(h).map_err(|e| fail(format!("case {n} {arg}: {e}")))?;
                     if b.len() != plan.args[ai].size {
-                        return Err(format!("case {n} {}: {} bytes for a {}-byte buffer", plan.args[ai].name, b.len(), plan.args[ai].size));
+                        return Err(fail(format!("case {n} {arg}: {} bytes for a {}-byte buffer", b.len(), plan.args[ai].size)));
                     }
                     if arg_slots.len() == 1 && plan.slots[arg_slots[0]].kind.is_none() {
                         values[arg_slots[0]] = b;
                     } else {
-                        return Err(format!("case {n} {}: a hex string needs a buffer without fields", plan.args[ai].name));
+                        return Err(fail(format!("case {n} {arg}: a hex string needs a buffer without fields")));
                     }
                 }
                 Value::Mapping(m) => {
                     for (k, fv) in m {
-                        let key = k.as_str().ok_or_else(|| format!("case {n}: field name {k:?}"))?;
+                        let key = k.as_str().ok_or_else(|| fail(format!("case {n}: field name {k:?}")))?;
+                        let fail = |message: String| at_line(text, &[case[0], case[1], seg, Seg::Key(key)], message);
                         let si = arg_slots
                             .iter()
                             .copied()
                             .find(|s| plan.slots[*s].field.as_deref() == Some(key))
-                            .ok_or_else(|| format!("case {n} {}: no field {key:?}", plan.args[ai].name))?;
-                        values[si] = scalar_bytes(plan.slots[si].kind.expect("a field has a kind"), fv).map_err(|e| format!("case {n} {key}: {e}"))?;
+                            .ok_or_else(|| fail(format!("case {n} {arg}: no field {key:?}")))?;
+                        let slot = &plan.slots[si];
+                        // a `ptr` or `stub` field takes a number in place of the address it holds: null is 0
+                        values[si] = if (slot.ptr_name.is_some() || slot.fixed) && matches!(fv, Value::Null) {
+                            vec![0; 4]
+                        } else {
+                            scalar_bytes(slot.kind.expect("a field has a kind"), fv).map_err(|e| fail(format!("case {n} {key}: {e}")))?
+                        };
                     }
                 }
-                other => return Err(format!("case {n} {}: {other:?}", plan.args[ai].name)),
+                other => return Err(fail(format!("case {n} {arg}: {other:?}"))),
             },
         }
     }
@@ -993,11 +1037,11 @@ fn buffer_bytes(plan: &Plan, ai: usize, values: &Case, addr: &[u32]) -> Vec<u8> 
     let mut b = vec![a.fill; a.size];
     for (si, s) in plan.slots.iter().enumerate().filter(|(_, s)| s.arg == ai) {
         match s.ptr_to {
-            Some(t) => {
+            Some(t) if values[si].is_empty() => {
                 let to = if addr[t] == 0 { 0 } else { addr[t] + s.ptr_at as u32 };
                 b[s.offset..s.offset + 4].copy_from_slice(&to.to_le_bytes())
             }
-            None => b[s.offset..s.offset + s.len].copy_from_slice(&values[si]),
+            _ => b[s.offset..s.offset + s.len].copy_from_slice(&values[si]),
         }
     }
     b
@@ -1040,13 +1084,13 @@ fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit, map
                 let mut shown = String::new();
                 for (si, s) in plan.slots.iter().enumerate().filter(|(_, s)| s.arg == i) {
                     let at = a.address + s.offset as u32;
-                    let value: Vec<u8> = if let Some(t) = s.ptr_to {
-                        let to = if buffer_addr[t] == 0 { 0 } else { buffer_addr[t] + s.ptr_at as u32 };
-                        to.to_le_bytes().to_vec()
-                    } else if ex.values[si].is_empty() {
-                        map.bytes_at(at, s.len as u32).ok_or_else(|| format!("dump range {}: field {} at 0x{at:08X} is on a page the dump did not capture", a.name, s.field.as_deref().unwrap_or("?")))?
-                    } else {
-                        ex.values[si].clone()
+                    let value: Vec<u8> = match s.ptr_to {
+                        _ if !ex.values[si].is_empty() => ex.values[si].clone(),
+                        Some(t) => {
+                            let to = if buffer_addr[t] == 0 { 0 } else { buffer_addr[t] + s.ptr_at as u32 };
+                            to.to_le_bytes().to_vec()
+                        }
+                        None => map.bytes_at(at, s.len as u32).ok_or_else(|| format!("dump range {}: field {} at 0x{at:08X} is on a page the dump did not capture", a.name, s.field.as_deref().unwrap_or("?")))?,
                     };
                     if s.ptr_to.is_some() || !ex.values[si].is_empty() {
                         pokes.push((at, value.clone()));
@@ -1200,7 +1244,7 @@ pub fn vectors_text(spec_text: &str, spec_dir: &Path, default_image: Option<&Pat
 /// `image_sha` and `layout` only go in the header). `fn-spec` runs its drafts through this.
 pub(crate) fn vectors_on(spec_text: &str, machine: &mut Machine, image_sha: &str, layout: &str, ctx: &Ctx) -> Result<(String, Counts), String> {
     let spec: Spec = serde_norway::from_str(spec_text).map_err(|e| format!("spec: {e}"))?;
-    let plan = plan(&spec)?;
+    let plan = plan(&spec, spec_text)?;
     text_for(&spec, spec_text, &plan, machine, image_sha, layout, ctx)
 }
 
@@ -1209,7 +1253,7 @@ pub(crate) fn sha256_of(b: &[u8]) -> String {
 }
 
 fn vectors_for(spec: &Spec, spec_text: &str, image: &MappedImage, image_sha: &str, layout: &str, ctx: &Ctx) -> Result<(String, Counts), String> {
-    let plan = plan(spec)?;
+    let plan = plan(spec, spec_text)?;
     let mut machine = Machine::new(image)?;
     text_for(spec, spec_text, &plan, &mut machine, image_sha, layout, ctx)
 }
@@ -1294,7 +1338,7 @@ fn text_inner(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, 
     let (services_header, maps, named) = (&prepared.header[..], &prepared.maps[..], &prepared.named[..]);
     let mut cases: Vec<Explicit> = Vec::new();
     for (n, row) in spec.cases.iter().enumerate() {
-        cases.push(explicit(plan, row, n)?);
+        cases.push(explicit(plan, row, n, spec_text)?);
     }
     if let Some(g) = &spec.generate {
         for values in generate(plan, g) {
@@ -2067,5 +2111,217 @@ cases: [{}]
         let text = "function: 0x00401000\nconvention: cdecl\nfpu_cw: 0x027F\nargz: []\ncapture: []\n";
         let err = serde_norway::from_str::<Spec>(text).err().expect("refused");
         assert!(err.to_string().contains("argz") || err.to_string().contains("unknown"), "{err}");
+    }
+
+    /// `*arg`: the fixture's `mov eax,[esp+4]; mov eax,[eax]; ret`, so a case's row shows what the pointed field held.
+    fn deref(args: &str, cases: &str) -> String {
+        spec_at(fixture::FAULT, "", args, "eax", cases)
+    }
+
+    #[test]
+    fn a_number_or_null_given_for_a_ptr_field_is_what_the_field_holds() {
+        let args = "{name: obj, kind: in, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: item}]}, {name: item, kind: heap, size: 4}";
+        let text = deref(args, "[{}, {obj: {p: 0}}, {obj: {p: \"0x1234\"}}, {obj: {p: -1}}, {obj: {p: null}}]");
+        let (t, c) = run_spec(&text);
+        let v = Vectors::parse(&t).unwrap();
+        let held: Vec<u32> = v.cases.iter().map(|c| c.output_u32(0)).collect();
+        // `null` is the same case as 0, so it is not listed twice
+        assert_eq!((c.returned, held), (4, vec![0x0E00_0210, 0, 0x1234, 0xFFFF_FFFF]), "{t}");
+        assert_eq!(v.cases[1].inputs[0], [0, 0, 0, 0], "the row's input is the word the field held: {t}");
+    }
+
+    #[test]
+    fn a_number_or_null_given_for_a_stub_field_replaces_the_stubs_address() {
+        let text = "function: 0x00401060\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{name: m, convention: cdecl, returns: 0}]\n\
+                    args: [{name: vt, kind: in, size: 4, fields: [{name: m, offset: 0, kind: stub, to: m}]}]\ncapture: [eax]\ncases: [{}, {vt: {m: null}}, {vt: {m: 7}}]\n";
+        let (t, _) = run_spec(text);
+        let v = Vectors::parse(&t).unwrap();
+        assert_eq!(v.cases.iter().map(|c| c.output_u32(0)).collect::<Vec<_>>(), [0x0D20_0000, 0, 7], "{t}");
+    }
+
+    #[test]
+    fn edges_none_where_no_edge_is_ever_taken_is_accepted() {
+        let args = "{name: obj, kind: in, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: item, edges: none}]}, {name: item, kind: heap, size: 4}, {name: o, kind: out, size: 4, edges: false}";
+        assert_eq!(run_spec(&deref(args, "[{}]")).1.returned, 1);
+    }
+
+    fn refused(text: &str) -> String {
+        let spec: Spec = serde_norway::from_str(text).expect("spec");
+        match vectors_for(&spec, text, &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }) {
+            Ok((t, _)) => panic!("accepted:\n{text}\n{t}"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn a_key_that_does_nothing_for_its_argument_or_field_is_refused_naming_its_line() {
+        // one argument or field per line: line 5 is the one under test
+        let head = "function: 0x00401060\nconvention: cdecl\nfpu_cw: 0x027F\nargs:\n";
+        let tail = "  - {name: item, kind: heap, size: 8}\ncapture: [eax]\ncases: [{}]\n";
+        let buffer = |extra: &str| format!("  - {{name: a, kind: in, size: 8, {extra}}}\n");
+        let field = |f: &str| buffer(&format!("fields: [{f}]"));
+        let bad: Vec<(String, &str)> = vec![
+            (buffer("min: 0"), "min does nothing"),
+            (buffer("max: 1"), "max does nothing"),
+            (buffer("default: 1"), "default does nothing"),
+            (buffer("edges: bounded"), "edges: bounded"),
+            (buffer("edges: none, fields: [{name: x, offset: 0, kind: int}]"), "edges on a buffer with fields"),
+            (buffer("address: 0x00402000"), "address belongs"),
+            (buffer("to: item"), "to and at belong"),
+            (field("{name: p, offset: 0, kind: ptr, to: item, default: 0}"), "default does nothing on a ptr field"),
+            (field("{name: p, offset: 0, kind: ptr, to: item, min: 0}"), "min does nothing on a ptr field"),
+            (field("{name: p, offset: 0, kind: ptr, to: item, edges: bounded}"), "edges does nothing on a ptr field"),
+            (field("{name: x, offset: 0, kind: int, to: item}"), "`to` belongs"),
+            (field("{name: x, offset: 0, kind: int, at: 4}"), "`at` belongs"),
+            (field("{name: x, offset: 0, kind: int}, {name: x, offset: 4, kind: int}"), "two fields have this name"),
+            (field("{name: x, offset: 0, kind: int}, {name: y, offset: 2, kind: u16}"), "overlaps field x"),
+            (field("{name: x, offset: 0, kind: u8, default: 300}"), "does not fit 1 byte"),
+            (field("{name: x, offset: 0, kind: u8, max: 256}"), "does not fit 1 byte"),
+            (field("{name: x, offset: 0, kind: int, min: 5, max: 1}"), "is empty"),
+            (field("{name: x, offset: 0, kind: f32, min: \"0x3F800000\"}"), "not raw bits"),
+            (buffer("fill: 256"), "does not fit 8 bits"),
+            ("  - {name: a, kind: int, fill: 1}\n".into(), "fill does nothing"),
+            ("  - {name: a, kind: int, size: 4}\n".into(), "size and fields belong"),
+            ("  - {name: a, kind: ptr, to: item, default: 0}\n".into(), "default does nothing"),
+            ("  - {name: a, kind: global, address: 0x00402000, size: 4, reg: eax}\n".into(), "reg does nothing"),
+            ("  - {name: item, kind: int}\n".into(), "two arguments are named"),
+        ];
+        for (line, needle) in bad {
+            let text = format!("{head}{line}{tail}");
+            let e = refused(&text);
+            // the duplicated name is reported at its second use
+            let at = if needle == "two arguments are named" { 6 } else { 5 };
+            assert!(e.starts_with(&format!("spec line {at}: ")) && e.contains(needle), "want line {at} and {needle:?}: {e}\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_would_be_lost_is_refused_naming_its_line() {
+        let spec = |args: &str, rest: &str| format!("function: 0x00401060\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{args}]\ncapture: [eax]\n{rest}");
+        let int = "{name: a, kind: int}";
+        let bad: Vec<(String, u32, &str)> = vec![
+            (spec("{name: a, kind: int, reg: eax}, {name: b, kind: int, reg: eax}", "cases: [{}]\n"), 4, "already in eax"),
+            (spec("{name: g, kind: global, address: 0x00402000, size: 4}", "cases:\n  - {}\n  - {g: null}\n"), 8, "cannot be null"),
+            (spec(int, "cases:\n  - {}\n  - {a: 0x100000000}\n"), 8, "does not fit 4 byte"),
+            (spec(int, "cases:\n  - [-2147483649]\n"), 7, "does not fit 4 byte"),
+            (spec("{name: a, kind: f32}", "cases:\n  - {a: 1.0e300}\n"), 7, "does not fit an f32"),
+            (spec("{name: o, kind: in, size: 4, fields: [{name: x, offset: 0, kind: u8}]}", "cases:\n  - o:\n      x: 256\n"), 8, "does not fit 1 byte"),
+            (spec(int, "cases: [{}]\npoke:\n  - {address: 0x00402000, bytes: \"00\"}\n  - {address: 0x00402000, bytes: \"01\"}\n"), 9, "earlier poke"),
+            (spec("{name: g, kind: global, address: 0x00402000, size: 4}", "cases: [{}]\npoke:\n  - {address: 0x00402002, bytes: \"00\"}\n"), 8, "the global g"),
+            (spec(int, "cases: [{}]\nwin32: {tick: 5}\n"), 7, "GetTickCount"),
+            (spec(int, "cases: [{}]\nimports: []\nthread: {fls: {1: 2}}\n"), 8, "FlsGetValue"),
+            (spec(int, "cases: [{}]\ndump: nothing.dmp\n"), 7, "nothing in the spec reads a dump"),
+            (spec(int, "cases: [{}]\nthread: {tls_slots: {3: 1}, teb: {0xE1C: 2}}\n"), 7, "is TLS slot 3"),
+            (spec(int, "cases: [{}]\nallocator: {kind: bump, entries: [{at: 0x00401300, op: free, ptr: eax, size: eax}]}\n"), 7, "reads no size"),
+        ];
+        for (text, line, needle) in bad {
+            let e = refused(&text);
+            assert!(e.starts_with(&format!("spec line {line}: ")) && e.contains(needle), "want line {line} and {needle:?}: {e}\n{text}");
+        }
+    }
+
+    /// `op` run on two 16-byte operands in `xmm0` and `xmm1` (or memory), the result captured.
+    fn sse_spec(prefix: &[u8], op: u8, mem: bool, a: [u8; 16], b: [u8; 16]) -> String {
+        // mov eax,[esp+4]; mov ecx,[esp+8]; mov edx,[esp+12]; movups xmm0,[eax]; movups xmm1,[ecx]
+        let mut code = vec![0x8B, 0x44, 0x24, 0x04, 0x8B, 0x4C, 0x24, 0x08, 0x8B, 0x54, 0x24, 0x0C, 0x0F, 0x10, 0x00, 0x0F, 0x10, 0x09];
+        code.extend_from_slice(prefix);
+        // op xmm0,xmm1 or op xmm0,[ecx]; movups [edx],xmm0; ret
+        code.extend_from_slice(&[0x0F, op, if mem { 0x01 } else { 0xC1 }, 0x0F, 0x11, 0x02, 0xC3]);
+        let hex = mercs2_formats::fn_vectors::encode_hex;
+        spec_at(
+            0x0040_1600,
+            &format!("poke: [{{address: 0x00401600, bytes: \"{}\"}}]\n", hex(&code)),
+            "{name: a, kind: in, size: 16}, {name: b, kind: in, size: 16}, {name: o, kind: out, size: 16}",
+            "\"out:o\"",
+            &format!("[[\"{}\", \"{}\"]]", hex(&a), hex(&b)),
+        )
+    }
+
+    #[test]
+    fn two_nans_of_opposite_sign_are_marked_exactly_where_the_emulator_is_not_the_processor() {
+        for (prefix, width) in [(&[0xF3u8][..], 4usize), (&[0xF2], 8), (&[], 4), (&[0x66], 8)] {
+            let nan = |negative: bool| {
+                let mut b = [0u8; 16];
+                let v: u64 = if width == 4 { 0x7FC0_0000 } else { 0x7FF8_0000_0000_0000 };
+                let v = v | (u64::from(negative) << (8 * width - 1));
+                b[..width].copy_from_slice(&v.to_le_bytes()[..width]);
+                b
+            };
+            // add, mul, sub, div return the first operand on a processor; min and max the second
+            for (op, keeps_first) in [(0x58u8, true), (0x59, true), (0x5C, true), (0x5E, true), (0x5D, false), (0x5F, false)] {
+                for mem in [false, true] {
+                    for (first, second) in [(true, false), (false, true), (true, true), (false, false)] {
+                        let text = sse_spec(prefix, op, mem, nan(first), nan(second));
+                        let (t, c) = run_spec(&text);
+                        assert_eq!(c.returned, 1, "{t}");
+                        let v = Vectors::parse(&t).unwrap();
+                        let processor = if keeps_first { first } else { second };
+                        let emulator = v.cases[0].outputs[0][width - 1] & 0x80 != 0;
+                        let kinds: Vec<MarkKind> = v.marks(0).iter().map(|m| m.kind).collect();
+                        let want = if emulator != processor { vec![MarkKind::SseNanTie] } else { Vec::new() };
+                        assert_eq!(kinds, want, "prefix {prefix:?} op {op:#x} mem {mem} signs {first} {second}: {t}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_x87_two_operand_instructions_are_marked_where_the_result_is_not_the_rules() {
+        // st0 = a, st1 = b; (opcode after D9). What the emulator returns depends on the host for some of these, so the
+        // test reads it from the row and expects the mark that goes with it.
+        for op in [0xF3u8, 0xFD, 0xF1, 0xF9, 0xF8, 0xF5] {
+            // larger, smaller and equal payloads, both signs
+            for (a, b) in [(1u32, 0u32), (0, 1), (0, 0)] {
+                for (sa, sb) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let nan = |negative: bool, payload: u32| 0x7FC0_0000 | payload | (u32::from(negative) << 31);
+                    // fld dword [esp+8]; fld dword [esp+4]; <op>; ret
+                    let code = format!("d9442408d9442404d9{op:02x}c3");
+                    let text = spec_at(
+                        0x0040_1600,
+                        &format!("poke: [{{address: 0x00401600, bytes: \"{code}\"}}]\n"),
+                        "{name: a, kind: f32}, {name: b, kind: f32}",
+                        "st0",
+                        &format!("[[\"0x{:08x}\", \"0x{:08x}\"]]", nan(sa, a), nan(sb, b)),
+                    );
+                    let (t, c) = run_spec(&text);
+                    assert_eq!(c.returned, 1, "{t}");
+                    let v = Vectors::parse(&t).unwrap();
+                    let kinds: Vec<MarkKind> = v.marks(0).iter().map(|m| m.kind).collect();
+                    // the 80-bit form of the operand the x87 rule keeps: the larger significand
+                    let (negative, payload) = if a >= b { (sa, a) } else { (sb, b) };
+                    let mut rule = ((0xC000_0000_0000_0000u64) | u64::from(payload) << 40).to_le_bytes().to_vec();
+                    rule.extend_from_slice(&(0x7FFFu16 | u16::from(negative) << 15).to_le_bytes());
+                    let want = if a == b && sa != sb {
+                        vec![MarkKind::X87NanTie]
+                    } else if v.cases[0].outputs[0] != rule {
+                        vec![MarkKind::X87NanPick]
+                    } else {
+                        Vec::new()
+                    };
+                    assert_eq!(kinds, want, "D9 {op:02X} a {sa} {a} b {sb} {b}: {t}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stub_records_the_registers_its_declaration_names() {
+        // mov eax,0x11; mov edx,0x22; push 0x33; mov esi,0x0D200000; call esi; ret
+        let text = spec_at(
+            0x0040_1600,
+            "poke: [{address: 0x00401600, bytes: \"b811000000ba220000006a33be0000200dffd6c3\"}]\n\
+             stubs: [{name: set, convention: stdcall, args: [{name: voice, reg: eax}, {name: deck, reg: edx}, {name: flag}], returns: 0}]\n",
+            "",
+            "calls",
+            "[[]]",
+        );
+        let (t, c) = run_spec(&text);
+        assert_eq!(c.returned, 1, "{t}");
+        let v = Vectors::parse(&t).unwrap();
+        assert_eq!(v.header("stub_regs"), Some("0 set voice=eax,deck=edx"), "{t}");
+        let calls = v.calls(0, 0).unwrap();
+        let got: Vec<(Option<&str>, u32)> = calls[0].args.iter().map(|a| (a.reg.as_deref(), a.word)).collect();
+        assert_eq!(got, [(Some("eax"), 0x11), (Some("edx"), 0x22), (None, 0x33)], "{t}");
     }
 }

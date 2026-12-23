@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use unicorn_engine::{Arch, HookType, MemType, Mode, Prot, RegisterX86, UcHookId, Unicorn};
 
-use crate::fn_services::{self, Active, Mark, SvcHost, Watch};
+use crate::fn_services::{self, Active, Mark, MarkKind, SvcHost, Watch};
 
 pub const POOL_BASE: u32 = 0x0E00_0000;
 const POOL_SIZE: u32 = 0x0010_0000;
@@ -316,6 +316,17 @@ struct State {
     watch: HashMap<u32, Watch>,
     marks_on: bool,
     marks: Vec<Mark>,
+    /// A mark the last watched instruction earns or not by what it left, read before the next one runs.
+    pending: Option<fn_services::Pending>,
+}
+
+impl State {
+    fn mark(&mut self, (kind, at): (MarkKind, u32)) {
+        let m = Mark { kind, at };
+        if !self.marks.contains(&m) {
+            self.marks.push(m);
+        }
+    }
 }
 
 impl SvcHost for State {
@@ -378,7 +389,7 @@ fn insn_text(uc: &Unicorn<State>, eip: u64) -> String {
 impl Machine {
     pub fn new(image: &MappedImage) -> Result<Machine, String> {
         let (begin, end) = (image.begin() as u64, image.end() as u64);
-        let state = State { stop: None, dirty: BTreeMap::new(), buffers: Vec::new(), imports: image.imports.clone(), trace: None, extra_imports: Vec::new(), svc: None, image_span: (begin as u32, end as u32), watch: HashMap::new(), marks_on: false, marks: Vec::new() };
+        let state = State { stop: None, dirty: BTreeMap::new(), buffers: Vec::new(), imports: image.imports.clone(), trace: None, extra_imports: Vec::new(), svc: None, image_span: (begin as u32, end as u32), watch: HashMap::new(), marks_on: false, marks: Vec::new(), pending: None };
         let mut emu = Unicorn::new_with_data(Arch::X86, Mode::MODE_32, state).map_err(fail("unicorn"))?;
         for (va, bytes) in &image.runs {
             let size = (bytes.len() as u64).next_multiple_of(PAGE);
@@ -756,6 +767,12 @@ impl Machine {
         self.emu
             .add_code_hook(1, 0, |uc, address, _| {
                 let at = address as u32;
+                // the instruction before this one has run: what it left decides its mark
+                if let Some(p) = uc.get_data_mut().pending.take() {
+                    if let Some(found) = p.resolve(uc) {
+                        uc.get_data_mut().mark(found);
+                    }
+                }
                 let w = match uc.get_data().watch.get(&at) {
                     Some(w) => w.clone(),
                     None => {
@@ -767,13 +784,11 @@ impl Machine {
                 if matches!(w, Watch::None) {
                     return;
                 }
-                if let Some((kind, at)) = fn_services::check_marks(uc, at, &w) {
-                    let m = Mark { kind, at };
-                    let marks = &mut uc.get_data_mut().marks;
-                    if !marks.contains(&m) {
-                        marks.push(m);
-                    }
+                let (now, pending) = fn_services::check_marks(uc, at, &w);
+                for found in now {
+                    uc.get_data_mut().mark(found);
                 }
+                uc.get_data_mut().pending = pending;
             })
             .map_err(fail("hook the instructions for marks"))?;
         Ok(())
@@ -791,6 +806,8 @@ impl Machine {
         // fninit and cld through the stub, then the case's control word.
         emu.get_data_mut().stop = None;
         emu.get_data_mut().marks.clear();
+        // left over only by a case that stopped straight after a watched instruction, with no outputs
+        emu.get_data_mut().pending = None;
         if !case.pokes.is_empty() {
             // a poke can change code; the decode cache of the marks hook is per bytes
             emu.get_data_mut().watch.clear();
