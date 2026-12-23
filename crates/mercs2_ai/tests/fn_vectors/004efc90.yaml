@@ -1,0 +1,89 @@
+# 0x4EFC90 Chatter::health_level (post.rs). edi = the record {guid +0, level +4 (i8), +5}; no stack arguments. Reads the
+# RuntimeHealth row of the guid (0x5857E0, ecx = 0x17BEF78: max +0, current +4), the link owner of the guid (0x648D80,
+# eax = -1, esi = 0xDF9160, one stack word it pops; then [[0xDF9154] + [[0xDF9174] + 4*index]*4]), the owner's
+# RtTickDamage row (0x5857E0, ecx = 0x17BFBF8). Writes the level; posts through 0x4F10D0 (ret 4).
+# 0x5857E0, 0x648D80 are replaced by code of our own that keeps what they were asked (0x17C9110.., 0x17C911C) and answers
+# from the case's words at 0x17C9100.. ; 0x4F10D0 is a recording stub.
+# Branches: no row (6); the ratio at and about 0.99, 0.75, 0.5, 0.4, 0.15, 0, below 0, NaN, infinity; the old level above,
+# at and below the new one, negative; no link; owner 0; no tick row; all three.
+name: fn_004efc90
+function: 0x004efc90
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005857E0, bytes: "81F978EF7B01750BA310917C01A100917C01C381F9F8FB7B01750BA314917C01A104917C01C3A318917C01A108917C01C3"}
+  - {address: 0x00648D80, bytes: "8B442404A31C917C01A10C917C01C20400"}
+  - {address: 0x00DF9174, bytes: "00937C01"}
+  - {address: 0x00DF9154, bytes: "40937C01"}
+stubs:
+  - {name: post, convention: stdcall, args: [{name: msg, bytes: 48}], returns: 0, at: 0x004F10D0}
+args:
+  - name: rec
+    kind: inout
+    size: 8
+    reg: edi
+    fields:
+      - {name: guid, offset: 0, kind: int, default: 0x1001, edges: none}
+      - {name: level, offset: 4, kind: u8, min: 0, max: 7, default: 6, edges: none}
+      - {name: a05, offset: 5, kind: u8, edges: none}
+  - {name: health_row, kind: global, address: 0x017C9100, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}]}
+  - {name: tick_row, kind: global, address: 0x017C9104, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: index, kind: global, address: 0x017C910C, size: 4, fields: [{name: v, offset: 0, kind: int, min: -1, max: 1, default: 0, edges: bounded}]}
+  - name: health
+    kind: global
+    address: 0x017C9200
+    size: 8
+    fields:
+      - {name: max, offset: 0, kind: f32, min: 90, max: 110, default: 100.0, edges: none}
+      - {name: cur, offset: 4, kind: f32, min: -5, max: 105, default: 100.0, edges: none}
+  - name: slots
+    kind: global
+    address: 0x017C9300
+    size: 8
+    fields:
+      - {name: s0, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: s1, offset: 4, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+  - name: owners
+    kind: global
+    address: 0x017C9340
+    size: 8
+    fields:
+      - {name: o0, offset: 0, kind: int, min: 0, max: 0x2002, default: 0x2002, edges: none}
+      - {name: o1, offset: 4, kind: int, min: 0, max: 0x3003, default: 0, edges: none}
+  - {name: asked_health, kind: global, address: 0x017C9110, size: 16, fill: 0xEE}
+capture: ["out:rec", calls, "mem:0x017C9110:16"]
+cases:
+  - {health_row: {p: 0}, rec: {level: 3}}
+  - {health: {cur: 99.0}}
+  - {health: {cur: 98.999}}
+  - {health: {max: 1.0, cur: "0x3F7D70A4"}}
+  - {health: {max: 1.0, cur: "0x3F7D70A3"}}
+  - {health: {cur: 75.0}}
+  - {health: {cur: 74.99}}
+  - {health: {cur: 50.0}}
+  - {health: {cur: 49.99}}
+  - {health: {cur: 40.0}}
+  - {health: {cur: 39.99}}
+  - {health: {cur: 15.0}}
+  - {health: {cur: 14.99}}
+  - {health: {cur: 0.001}}
+  - {health: {cur: 0.0}}
+  - {health: {cur: -1.0}}
+  - {health: {max: 0.0, cur: 0.0}}
+  - {health: {max: 0.0, cur: 5.0}}
+  - {health: {max: 0.0, cur: -5.0}}
+  - {health: {cur: "nan"}}
+  - {health: {cur: "inf"}}
+  - {health: {cur: 60.0}, rec: {level: 4}}
+  - {health: {cur: 60.0}, rec: {level: 3}}
+  - {health: {cur: 60.0}, rec: {level: 5}}
+  - {health: {cur: 60.0}, rec: {level: 0x80}}
+  - {health: {cur: 10.0}, rec: {level: 1}}
+  - {health: {cur: 10.0}, rec: {level: 2}}
+  - {health: {cur: 0.0}, rec: {level: 0}}
+  - {health: {cur: 0.0}, rec: {level: 1}}
+  - {index: {v: -1}}
+  - {owners: {o0: 0}}
+  - {tick_row: {p: 0}}
+  - {health: {cur: 10.0}, rec: {level: 6}}
+generate: {seed: 71, count: 80, edges: false}
