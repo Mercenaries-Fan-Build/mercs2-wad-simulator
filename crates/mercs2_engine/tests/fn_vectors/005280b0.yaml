@@ -3,8 +3,13 @@
 # +0x430), ret 4. When the word [esi+0x46] (object +0x346) is not zero it is returned in AX and nothing else happens.
 # Else 0x4A68F0(manager, object + [0x245FF68], object + 0x94) runs with eax = object + 0x84 (the call is made by the
 # push/ret at 0x528103: [0x245A7C8] + [0x6CEB51] = 0x4A68F0, returning to 0x52811D), and its AX is stored in the word
-# (0x52811D: `mov [esi+0x46], ax; ret 4`). 0x4A68F0 is stubbed with a list of answers. [0x245FF68] is 0 in the image and
-# 0x40 in the running game (mid-mission dump): poked. The counter at 0x24F3D60 that the code decrements is SecuROM's own.
+# (0x52811D: `mov [esi+0x46], ax; ret 4`).
+# 0x4A68F0 is replaced by a routine poked over it, stdcall ret 0xC, which counts the call, records its arguments and
+# answers the case's own value: the block at 0x019F0100 is {answer, calls, manager, matrix, box, sphere}.
+#   mov [0x19F0114],eax; inc dword [0x19F0104]; mov eax,[esp+4]; mov [0x19F0108],eax; mov eax,[esp+8];
+#   mov [0x19F010C],eax; mov eax,[esp+0xC]; mov [0x19F0110],eax; mov eax,[0x19F0100]; ret 0xC
+# [0x245FF68] is 0 in the image and 0x40 in the running game (mid-mission dump): poked. The counter at 0x24F3D60 that
+# the code decrements is SecuROM's own.
 function: 0x005280b0
 name: fn_005280b0
 convention: stdcall
@@ -13,28 +18,23 @@ fpu_cw: 0x007F
 poke:
   - {address: 0x0245ff68, bytes: "40000000"}
   - {address: 0x024f3d60, bytes: "ba010000"}
-stubs:
-  - name: choose
-    convention: stdcall
-    args: [{name: manager}, {name: matrix}, {name: box}, {name: sphere, reg: eax}]
-    # one value, so every call answers it: AX = 1, the row with no light, which is stored like any other; the upper half
-    # of EAX is not part of the answer
-    returns: 0xABCD0001
-    at: 0x004a68f0
+  - {address: 0x004a68f0, bytes: "a314019f01ff0504019f018b442404a308019f018b442408a30c019f018b44240ca310019f01a100019f01c20c00"}
 args:
   - {name: obj, kind: inout, size: 0x400, reg: ecx, fields: [{name: word, offset: 0x346, kind: u16, default: 0}]}
   - {name: esi, kind: ptr, to: obj, at: 0x300, reg: esi}
   - {name: scene, kind: int, min: 0x019F0000, max: 0x019F0000, edges: bounded}
-capture: [eax, calls, "out:obj"]
+  - {name: rec, kind: global, address: 0x019f0100, size: 24, fields: [{name: answer, offset: 0, kind: int, default: 1}, {name: calls, offset: 4, kind: int, default: 0, min: 0, max: 0, edges: bounded}, {name: manager, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: bounded}, {name: matrix, offset: 12, kind: int, default: 0, min: 0, max: 0, edges: bounded}, {name: box, offset: 16, kind: int, default: 0, min: 0, max: 0, edges: bounded}, {name: sphere, offset: 20, kind: int, default: 0, min: 0, max: 0, edges: bounded}]}
+capture: [eax, "mem:0x019f0100:24", "out:obj"]
 cases:
-  - {obj: {word: 0}}
-  - {obj: {word: 1}}
-  - {obj: {word: 0}}
-  - {obj: {word: 2}}
-  - {obj: {word: 0x200}}
-  - {obj: {word: 0}}
-  - {obj: {word: 0xffff}}
-  - {obj: {word: 0}}
-  - {obj: {word: 0}}
-  - {obj: {word: 0}}
+  # an empty word: the choice runs and its row is stored, 1 (no light) like any other; only AX of the answer counts
+  - {obj: {word: 0}, rec: {answer: 1}}
+  - {obj: {word: 1}, rec: {answer: 7}}
+  - {obj: {word: 0}, rec: {answer: 2}}
+  - {obj: {word: 2}, rec: {answer: 3}}
+  - {obj: {word: 0x200}, rec: {answer: 1}}
+  - {obj: {word: 0}, rec: {answer: 0x1ff}}
+  - {obj: {word: 0xffff}, rec: {answer: 4}}
+  - {obj: {word: 0}, rec: {answer: 0xABCD0009}}
+  - {obj: {word: 0}, rec: {answer: 0}}
+  - {obj: {word: 0}, rec: {answer: 0xffff}}
 generate: {seed: 16, count: 8, edges: true}
