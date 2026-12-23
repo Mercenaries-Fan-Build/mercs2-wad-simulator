@@ -368,6 +368,17 @@ impl VoicePool {
         };
     }
 
+    /// The wave a voice has just won could not be made: its bank is gone (`0x00837C30`) or its stream did not open
+    /// (`0x00837B36`, which gives the wave back through `0x00837D50`). A voice that loops forever waits and tries
+    /// again in its next tick (`FUN_00836c70` writes state 0 over the waveless instance, `0x00837741..0x00837759`);
+    /// any other is over.
+    pub fn fail_wave(&mut self, id: VoiceId) {
+        self.release_wave(id);
+        if let Some(v) = self.get_mut(id) {
+            v.state = if v.looping { InstanceState::CreatingWave } else { InstanceState::Finished };
+        }
+    }
+
     /// Pause a voice (`0x00835680`): it keeps its wave, and [`resume`](Self::resume) gives it the state it had, the
     /// fade of a stop with it. A voice already paused or on its way out is left as it is.
     pub fn pause(&mut self, id: VoiceId) {
