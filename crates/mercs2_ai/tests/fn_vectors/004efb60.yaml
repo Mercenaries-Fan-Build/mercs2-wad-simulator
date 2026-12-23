@@ -1,0 +1,39 @@
+# 0x4EFB60 Chatter::vehicle_remarks (post.rs). edi = the guid, esi = the vehicle, xmm2 = dt; no stack arguments. Reads and
+# writes the two waits [0x198D8D0] (class 5) and [0x198D8D4] (class 3), asks 0x4F20D0 (eax = vehicle) for the class, posts
+# through 0x4F10D0. 0x4F20D0 (a jump through a slot) is replaced by code that keeps eax at 0x17C9004 and answers
+# [0x17C9000]; 0x4F10D0 is a recording stub. Branches: each wait over or not (0, negative, NaN), class 3, 5 and others.
+name: fn_004efb60
+function: 0x004efb60
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004F20D0, bytes: "A304907C01A100907C01C3"}
+stubs:
+  - {name: post, convention: stdcall, args: [{name: msg, bytes: 48}], returns: 0, at: 0x004F10D0}
+args:
+  - {name: guid, kind: int, reg: edi, edges: none}
+  - {name: vehicle, kind: int, reg: esi, edges: none}
+  - {name: dt, kind: f32, reg: xmm2, min: -1, max: 1, default: 0.25}
+  - {name: class, kind: global, address: 0x017C9000, size: 4, fields: [{name: v, offset: 0, kind: int, min: 2, max: 6, default: 3, edges: none}]}
+  - {name: asked, kind: global, address: 0x017C9004, size: 4, fill: 0xEE}
+  - name: waits
+    kind: global
+    address: 0x0198D8D0
+    size: 8
+    fields:
+      - {name: five, offset: 0, kind: f32, min: -1, max: 2, default: 0.0, edges: none}
+      - {name: three, offset: 4, kind: f32, min: -1, max: 2, default: 0.0, edges: none}
+capture: [calls, "mem:0x0198D8D0:8", "mem:0x017C9004:4"]
+cases:
+  - {}
+  - {class: {v: 5}}
+  - {class: {v: 4}}
+  - {waits: {five: 3.0, three: 3.0}}
+  - {class: {v: 5}, waits: {five: 3.0}}
+  - {class: {v: 3}, waits: {three: 3.0, five: 3.0}}
+  - {waits: {five: "nan", three: "nan"}}
+  - {class: {v: 5}, waits: {five: "nan"}}
+  - {class: {v: 5}, waits: {five: -0.5, three: "-0"}}
+  - {waits: {five: "inf", three: "-inf"}}
+  - {class: {v: 6}, dt: "nan", waits: {five: 1.0, three: 1.0}}
+generate: {seed: 79, count: 80, edges: true}
