@@ -4,9 +4,11 @@
 //! `sampleAndCombine` calls.
 //!
 //! In the game the object hangs off the `AnimationController` of vtable `0xBCD358` (`+0x14`, built by
-//! `0x67B320`, which `Object.PlayAnimation` `0x5D0BD0` calls), whose update `0x67B5C0` samples it through slot 4
-//! and steps its controls. The arithmetic is x87 at the main thread's control word `0x027F`: every register
-//! operation in `f64`, rounded to `f32` where the exe stores.
+//! `0x67B320`, which `Object.PlayAnimation` `0x5D0BD0` and the clip start `0x693BB0` call). The controller's slot 2
+//! `0x67B5A0` steps it through slot 3 and its slot 5 `0x67B5C0` samples it through slot 4. The controls there are the
+//! game's subclass (vtable `0xBCD3A0`), whose update `0x67B1E0` calls [`HkaDefaultAnimationControl::update`]'s
+//! `0x883140`. The arithmetic is x87 at control word `0x027F`: every register operation in `f64`, rounded to `f32`
+//! where the exe stores.
 
 use std::sync::Arc;
 
