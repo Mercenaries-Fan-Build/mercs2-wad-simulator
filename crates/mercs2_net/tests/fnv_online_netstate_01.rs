@@ -1270,11 +1270,8 @@ fn fn_006c85c0_post_kind1_defined_bits() {
     );
 }
 
-// OPEN 0x6C83D0: the test `fn_006c83d0_post_kind0_defined_bits`, which is
-// `post_defined_bits_case(include_str!("fn_vectors/006c83d0.vec"), "0x006c83d0", 0, KIND0_QUEUE_SLOT, &post0)`, fails on case 0
-// (`has` 1, key 0x1234, the other arguments the spec's defaults, the port's local filled with 0xFF), record byte 0x38 (entry + 0x3C,
-// the kind): the exe leaves bits 0..1 clear, the port leaves 3. `and dword ptr [esp + 0x3c], 0xfffffffc` at 0x6C83D9 runs before the
-// three pushes, so it clears rec + 0x38; the port's `EventQueue::post_kind0` clears `local[0x2C]` (event_queue.rs:226-227) instead,
-// bits the exe never writes. So on a local that is not zero the queued record differs in bits 0..1 of record bytes 0x2C (port 0,
-// exe what the stack held) and 0x38 (exe 0, port what the stack held), with `has` 0 or not. On a zero local, which is what the
-// harness's stack gives, the two agree. The exe side rests on the instruction: a zero stack cannot show which byte it cleared.
+/// `0x6C83D0` against every bit the exe defines.
+#[test]
+fn fn_006c83d0_post_kind0_defined_bits() {
+    post_defined_bits_case(include_str!("fn_vectors/006c83d0.vec"), "0x006c83d0", 0, KIND0_QUEUE_SLOT, &post0);
+}
