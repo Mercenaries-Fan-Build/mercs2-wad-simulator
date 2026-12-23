@@ -3585,7 +3585,7 @@ mod playback_tests {
     }
 
     /// A stop does not end a pause (`0x00835720` leaves `+0x15E` bit 0): the cue update goes on skipping the stopped
-    /// cue, so it does not reach done while paused.
+    /// cue, so it does not reach done while paused. Its voice still fades out and frees its slot.
     #[test]
     fn a_stop_leaves_a_paused_cue_paused() {
         let (mut eng, cues) = music_cue_engine();
@@ -3596,18 +3596,21 @@ mod playback_tests {
             MusicCues::stop(&mut eng, h);
             run(&mut eng, 30, 0.05);
             assert!(eng.cue_is_playing(h), "cue 0x{cue:08X} advanced while paused");
+            assert_eq!(voice_states(&eng, h), [crate::voice::InstanceState::Free], "cue 0x{cue:08X} keeps a voice slot");
         }
     }
 
-    /// A music change waiting for its exit marker, the decks paused and resumed (`0x006004D0`): the new track waits on.
+    /// A music change waiting for its exit marker, the decks paused and resumed (`0x006004D0`): the new track waits on,
+    /// and at the marker it starts from its entry and its level rises.
     #[test]
     fn pausing_the_decks_does_not_start_the_waiting_track() {
         use crate::decks::{CueMarkers, Decks};
         let body = || CueBodySpec::MultiTrack(multi(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0));
         let mut eng = engine(vec![("mod_first", 1.0, body()), ("mod_next", 1.0, body())], LONG, 2);
         let mut decks = Decks::default();
-        let exits = vec![0.0, 100.0];
-        decks.attach(MusicMarkers { cues: vec![CueMarkers { cue: m2("mod_first"), entries: vec![], exits }] });
+        let first = CueMarkers { cue: m2("mod_first"), entries: vec![], exits: vec![0.0, 1.0] };
+        let next = CueMarkers { cue: m2("mod_next"), entries: vec![0.5], exits: vec![] };
+        decks.attach(MusicMarkers { cues: vec![first, next] });
         let mut rng = PalRng::new(1);
         decks.transition(m2("mod_first"), false, &mut eng, &mut rng).unwrap();
         run(&mut eng, 2, 0.05);
@@ -3623,6 +3626,27 @@ mod playback_tests {
         }
         assert_eq!(decks.decks()[new].state, crate::DeckState::Held);
         assert!(eng.cue_voices(h).is_empty(), "the waiting track started");
+        // The leaving cue reaches its exit marker (1 s of its 4 s wave).
+        for _ in 0..40 {
+            if decks.decks()[new].state != crate::DeckState::Held {
+                break;
+            }
+            decks.update(0.05, &mut eng);
+            run(&mut eng, 1, 0.05);
+        }
+        assert_eq!(decks.decks()[new].state, crate::DeckState::FadingIn);
+        let voices = eng.cue_voices(h);
+        assert_eq!(voices.len(), 1, "the new track starts at the marker");
+        let at = eng.mixer.position(voices[0]).expect("a playing wave");
+        // One rendered frame in: a wave from its start would read at most 0.05 s plus its pitch. The seek is made at the
+        // wave's own rate and read back at the pitched one, so the reading is not 0.55 exactly.
+        assert!(at > 0.3, "the new track starts at its entry, not at {at} s");
+        let control = |eng: &AudioEngine| eng.playbacks.iter().find(|pb| pb.handle == h).expect("the cue").control;
+        let before = control(&eng);
+        assert_eq!(before.start_s, 0.5);
+        decks.update(0.1, &mut eng);
+        let after = control(&eng).level;
+        assert!(before.level < after && after < 1.0, "fading in: {} then {after}", before.level);
     }
 
     /// An object that leaves the table (no position) has its for-ever-looping cues stopped
