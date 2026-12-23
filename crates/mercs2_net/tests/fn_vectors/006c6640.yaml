@@ -1,0 +1,39 @@
+name: transform cache send priority, 0x6C6640 (send_priority)
+function: 0x006c6640
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: eax = the guid, one stack word (the viewer list). [0xDF9BE0..0xDF9BF4] + [0xDF9BD4] (the row lookup, 0x648D80 run as it
+#   is: guard, buckets +8, multiplier +0xC, keys +0x10, buckets-to-row +0x14); [0xDF9C90..0xDF9D04] (0x665AF0 run as it is: 0x6496B0
+#   on 0xDF9C90, then stride/chunk fields); [0xB9B664] = 1.0.
+# Stubbed: 0x6CDBF0 (answers `ret`, whose +0x20 is the case's `owner`), 0x424770 (records the viewer list and the 20-byte point).
+#   The stub answers eax only, so xmm0 after the call is what the function left there, not a score.
+# 0xDF9C98 bit 3 is set: a guid with no transform row is not looked up through its template (0x6654B0).
+# Guid 0x11 sits in bucket 1 of four (multiplier 1). Row lookup: bucket 1 holds row 2; the transform table: bucket 1 holds row 6
+#   (chunk 1 of four rows each, place 2, 0x20 bytes per row).
+stubs:
+  - {name: owner_of, convention: cdecl, args: [{name: obj, reg: eax}], returns: 0x014A3100, at: 0x006CDBF0}
+  - {name: score, convention: stdcall, args: [{name: viewers}, {name: point, bytes: 20}], returns: 0, at: 0x00424770}
+args:
+  - {name: viewers, kind: int, default: 0x00BEEF00, edges: none}
+  - {name: guid, kind: int, reg: eax, default: 0x11, edges: none}
+  - {name: rows, kind: global, address: 0x00DF9BD4, size: 0x24, fields: [{name: objs, offset: 0, kind: ptr, to: objarr}, {name: on, offset: 0x0C, kind: int, default: 1}, {name: buckets, offset: 0x14, kind: int, default: 4}, {name: mult, offset: 0x18, kind: int, default: 1}, {name: keys, offset: 0x1C, kind: ptr, to: rkeys}, {name: slots, offset: 0x20, kind: ptr, to: rslots}]}
+  - {name: rkeys, kind: heap, size: 0x10, fields: [{name: k2, offset: 8, kind: int, default: 0x11}]}
+  - {name: rslots, kind: heap, size: 0x10, fields: [{name: b0, offset: 0, kind: int, default: -1}, {name: b1, offset: 4, kind: int, default: 2}, {name: b2, offset: 8, kind: int, default: -1}, {name: b3, offset: 12, kind: int, default: -1}]}
+  - {name: objarr, kind: heap, size: 0x10, fields: [{name: o2, offset: 8, kind: int, default: 0x00C0FFEE}]}
+  - {name: xf, kind: global, address: 0x00DF9C90, size: 0x74, fields: [{name: tflags, offset: 8, kind: int, default: 8}, {name: rowmask, offset: 0x20, kind: int, default: 4}, {name: stride, offset: 0x24, kind: u16, default: 0x20}, {name: shift, offset: 0x26, kind: u8, default: 2}, {name: on, offset: 0x34, kind: int, default: 1}, {name: buckets, offset: 0x3C, kind: int, default: 4}, {name: mult, offset: 0x40, kind: int, default: 1}, {name: keys, offset: 0x44, kind: ptr, to: xkeys}, {name: slots, offset: 0x48, kind: ptr, to: xslots}, {name: chunks, offset: 0x70, kind: ptr, to: chunkarr}]}
+  - {name: xkeys, kind: heap, size: 0x20, fields: [{name: k6, offset: 0x18, kind: int, default: 0x11}]}
+  - {name: xslots, kind: heap, size: 0x10, fields: [{name: b0, offset: 0, kind: int, default: -1}, {name: b1, offset: 4, kind: int, default: 6}, {name: b2, offset: 8, kind: int, default: -1}, {name: b3, offset: 12, kind: int, default: -1}]}
+  - {name: chunkarr, kind: heap, size: 8, fields: [{name: c1, offset: 4, kind: ptr, to: chunk1}]}
+  - {name: chunk1, kind: heap, size: 0x80, fields: [{name: x, offset: 0x40, kind: f32, default: 12.5}, {name: y, offset: 0x44, kind: f32, default: -3.25}, {name: z, offset: 0x48, kind: f32, default: 1000.5}]}
+  - {name: ret, kind: global, address: 0x014A3100, size: 0x24, fields: [{name: owner, offset: 0x20, kind: int, default: 0x11}]}
+capture: [xmm0_lo32, calls]
+cases:
+  - {}
+  - {ret: {owner: 0x12}}
+  - {ret: {owner: 0x12}, rows: {on: 0}}
+  - {ret: {owner: 0x12}, objarr: {o2: 0}}
+  - {ret: {owner: 0x12}, rslots: {b1: -1}}
+  - {ret: {owner: 0x12}, chunk1: {x: -0.0, y: "inf", z: "nan"}}
+  - {ret: {owner: 0x12}, xslots: {b1: -1}}
+  - {rows: {on: 0}, xf: {on: 0}}
+  - {guid: 0x15, rows: {on: 0}}
