@@ -400,6 +400,30 @@ pub trait NetHostFill: NetHost {
     fn call_writing(&mut self, target: u32, args: &[NetArg], connection: &mut Option<Connection>, transport: &mut TransportFields);
 }
 
+/// The bytes of the buffer `0x636B60` writes a date into (`memset`, `0x6CBDCB`).
+pub const DATE_TEXT_SIZE: usize = 0x80;
+
+/// A [`NetHost`] that can also run the callees of `0x6CBC40` whose answers do not fit `eax`.
+pub trait NetHostDate: NetHost {
+    /// Call the exe's function at `target` with `args` and answer `edx:eax`: `0x96D3A0` (`ecx` = the address of the date
+    /// object on the caller's stack that `0x96D1D0` constructed and `0x96D200` set).
+    fn call_wide(&mut self, target: u32, args: &[NetArg]) -> u64;
+    /// Call the exe's function at `target` with `args` and then the address of `buffer` on the stack, leaving in `buffer`
+    /// what it writes there: `0x636B60` (the stack words: the low and the high dword of a time, the address of the
+    /// buffer, zeroed before; the caller pops).
+    fn call_format(&mut self, target: u32, args: &[NetArg], buffer: &mut [u8; DATE_TEXT_SIZE]);
+}
+
+/// `__ftol2` (`0x9EE7B6`): the value truncated to a 64-bit integer; a NaN or a value outside the range gives the integer
+/// indefinite `0x8000000000000000`.
+fn ftol2(x: f32) -> u64 {
+    if x.is_nan() || x >= 9_223_372_036_854_775_808.0 || x < -9_223_372_036_854_775_808.0 {
+        0x8000_0000_0000_0000
+    } else {
+        (x.trunc() as i64) as u64
+    }
+}
+
 /// The words `fld dword [p]; fstp dword [q]` copy: a signalling NaN comes out quiet (bit 22 set).
 fn x87_copy_f32(bits: u32) -> u32 {
     if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
@@ -1295,6 +1319,79 @@ impl Session {
             host.store(globals.wrapping_add(0x3590), 0xFFFF_FFFF);
             host.store(globals.wrapping_add(0x3594), fistp_trunc_low(b));
         }
+    }
+
+    /// `0x6CBC40` (`ret 4`, `ecx` = manager + `0x18`; `row` = the bytes the stack word points to and `row_at` that address:
+    /// a signed dword `index`, a signed dword `rank` at `+4`, a float at `+8`, the player's name at `+0xC`): a
+    /// leaderboard row arrived.
+    ///
+    /// Nothing when the name is empty, or equals one of the `0x5A` names of `0x40` bytes at `+0xDA65`. Otherwise
+    /// `strncpy(0x3F)` puts it in entry `index % 0x5A` (`idiv`; a negative remainder makes the exe write before the array,
+    /// and the port leaves that copy out), and `+0x1B8` takes `rank` when `rank` is greater. Then, with a shell movie from
+    /// `0x609940([0x1175FB0])` whose `+0x1E8` is 3, it invokes `0xBCFE24` with five values: the number `rank`, the string
+    /// at `row_at + 0xC`, the number of the float, a boolean and a string. The boolean is true with `+0x1BC` 0 and
+    /// `rank == +0x174` (when `+0x170` is 0) or `rank == +0x168` (when it is 2), else false; for another `+0x170` the
+    /// value's type stays 0 (the array's constructor `0x6CEA50`) and it has no value.
+    ///
+    /// The last string is a date: with `t` the float, `-0.0 - t` when it is above 0, the time is `0x96D3A0`'s answer for
+    /// the date object `0x96D1D0` constructs and `0x96D200` sets (stack words 6, `0x17`, `0x7D8`, 0, 0, 0), plus
+    /// `__ftol2` of minus that; `0x636B60` writes it as text into the buffer. The host gets the invoke's list with the
+    /// buffer's address left out, and the buffer's string as a sixth argument after the method.
+    pub fn add_leaderboard_row<H: NetHostDate>(&mut self, host: &mut H, row_at: u32, row: &[u8]) {
+        let name = &row[0xC..];
+        if name.first().copied().unwrap_or(0) == 0 {
+            return;
+        }
+        let name = c_str(name);
+        let listed = (0..0x5A).any(|i| {
+            let mut entry = self.lobby.block_da65[0x40 * i..].iter().copied();
+            name.iter().copied().chain([0]).all(|b| entry.next() == Some(b))
+        });
+        if listed {
+            return;
+        }
+        let number = |at: usize| i32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]]);
+        let (index, rank) = (number(0), number(4));
+        if let Ok(slot) = usize::try_from(index % 0x5A) {
+            strncpy_into(&mut self.lobby.block_da65[0x40 * slot..0x40 * slot + 0x3F], name, 0x3F);
+        }
+        if rank > self.lobby.field_1b8 as i32 {
+            self.lobby.field_1b8 = rank as u32;
+        }
+        let Some(movie) = shell_movie(host) else { return };
+        let score = f32::from_bits(number(8) as u32);
+        let mine = match self.lobby.field_170 {
+            0 => Some(rank as u32 == self.lobby.field_174 && self.lobby.field_1bc == 0),
+            2 => Some(rank as u32 == self.lobby.field_168 && self.lobby.field_1bc == 0),
+            _ => None,
+        };
+        let time = if score > 0.0 { -0.0_f32 - score } else { score };
+        host.call(0x96D1D0, &[]);
+        host.call(0x96D200, &[NetArg::Word(6), NetArg::Word(0x17), NetArg::Word(0x7D8), NetArg::Word(0), NetArg::Word(0), NetArg::Word(0)]);
+        let base = host.call_wide(0x96D3A0, &[]);
+        let time = base.wrapping_add(ftol2(-time));
+        let mut text = [0; DATE_TEXT_SIZE];
+        host.call_format(0x636B60, &[NetArg::Word(time as u32), NetArg::Word((time >> 32) as u32)], &mut text);
+        let mut list = Vec::new();
+        push_number(&mut list, 0, f64::from(rank));
+        list.extend([(0x10, 4, 4), (0x18, 4, row_at.wrapping_add(0xC))]);
+        push_number(&mut list, 0x20, f64::from(score));
+        match mine {
+            Some(mine) => list.extend([(0x30, 4, 2), (0x38, 1, u32::from(mine))]),
+            None => list.push((0x30, 4, 0)),
+        }
+        list.push((0x40, 4, 4));
+        host.call(
+            0x61C550,
+            &[
+                NetArg::Record(&list),
+                NetArg::Word(5),
+                NetArg::Word(0),
+                NetArg::Word(movie),
+                NetArg::Word(0xBC_FE24),
+                NetArg::Bytes(c_str(&text)),
+            ],
+        );
     }
 
     /// `0x6CBE80` (`ret 4`, `ecx` = manager + `0x18`): `+0x1BC` = 0; `0x609940([0x1175FB0])` and, when the answer is not 0 and its
