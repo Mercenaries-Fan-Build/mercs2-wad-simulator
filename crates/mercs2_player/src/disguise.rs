@@ -260,6 +260,134 @@ pub fn init(p: &mut PlayerDisguise) {
     p.has_disguised = false;
 }
 
+/// `[0x00BA8990]`: the countdown a listed entry is given.
+pub const ENTRY_TIME: f32 = 3.0;
+
+/// `0x006AC250` (`edi` = the object, the guid and the value on the stack): list an entry, or renew the one with `guid`.
+/// A new entry takes a free place; in a full list it takes the place of the greatest value above 0 and is dropped when
+/// there is none. The `Disguise.Init` callback ([`DisguiseHost::notify_list`]) hears a changed place: the guid that
+/// left it, when there was one, and the new one. The exe answers true whatever it did.
+pub fn list_add(p: &mut PlayerDisguise, host: &mut dyn DisguiseHost, guid: u32, value: f32) {
+    let count = p.list_count;
+    let held = count.clamp(0, 8) as usize;
+    let at = match p.list[..held].iter().position(|e| e.guid == guid) {
+        Some(at) => at,
+        None => {
+            let (mut at, mut most) = (count, 0.0f32);
+            for (i, e) in p.list[..held].iter().enumerate() {
+                if e.score > most {
+                    most = e.score;
+                    at = i as i32;
+                }
+            }
+            if count < 8 {
+                at = count;
+                p.list_count = count + 1;
+            } else if at >= count {
+                return;
+            }
+            match usize::try_from(at) {
+                Ok(at) if at < 8 => at,
+                _ => return,
+            }
+        }
+    };
+    let old = p.list[at].guid;
+    if old != guid {
+        if old != 0 {
+            host.notify_list(p.base, old, false);
+        }
+        host.notify_list(p.base, guid, true);
+    }
+    p.list[at] = DisguiseEntry { guid, score: value, timer: ENTRY_TIME };
+}
+
+/// `0x006AC310` (`esi` = the object, `ecx` = the guid): take the entry with `guid` out of the list and tell the
+/// `Disguise.Init` callback; the entries behind it move down a place.
+pub fn list_remove(p: &mut PlayerDisguise, host: &mut dyn DisguiseHost, guid: u32) {
+    let held = p.list_count.clamp(0, 8) as usize;
+    let Some(at) = p.list[..held].iter().position(|e| e.guid == guid) else { return };
+    host.notify_list(p.base, guid, false);
+    p.list[at] = DisguiseEntry::default();
+    p.list_count -= 1;
+    for i in at..p.list_count as usize {
+        p.list[i] = p.list[i + 1];
+    }
+}
+
+/// `[0x00B9B688]`: how far ahead, in seconds, the two sides' levels are compared.
+pub const SYNC_AHEAD: f32 = 0.3;
+/// `[0x00BA8990]`: the difference of level at which the state is sent again.
+pub const SYNC_SLACK: f32 = 3.0;
+
+/// What the other machine was last told of a disguise object: the level, the rate and the disguised flag at the
+/// object's `+0x94`, `+0x98` and `+0x9C`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SyncState {
+    pub level: f32,
+    pub rate: f32,
+    pub on: bool,
+}
+
+/// The disguise message (number `0x26`) `0x006ABDF0` hands to `0x006B9F90`: the level as a fraction of [`TOP`], the
+/// rate and the flag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisguiseMessage {
+    pub level: f32,
+    pub rate: f32,
+    pub on: bool,
+}
+
+/// `0x006ABDF0` (`eax` = the sent state; the flag, level and rate on the stack): remember what is sent and answer the
+/// message. The send itself (`0x006B9F90`) is the caller's.
+pub fn sync_send(sent: &mut SyncState, on: bool, level: f32, rate: f32) -> DisguiseMessage {
+    *sent = SyncState { level, rate, on };
+    DisguiseMessage { level: level * 0.01, rate, on }
+}
+
+/// `0x006ABE60` (`esi` = the sent state; `dt`, the flag, level and rate on the stack): while the flag is the sent one,
+/// the sent level runs on at the sent rate, held to `[0, TOP]`, and nothing is sent until the two sides, [`SYNC_AHEAD`]
+/// seconds on, are [`SYNC_SLACK`] apart (an unordered compare counts as apart).
+pub fn sync_check(sent: &mut SyncState, dt: f32, on: bool, level: f32, rate: f32) -> Option<DisguiseMessage> {
+    if on == sent.on {
+        let mut v = sent.rate * dt + sent.level;
+        if 0.0 > v {
+            v = 0.0;
+        } else if v > TOP {
+            v = TOP;
+        }
+        sent.level = v;
+        let apart = (sent.rate * SYNC_AHEAD + v) - (rate * SYNC_AHEAD + level);
+        if SYNC_SLACK > apart.abs() {
+            return None;
+        }
+    }
+    Some(sync_send(sent, on, level, rate))
+}
+
+/// `0x006ABF00` (`edi` = the object, `dt` on the stack), the two-player mirror. `driver` is the disguise object of the
+/// player whose character `0x005362E0` answers for the object's vehicle, when that is another character than the
+/// object's own: the object takes that state ([`set_synced`]). Unless the object is player 0's (`first`), the state it
+/// now mirrors or holds is then offered to the other machine ([`sync_check`]).
+pub fn mirror(
+    p: &mut PlayerDisguise,
+    host: &mut dyn DisguiseHost,
+    sent: &mut SyncState,
+    dt: f32,
+    first: bool,
+    driver: Option<&PlayerDisguise>,
+) -> Option<DisguiseMessage> {
+    let (mut on, mut level, mut rate) = (p.flag_bit1, p.level * 0.01, p.rate);
+    if let Some(d) = driver {
+        (on, level, rate) = (d.flag_bit1, d.level * 0.01, d.rate);
+        set_synced(p, host, on, level, rate);
+    }
+    if first {
+        return None;
+    }
+    sync_check(sent, dt, on, level * TOP, rate)
+}
+
 /// The `+0x04/+0x08/+0x0C` load of `0x006AC440`: the row's three floats, or the defaults.
 pub fn load_params(p: &mut PlayerDisguise, row: Option<[f32; 3]>) {
     let [a, b, c] = row.unwrap_or([THRESHOLD, RAMP_UP, RAMP_DOWN]);
