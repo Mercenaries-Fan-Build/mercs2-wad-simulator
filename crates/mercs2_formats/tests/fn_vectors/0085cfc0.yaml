@@ -1,6 +1,6 @@
-# Vertex-buffer pool release (PC v1.0, `0x0085CFC0`), the same code as `0x85D090` on the other table pair; cdecl, no stack
-# arguments, `ret`. Reads before writing: EAX = the Direct3D vertex buffer (`MOV ESI,EAX`), its vtable `[ESI]`, slot +0x34
-# (`IDirect3DVertexBuffer9::GetDesc`, called with `this` and a desc pointer, callee pops 8), the desc's Size word at desc+0x10
+# Index-buffer pool release (PC v1.0, `0x0085CFC0`), the same code as `0x85D090` on the other table pair; cdecl, no stack
+# arguments, `ret`. Reads before writing: EAX = the Direct3D index buffer (`MOV ESI,EAX`), its vtable `[ESI]`, slot +0x34
+# (`IDirect3DIndexBuffer9::GetDesc`, called with `this` and a desc pointer, callee pops 8), the desc's Size word at desc+0x10
 # (`[ESP+0x18]` after the call), the used-chain table pointer `[0x01174FEC]` and the free-chain table pointer `[0x01174FF4]`
 # (written by `0x85C110` at startup), and the chain nodes (0x18 bytes: +0 flags, +4 key1, +8 resource, +0xC tag, +0x10 next, +0x14 prev).
 # The bucket is `Size mod 0x3FF` as a signed 16-bit value, times 4 into the table. Branches and the cases that reach them:
@@ -59,12 +59,18 @@ args:
     size: 0x1000
     fields:
       - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177000, max: 0x01177000}
+      - {name: h0, offset: 0x00, kind: int, min: 0, max: 0}
+      - {name: h1, offset: 0x04, kind: int, min: 0, max: 0}
+      - {name: h5, offset: 0x14, kind: int, min: 0, max: 0}
   - name: freeheads
     kind: global
     address: 0x01179000
     size: 0x1000
     fields:
       - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177060, max: 0x01177060}
+      - {name: h0, offset: 0x00, kind: int, min: 0, max: 0}
+      - {name: h1, offset: 0x04, kind: int, min: 0, max: 0}
+      - {name: h5, offset: 0x14, kind: int, min: 0, max: 0}
   - name: nodes
     kind: global
     address: 0x01177000
@@ -136,3 +142,9 @@ cases:
   - {sizeg: {sz: 1000}, nodes: {n0_key1: 9, n0_tag: 0xDEAD}}
   # 18 first of two matches while the second sits behind a non-match
   - {sizeg: {sz: 1000}, nodes: {n1_res: 0, n2_res: 0}}
+  # 19 a hit in bucket 0
+  - {sizeg: {sz: 1023}, usedheads: {h0: 0x01177000, h1000: 0}, freeheads: {h0: 0x01177060, h1000: 0}}
+  # 20 a hit in bucket 5
+  - {sizeg: {sz: 5}, usedheads: {h5: 0x01177000, h1000: 0}, freeheads: {h5: 0x01177060, h1000: 0}}
+  # 21 a hit in bucket 1, from the largest size
+  - {sizeg: {sz: 0x7FFFFFFF}, usedheads: {h1: 0x01177000, h1000: 0}, freeheads: {h1: 0x01177060, h1000: 0}}
