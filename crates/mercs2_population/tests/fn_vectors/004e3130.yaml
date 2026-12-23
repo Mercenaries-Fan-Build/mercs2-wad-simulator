@@ -1,0 +1,48 @@
+name: adjust::bucket_records, FUN_004E3130 (the records a tweak may create spawners from, by family)
+function: 0x004e3130
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+# Args: eax = the key (only the class cursor reads it); stack: H {count, a zero word, flags[128] at +8, keys[128] at +0x208}, then per family a count word and an
+# array: NoModel, Window, Hardpoint, Path. Records are read at +0x20 (SpawnerName), +0x63 (PathCount, i8), +0x64 (IgnoreModel), +0x68 (WindowSpawner).
+# The record cursor 0x6499F0 (stdcall 3, esi = cursor) / 0x649A80 (stdcall 1) is replaced by two short routines that walk n records of one page:
+#   0x6499F0: [esi] = the container, [esi+4] = [0x17C3000] (the first index, -1 for none), [esi+0x18] = [esi+0x1C] = the node; ret 0xC.
+#   0x649A80: c = [esp+4]; i = [c+4] + 1; if i >= [0x17C3004] then i = -1; [c+4] = i; ret 4.
+# The exe then takes the record from the container: page [[cont+0x70] + (j >> [cont+0x26]) * 4] + (j & ([cont+0x20] - 1)) * [cont+0x24], j = [[node+0x14] + i*4],
+# for j < [cont+0x18]; the critical section at 0xEDBAA4 around the node's return is modelled (imports).
+# The cursor state the routines read: [0x17C3000] first, [0x17C3004] count.
+poke:
+  - {address: 0x006499F0, bytes: "c70600317c01c7461880317c01c7461c80317c01a100307c01894604c20c00"}
+  - {address: 0x00649A80, bytes: "8b4c24048b4104403b0504307c017c05b8ffffffff894104c20400"}
+args:
+  - {name: h, kind: inout, size: 0x408, fields: [{name: count, offset: 0x0, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: v1, offset: 0xC, kind: int, min: 0, max: 1, edges: bounded}, {name: v2, offset: 0x10, kind: int, min: 0, max: 1, edges: bounded}, {name: v127, offset: 0x204, kind: int, min: 0, max: 1, edges: bounded}, {name: k1, offset: 0x20C, kind: int, min: 0, max: 2, edges: bounded}, {name: k2, offset: 0x210, kind: int, min: 0, max: 2, edges: bounded}, {name: k127, offset: 0x404, kind: int, min: 0, max: 127, edges: bounded}]}
+  - {name: nm_n, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 128, default: 0, edges: bounded}]}
+  - {name: nm, kind: inout, size: 0x200, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: w_n, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 128, default: 0, edges: bounded}]}
+  - {name: w, kind: inout, size: 0x200, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: hp_n, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 128, default: 0, edges: bounded}]}
+  - {name: hp, kind: inout, size: 0x200, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: pa_n, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 128, default: 0, edges: bounded}]}
+  - {name: pa, kind: inout, size: 0x200, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: key, kind: int, reg: eax}
+  - {name: cursor, kind: global, address: 0x017C3000, size: 8, fields: [{name: first, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: n, offset: 4, kind: int, min: 1, max: 6, default: 6, edges: bounded}]}
+  - {name: cont, kind: global, address: 0x017C3100, size: 0x74, fields: [{name: count, offset: 0x18, kind: int, min: 16, max: 16, default: 16, edges: none}, {name: page, offset: 0x20, kind: int, min: 16, max: 16, default: 16, edges: none}, {name: stride, offset: 0x24, kind: u16, min: 0x70, max: 0x70, default: 0x70, edges: none}, {name: shift, offset: 0x26, kind: u8, min: 4, max: 4, default: 4, edges: none}, {name: pages, offset: 0x70, kind: ptr, to: pages}]}
+  - {name: node, kind: global, address: 0x017C3180, size: 0x1C, fields: [{name: idx, offset: 0x14, kind: ptr, to: indices}]}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: records}]}
+  - {name: indices, kind: heap, size: 24, fields: [{name: i0, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: i1, offset: 4, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: i2, offset: 8, kind: int, min: 2, max: 2, default: 2, edges: none}, {name: i3, offset: 12, kind: int, min: 3, max: 3, default: 3, edges: none}, {name: i4, offset: 16, kind: int, min: 4, max: 4, default: 4, edges: none}, {name: i5, offset: 20, kind: int, min: 5, max: 5, default: 5, edges: none}]}
+  - {name: records, kind: heap, size: 0x2A0, fields: [
+      {name: n0, offset: 0x20, kind: int, min: 0, max: 4, default: 1, edges: bounded}, {name: p0, offset: 0x63, kind: u8}, {name: g0, offset: 0x64, kind: int, min: 0, max: 2, edges: bounded}, {name: q0, offset: 0x68, kind: int, min: 0, max: 2, edges: bounded},
+      {name: n1, offset: 0x90, kind: int, min: 0, max: 4, default: 2, edges: bounded}, {name: p1, offset: 0xD3, kind: u8}, {name: g1, offset: 0xD4, kind: int, min: 0, max: 2, edges: bounded}, {name: q1, offset: 0xD8, kind: int, min: 0, max: 2, edges: bounded},
+      {name: n2, offset: 0x100, kind: int, min: 0, max: 4, default: 3, edges: bounded}, {name: p2, offset: 0x143, kind: u8}, {name: g2, offset: 0x144, kind: int, min: 0, max: 2, edges: bounded}, {name: q2, offset: 0x148, kind: int, min: 0, max: 2, edges: bounded},
+      {name: n3, offset: 0x170, kind: int, min: 0, max: 4, default: 4, edges: bounded}, {name: p3, offset: 0x1B3, kind: u8}, {name: g3, offset: 0x1B4, kind: int, min: 0, max: 2, edges: bounded}, {name: q3, offset: 0x1B8, kind: int, min: 0, max: 2, edges: bounded},
+      {name: n4, offset: 0x1E0, kind: int, min: 126, max: 129, default: 127, edges: bounded}, {name: p4, offset: 0x223, kind: u8}, {name: g4, offset: 0x224, kind: int, min: 0, max: 2, edges: bounded}, {name: q4, offset: 0x228, kind: int, min: 0, max: 2, edges: bounded},
+      {name: n5, offset: 0x250, kind: int, min: 254, max: 257, default: 255, edges: bounded}, {name: p5, offset: 0x293, kind: u8}, {name: g5, offset: 0x294, kind: int, min: 0, max: 2, edges: bounded}, {name: q5, offset: 0x298, kind: int, min: 0, max: 2, edges: bounded}]}
+capture: ["out:h", "out:nm_n", "out:nm", "out:w_n", "out:w", "out:hp_n", "out:hp", "out:pa_n", "out:pa", "out:pages"]
+cases:
+  - {cursor: {first: 0, n: 6}, records: {n0: 0, n1: 1, n2: 1, n3: 2, n4: 127, n5: 255}, h: {k127: 0}}
+  - {nm_n: {v: 128}, w_n: {v: 128}, hp_n: {v: 128}, pa_n: {v: 128}}
+  - {nm_n: {v: 127}, w_n: {v: 127}, hp_n: {v: 127}, pa_n: {v: 127}, records: {g0: 1, q1: 1, p2: 1, p3: 0x80}}
+  - {records: {p0: 0x7F, p1: 0x80, p2: 0xFF, p3: 0}}
+# (no edge sweep: a row holds four 128-word arrays, so the file is kept under 1 MB; the draws stay inside the bounds)
+generate: {seed: 61, count: 60, edges: false}
