@@ -82,8 +82,8 @@ pub struct AssetSource {
     /// The layouts compact containers inflate through, read from `vz.wad` at the first one.
     schemas: Option<ComponentSchemas>,
     /// Block residency + the global hash-keyed chunk registry — the retail asset layer. See
-    /// `registry.rs`: the WAD stack above is last-wins *file* resolution; registry insert is
-    /// first-wins. Both rules are live at once, exactly as retail composes them.
+    /// `registry.rs`: the WAD stack above is last-wins *file* resolution, an entry of a block is created
+    /// only from the archive that resolution names, and registry insert is first-wins.
     registry: AssetRegistry,
 }
 
@@ -357,11 +357,9 @@ impl AssetSource {
     /// The container of a **singleton** asset class, found by `chunk_type` alone — `watermap`
     /// (`0x4D7D30C4`), `materialtable`, and the other ASET `type_id 0` classes.
     ///
-    /// These have no addressable name: the ASET row's `asset_hash` names the resident group that holds
-    /// the chunk, and the chunk's own `name_hash` is an unrelated authored hash, so
-    /// [`extract_container_typed`](Self::extract_container_typed) can never find one. Returns the
-    /// chunk's `name_hash` alongside its bytes for logging/diagnostics; `Ok(None)` when no open
-    /// archive carries the class.
+    /// The port knows no name to ask [`extract_container_typed`](Self::extract_container_typed) for: a
+    /// chunk's `name_hash` is an authored hash. Returns the chunk's `name_hash` alongside its bytes for
+    /// logging/diagnostics; `Ok(None)` when no open archive carries the class.
     pub fn extract_singleton(&mut self, chunk_type: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
         let AssetSource { wads, registry, .. } = self;
         let Some((name_hash, c)) = registry.resolve_singleton(wads, chunk_type)? else { return Ok(None) };
@@ -413,9 +411,8 @@ impl AssetSource {
     ///
     /// By type, not by name: `0x4D7D30C4` is `pandemic_hash_m2("watermap")` — the *type* hash. There is
     /// no asset named "watermap"; retail's watermap sits in `resident_P000_Q3` under an unrelated
-    /// authored name hash inside an ASET row named for the resident group, so a name-keyed lookup misses
-    /// it every time. [`extract_singleton`](Self::extract_singleton) walks the type-0 ASET rows the way
-    /// the engine walks the resident entry table. See `docs/watermap_format.md`. Relocated from
+    /// authored name hash, so [`extract_singleton`](Self::extract_singleton) finds it by its class.
+    /// See `docs/watermap_format.md`. Relocated from
     /// `mercs2_game::world::load_watermap`.
     ///
     /// `Ok(None)` when no mounted WAD carries a watermap; an error when one is carried and does not
@@ -517,8 +514,9 @@ pub trait MountReader {
     fn lookup(&mut self, key: [u32; 2]) -> i32;
     /// Slot 5 (`+0x14`, `0x8755B0`): clear the state nibble of block record `block`.
     fn clear_block_state(&mut self, block: u32);
-    /// Slot 6 (`+0x18`, `0x875530`): reads `key`'s record and a block index chosen by `count`; answers a flag word.
-    fn block_matches(&mut self, key: [u32; 2], count: u32, extra: u32) -> u32;
+    /// Slot 6 (`+0x18`, `0x875530`): whether `key`'s record names `block` at the position `priority`, clamped up
+    /// to the record's last used position (position 3 is the word at `+0xA`, `_P000`). The answer is a bool in `al`.
+    fn block_matches(&mut self, key: [u32; 2], block: u32, priority: u32) -> u32;
     /// Slot 7 (`+0x1C`, `0x875620`): over the block indices of `key`'s record below `count`, a state nibble that is not
     /// zero becomes 4.
     fn raise_blocks(&mut self, key: [u32; 2], count: u32);
@@ -550,9 +548,9 @@ pub const MOUNT_NO_READER: u32 = 0xFF;
 /// ([`MountReader::block_count`]); `0` goes on to the next reader; no reader left answers 4.
 ///
 /// The one caller, `0x8731F0`, stores the answer in bits 11-12 of the asset record's flags (`+0x16`,
-/// `flags ^= (answer << 11 ^ flags) & 0x1800`; an answer of 4 lands as `0` there). `0x875E80` (the singleton walk the
-/// port's [`AssetRegistry`](crate::registry::AssetRegistry) follows) asks the same slot 1 and stops only on `1`: it goes
-/// on past `-1`, `-2` and `0`.
+/// `flags ^= (answer << 11 ^ flags) & 0x1800`; an answer of 4 lands as `0` there). The by-name request walks
+/// `0x874A80` and `0x874990` stop on `-2` too; [`mount_blocks_match`] goes on past it in a reader above the one
+/// that loaded the block.
 pub fn mount_block_count(readers: &mut [&mut dyn MountReader], key: [u32; 2]) -> u32 {
     for r in readers.iter_mut().rev() {
         let answer = r.lookup(key);
@@ -634,21 +632,56 @@ pub fn mount_lower_blocks(readers: &mut [&mut dyn MountReader], key: [u32; 2], c
     }
 }
 
-/// `0x874C70` (`edi` = the manager; stack `key`, `id`, `count`, `extra`; `ret 0x10`; `eax_in` is the caller's `eax`):
+/// The three slots [`mount_blocks_match`] calls (16, 1 and 6): what a reader must answer to say whether an entry
+/// of a block is created. Every [`MountReader`] has them.
+pub trait MountCatalog {
+    /// Slot 16 ([`MountReader::id`]).
+    fn reader_id(&mut self) -> u32;
+    /// Slot 1 ([`MountReader::lookup`]).
+    fn carries(&mut self, key: [u32; 2]) -> i32;
+    /// Slot 6 ([`MountReader::block_matches`]).
+    fn names_block(&mut self, key: [u32; 2], block: u32, priority: u32) -> u32;
+}
+
+impl<R: MountReader + ?Sized> MountCatalog for R {
+    fn reader_id(&mut self) -> u32 {
+        self.id()
+    }
+    fn carries(&mut self, key: [u32; 2]) -> i32 {
+        self.lookup(key)
+    }
+    fn names_block(&mut self, key: [u32; 2], block: u32, priority: u32) -> u32 {
+        self.block_matches(key, block, priority)
+    }
+}
+
+/// `0x874C70` (`edi` = the manager; stack `key`, `id`, `block`, `priority`; `ret 0x10`; `eax_in` is the caller's `eax`):
 /// for each reader, last-mounted first, ask its id (slot 16) and then its lookup (slot 1) for `key`. The first reader
 /// whose lookup answers `1` ends the walk: when its id is `id` the answer is its slot 6
-/// ([`MountReader::block_matches`]) with `key`, `count` and `extra`, otherwise false. A reader whose id is `id` but whose
-/// lookup did not answer `1` also ends the walk, false. False leaves `al` zero and bits 8-31 of `eax` as the last lookup
-/// answer (`eax_in` when no reader was asked).
-pub fn mount_blocks_match(readers: &mut [&mut dyn MountReader], eax_in: u32, key: [u32; 2], id: u32, count: u32, extra: u32) -> u32 {
+/// ([`MountReader::block_matches`]) with `key`, `block` and `priority`, otherwise false. A reader whose id is `id` but
+/// whose lookup did not answer `1` also ends the walk, false. False leaves `al` zero and bits 8-31 of `eax` as the last
+/// lookup answer (`eax_in` when no reader was asked).
+///
+/// `0x875D80` (`0x875DE1`) asks it of every entry of a block it has read, with the `[name_hash, type_hash]` of the
+/// entry and the reader id (`+0x3C`), block (`+0x58`) and priority (`+0x5A`) of the load node, and creates the asset
+/// only when it answers true. The port's [`AssetRegistry`](crate::registry::AssetRegistry) filters what it registers
+/// with it.
+pub fn mount_blocks_match<R: MountCatalog + ?Sized>(
+    readers: &mut [&mut R],
+    eax_in: u32,
+    key: [u32; 2],
+    id: u32,
+    block: u32,
+    priority: u32,
+) -> u32 {
     let mut eax = eax_in;
     for r in readers.iter_mut().rev() {
-        let id_matches = r.id() == id;
-        let answer = r.lookup(key);
+        let id_matches = r.reader_id() == id;
+        let answer = r.carries(key);
         eax = answer as u32;
         if answer == 1 {
             if id_matches {
-                return r.block_matches(key, count, extra);
+                return r.names_block(key, block, priority);
             }
             break;
         }
