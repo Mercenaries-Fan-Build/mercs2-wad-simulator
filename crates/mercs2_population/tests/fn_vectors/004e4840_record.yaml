@@ -1,0 +1,26 @@
+name: spawner::activate_no_model, FUN_004E4840, the owner has no tweak (eax = 0)
+function: 0x004e4840
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+# Same as 004e4840_tweak.yaml (read its comments), with eax = 0: the record's DefaultState and ChanceNotActive decide.
+poke:
+  - {address: 0x0245FE6C, bytes: "07000000"}
+stubs:
+  - {name: unique, convention: cdecl, args: [{name: record}, {name: owner, reg: ecx}], returns: 1, at: 0x004E4AF0}
+  - {name: path, convention: cdecl, args: [{name: record}, {name: owner}, {name: tweak, reg: eax}], returns: 0, at: 0x004E4F70}
+  - {name: once, convention: cdecl, args: [{name: record}, {name: owner, reg: eax}], returns: 0, at: 0x004E4DC0}
+  - {name: plain, convention: cdecl, args: [{name: record}, {name: owner}, {name: tweak, reg: eax}], returns: 0, at: 0x004E4E50}
+args:
+  - {name: owner, kind: int}
+  - {name: record, kind: in, size: 0x70, reg: edi, fields: [{name: list, offset: 0x2C, kind: int, min: 0, max: 1, edges: bounded}, {name: on, offset: 0x50, kind: int, min: 0, max: 1, edges: bounded}, {name: type, offset: 0x54, kind: int, min: 5, max: 7, edges: bounded}, {name: group, offset: 0x58, kind: int, min: 0, max: 9, edges: bounded}, {name: chance, offset: 0x5F, kind: u8}, {name: paths, offset: 0x63, kind: u8}, {name: ignore, offset: 0x64, kind: int, min: 0, max: 2, default: 1, edges: bounded}]}
+  - {name: tweak, kind: int, reg: eax, min: 0, max: 0, default: 0, edges: none}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [calls, "out:rng"]
+cases:
+  - {record: {ignore: 1, list: 1, on: 1, chance: 0, paths: 0, type: 0}}
+  - {record: {ignore: 1, list: 1, on: 1, chance: 0, paths: 1, type: 0}}
+  - {record: {ignore: 1, list: 1, on: 1, chance: 0, paths: 0, type: 6}}
+  - {record: {ignore: 1, list: 1, on: 1, chance: 50, paths: 0, type: 0}}
+generate: {seed: 72, count: 120, edges: true}
