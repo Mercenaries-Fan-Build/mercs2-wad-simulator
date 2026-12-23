@@ -2,7 +2,8 @@
 # zero it pushes true and reads nothing. Else: no argument or a failed guid read (0x59FF50) pushes nil; four numbers
 # (0x59F780), a failed one pushes nil. It finds the player's object (0x423DC0, esi = 0xDF9B90; [returned word]) and,
 # when [0x117618C] is non-zero, calls 0x6F66B0([0x117618C], object +0x2C, x, y, z, yaw, 0). Pushes true.
-# 0x423DC0 and 0x6F66B0 belong to other areas; stubbed. 005c7c70_noargs.yaml has no argument.
+# 0x423DC0 and 0x6F66B0 belong to other areas; stubbed. This is the no-argument variant of 005c7c70.yaml (the
+# lua_State's base is its top).
 function: 0x005c7c70
 name: fn_005c7c70
 convention: cdecl
