@@ -10,7 +10,7 @@
 //! `+0xC` = `[0xBEAB0C]`, `+0x20` = `[0xB5A204]`, `+0x30` = `[0xB5A20C]` (the members the hull builder
 //! reads, [`TOL_8`], [`TOL_C`], [`TOL_20`], [`TOL_30`]).
 //!
-//! Ported, in the exe's order ([`welded_points`], [`hull`]):
+//! Ported, in the exe's order ([`geometry_hull`], [`hull`]):
 //! 1. `0x93F7C0`: the points copied (`fld`/`fstp` per lane, `0x93F870`–`0x93F8BF`), sorted by
 //!    [`less_xyz`] with the quicksort `0x936AF0` when there are two or more (`0x93F8C5`–`0x93F8D9`), welded
 //!    ([`weld`] with `+4`, `0x93F8E1`–`0x93F8F3`).
@@ -44,17 +44,20 @@
 //! instruction by instruction on a model of the x87 stack ([`Fpu`]), so every `fstp dword` rounds where the
 //! exe's does. `_CIsqrt` (`0x9EE730` → MSVCR80) is `fsqrt` at 53 bits under the control word `0x27F`.
 //!
-//! The ported code is the code the exe runs on the 95 car inputs and the two weld rows of the gate (its
-//! coverage, `vehicle_bodies/gate/car_hull_builder.py`): every branch the exe never takes there, in either
-//! direction, ends in an error naming the address ([`path`]). The hkArray growth arms (no array outgrows its
+//! The hull builder's ported code is the code the exe runs on the 95 car inputs and the two weld rows of the gate
+//! (its coverage, `vehicle_bodies/gate/car_hull_builder.py`), with the arms the retries reach: a branch the exe
+//! never takes there, in either direction, ends in an error naming the address ([`path`]). The hkArray growth arms (no array outgrows its
 //! inline storage there) are such errors too, at the exe's own capacity. Not modelled: the thread memory the
 //! merge takes its step lists (0x150 bytes each, `0x93E6D3`), `0x93D6A0` its maps and `0x93D2B0` its map
 //! from; its overflow arms (`0x93E6F7`, `0x93D6EC`, `0x93D75C`, `0x93D314`) and `0x93D2B0`'s free arm
 //! (`0x93D3F2`) depend on the running thread's free stack area, which no gate input reaches.
 //!
-//! Not ported: what `0x93F7C0` does when the validity test fails (its planar path `0x93F96B`, its retries
-//! `0x93FADF`; the car inputs all pass, so every way to fail is an error, [`invalid`]).
+//! When the validity test refuses the hull, `0x93F7C0` builds it again up to three times ([`checked_hull`]) with
+//! the block's bytes 0 and 1 set: the vertices are moved into a unit box and back ([`normalize`], [`restore`])
+//! and `0x93B890` drops the vertices inside flat patches and along lines ([`simplify`]). Not ported: the planar
+//! path `0x93F96B` of mode 2.
 
+use super::inertia::multiply_in_place;
 use super::shape::ConvexVerticesShape;
 use super::sort::hoare_quicksort;
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, nan, st};
@@ -100,6 +103,252 @@ const TOL_14: u32 = 0x3D4C_CCCD;
 /// The tolerance block's `+0x18` (`[0xBEAB0C]`, 1e-6): `0x93C0B0`'s bound for two faces whose planes
 /// cancel (`0x93C63A`).
 const TOL_18: u32 = 0x3586_37BD;
+
+/// The members of the tolerance block that `0x93F7C0` changes between its runs of `0x93F630` and `0x943290`.
+/// The others are the constants above.
+#[derive(Clone, Copy)]
+struct Block {
+    /// Byte 0: `0x93B890` runs ([`simplify`]).
+    simplify: bool,
+    /// Byte 1: the vertices are moved into a unit box for the hull and the validity test ([`normalize`], [`restore`]).
+    normalize: bool,
+    /// `+8`.
+    t8: f32,
+    /// `+0x30`.
+    t30: f32,
+}
+
+/// The block as `0x93F7C0` builds it (`0x93F7D0`–`0x93F85E`). The one `0x906AD0` builds for `0x93D620` holds the
+/// same `+8`.
+const BLOCK: Block = Block { simplify: false, normalize: false, t8: f32::from_bits(TOL_8), t30: f32::from_bits(TOL_30) };
+
+/// The block of the first retry: bytes 0 and 1 set (`0x93FAD4`, `0x93FAEB`).
+const BLOCK_RETRY: Block = Block { simplify: true, normalize: true, ..BLOCK };
+
+/// The block of the second retry: `+8` = f32 `[0xB5AA18]` (2e-7, `0x93FB16`–`0x93FB1D`).
+const BLOCK_RETRY_2: Block = Block { t8: f32::from_bits(0x3456_BF95), ..BLOCK_RETRY };
+
+/// The block of the third retry: `+0x30` = f32 `[0xBEAB0C]` (1e-6, `0x93FB4F`–`0x93FB56`), `+8` as the second left it.
+const BLOCK_RETRY_3: Block = Block { t30: f32::from_bits(0x3586_37BD), ..BLOCK_RETRY_2 };
+
+/// `0x938810(&vertices, out)`: the box of the vertices, min and max (x, y and z; both w lanes are the first
+/// vertex's). Every vertex in turn, the first again: a min lane takes p's unless p's is above it (`fcom`,
+/// `test ah, 0x41`, `0x93887A`), a max lane takes p's unless p's is below it (`test ah, 5`, `jp`, `0x9388AB`).
+/// Each value passes through `fld`/`fstp`. No vertex leaves `out` unwritten (`0x938819`): `None`.
+fn bounds(v: &[[f32; 4]]) -> Option<([f32; 4], [f32; 4])> {
+    let first = v.first()?;
+    let mut min: [f32; 4] = core::array::from_fn(|k| st(ld(first[k])));
+    let mut max = min;
+    for p in v {
+        for k in 0..3 {
+            let (lo, hi, q) = (st(ld(min[k])), st(ld(max[k])), st(ld(p[k])));
+            min[k] = if compare(ld(q), ld(lo)).any(0x41) { q } else { lo };
+            max[k] = if compare(ld(q), ld(hi)).even(0x5) { q } else { hi };
+        }
+    }
+    Some((min, max))
+}
+
+/// The point `p` scaled by the diagonal `s` as `0x9389C0` and `0x938BE0` do it: a matrix with `p` as its first
+/// column times the diagonal matrix of `s` (`0x8946F0`, [`multiply_in_place`]); the first column of the product.
+fn scale_point(p: [f32; 3], s: [f32; 3]) -> [f32; 3] {
+    let mut point = [[p[0], 0.0, 0.0, 0.0], [p[1], 0.0, 0.0, 0.0], [p[2], 0.0, 0.0, 0.0]];
+    let scale = [[s[0], 0.0, 0.0, 0.0], [0.0, s[1], 0.0, 0.0], [0.0, 0.0, s[2], 0.0]];
+    multiply_in_place(&mut point, &scale);
+    [st(ld(point[0][0])), st(ld(point[1][0])), st(ld(point[2][0]))]
+}
+
+/// `0x9389C0(&vertices, &extent, &centre)`: each vertex moved by the centre of the vertices' box ([`bounds`]) and
+/// divided by the box's extent, w 0. Returns (extent, centre), all four lanes: centre = (min + max)·0.5 (the sum
+/// stored as a float first, `0x9389F6`–`0x938A57`), extent = max − min (`0x938A57`–`0x938A73`). An axis whose extent
+/// is not above 2^-23 (`[0xBEAAC0]`) is not divided (`0x938A76`–`0x938AB9`).
+///
+/// The frame's `sub esp` is the SecuROM jump `0x9389C6` → `[0x2455390]`, whose body no memory dump holds; the code
+/// after it is in the file. The vectors run it with the jump replaced by `sub esp, 0x94`.
+fn normalize(v: &mut [[f32; 4]]) -> Result<([f32; 4], [f32; 4]), String> {
+    let (min, max) = bounds(v).ok_or_else(|| path(0x938819))?;
+    let center: [f32; 4] = core::array::from_fn(|k| st(fmul(ld(st(fadd(ld(min[k]), ld(max[k])))), 0.5)));
+    let extent: [f32; 4] = core::array::from_fn(|k| st(fsub(ld(max[k]), ld(min[k]))));
+    let eps = ld(fb(EPS_PERP));
+    let factor: [f32; 3] = core::array::from_fn(|k| if compare(eps, ld(extent[k])).even(0x5) { 1.0 } else { st(fdiv(1.0, ld(extent[k]))) });
+    for p in v.iter_mut() {
+        let d = diff3(p, &center);
+        let q = scale_point(d, factor);
+        *p = [q[0], q[1], q[2], 0.0];
+    }
+    Ok((extent, center))
+}
+
+/// `0x938BE0(&vertices, &extent, &centre)`, the inverse of [`normalize`]: each vertex times the extent's diagonal
+/// ([`scale_point`], `0x938C96`), w 0, then the centre added to all four lanes (`0x938CCA`–`0x938CEE`).
+fn restore(v: &mut [[f32; 4]], extent: [f32; 4], center: [f32; 4]) {
+    let s = [st(ld(extent[0])), st(ld(extent[1])), st(ld(extent[2]))];
+    for p in v.iter_mut() {
+        let q = scale_point([st(ld(p[0])), st(ld(p[1])), st(ld(p[2]))], s);
+        let q = [q[0], q[1], q[2], 0.0];
+        *p = core::array::from_fn(|k| st(fadd(ld(q[k]), ld(center[k]))));
+    }
+}
+
+/// `0x93B890(&hull, lo, hi, block, &out)`: marks with w = 1 the vertices of lo..=hi that the hull can do without,
+/// and answers whether it marked any (the out byte). With the block's byte 0 clear it does nothing (`0x93B8A4`).
+///
+/// 1. Per edge pair not yet visited (`0x93B8F1`–`0x93BC5B`), ends a and b (different, both with w 0): of the
+///    vertices k of lo..=hi with w 0 on the line through them (|(k − a) × (b − a)|² below block `+8`,
+///    `0x93BAB7`), a k behind the current lower end (its dot with b − a below 1e-6, then below the lowest dot) is
+///    the new lower end, a k beyond the current upper end (its dot above |b − a|², then above the highest) the new
+///    upper end, and every other k, and each end so replaced, goes on a list. The listed vertices that are neither
+///    end in the end are marked (`0x93BBDD`–`0x93BC0E`).
+/// 2. Every flag word zeroed. With more than three vertices (hi − lo above 2) and more than two edges
+///    (`0x93BC78`–`0x93BC8F`), per vertex i of lo..=hi with w 0: the faces around it, one per edge leaving i
+///    (walking e → twin(next(e)) from that edge's twin, `0x93BCFE`–`0x93BED5`), each the unit cross product of
+///    (v(e) − v(next e)) and (v(next next e) − v(next e)). When their sum's squared length is above block `+0xC`
+///    and no face's dot with the unit sum is below 1 − `+0xC`, i is inside a flat patch: marked
+///    (`0x93BEF6`–`0x93C03A`).
+fn simplify(verts: &mut [[f32; 4]], edges: &mut [Edge], lo: i32, hi: i32, blk: Block) -> Result<bool, String> {
+    let mut out = false;
+    if !blk.simplify {
+        return Ok(out);
+    }
+    for e in edges.iter_mut() {
+        e.flags = 0;
+    }
+    let is_zero = |w: f32| !compare(0.0, ld(w)).even(0x44);
+    for i in 0..edges.len() {
+        if edges[i].flags == 1 {
+            continue;
+        }
+        let t = edges[i].twin as usize;
+        edges[i].flags = 1;
+        edges[t].flags = 1;
+        let (a, b) = (edges[i].v as usize, edges[t].v as usize);
+        let (va, vb) = (verts[a], verts[b]);
+        let d = diff3(&vb, &va);
+        let mut f = Fpu::new();
+        f.sumsq(d[0], d[1], d[2]);
+        let mut far_dot = f.fstp();
+        let mut near_dot = fb(EPS);
+        let (mut near, mut far) = (a, b);
+        let mut list = Vec::new();
+        if a != b && is_zero(va[3]) && is_zero(vb[3]) {
+            for k in lo..=hi {
+                let k = k as usize;
+                if k == a || k == b || !is_zero(verts[k][3]) {
+                    continue;
+                }
+                let p = diff3(&verts[k], &va);
+                let (px, py, pz) = (ld(p[0]), ld(p[1]), ld(p[2]));
+                let (dx, dy, dz) = (ld(d[0]), ld(d[1]), ld(d[2]));
+                let dot = st(fadd(fadd(fmul(px, dx), fmul(py, dy)), fmul(pz, dz)));
+                let cx = st(fsub(fmul(pz, dy), fmul(py, dz)));
+                let cy = st(fsub(fmul(dz, px), fmul(pz, dx)));
+                let cz = st(fsub(fmul(py, dx), fmul(px, dy)));
+                let mut f = Fpu::new();
+                f.sumsq(cx, cy, cz);
+                let cross = f.fstp();
+                if compare(ld(blk.t8), ld(cross)).any(0x41) {
+                    continue;
+                }
+                if !compare(ld(near_dot), ld(dot)).any(0x41) {
+                    list.push(near);
+                    near_dot = dot;
+                    near = k;
+                } else if !compare(ld(far_dot), ld(dot)).even(0x5) {
+                    list.push(far);
+                    far_dot = dot;
+                    far = k;
+                } else {
+                    list.push(k);
+                }
+            }
+        }
+        for k in list {
+            if k != near && k != far {
+                verts[k][3] = 1.0;
+                out = true;
+            }
+        }
+    }
+    for e in edges.iter_mut() {
+        e.flags = 0;
+    }
+    if hi - lo <= 2 || edges.len() <= 2 {
+        return Ok(out);
+    }
+    let unit = |f: &mut Fpu| -> Result<f32, String> {
+        // the squared length on the stack: 0 for a zero one, else 1 / fsqrt as floats
+        let len2 = f.fstp();
+        if compare(ld(len2), 0.0).0 == 0x40 {
+            return Ok(0.0);
+        }
+        f.fld(len2);
+        f.cisqrt()?;
+        let root = f.fstp();
+        Ok(st(fdiv(1.0, ld(root))))
+    };
+    let tol = ld(fb(TOL_C));
+    for i in lo..=hi {
+        if !is_zero(verts[i as usize][3]) {
+            continue;
+        }
+        let mut faces: Vec<[f32; 4]> = Vec::new();
+        for j in 0..edges.len() {
+            if edges[j].flags == 1 || i32::from(edges[j].v) != i {
+                continue;
+            }
+            edges[j].flags = 1;
+            let start = edges[j].twin as usize;
+            let mut cur = start;
+            loop {
+                let n = edges[cur].next as usize;
+                edges[n].flags = 1;
+                let p0 = verts[edges[n].v as usize];
+                let u = diff3(&verts[edges[cur].v as usize], &p0);
+                let w = diff3(&verts[edges[edges[n].next as usize].v as usize], &p0);
+                let (ux, uy, uz) = (ld(u[0]), ld(u[1]), ld(u[2]));
+                let (wx, wy, wz) = (ld(w[0]), ld(w[1]), ld(w[2]));
+                let nx = st(fsub(fmul(wz, uy), fmul(wy, uz)));
+                let ny = st(fsub(fmul(uz, wx), fmul(wz, ux)));
+                let nz = st(fsub(fmul(ux, wy), fmul(wx, uy)));
+                let mut f = Fpu::new();
+                f.sumsq(nx, ny, nz);
+                let inv = unit(&mut f)?;
+                let k = ld(inv);
+                // +0xC: inv · qword [0xBEA968] (0.0)
+                faces.push([st(fmul(ld(nx), k)), st(fmul(ld(ny), k)), st(fmul(ld(nz), k)), st(fmul(k, 0.0))]);
+                cur = edges[n].twin as usize;
+                if cur == start {
+                    break;
+                }
+            }
+        }
+        if faces.is_empty() {
+            continue;
+        }
+        let mut sum = [0.0f32; 3];
+        for n in &faces {
+            sum = core::array::from_fn(|k| st(fadd(ld(n[k]), ld(sum[k]))));
+        }
+        let mut f = Fpu::new();
+        f.sumsq(sum[0], sum[1], sum[2]);
+        let len2 = f.fst();
+        if compare(tol, ld(len2)).even(0x5) {
+            continue;
+        }
+        let inv = ld(unit(&mut f)?);
+        let axis: [f32; 3] = core::array::from_fn(|k| st(fmul(inv, ld(sum[k]))));
+        let least = st(fsub(1.0, tol));
+        let flat = faces.iter().all(|n| {
+            let dot = st(fadd(fadd(fmul(ld(n[0]), ld(axis[0])), fmul(ld(n[1]), ld(axis[1]))), fmul(ld(axis[2]), ld(n[2]))));
+            compare(ld(dot), ld(least)).even(0x5)
+        });
+        if flat {
+            verts[i as usize][3] = 1.0;
+            out = true;
+        }
+    }
+    Ok(out)
+}
 
 /// `0x938740(&out, a, b)`, the quicksort's comparator here (pushed at `0x93F6BE` and `0x93F8CA`): a.x < b.x,
 /// or x equal (`fucompp`, an unordered pair is not equal) and a.y < b.y, or x and y equal and a.z < b.z
@@ -180,17 +429,11 @@ fn sorted_points(points: &[[f32; 4]]) -> Vec<[f32; 4]> {
     v
 }
 
-/// The vertices the hull builder `0x93F190` gets at its first call (`0x93F757`): [`sorted_points`],
-/// copied into the geometry and sorted and welded again by `0x93F630`, every w lane 0
-/// (`0x93F72F`–`0x93F740`).
+/// The vertices the hull builder gets at its first pass from [`sorted_points`].
+#[cfg(test)]
 fn welded_points(points: &[[f32; 4]]) -> Vec<[f32; 4]> {
-    let tolerance = f32::from_bits(WELD_TOLERANCE);
-    let mut v = sorted_points(points);
-    sort_and_weld(&mut v, tolerance);
-    for p in &mut v {
-        p[3] = 0.0;
-    }
-    v
+    let (_, _, mut passes) = geometry_hull(&sorted_points(points), BLOCK).expect("a hull");
+    passes.swap_remove(0).0
 }
 
 /// The error for a path of createConvexGeometry no car input takes (see the module doc): `addr` is the
@@ -495,38 +738,52 @@ fn base_hull(a: u16, b: u16) -> Vec<Edge> {
 /// `0x93F190(block, &vertices, lo, hi, hull)`: the hull of the vertices lo..=hi whose w is 0 (`fcom` with
 /// `fldz`, `0x93F1E0`–`0x93F26F`).
 /// - Up to three such points (`0x93F271`): their indices in order (`0x93F548`–`0x93F5A4`, an inline list
-///   of three); two make [`base_hull`] (`0x93F5D3`). No car input has none, one or three.
-/// - More: the halves lo..=mid and mid+1..=hi, mid = (lo + hi) / 2 (`cdq; sub; sar`, `0x93F283`–`0x93F292`),
-///   each built into a fresh hull (`0x940520`) and followed by `0x93B890`, which writes 0 to its flag and
-///   returns at once when the tolerance block's byte 0 is 0 (`0x93B8A1`–`0x93B8A8`; it is, `0x93F824`), so
-///   each loop runs once (`0x93F2D0`–`0x93F3C3`); then [`merge`] (`0x93F496`).
-fn build(verts: &[[f32; 4]], lo: i32, hi: i32, trace: &mut Trace) -> Result<Vec<Edge>, String> {
+///   of three): none leaves the hull empty, one is a single edge (`0x93FF30`), two make [`base_hull`]
+///   (`0x93F5D3`), three [`three_point_hull`].
+/// - More: the halves lo..=mid and mid+1..=hi, mid = (lo + hi) / 2 (`cdq; sub; sar`, `0x93F283`–`0x93F292`).
+///   Each is built into a fresh hull (`0x940520`) and followed by [`simplify`] over its own range, again while
+///   that marks a vertex (`0x93F2D0`–`0x93F365`). Then [`simplify`] on each half over lo..=hi; when either
+///   marks, both halves are built again (`0x93F367`–`0x93F3C3`). Then a half that is empty gives the other's
+///   edges, and two that are not are merged ([`merge`], `0x93F496`); an empty result is the left half's
+///   edges (`0x93F49E`–`0x93F4AF`).
+fn build(verts: &mut [[f32; 4]], lo: i32, hi: i32, blk: Block, trace: &mut Trace) -> Result<Vec<Edge>, String> {
     let zero: Vec<u16> = (lo..=hi).filter(|&i| compare(0.0, ld(verts[i as usize][3])).0 == 0x40).map(|i| i as u16).collect();
-    if zero.len() != (hi - lo + 1) as usize {
-        // each pass of 0x93F630's loop zeroes every w before its call (0x93F72F, [`hull_loop`]); no input
-        // leaves a w other than 0 here
-        return Err(path(0x93F1E8));
-    }
     let out = if zero.len() > 3 {
         let mid = (lo + hi) / 2;
-        let left = build(verts, lo, mid, trace)?;
-        let right = build(verts, mid + 1, hi, trace)?;
-        if left.is_empty() {
-            return Err(path(0x93F3DB));
-        }
-        if right.is_empty() {
-            return Err(path(0x93F437));
-        }
-        trace.keys.push(Vec::new());
-        let out = merge(verts, &left, &right, trace.keys.last_mut().expect("this merge's steps"))?;
+        let half = |verts: &mut [[f32; 4]], trace: &mut Trace, from: i32, to: i32| -> Result<Vec<Edge>, String> {
+            loop {
+                let mut h = build(verts, from, to, blk, trace)?;
+                if !simplify(verts, &mut h, from, to, blk)? {
+                    return Ok(h);
+                }
+            }
+        };
+        let (left, right) = loop {
+            let mut left = half(verts, trace, lo, mid)?;
+            let mut right = half(verts, trace, mid + 1, hi)?;
+            let a = simplify(verts, &mut left, lo, hi, blk)?;
+            let b = simplify(verts, &mut right, lo, hi, blk)?;
+            if !(a || b) {
+                break (left, right);
+            }
+        };
+        let out = if left.is_empty() {
+            right
+        } else if right.is_empty() {
+            left.clone()
+        } else {
+            trace.keys.push(Vec::new());
+            merge(verts, &left, &right, blk, trace.keys.last_mut().expect("this merge's steps"))?
+        };
         if out.is_empty() {
-            return Err(path(0x93F4A4));
+            left
+        } else {
+            out
         }
-        out
     } else {
         match zero.len() {
-            0 => return Err(path(0x93F5AD)),
-            1 => return Err(path(0x93FF30)),
+            0 => Vec::new(),
+            1 => vec![Edge { v: zero[0], twin: 0, next: 0, flags: 0 }],
             2 => base_hull(zero[0], zero[1]),
             _ => three_point_hull(verts, zero[0], zero[1], zero[2]),
         }
@@ -893,6 +1150,7 @@ struct Pair<'a> {
     verts: &'a [[f32; 4]],
     l: Vec<Edge>,
     r: Vec<Edge>,
+    blk: Block,
 }
 
 impl Pair<'_> {
@@ -987,7 +1245,7 @@ fn two_segments(pr: &Pair) -> Result<(), String> {
     f.sumsq(e[0], e[1], e[2]);
     let m = f.fstp();
     f.fld(m);
-    f.fld(fb(TOL_8));
+    f.fld(pr.blk.t8);
     if !f.fcompp().any(0x41) {
         return Err(path(0x938FC8));
     }
@@ -1053,13 +1311,13 @@ fn first_wrap(pr: &Pair) -> Result<(Wrap, [f32; 4]), String> {
 /// `0x938140(block, &p, &normal, &a, &b)`: the key of candidate p for the wrap edge a–b with face normal
 /// `normal`, returned on the x87 stack: the angle between the face and the plane through the edge and p,
 /// as 2 − cos on one side and the scaled ratio on the other (the pseudo-angle in [0, 8)).
-fn angle_key(p: &[f32; 4], n: &[f32; 4], a: &[f32; 4], b: &[f32; 4]) -> Result<f64, String> {
+fn angle_key(p: &[f32; 4], n: &[f32; 4], a: &[f32; 4], b: &[f32; 4], blk: Block) -> Result<f64, String> {
     let mut f = Fpu::new();
     let mut av = diff3(p, a);
     f.sumsq(av[0], av[1], av[2]);
     let l = f.fstp();
     f.fld(l);
-    f.fld(fb(TOL_8));
+    f.fld(blk.t8);
     if !f.fcomp_st(1).any(0x41) {
         return Err(path(0x9381A0));
     }
@@ -1170,14 +1428,14 @@ fn angle_key(p: &[f32; 4], n: &[f32; 4], a: &[f32; 4], b: &[f32; 4]) -> Result<f
     f.fld_st(2);
     f.fmulp(3);
     f.faddp(2);
-    f.fld(fb(TOL_8));
+    f.fld(blk.t8);
     let sw = f.fcomp_st(2);
     f.fstp_st(1);
     if !sw.any(0x41) {
         return Err(path(0x938340));
     }
     // 0x938352
-    let b30 = fb(TOL_30);
+    let b30 = blk.t30;
     f.fld_st(0);
     f.fabs();
     let an = f.fstp();
@@ -1453,7 +1711,7 @@ fn rekey(pr: &Pair, s: &Step, side: Side, k: f32, e: usize, t: &mut [Cand]) -> R
     }
     for c in t.iter_mut() {
         let p = *pr.pe(c.side, c.e);
-        c.key = st(angle_key(&p, &m, &eb, &ea)?);
+        c.key = st(angle_key(&p, &m, &eb, &ea, pr.blk)?);
     }
     if t.len() <= 1 {
         return Err(path(0x939EA3));
@@ -1661,7 +1919,7 @@ fn candidates(pr: &Pair, s: &Step, side: Side, e: usize) -> Result<Vec<Cand>, St
     let mut c = start;
     let mut out = Vec::new();
     loop {
-        let key = if h[c].v == s.key16 { fb(KEY_FOUR) } else { st(angle_key(pr.p(h[c].v), &s.n, &s.a, &s.b)?) };
+        let key = if h[c].v == s.key16 { fb(KEY_FOUR) } else { st(angle_key(pr.p(h[c].v), &s.n, &s.a, &s.b, pr.blk)?) };
         push_capped(&mut out, Cand { side, e: c, key }, 0x40, 0x93E374)?;
         c = h[h[c].next as usize].twin as usize;
         if c == start {
@@ -1839,8 +2097,9 @@ fn mark(pr: &mut Pair, side: Side, cyc: &[(usize, usize)]) -> Result<bool, Strin
         }
         h[e].flags = 3;
     }
+    // 0x93E008: no distinct inner edge, so every face is on one side: out = 1 (0x93E00C–0x93E01A)
     if count == 0 {
-        return Err(path(0x93E00A));
+        return Ok(true);
     }
     // 0x93E02A: the outer edges
     let mut prev = sel(&cyc[0]);
@@ -1963,9 +2222,7 @@ fn keep(h: &[Edge], out: &mut Vec<Edge>) -> Result<Vec<u16>, String> {
             map[i] = 0xFFFF;
         }
     }
-    if out.len() == first {
-        return Err(path(0x93D51A));
-    }
+    // 0x93D517: nothing kept, nothing renumbered
     for e in &mut out[first..] {
         e.twin = map[e.twin as usize];
         e.next = map[e.next as usize];
@@ -1988,25 +2245,19 @@ fn stitch(pr: &Pair, cyc: &[(usize, usize)]) -> Result<Vec<Edge>, String> {
     }
     // 0x93D7D4: per entry, the mapped left edge, the mapped twin of the right edge, and three vertices
     struct C16 {
-        a: usize,
-        b: usize,
+        /// The kept edges' pointers; `None` is the null pointer of a dropped edge (`0x93D823`, `0x93D83E`).
+        a: Option<usize>,
+        b: Option<usize>,
         w8: u16,
         wc: u16,
         we: u16,
     }
+    let kept = |i: u16| (i != 0xFFFF).then_some(i as usize);
     let mut cy = Vec::with_capacity(n);
     for &(l, r) in cyc {
         let le = pr.l[l];
         let re = pr.r[r];
-        let a = ml[l];
-        if a == 0xFFFF {
-            return Err(path(0x93D821));
-        }
-        let b = mr[re.twin as usize];
-        if b == 0xFFFF {
-            return Err(path(0x93D83C));
-        }
-        cy.push(C16 { a: a as usize, b: b as usize, w8: le.v, wc: pr.l[le.next as usize].v, we: re.v });
+        cy.push(C16 { a: kept(ml[l]), b: kept(mr[re.twin as usize]), w8: le.v, wc: pr.l[le.next as usize].v, we: re.v });
     }
     let k0 = out.len();
     let mut prev_word: u16 = 0xFFFF;
@@ -2021,14 +2272,15 @@ fn stitch(pr: &Pair, cyc: &[(usize, usize)]) -> Result<Vec<Edge>, String> {
         let c = &cy[i];
         let (dx, cx);
         if c.a == cy[prev].a {
-            // 0x93D8E5: the right side advanced
-            let (t18, k3) = if out[c.b].flags == 2 {
-                (out[c.b].twin, out[c.b].twin as usize)
+            // 0x93D8E5: the right side advanced; a null edge is read here (0x93D8E8)
+            let b = c.b.ok_or_else(|| path(0x93D8E8))?;
+            let (t18, k3) = if out[b].flags == 2 {
+                (out[b].twin, out[b].twin as usize)
             } else {
                 out.push(blank);
                 ((out.len() - 1) as u16, out.len() - 1)
             };
-            out[k1].v = out[c.b].v;
+            out[k1].v = out[b].v;
             out[k1].next = k2 as u16;
             out[k1].twin = prev_word;
             if let Some(p) = prev_e2 {
@@ -2036,14 +2288,15 @@ fn stitch(pr: &Pair, cyc: &[(usize, usize)]) -> Result<Vec<Edge>, String> {
             }
             out[k3].v = c.we;
             out[k3].next = k1 as u16;
-            out[k3].twin = c.b as u16;
-            out[c.b].twin = t18;
+            out[k3].twin = b as u16;
+            out[b].twin = t18;
             dx = c.w8;
             cx = t18;
         } else {
-            // 0x93D982: the left side advanced
-            let (t18, k3) = if out[c.a].flags == 2 {
-                (out[c.a].twin, out[c.a].twin as usize)
+            // 0x93D982: the left side advanced; a null edge is read here
+            let a = c.a.ok_or_else(|| path(0x93D982))?;
+            let (t18, k3) = if out[a].flags == 2 {
+                (out[a].twin, out[a].twin as usize)
             } else {
                 out.push(blank);
                 ((out.len() - 1) as u16, out.len() - 1)
@@ -2056,9 +2309,9 @@ fn stitch(pr: &Pair, cyc: &[(usize, usize)]) -> Result<Vec<Edge>, String> {
             }
             out[k3].v = c.wc;
             out[k3].next = k2 as u16;
-            out[k3].twin = c.a as u16;
-            out[c.a].twin = t18;
-            dx = out[c.a].v;
+            out[k3].twin = a as u16;
+            out[a].twin = t18;
+            dx = out[a].v;
             cx = k1 as u16;
         }
         // 0x93DA1A
@@ -2081,8 +2334,8 @@ fn stitch(pr: &Pair, cyc: &[(usize, usize)]) -> Result<Vec<Edge>, String> {
 /// memory, `0x93E6D3`–`0x93E717`), sorted by angle (`0x93FBF0` with `0x9387E0`); the step closes when
 /// [`close`] finds the cycle, and [`stitch`] builds the hull from it. The merge returns 0 then
 /// (`0x93F0DC`).
-fn merge(verts: &[[f32; 4]], left: &[Edge], right: &[Edge], steps: &mut Vec<StepTrace>) -> Result<Vec<Edge>, String> {
-    let mut pr = Pair { verts, l: left.to_vec(), r: right.to_vec() };
+fn merge(verts: &[[f32; 4]], left: &[Edge], right: &[Edge], blk: Block, steps: &mut Vec<StepTrace>) -> Result<Vec<Edge>, String> {
+    let mut pr = Pair { verts, l: left.to_vec(), r: right.to_vec(), blk };
     two_segments(&pr)?;
     let (w0, n0) = first_wrap(&pr)?;
     let tol = fb(TOL_20);
@@ -2144,9 +2397,9 @@ fn merge(verts: &[[f32; 4]], left: &[Edge], right: &[Edge], steps: &mut Vec<Step
 }
 
 /// One top-level call of the hull builder (`0x93F757`): [`build`] over all the vertices, with its [`Trace`].
-fn hull(verts: &[[f32; 4]]) -> Result<(Vec<Edge>, Trace), String> {
+fn hull(verts: &mut [[f32; 4]], blk: Block) -> Result<(Vec<Edge>, Trace), String> {
     let mut trace = Trace::default();
-    let h = build(verts, 0, verts.len() as i32 - 1, &mut trace)?;
+    let h = build(verts, 0, verts.len() as i32 - 1, blk, &mut trace)?;
     Ok((h, trace))
 }
 
@@ -2204,38 +2457,58 @@ fn keep_zero_w(v: &mut Vec<[f32; 4]>) {
 /// One pass of [`hull_loop`]: the vertices the hull builder got, and its [`Trace`].
 type Pass = (Vec<[f32; 4]>, Trace);
 
-/// `0x93F630`'s loop (`0x93F70C`–`0x93F78F`) on the welded vertices: two passes, each one
+/// `0x93F630`'s loop (`0x93F70C`–`0x93F78F`) on the welded vertices, each pass
 /// - every w zeroed (`fldz`, `fst dword` per vertex, `0x93F728`–`0x93F740`),
 /// - the hull's edge count set to 0 (`0x93F742`) and the hull builder over all the vertices ([`hull`],
 ///   `0x93F757`),
-/// - [`reduce`] (`0x93F75E`), [`keep_zero_w`] (`0x93F764`), `0x93B890` (`0x93F779`), [`keep_zero_w`]
-///   (`0x93F77F`).
+/// - [`reduce`] (`0x93F75E`), [`keep_zero_w`] (`0x93F764`), [`simplify`] over vertices 0..n − 1 (`0x93F779`),
+///   [`keep_zero_w`] (`0x93F77F`).
 ///
-/// `0x93B890(hull, 0, n − 1, block, &out)` writes out = 0 and returns at once, because the tolerance
-/// block's byte 0 is 0 (`0x93B8A1`–`0x93B8A8`; `0x93F824`). Its out byte is `[esp+0x1A]` of the loop
-/// (`lea ecx, [esp+0x3A]` after 0x20 bytes of arguments, `0x93F76C`), which is `al` at the loop's test
-/// (`0x93F784`); `cl` is `[esp+0x1B]` = (`al` == 0) as it stood at the pass's start (`sete`, `0x93F723`).
-/// The first test has `al` = 1, `cl` = 0 (`0x93F70F`–`0x93F715`): a pass; the second `al` = 0, `cl` = 0: a
-/// pass; the third `al` = 0, `cl` = 1: out (`0x93F71D` → `0x93F791`). So the loop always runs twice. Then
-/// byte 1 = 0 skips `0x938BE0` (`0x93F797`).
+/// The loop ends after the first pass whose [`simplify`] marks nothing and that follows one that marked
+/// nothing: its out byte is `al` at the loop's test (`0x93F784`), `cl` is (`al` == 0) as it stood at the pass's
+/// start (`sete`, `0x93F723`), and `al` starts 1 (`0x93F70F`). So with the block's byte 0 clear it runs twice.
 ///
-/// Returns the second pass's hull, renumbered to the vertices left, and per pass the vertices the hull
-/// builder got and its [`Trace`].
-fn hull_loop(v: &mut Vec<[f32; 4]>) -> Result<(Vec<Edge>, [Pass; 2]), String> {
-    let mut run = || -> Result<(Vec<Edge>, Pass), String> {
+/// Returns the last pass's hull, renumbered to the vertices its [`reduce`] left, and per pass the vertices the
+/// hull builder got and its [`Trace`].
+fn hull_loop(v: &mut Vec<[f32; 4]>, blk: Block) -> Result<(Vec<Edge>, Vec<Pass>), String> {
+    let mut passes = Vec::new();
+    let mut marked_before = true;
+    loop {
         for p in v.iter_mut() {
             p[3] = 0.0;
         }
         let entry = v.clone();
-        let (mut h, trace) = hull(v)?;
+        let (mut h, trace) = hull(v, blk)?;
         reduce(&mut h, v);
         keep_zero_w(v);
+        let last = v.len() as i32 - 1;
+        let marked = simplify(v, &mut h, 0, last, blk)?;
         keep_zero_w(v);
-        Ok((h, (entry, trace)))
-    };
-    let (_, first) = run()?;
-    let (h, second) = run()?;
-    Ok((h, [first, second]))
+        passes.push((entry, trace));
+        if !marked_before && !marked {
+            return Ok((h, passes));
+        }
+        marked_before = marked;
+    }
+}
+
+/// What [`geometry_hull`] leaves: the geometry's vertices, the builder's edges and the loop's passes.
+type GeometryHull = (Vec<[f32; 4]>, Vec<Edge>, Vec<Pass>);
+
+/// `0x93F630(block, &points, n, builder, geometry)`: the points copied into the geometry (`fld`/`fstp` per lane;
+/// its count is set to 0 first by the SecuROM split `0x93F644`), moved into a unit box when the block's byte 1 is
+/// set ([`normalize`], `0x93F6AE`), sorted and welded (`0x93F6B6`–`0x93F6E1`), [`hull_loop`], and moved back
+/// ([`restore`], `0x93F7A4`). Byte 2 = 0 skips `0x93B2B0` (`0x93F6E9`). Returns the geometry's vertices, the
+/// hull and the loop's passes.
+fn geometry_hull(points: &[[f32; 4]], blk: Block) -> Result<GeometryHull, String> {
+    let mut v: Vec<[f32; 4]> = points.iter().map(|p| core::array::from_fn(|k| st(ld(p[k])))).collect();
+    let frame = if blk.normalize && !v.is_empty() { Some(normalize(&mut v)?) } else { None };
+    sort_and_weld(&mut v, fb(WELD_TOLERANCE));
+    let (h, passes) = hull_loop(&mut v, blk)?;
+    if let Some((extent, center)) = frame {
+        restore(&mut v, extent, center);
+    }
+    Ok((v, h, passes))
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -2291,7 +2564,7 @@ fn order3_edges(mut v: [u16; 3], mut e: [usize; 3]) -> [usize; 3] {
 /// ([`TOL_8`]; a smaller one drops the face, `0x93C3CD`, which no input takes); n normalized, w = n·p0 · 0
 /// (`qword [0xBEA968]`), then w = −(n·p0). The x87 stack starts with the zero `0x93C0BF` pushes; the
 /// growth arm of the plane array pops it and pushes it again (`0x93C132`/`0x93C143`).
-fn face_plane(p0: &[f32; 4], p1: &[f32; 4], p2: &[f32; 4]) -> Result<[f32; 4], String> {
+fn face_plane(p0: &[f32; 4], p1: &[f32; 4], p2: &[f32; 4], t8: f32) -> Result<[f32; 4], String> {
     let mut f = Fpu::new();
     let mut plane = [0.0f32; 4];
     f.fldz();
@@ -2433,7 +2706,7 @@ fn face_plane(p0: &[f32; 4], p1: &[f32; 4], p2: &[f32; 4]) -> Result<[f32; 4], S
     f.faddp(1);
     let l = f.fstp();
     f.fld(l);
-    f.fld(fb(TOL_8));
+    f.fld(t8);
     if !f.fcomp_st(1).any(0x41) {
         return Err(path(0x93C3CD));
     }
@@ -2957,7 +3230,7 @@ type HullPlanes = (Vec<[f32; 4]>, Vec<Face>, Option<[f32; 4]>);
 ///    quicksort `0x936AF0` and welded ([`weld`], tolerance [`TOL_10`]; on x, y and z: of a run of faces in
 ///    one plane the first in sorted order stays, with its own w). Fewer than two planes after the first
 ///    weld (`0x93CAE7`) take a path no input takes.
-fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<HullPlanes, String> {
+fn planes(hull: &[Edge], verts: &[[f32; 4]], t8: f32) -> Result<HullPlanes, String> {
     if hull.is_empty() {
         return Err(path(0x93C0DD));
     }
@@ -2973,7 +3246,7 @@ fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<HullPlanes, String> {
             continue;
         }
         let tri = [e.v, hull[n].v, hull[nn].v];
-        let plane = face_plane(&verts[tri[0] as usize], &verts[tri[1] as usize], &verts[tri[2] as usize])?;
+        let plane = face_plane(&verts[tri[0] as usize], &verts[tri[1] as usize], &verts[tri[2] as usize], t8)?;
         planes.push(plane);
         faces.push(Face { plane, v: order3(tri), e: order3_edges(tri, [i, n, nn]) });
     }
@@ -2997,17 +3270,11 @@ fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<HullPlanes, String> {
     Ok((planes, faces, planar))
 }
 
-/// The error for a path of the validity test `0x943290` no car input takes where the exe's test fails:
-/// `0x93F7C0` then takes its planar path (`0x93F96B`) or its retries (`0x93FADF`), not ported.
-fn invalid(addr: u32) -> String {
-    format!("createConvexGeometry 0x906AD0: the validity test 0x943290 fails at {addr:#X} (no car's points do); the planar path 0x93F96B and the retries 0x93FADF are not ported")
-}
-
 /// `0x942DD0(&ok, &points, geometry, &planes, tolerance)`: every point and then every geometry vertex
 /// p has the f32 n·p + w below `tolerance` for every plane (`fcomp`, `test ah, 5`, `jp`:
 /// `0x942E25`–`0x942E4B`, `0x942E87`–`0x942EB4`); the first that does not fails the test (`0x942E51`,
 /// `0x942EBA`).
-fn inside(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], tolerance: f32) -> Result<(), String> {
+fn inside(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], tolerance: f32) -> Result<(), u32> {
     let mut f = Fpu::new();
     f.fld(tolerance);
     for pl in planes {
@@ -3024,7 +3291,7 @@ fn inside(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], toleranc
             let d = f.fstp();
             f.fld(d);
             if f.fcomp_st(1).even(0x5) {
-                return Err(invalid(0x942E51));
+                return Err(0x942E51);
             }
         }
         for v in verts {
@@ -3040,7 +3307,7 @@ fn inside(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], toleranc
             let d = f.fstp();
             f.fld(d);
             if f.fcomp_st(1).even(0x5) {
-                return Err(invalid(0x942EBA));
+                return Err(0x942EBA);
             }
         }
     }
@@ -3053,9 +3320,9 @@ fn inside(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], toleranc
 /// a1 = b2 (`0x942D79`–`0x942D7F`); a0–a2: a0 = b0 and a2 is b1 or b2 (`0x942D5C`–`0x942D62`), or a0 = b1
 /// and a2 = b2 (`0x942D90`); a1–a2: a1 = b0 and a2 is b1 or b2, or a1 = b1 and a2 = b2
 /// (`0x942DA3`–`0x942DB5`).
-fn shared_edges(a: [u16; 3], b: [u16; 3], seen: &mut [bool; 3]) -> Result<(), String> {
+fn shared_edges(a: [u16; 3], b: [u16; 3], seen: &mut [bool; 3]) -> Result<(), u32> {
     match mark_shared(a, b, seen) {
-        Some(twice) => Err(invalid(twice)),
+        Some(twice) => Err(twice),
         None => Ok(()),
     }
 }
@@ -3113,36 +3380,45 @@ fn planar_valid(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], fa
     ok
 }
 
-/// The validity test `0x943290(&ok, block, &points, n, builder, geometry)` (`0x93F955`): `points` is
-/// [`sorted_points`] (copied, `0x9432E0`–`0x94333F`); the block's byte 1 is 0, so `0x9389C0` and
-/// `0x938BE0` are skipped (`0x943348`, `0x943400`). [`planes`] into its own arrays (`0x94339F`); with the planar
-/// flag set (`0x9433B4`) the answer is [`planar_valid`] (`0x9433CC`); otherwise `0x942FE0(&ok, &points,
-/// builder, geometry, &planes, &faces, block +0x14)`:
+/// The validity test `0x943290(&ok, block, &points, n, builder, geometry)` (`0x93F955`): `None` when it passes,
+/// else the address of the test that refuses the hull. It tests a copy of `points` (`0x9432E0`–`0x94333F`). With
+/// the block's byte 1 set, the geometry's vertices and then the copy are each moved into their own unit box
+/// ([`normalize`], `0x943355`, `0x94336C`) and both moved back afterwards ([`restore`], `0x94340D`, `0x943424`),
+/// which leaves the geometry's vertices as that round trip rounds them.
+fn validity(points: &[[f32; 4]], hull: &[Edge], verts: &mut [[f32; 4]], blk: Block) -> Result<Option<u32>, String> {
+    if points.is_empty() {
+        return Err(path(0x9432DE));
+    }
+    let mut copy: Vec<[f32; 4]> = points.iter().map(|p| core::array::from_fn(|k| st(ld(p[k])))).collect();
+    let frames = if blk.normalize { Some((normalize(verts)?, normalize(&mut copy)?)) } else { None };
+    let verdict = refusal(&copy, hull, verts, blk.t8)?;
+    if let Some(((extent, center), (copy_extent, copy_center))) = frames {
+        restore(verts, extent, center);
+        restore(&mut copy, copy_extent, copy_center);
+    }
+    Ok(verdict)
+}
+
+/// The test itself: [`planes`] into its own arrays (`0x94339F`); with the planar flag set (`0x9433B4`) the answer
+/// is [`planar_valid`] (`0x9433CC`); otherwise `0x942FE0(&ok, &points, builder, geometry, &planes, &faces, block
+/// +0x14)`:
 /// 1. [`inside`] with [`TOL_14`] (`0x94300A`).
 /// 2. Per face: its three vertices differ (`0x943046`–`0x94305A`); per other face, not the same three
 ///    vertices (`0x9430A9`–`0x9430D1`; the same three take `0x9430D7`, which no input does) and
 ///    [`shared_edges`] (`0x9431D9`); then all three of its edges shared (`0x94320A`–`0x943222`).
 /// 3. Euler: faces − edges / 2 (`cdq`, `sar`) + vertices − 2 = 0 (`0x943244`–`0x943267`); two or fewer
 ///    vertices skip it (`0x94324D`, a path no input takes).
-///
-/// The car inputs all pass. Flat point sets can fail; `0x93F7C0` then goes on to its retries `0x93FADF` (mode 1,
-/// which the adapter's callers push at `0x436B53`, `0x9489D2`, `0x906D2C`, `0x906DA2`; the planar path `0x93F96B`
-/// is for mode 2). The port does not have the retries, so every way to fail is an error ([`invalid`]).
-fn validity(points: &[[f32; 4]], hull: &[Edge], verts: &[[f32; 4]]) -> Result<(), String> {
-    if points.is_empty() {
-        return Err(path(0x9432DE));
-    }
-    let (planes, faces, planar) = planes(hull, verts)?;
+fn refusal(points: &[[f32; 4]], hull: &[Edge], verts: &[[f32; 4]], t8: f32) -> Result<Option<u32>, String> {
+    let (planes, faces, planar) = planes(hull, verts, t8)?;
     if planar.is_some() {
-        if !planar_valid(points, verts, &planes, &faces, fb(TOL_14)) {
-            return Err(invalid(0x9433CC));
-        }
-        return Ok(());
+        return Ok((!planar_valid(points, verts, &planes, &faces, fb(TOL_14))).then_some(0x9433CC));
     }
-    inside(points, verts, &planes, fb(TOL_14))?;
+    if let Err(at) = inside(points, verts, &planes, fb(TOL_14)) {
+        return Ok(Some(at));
+    }
     for (i, a) in faces.iter().enumerate() {
         if a.v[0] == a.v[1] || a.v[1] == a.v[2] {
-            return Err(invalid(0x943060));
+            return Ok(Some(0x943060));
         }
         let mut seen = [false; 3];
         for (j, b) in faces.iter().enumerate() {
@@ -3152,19 +3428,21 @@ fn validity(points: &[[f32; 4]], hull: &[Edge], verts: &[[f32; 4]]) -> Result<()
             if a.v == b.v {
                 return Err(path(0x9430D7));
             }
-            shared_edges(a.v, b.v, &mut seen)?;
+            if let Err(at) = shared_edges(a.v, b.v, &mut seen) {
+                return Ok(Some(at));
+            }
         }
         if !seen.iter().all(|&s| s) {
-            return Err(invalid(0x943228));
+            return Ok(Some(0x943228));
         }
     }
     if verts.len() <= 2 {
         return Err(path(0x94327A));
     }
     if faces.len() as i32 - hull.len() as i32 / 2 + verts.len() as i32 - 2 != 0 {
-        return Err(invalid(0x943276));
+        return Ok(Some(0x943276));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// `0x93D550(builder, geometry)`: per edge e in order whose index is below next(e)'s and
@@ -3198,16 +3476,38 @@ pub(super) struct ConvexGeometry {
     pub(super) planes: Vec<[f32; 4]>,
 }
 
-/// createConvexGeometry `0x906AD0` on `points`: `0x905C00` → `0x93F7C0` ([`sorted_points`],
-/// [`welded_points`], [`hull_loop`], [`validity`]), then [`triangles`] (`0x906B43`) and `0x93D620`
-/// (`0x906BF9`: [`planes`] into the third argument; its face records are freed).
-pub(super) fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, String> {
+/// What [`checked_hull`] leaves: the geometry's vertices, the builder's edges and how many retries it took.
+type CheckedHull = (Vec<[f32; 4]>, Vec<Edge>, usize);
+
+/// The hull `0x93F7C0` leaves.
+///
+/// First [`geometry_hull`] on [`sorted_points`] and [`validity`] on those. When that refuses it (and the mode is
+/// not 2, `0x93FAC3`; the callers push 1), up to three retries from the caller's own points (`[ebp+8]`,
+/// `[ebp+0xC]`), each with the block changed further ([`BLOCK_RETRY`], [`BLOCK_RETRY_2`], [`BLOCK_RETRY_3`],
+/// `0x93FADF`–`0x93FB78`) and each tested; the third is kept whatever its test says (`0x93FB7D`).
+fn checked_hull(points: &[[f32; 4]]) -> Result<CheckedHull, String> {
     let sorted = sorted_points(points);
-    let mut v = welded_points(points);
-    let (h, _) = hull_loop(&mut v)?;
-    validity(&sorted, &h, &v)?;
+    let (mut v, mut h, _) = geometry_hull(&sorted, BLOCK)?;
+    let mut retries = 0;
+    if validity(&sorted, &h, &mut v, BLOCK)?.is_some() {
+        for blk in [BLOCK_RETRY, BLOCK_RETRY_2, BLOCK_RETRY_3] {
+            (v, h, _) = geometry_hull(points, blk)?;
+            retries += 1;
+            if validity(points, &h, &mut v, blk)?.is_none() {
+                break;
+            }
+        }
+    }
+    Ok((v, h, retries))
+}
+
+/// createConvexGeometry `0x906AD0` on `points`: `0x905C00` → `0x93F7C0` ([`checked_hull`]), then
+/// [`triangles`] (`0x906B43`) and `0x93D620` (`0x906BF9`: [`planes`] into the third argument with its own
+/// block; its face records are freed).
+pub(super) fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, String> {
+    let (v, h, _) = checked_hull(points)?;
     let triangles = triangles(&h)?;
-    let (planes, _, _) = planes(&h, &v)?;
+    let (planes, _, _) = planes(&h, &v, BLOCK.t8)?;
     Ok(ConvexGeometry { vertices: v, triangles, planes })
 }
 
@@ -3475,7 +3775,7 @@ mod tests {
         for (name, r) in &rows() {
             let v = vec4s(&r["welded"]);
             let want = builds(&r["builds"]);
-            let (h, trace) = hull(&v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (h, trace) = hull(&mut v.clone(), BLOCK).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
             let got = trace.builds;
             assert_eq!(got.len(), want.len(), "{name} {}: the calls of 0x93F190", r["key"]);
             for (k, ((gl, gh, ge), (wl, wh, we))) in got.iter().zip(&want).enumerate() {
@@ -3493,9 +3793,9 @@ mod tests {
                 let mid = (lo + hi) / 2;
                 let left = &want[..k].iter().rev().find(|c| c.0 == *lo && c.1 == mid).expect("the left child").2;
                 let right = &want[..k].iter().rev().find(|c| c.0 == mid + 1 && c.1 == *hi).expect("the right child").2;
-                let m = merge(&v, left, right, &mut Vec::new()).unwrap_or_else(|e| panic!("{name} {} merge {lo}-{hi}: {e}", r["key"]));
+                let m = merge(&v, left, right, BLOCK, &mut Vec::new()).unwrap_or_else(|e| panic!("{name} {} merge {lo}-{hi}: {e}", r["key"]));
                 assert!(same_edges(&m, out), "{name} {} merge {lo}-{hi} on the exe's children", r["key"]);
-                match merge(&v, right, left, &mut Vec::new()) {
+                match merge(&v, right, left, BLOCK, &mut Vec::new()) {
                     Ok(swapped) => {
                         assert!(!same_edges(&swapped, out), "{name} {} merge {lo}-{hi}: the negative control (children swapped)", r["key"]);
                         swapped_ok += 1;
@@ -3527,7 +3827,7 @@ mod tests {
             assert_eq!(main.len(), keys.len(), "{name}: rows");
             for (r, k) in main.iter().zip(&keys) {
                 assert_eq!(r["key"], k["key"], "{name}: the rows' order");
-                let (_, trace) = hull(&vec4s(&r["welded"])).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+                let (_, trace) = hull(&mut vec4s(&r["welded"]), BLOCK).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
                 let want: Vec<Vec<&str>> = k["keys"].split(';').map(|m| m.split('/').collect()).collect();
                 assert_eq!(trace.keys.len(), want.len(), "{name} {}: merges", r["key"]);
                 for (mi, (got, want)) in trace.keys.iter().zip(&want).enumerate() {
@@ -3577,7 +3877,10 @@ mod tests {
             let welded = vec4s(&r["welded"]);
             let want = vec4s(&r["geo_vertices"]);
             let mut v = welded.clone();
-            let (h, [(entry1, trace1), (entry2, trace2)]) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (h, passes) = hull_loop(&mut v, BLOCK).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let Ok([(entry1, trace1), (entry2, trace2)]) = <[Pass; 2]>::try_from(passes) else {
+                panic!("{name} {}: two passes", r["key"]);
+            };
             assert_eq!(bits(&v), bits(&want), "{name} {}: the geometry's vertices", r["key"]);
             assert_eq!(bits(&entry1), bits(&welded), "{name} {}: the first pass's vertices", r["key"]);
             *dropped.entry(*name).or_insert(0) += welded.len() - v.len();
@@ -3659,8 +3962,8 @@ mod tests {
         let (mut unwelded_differs, mut f32_differs, mut faces_n) = (0, 0, 0);
         for (name, r) in &rows() {
             let mut v = vec4s(&r["welded"]);
-            let (h, _) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
-            let (got, faces, _) = planes(&h, &v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (h, _) = hull_loop(&mut v, BLOCK).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (got, faces, _) = planes(&h, &v, BLOCK.t8).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
             let want = vec4s(&r["planes"]);
             assert_eq!(bits(&got), bits(&want), "{name} {}: the planes", r["key"]);
             faces_n += faces.len();
@@ -3696,7 +3999,7 @@ mod tests {
         let mut control_differs = 0;
         for (name, r) in &rows() {
             let mut v = vec4s(&r["welded"]);
-            let (h, _) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (h, _) = hull_loop(&mut v, BLOCK).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
             let got = triangles(&h).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
             let want: Vec<[u32; 3]> = r["geo_triangles"]
                 .split(';')
@@ -3728,7 +4031,7 @@ mod tests {
             assert_eq!(bits(&g.planes), bits(&vec4s(&r["planes"])), "{name} {}: the planes", r["key"]);
             let mut sorted = sorted_points(&points);
             let mut v = welded_points(&points);
-            let (h, _) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (h, _) = hull_loop(&mut v, BLOCK).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
             let n = g.planes[0];
             let far = (0..sorted.len())
                 .max_by(|&a, &b| {
@@ -3739,8 +4042,8 @@ mod tests {
             for k in 0..3 {
                 sorted[far][k] += 0.06 * n[k];
             }
-            let e = validity(&sorted, &h, &v).expect_err("a point outside a plane");
-            assert!(e.contains("0x942E51") && e.contains("0x93F96B") && e.contains("0x93FADF"), "{name} {}: {e}", r["key"]);
+            let at = validity(&sorted, &h, &mut v, BLOCK).expect("the test runs");
+            assert_eq!(at, Some(0x942E51), "{name} {}: a point outside a plane", r["key"]);
             failed += 1;
         }
         assert_eq!(failed, 97, "negative control: a point outside");
@@ -4016,7 +4319,7 @@ mod fn_vectors {
             // The start points coincide (a zero-length a − b, the normal's `0x937E60` branch at 0x937F7E): no car input takes
             // it, the port has it unported, and the row's entry and normal are not compared (see the test's doc).
             let coincide = verts[l[0].v as usize] == verts[r[0].v as usize];
-            let pr = Pair { verts: &verts, l, r };
+            let pr = Pair { verts: &verts, l, r, blk: BLOCK };
             let got = first_wrap(&pr);
             if coincide {
                 assert_eq!(got.err(), Some(path(0x937F7E)), "case {}: a zero-length start normal takes the unported branch", c.index);
@@ -4073,56 +4376,61 @@ mod fn_vectors {
     /// `0x93F7C0` run on the points. Spec `tests/fn_vectors/00905c00.yaml` (the thread block, the allocator and the SecuROM
     /// slots on: its header). Inputs `[2]` the descriptor (count at +4), `[6]` the points; outputs `[0]` the builder
     /// {vertices pointer, edges data, edges count, capacity}, `[1]` the geometry {vertices data, count, ...}, `[2]` the
-    /// builder's edges, `[3]` the geometry's vertices. The port's steps of `0x93F7C0` in [`convex_geometry`]'s order:
-    /// [`sorted_points`], [`welded_points`], [`hull_loop`], [`validity`]. Where the port returns Err (its own marker for a
-    /// path no car input takes: a weld that leaves fewer than four vertices, a hull branch, a failed validity test whose
-    /// planar path `0x93F96B` is not ported) the exe's row is not compared and is counted; where it returns Ok the hull's
-    /// edges (v, twin, next) and the geometry's vertices (four lanes) are compared bit for bit with the exe's. The edges' flag
-    /// word (`+6`) is NOT compared: the exe never writes it on the edges `0x93FF90` and `0x93D6A0` make (see [`Edge`]), so the
-    /// retail row holds the stack's leftover (e.g. `0xE868`) where the port holds 0.
+    /// builder's edges, `[3]` the geometry's vertices. [`adapter_rows`] compares the port's [`checked_hull`] with them;
+    /// this spec's points include z in the hull, so its hulls are not flat.
     #[test]
     fn fn_00905c00_adapter_direct_path() {
-        const VEC: &str = include_str!("../../tests/fn_vectors/00905c00.vec");
-        let v = Vectors::parse(VEC).expect("vectors file parses");
+        let tally = adapter_rows(include_str!("../../tests/fn_vectors/00905c00.vec"));
+        println!("0x905C00 rows: {tally:?}");
+        // every point 0 (four rows): no face, so 0x93C0B0 goes to its planes of a degenerate hull (0x93CAE7)
+        let unbuilt = std::collections::BTreeMap::from([("0x93C55C".to_string(), 4)]);
+        assert_eq!(tally, Tally { compared: [54, 0, 0, 0], unbuilt }, "rows compared by retries, and rows not built by address");
+    }
+
+    /// How [`adapter_rows`] ended: the rows compared, by the retries [`checked_hull`] took, and the rows the port
+    /// does not build, by the address of the path its error names.
+    #[derive(Debug, Default, PartialEq)]
+    pub(super) struct Tally {
+        pub(super) compared: [usize; 4],
+        pub(super) unbuilt: std::collections::BTreeMap<String, usize>,
+    }
+
+    /// `0x905C00`'s rows against the port's [`checked_hull`] (`0x93F7C0` with its retries): the hull's edge count and
+    /// edges (v, twin, next) and the geometry's vertex count and vertices (four lanes), bit for bit. The edges' flag
+    /// word (`+6`) is NOT compared: the exe never writes it on the edges `0x93FF90` and `0x93D6A0` make (see [`Edge`]),
+    /// so the retail row holds the stack's leftover (e.g. `0xE868`) where the port holds 0.
+    pub(super) fn adapter_rows(text: &str) -> Tally {
+        let v = Vectors::parse(text).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x00905c00"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        let (mut compared, mut refused) = (0usize, 0usize);
+        let mut tally = Tally::default();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
             let n = word(&c.inputs[2], 4) as usize;
-            let pts: Vec<[f32; 4]> = c.inputs[6]
-                .chunks(16)
-                .take(n)
-                .map(|b| core::array::from_fn(|j| f32::from_bits(u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]))))
-                .collect();
-            let sorted = sorted_points(&pts);
-            let mut verts = welded_points(&pts);
-            let hull = match hull_loop(&mut verts) {
-                Ok((h, _)) => h,
-                Err(_) => {
-                    refused += 1;
+            assert!(n <= c.inputs[6].len() / 16, "case {}: point count {n:#X}", c.index);
+            let pts: Vec<[f32; 4]> = (0..n).map(|k| core::array::from_fn(|j| f32::from_bits(word(&c.inputs[6], 16 * k + 4 * j)))).collect();
+            let (verts, hull, retries) = match checked_hull(&pts) {
+                Ok(built) => built,
+                Err(e) => {
+                    let at = e.split_whitespace().find(|w| w.starts_with("0x") && w != &"0x906AD0:").expect("an address").to_string();
+                    *tally.unbuilt.entry(at).or_insert(0) += 1;
                     continue;
                 }
             };
-            if validity(&sorted, &hull, &verts).is_err() {
-                refused += 1;
-                continue;
-            }
-            compared += 1;
-            assert_eq!(word(&c.outputs[0], 8) as usize, hull.len(), "case {}: the hull's edge count", c.index);
+            tally.compared[retries] += 1;
+            assert_eq!(word(&c.outputs[0], 8) as usize, hull.len(), "case {}: the hull's edge count ({retries} retries)", c.index);
             for (k, e) in hull.iter().enumerate() {
                 let h = |off: usize| u16::from_le_bytes([c.outputs[2][8 * k + off], c.outputs[2][8 * k + off + 1]]);
-                assert_eq!((h(0), h(2), h(4)), (e.v, e.twin, e.next), "case {}: edge {k}", c.index);
+                assert_eq!((h(0), h(2), h(4)), (e.v, e.twin, e.next), "case {}: edge {k} ({retries} retries)", c.index);
             }
-            assert_eq!(word(&c.outputs[1], 4) as usize, verts.len(), "case {}: the geometry's vertex count", c.index);
+            assert_eq!(word(&c.outputs[1], 4) as usize, verts.len(), "case {}: the geometry's vertex count ({retries} retries)", c.index);
             for (k, p) in verts.iter().enumerate() {
                 for (j, lane) in p.iter().enumerate() {
-                    assert_eq!(lane.to_bits(), word(&c.outputs[3], 16 * k + 4 * j), "case {}: vertex {k} lane {j}", c.index);
+                    assert_eq!(lane.to_bits(), word(&c.outputs[3], 16 * k + 4 * j), "case {}: vertex {k} lane {j} ({retries} retries)", c.index);
                 }
             }
         }
-        println!("0x905C00 rows {}: {compared} compared, {refused} refused", v.cases.len());
-        assert!(compared > 0 && refused > 0, "both outcomes are reached: {compared} compared, {refused} refused");
+        tally
     }
 
     /// `0x93DCA0(block, vertices, &normal, key, &entry, &a, &b, &left, &right)`, cdecl, nine stack arguments: the tie break
@@ -4175,7 +4483,7 @@ mod fn_vectors {
             assert_eq!(word(&c.inputs[6], 0), VERTS + 0x10, "case {}: a is vertex 1 of the vertices buffer", c.index);
             let pb = vec4s(&c.inputs[7])[0];
             let (lcount, rcount) = (word(&c.inputs[8], 4) as usize, word(&c.inputs[9], 4) as usize);
-            let pr = Pair { verts: &verts, l: edges(&c.inputs[12]), r: edges(&c.inputs[13]) };
+            let pr = Pair { verts: &verts, l: edges(&c.inputs[12]), r: edges(&c.inputs[13]), blk: BLOCK };
             let s = Step { n, key16: key as u16, ia: 1, a: verts[1], b: pb };
             let w = Wrap { l: index(wl, LES, c.index), r: index(wr, RES, c.index), parent: (parent != 0).then_some((0, 0)), key, angle: 0.0 };
             let lists = vec![vec![Wrap { l: 0, r: index(word(&c.inputs[14], 4), RES, c.index), parent: None, key: 0, angle: 0.0 }]];
@@ -4260,7 +4568,7 @@ mod fn_vectors_geom_c059 {
             let hull: Vec<Edge> = (0..edge_count)
                 .map(|k| Edge { v: half(&c.inputs[9], 8 * k), twin: half(&c.inputs[9], 8 * k + 2), next: half(&c.inputs[9], 8 * k + 4), flags: 0 })
                 .collect();
-            let (got_planes, got_faces, got_out) = planes(&hull, &verts).unwrap_or_else(|e| panic!("{name} case {}: {e}", c.index));
+            let (got_planes, got_faces, got_out) = planes(&hull, &verts, BLOCK.t8).unwrap_or_else(|e| panic!("{name} case {}: {e}", c.index));
             assert_eq!(c.outputs[0][0], 1, "{name} case {}: done", c.index);
             let planar = c.outputs[2][0];
             assert_eq!(planar, u8::from(got_out.is_some()), "{name} case {}: the planar flag", c.index);
@@ -4363,83 +4671,16 @@ mod fn_vectors_hull_planar {
     /// `0x905C00(&{points, n, 0x10}, &builder, &geometry, 1)` on flat point sets (every z 0; spec
     /// `tests/fn_vectors/00905c00_flat.yaml`, the layout and the inputs of `fn_00905c00_adapter_direct_path`): the hull has
     /// two back-to-back faces, `0x93C0B0` sets the planar flag and `0x943290` answers through `0x942EF0` (`0x9433CC`).
-    /// Where the port's [`validity`] answers Ok, the hull's edges and the geometry's vertices are compared bit for bit
-    /// as in the direct-path test (the edges' flag word is not compared, see there). Where it answers Err the exe goes on
-    /// to the retries `0x93FADF`, which the port does not have. A retry sets the block's byte 1, so `0x9389C0` runs,
-    /// whose jump slot `0x2455390` no memory dump holds resolved: the vectors file's `via` line for that slot names the
-    /// rows the exe retried, and the port's [`validity`] must refuse exactly those of the rows its hull builder takes. A
-    /// retried row's outputs come from the slot's stub `0x24B6320` and are not compared; row 1 faults there. The hull
-    /// builder refuses the all-zero row (`0x93FF30`) and rows that take the merge branch at `0x93E00A`.
+    /// [`adapter_rows`] compares them: a set whose hull the validity test refuses is built again by the retries
+    /// `0x93FADF`, up to three times.
     #[test]
     fn fn_00905c00_flat_planar_path() {
-        let text = include_str!("../../tests/fn_vectors/00905c00_flat.vec");
-        let v = Vectors::parse(text).expect("vectors file parses");
-        assert_eq!(v.header("function"), Some("0x00905c00"), "vectors file is for another function");
-        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        // the rows the exe retried: "# via: 1-6,8,... | slot 0x02455390 ..."
-        let retry_rows = text
-            .lines()
-            .find(|l| l.starts_with("# via:") && l.contains("slot 0x02455390"))
-            .and_then(|l| l.strip_prefix("# via:")?.split('|').next())
-            .expect("the via line of slot 0x2455390");
-        let retried = |i: u32| {
-            retry_rows.trim().split(',').any(|r| {
-                let (lo, hi) = r.split_once('-').unwrap_or((r, r));
-                (lo.parse::<u32>().expect("row number")..=hi.parse::<u32>().expect("row number")).contains(&i)
-            })
-        };
-        let (mut compared, mut planar_rows, mut invalid_rows, mut unbuilt_at, mut faulted) = (0usize, 0usize, 0usize, [0usize; 2], 0usize);
-        for c in &v.cases {
-            let n = word(&c.inputs[2], 4) as usize;
-            assert!(n <= c.inputs[6].len() / 16, "case {}: point count {n:#X}", c.index);
-            let pts: Vec<[f32; 4]> = c.inputs[6]
-                .chunks(16)
-                .take(n)
-                .map(|b| core::array::from_fn(|j| f32::from_bits(u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]))))
-                .collect();
-            let sorted = sorted_points(&pts);
-            let mut verts = welded_points(&pts);
-            let hull = match hull_loop(&mut verts) {
-                Ok((hull, _)) => hull,
-                Err(e) => {
-                    assert!(e == path(0x93FF30) || e == path(0x93E00A), "case {}: {e}", c.index);
-                    unbuilt_at[usize::from(e == path(0x93E00A))] += 1;
-                    continue;
-                }
-            };
-            let verdict = validity(&sorted, &hull, &verts);
-            assert_eq!(verdict.is_err(), retried(c.index), "case {}: the exe retried exactly where the port refuses: {verdict:?}", c.index);
-            if c.end != End::Returned {
-                assert_eq!((c.index, c.end), (1, End::Fault), "only row 1 does not return");
-                faulted += 1;
-            }
-            if let Err(e) = verdict {
-                assert_eq!(e, invalid(0x9433CC), "case {}: a flat hull is refused by 0x942EF0", c.index);
-                invalid_rows += 1;
-                continue;
-            }
-            if matches!(planes(&hull, &verts), Ok((_, _, Some(_)))) {
-                planar_rows += 1;
-            }
-            compared += 1;
-            assert_eq!(word(&c.outputs[0], 8) as usize, hull.len(), "case {}: the hull's edge count", c.index);
-            for (k, e) in hull.iter().enumerate() {
-                let h = |off: usize| u16::from_le_bytes([c.outputs[2][8 * k + off], c.outputs[2][8 * k + off + 1]]);
-                assert_eq!((h(0), h(2), h(4)), (e.v, e.twin, e.next), "case {}: edge {k}", c.index);
-            }
-            assert_eq!(word(&c.outputs[1], 4) as usize, verts.len(), "case {}: the geometry's vertex count", c.index);
-            for (k, p) in verts.iter().enumerate() {
-                for (j, lane) in p.iter().enumerate() {
-                    assert_eq!(lane.to_bits(), word(&c.outputs[3], 16 * k + 4 * j), "case {}: vertex {k} lane {j}", c.index);
-                }
-            }
-        }
-        println!(
-            "0x905C00 flat rows {}: {compared} compared ({planar_rows} planar), {invalid_rows} refused with the exe retrying, {unbuilt_at:?} not built, {faulted} faulted",
-            v.cases.len()
-        );
-        assert_eq!((v.cases.len(), planar_rows, faulted), (59, compared, 1), "every compared row is planar");
-        assert_eq!((compared, invalid_rows, unbuilt_at), (7, 38, [1, 13]), "compared, refused with the exe retrying, not built at 0x93FF30 and 0x93E00A");
+        use super::fn_vectors::{adapter_rows, Tally};
+        let tally = adapter_rows(include_str!("../../tests/fn_vectors/00905c00_flat.vec"));
+        println!("0x905C00 flat rows: {tally:?}");
+        // all 59 sets: 17 pass at once, 41 take all three retries, and the all-zero set has no face (0x93CAE7)
+        let unbuilt = std::collections::BTreeMap::from([("0x93C55C".to_string(), 1)]);
+        assert_eq!(tally, Tally { compared: [17, 0, 0, 41], unbuilt }, "rows compared by retries, and rows not built by address");
     }
 
     /// `0x9399E0(&vertices)`, cdecl. Spec `tests/fn_vectors/009399e0.yaml`: inputs `[0]` the hkArray (count at +4),
@@ -4501,5 +4742,164 @@ mod fn_vectors_hull_planar {
         }
         println!("0x948870 cloud rows with a hull {hulls}, by vertex count {by_count:?}");
         assert!(by_count[5..8].iter().all(|&n| n > 0) && by_count[8] > 0, "hulls of five to eight vertices: {by_count:?}");
+    }
+}
+/// The rows of the retry path's functions against the exe's bytes.
+#[cfg(test)]
+mod fn_vectors_hull_retry {
+    use super::fn_vectors::adapter_rows;
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn lanes(b: &[u8], at: usize) -> [f32; 4] {
+        core::array::from_fn(|k| f32::from_bits(word(b, at + 4 * k)))
+    }
+
+    /// The count at +4 of an hkArray input, bounded by the records its buffer holds before anything is sized by it.
+    fn vertices(c: &Case, array: usize, records: usize) -> Vec<[f32; 4]> {
+        let n = word(&c.inputs[array], 4) as usize;
+        assert!(n <= c.inputs[records].len() / 16, "case {}: count {n:#X}", c.index);
+        (0..n).map(|k| lanes(&c.inputs[records], 16 * k)).collect()
+    }
+
+    /// Whether any input word of the row is a signalling NaN. The harness keeps one through `fld`, a processor
+    /// quiets it: on such a row the NaN outputs are compared with their quiet bit set on both sides.
+    fn signalling(c: &Case) -> bool {
+        c.inputs.iter().any(|b| {
+            (0..b.len() / 4).any(|k| {
+                let w = word(b, 4 * k);
+                w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+            })
+        })
+    }
+
+    /// Bit for bit, but for the two NaN cases: a signalling-NaN row (above), and an invalid operation, which gives
+    /// `0xFFC00000` on the exe's processor and `0x7FC00000` on the arm64 machine the tests run on.
+    fn same(exe: u32, port: f32, snan_row: bool) -> bool {
+        let quiet = |w: u32| if snan_row && f32::from_bits(w).is_nan() { w | 0x0040_0000 } else { w };
+        let (exe, port) = (quiet(exe), quiet(port.to_bits()));
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    fn check_lanes(c: &Case, output: usize, at: usize, port: [f32; 4], what: &str) {
+        let snan = signalling(c);
+        for (k, p) in port.iter().enumerate() {
+            let e = word(&c.outputs[output], at + 4 * k);
+            assert!(same(e, *p, snan), "case {}: {what} lane {k}: exe {e:#010x}, port {:#010x}", c.index, p.to_bits());
+        }
+    }
+
+    /// `0x938810`: the box, and nothing for no vertex.
+    #[test]
+    fn fn_00938810_bounds() {
+        let v = load(include_str!("../../tests/fn_vectors/00938810.vec"), "0x00938810");
+        let mut empty = 0;
+        for c in &v.cases {
+            match bounds(&vertices(c, 0, 2)) {
+                Some((min, max)) => {
+                    check_lanes(c, 0, 0, min, "min");
+                    check_lanes(c, 0, 0x10, max, "max");
+                }
+                None => {
+                    empty += 1;
+                    assert_eq!(c.outputs[0], [0xCD; 0x20], "case {}: nothing written", c.index);
+                }
+            }
+        }
+        assert!(empty > 0 && empty < v.cases.len(), "both outcomes: {empty} of {}", v.cases.len());
+    }
+
+    /// `0x9389C0` (with the jump's `sub esp` poked in, see the spec): extent, centre and every vertex.
+    #[test]
+    fn fn_009389c0_normalize() {
+        let v = load(include_str!("../../tests/fn_vectors/009389c0.vec"), "0x009389c0");
+        for c in &v.cases {
+            let mut verts = vertices(c, 0, 3);
+            let (extent, center) = normalize(&mut verts).expect("at least one vertex");
+            check_lanes(c, 0, 0, extent, "extent");
+            check_lanes(c, 1, 0, center, "centre");
+            for (k, p) in verts.iter().enumerate() {
+                check_lanes(c, 2, 16 * k, *p, "vertex");
+            }
+        }
+    }
+
+    /// `0x938BE0`: every vertex.
+    #[test]
+    fn fn_00938be0_restore() {
+        let v = load(include_str!("../../tests/fn_vectors/00938be0.vec"), "0x00938be0");
+        for c in &v.cases {
+            let mut verts = vertices(c, 0, 3);
+            restore(&mut verts, lanes(&c.inputs[1], 0), lanes(&c.inputs[2], 0));
+            for (k, p) in verts.iter().enumerate() {
+                check_lanes(c, 0, 16 * k, *p, "vertex");
+            }
+        }
+    }
+
+    /// `0x93B890`: the out byte, every vertex word and every edge word.
+    #[test]
+    fn fn_0093b890_simplify() {
+        let v = load(include_str!("../../tests/fn_vectors/0093b890.vec"), "0x0093b890");
+        let (mut marked, mut unmarked, mut off) = (0, 0, 0);
+        for c in &v.cases {
+            let count = word(&c.inputs[1], 8) as usize;
+            assert!(count <= c.inputs[7].len() / 8, "case {}: edge count {count:#X}", c.index);
+            let half = |k: usize| u16::from_le_bytes([c.inputs[7][2 * k], c.inputs[7][2 * k + 1]]);
+            let mut edges: Vec<Edge> =
+                (0..count).map(|e| Edge { v: half(4 * e), twin: half(4 * e + 1), next: half(4 * e + 2), flags: half(4 * e + 3) }).collect();
+            let mut verts: Vec<[f32; 4]> = (0..c.inputs[6].len() / 16).map(|k| lanes(&c.inputs[6], 16 * k)).collect();
+            let (lo, hi) = (word(&c.inputs[2], 0) as i32, word(&c.inputs[3], 0) as i32);
+            assert!(lo >= 0 && hi < verts.len() as i32, "case {}: range {lo}..={hi}", c.index);
+            assert_eq!(word(&c.inputs[4], 12), TOL_C, "case {}: the block's +0xC", c.index);
+            let blk = Block { simplify: c.inputs[4][0] != 0, t8: f32::from_bits(word(&c.inputs[4], 8)), ..BLOCK };
+            let out = simplify(&mut verts, &mut edges, lo, hi, blk).expect("finite vertices");
+            assert_eq!(c.outputs[0][0], u8::from(out), "case {}: the out byte", c.index);
+            for (k, p) in verts.iter().enumerate() {
+                check_lanes(c, 1, 16 * k, *p, "vertex");
+            }
+            let mut want = c.inputs[7].clone();
+            for (e, edge) in edges.iter().enumerate() {
+                for (k, x) in [edge.v, edge.twin, edge.next, edge.flags].iter().enumerate() {
+                    want[8 * e + 2 * k..8 * e + 2 * k + 2].copy_from_slice(&x.to_le_bytes());
+                }
+            }
+            assert_eq!(c.outputs[2], want, "case {}: the edges", c.index);
+            if !blk.simplify {
+                off += 1;
+            } else if out {
+                marked += 1;
+            } else {
+                unmarked += 1;
+            }
+        }
+        println!("0x93B890 rows {}: {marked} marked, {unmarked} not, {off} with byte 0 clear", v.cases.len());
+        assert!(marked > 0 && unmarked > 0 && off > 0, "outcomes: {marked} marked, {unmarked} not, {off} off");
+    }
+
+    /// `0x93F7C0` with its retries (the byte-1 arms of `0x93F630` and `0x943290`), on sets the validity test
+    /// refuses at first ([`adapter_rows`]).
+    #[test]
+    fn fn_00905c00_retried_hulls() {
+        let tally = adapter_rows(include_str!("../../tests/fn_vectors/00905c00_retry.vec"));
+        println!("0x905C00 retry rows: {tally:?}");
+        // no set of the search passed at the second retry
+        assert_eq!((tally.compared, tally.unbuilt.len()), ([0, 24, 0, 30], 0), "rows compared by retries, rows not built");
     }
 }
