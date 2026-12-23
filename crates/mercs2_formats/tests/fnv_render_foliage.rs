@@ -29,6 +29,7 @@ mod support {
     }
 }
 
+use mercs2_formats::foliage::Precision;
 use support::{floats, load, returned};
 
 /// The exe's tree object (`0x1A0` bytes: the root frame at `+0`, the three bit sizes at `+0x30..+0x3C`, the x/y/z width tables at
@@ -111,22 +112,11 @@ fn fn_004a2d80_clear_leaf_flags() {
     assert!(changed > 5, "the vectors change the stream: {changed}");
 }
 
-// OPEN 0x0049FF10 and 0x004A0090: the port's strip walk does not match the exe on the thread that runs it. Both run in
-// job 12 on the worker (0x46A260 -> 0x85A9E0 -> 0x466D40 -> 0x4A3D50 -> 0x4A18B0 -> 0x49FF10 -> 0x4A0090), x87 control
-// word 0x007F; `Tree::split` and `Tree::leaf_at` sum in 53 bits, the main thread's 0x027F, which is right for the entity
-// walk 0x4A28F0 and not here. Failing case (004a0090.vec, case 9: the `004a0090.yaml` case at D=3 and up, default box
-// [0,64]^3): vertex 0's y is bits 0x41EEEEF0 in the exe and 0x41EEEEEF in the port. The vectors at the running word are
-// fn_vectors/0049ff10.vec and fn_vectors/004a0090.vec; a fix needs a precision choice in the port (24-bit for the strips
-// and the billboard list, 53-bit for entities). The two tests below run the same specs at 0x027F.
-
-/// The port's `Tree::emit_leaf_strips` with planes against `0x49FF10` run at `0x027F`, NOT its thread's word (see OPEN
-/// above): the box classes (`0x49FA60`: wholly inside draws the subtree through `0x4A0090`, straddling splits, outside
-/// skips), the walk order, the limit, and the split and leaf read as the main thread computes them. All 26 cases returned.
-/// Compared: the returned output pointer (as a vertex index) and the whole 1792-byte output buffer, bit for bit.
-#[test]
-fn fn_0049ff10_main_culled_walk_at_027f() {
-    let v = load(include_str!("fn_vectors/0049ff10_main.vec"), "0x0049ff10");
-    assert_eq!(v.header("fpu_cw"), Some("0x027f"));
+/// `Tree::emit_leaf_strips` with planes against the vectors of `0x49FF10` run under one x87 control word: all 26 cases,
+/// comparing the returned output pointer (as a vertex index) and the whole 1792-byte output buffer, bit for bit.
+fn culled_walk(text: &str, cw: &str, precision: Precision) {
+    let v = load(text, "0x0049ff10");
+    assert_eq!(v.header("fpu_cw"), Some(cw));
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (26, 0));
     let (mut drawn, mut empty) = (0, 0);
@@ -137,7 +127,7 @@ fn fn_0049ff10_main_culled_walk_at_027f() {
         let planes: [[f32; 8]; 4] = std::array::from_fn(|p| std::array::from_fn(|k| flat[p * 8 + k]));
         let mut out = vertices(&c.inputs[5]);
         let (outp, limit) = (c.input_u32(0), c.input_u32(1));
-        let end = tree.emit_leaf_strips(&root, Some(&planes), &mut out, 0, ((limit - outp) / 16) as usize).expect("the shape reads inside its stream");
+        let end = tree.emit_leaf_strips(&root, precision, Some(&planes), &mut out, 0, ((limit - outp) / 16) as usize).expect("the shape reads inside its stream");
         let want_end = ((c.output_u32(0) - outp) / 16) as usize;
         assert_eq!(end, want_end, "case {}: exe ends at vertex {want_end}, port at {end}", c.index);
         let want = vertices(&c.outputs[1]);
@@ -148,15 +138,28 @@ fn fn_0049ff10_main_culled_walk_at_027f() {
     assert!(drawn > 20 && empty > 0, "the vectors draw leaves and cull whole trees: {drawn} {empty}");
 }
 
-/// `Tree::split` and `Tree::leaf_at` against the exe's `0x49FD70` and `0x49F700` (their SecuROM slot bodies run from the
-/// memory dump) as the main thread computes them, `0x027F`: the entity walk `0x4A28F0` calls both. The vectors drive them
-/// through `0x4A0090`, which itself runs at `0x007F` (see OPEN above). All 20 cases returned; the shapes are balanced trees
-/// of 1 to 4 levels with 1 to 16 leaves, the limit at vertex 84 cuts the 16-leaf ones, and flags with bit 1 clear skip a
-/// leaf. Compared: the returned output pointer (as a vertex index) and the whole 1792-byte output buffer, bit for bit.
+/// `0x0049FF10`, `Tree::emit_leaf_strips` with planes (foliage.rs), on the thread that runs it (job 12 on the worker, x87
+/// control word `0x007F`): the box classes (`0x49FA60`: wholly inside draws the subtree through `0x4A0090`, straddling
+/// splits, outside skips), the walk order, the limit, the split (`0x49FD70`) and the leaf read (`0x49F700`).
 #[test]
-fn fn_004a0090_main_split_and_leaf_at_at_027f() {
-    let v = load(include_str!("fn_vectors/004a0090_main.vec"), "0x004a0090");
-    assert_eq!(v.header("fpu_cw"), Some("0x027f"));
+fn fn_0049ff10_culled_walk() {
+    culled_walk(include_str!("fn_vectors/0049ff10.vec"), "0x007f", Precision::Single);
+}
+
+/// The same cases under the main thread's word `0x027F`, the precision the entity walk `0x4A28F0` has when it calls the
+/// split `0x49FD70` and the leaf read `0x49F700`.
+#[test]
+fn fn_0049ff10_main_culled_walk_at_027f() {
+    culled_walk(include_str!("fn_vectors/0049ff10_main.vec"), "0x027f", Precision::Double);
+}
+
+/// `Tree::emit_leaf_strips` without planes against the vectors of `0x4A0090` run under one x87 control word. All 20 cases;
+/// the shapes are balanced trees of 1 to 4 levels with 1 to 16 leaves, the limit at vertex 84 cuts the 16-leaf ones, and
+/// flags with bit 1 clear skip a leaf. Compared: the returned output pointer (as a vertex index) and the whole 1792-byte
+/// output buffer, bit for bit.
+fn unculled_walk(text: &str, cw: &str, precision: Precision) {
+    let v = load(text, "0x004a0090");
+    assert_eq!(v.header("fpu_cw"), Some(cw));
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (20, 0));
     let mut drawn = 0;
@@ -165,7 +168,7 @@ fn fn_004a0090_main_split_and_leaf_at_at_027f() {
         let root = cursor_of(&c.inputs[0]);
         let mut out = vertices(&c.inputs[5]);
         let (outp, limit) = (c.input_u32(1), c.input_u32(2));
-        let end = tree.emit_leaf_strips(&root, None, &mut out, 0, ((limit - outp) / 16) as usize).expect("the shape reads inside its stream");
+        let end = tree.emit_leaf_strips(&root, precision, None, &mut out, 0, ((limit - outp) / 16) as usize).expect("the shape reads inside its stream");
         let want_end = ((c.output_u32(0) - outp) / 16) as usize;
         assert_eq!(end, want_end, "case {}: exe ends at vertex {want_end}, port at {end}", c.index);
         let want = vertices(&c.outputs[1]);
@@ -173,6 +176,19 @@ fn fn_004a0090_main_split_and_leaf_at_at_027f() {
         drawn += end / 6;
     }
     assert!(drawn > 20, "the vectors draw leaves: {drawn}");
+}
+
+/// `0x004A0090`, `Tree::emit_leaf_strips` without planes (foliage.rs), on the thread that runs it (control word `0x007F`),
+/// with its split `0x49FD70` and leaf read `0x49F700` (their SecuROM slot bodies run from the memory dump).
+#[test]
+fn fn_004a0090_leaf_strips() {
+    unculled_walk(include_str!("fn_vectors/004a0090.vec"), "0x007f", Precision::Single);
+}
+
+/// The same cases under the main thread's word `0x027F`: the split and leaf read as the entity walk `0x4A28F0` has them.
+#[test]
+fn fn_004a0090_main_split_and_leaf_at_at_027f() {
+    unculled_walk(include_str!("fn_vectors/004a0090_main.vec"), "0x027f", Precision::Double);
 }
 
 /// `0x0049F900`, `write_tree_flags` (foliage.rs): the 4-bit field write into the tree's bit stream. All 620 cases returned
