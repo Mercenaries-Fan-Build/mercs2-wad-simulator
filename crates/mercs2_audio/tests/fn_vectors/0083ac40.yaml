@@ -1,0 +1,30 @@
+name: wave seek in seconds, 0x83AC40 (slot +0x88 of the DirectSound wave vtable 0xBE2240)
+function: 0x0083ac40
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave, one f32 on the stack (ret 4), returns al = 1. 0.0 / -0.0 (UCOMISS with 0xB9B690) zeroes +0x58. Else
+# FILD +0x78 * arg at the thread's precision, FISTP qword (chop), low word n, pad = 0x80 - (n & 0x7F), FIADD pad,
+# FISTP qword, low word to +0x58. A NaN takes the compute path (unordered). Control word as in 0083ac00.yaml.
+args:
+  - name: obj
+    kind: this
+    size: 0x120
+    fill: 0xCD
+    fields:
+      - {name: rate, offset: 0x78, kind: int, min: 0, max: 96000, edges: bounded}
+      - {name: offset, offset: 0x58, kind: int}
+  - {name: seconds, kind: f32, min: -10, max: 600}
+capture: [eax, "out:obj"]
+generate: {seed: 8344, count: 120, edges: true}
+cases:
+  - {obj: {rate: 44100}, seconds: 1.0}
+  - {obj: {rate: 128}, seconds: 1.0}
+  - {obj: {rate: 128}, seconds: 2.0}
+  - {obj: {rate: 127}, seconds: 1.0}
+  - {obj: {rate: -44100}, seconds: 1.5}
+  - {obj: {rate: 2147483647}, seconds: 1000000.0}
+  - {obj: {rate: -2147483648}, seconds: 3.0}
+  - {obj: {rate: 44100}, seconds: "-0"}
+  - {obj: {rate: 44100}, seconds: "nan"}
+  - {obj: {rate: 44100}, seconds: "inf"}
+  - {obj: {rate: 2147483647}, seconds: "0x7F7FFFFF"}
