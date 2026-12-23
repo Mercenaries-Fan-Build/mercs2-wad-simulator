@@ -125,6 +125,24 @@ pub fn body_impulse_messages(
     Some((message, report.then(|| [1, actor.object, actor.parts[part].1, 0])))
 }
 
+/// `0x42CA10` (`eax` = the pair of hit collectors of one cast; `[esp+4]` = the first collector, `[esp+8]` = the
+/// second, which may be null; `ret 8`): every point of the pair's `+0x1B0` array (`cast_hits`) goes to the
+/// first collector, then, with a second one, every point of its `+0x10` array (`start_points`) to it
+/// ([`GroundCollector::feed`], `0x42C9E0`). `0x42CFC0` passes the actor's collector at `+0x430` first and the
+/// one at `+0x610` second.
+pub fn feed_cast_and_start(
+    cast_hits: &[CollectorPoint],
+    start_points: &[CollectorPoint],
+    cast: &mut GroundCollector,
+    start: Option<&mut GroundCollector>,
+    mut add: impl FnMut(&mut GroundCollector, &CollectorPoint),
+) {
+    cast.feed(cast_hits, &mut add);
+    if let Some(start) = start {
+        start.feed(start_points, add);
+    }
+}
+
 /// What the filtering add `0x424F50` reads about the object under a contact's second collidable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterSubject {
@@ -358,6 +376,23 @@ impl GroundCollector {
         self.component_id = 0;
         self.object = 0;
         self.accum = [0.0; 3];
+    }
+
+    /// What `0x42CFC0` does to each of the actor's two collectors before its cast (`0x42CFED`..`0x42CFFD`):
+    /// the points count to 0 and the early-out distance to `[0xBEAB40]`. The ground record and the sums are not
+    /// touched here.
+    pub fn clear_points(&mut self) {
+        self.points.clear();
+        self.early_out_distance = EARLY_OUT_DISTANCE;
+    }
+
+    /// `0x42C9E0` (`edi` = the collector, `[esp+4]` = a hit collector, cdecl): slot `+8` once for each 0x30-byte
+    /// point of its array (`+0x10`, `+0x14`), first to last. `add` is that slot: [`GroundCollector::add_point`]
+    /// for vtable `0xBA8FA0`.
+    pub fn feed(&mut self, points: &[CollectorPoint], mut add: impl FnMut(&mut GroundCollector, &CollectorPoint)) {
+        for p in points {
+            add(self, p);
+        }
     }
 
     /// The ground record `0x425410` (`eax` = the point, `edx` = its second collidable, `esi` = the
