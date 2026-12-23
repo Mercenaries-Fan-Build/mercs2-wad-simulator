@@ -20,6 +20,8 @@ pub const HOMING_LOCK_UPDATE: u32 = 0x2346_8b8f;
 pub const HOMING_LOCK_CLEAR: u32 = 0x1b04_b117;
 /// `HomingLaunched` — a homing missile was fired (`FUN_0052d120`).
 pub const HOMING_LAUNCHED: u32 = 0x72da_5e0b;
+/// `StingerReticleUpdate` — the screen point of a lock target (`FUN_0052dce0`, `0x00BB39E4`).
+pub const STINGER_RETICLE_UPDATE: u32 = 0x6caa_f738;
 /// `WeaponEvent` — the generic Lua-facing combat listener (fired on a shot; §7).
 pub const WEAPON_EVENT: u32 = 0x0414_0b63;
 /// `DamageMsg` — a damage event into the destruction state machine (code map §5.3A).
@@ -38,6 +40,7 @@ mod tests {
         assert_eq!(HOMING_LOCK_UPDATE, pandemic_hash_m2("HomingLockUpdate"));
         assert_eq!(HOMING_LOCK_CLEAR, pandemic_hash_m2("HomingLockClear"));
         assert_eq!(HOMING_LAUNCHED, pandemic_hash_m2("HomingLaunched"));
+        assert_eq!(STINGER_RETICLE_UPDATE, pandemic_hash_m2("StingerReticleUpdate"));
         assert_eq!(WEAPON_EVENT, pandemic_hash_m2("WeaponEvent"));
         assert_eq!(DAMAGE_MSG, pandemic_hash_m2("DamageMsg"));
         assert_eq!(DESTROY_MSG, pandemic_hash_m2("DestroyMsg"));
