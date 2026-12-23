@@ -156,6 +156,39 @@ mod support {
         fn auth_login(&mut self, name_global: u32, password: &[u8; 32], mode: u32) {
             self.logins.push((name_global, *password, mode));
         }
+
+        // The functions tested with this host make none of the calls below; the others use `record::Host`.
+        fn vcall_data(&mut self, _: u32, _: u32, _: &[mercs2_net::game_list::Arg<'_>]) -> u64 {
+            unreachable!("no call with pointed bytes")
+        }
+
+        fn login_service(&mut self) -> u32 {
+            unreachable!("no login service")
+        }
+
+        fn string_buffer(&mut self, _: u32) -> u32 {
+            unreachable!("no string buffer")
+        }
+
+        fn string_buffer_drop(&mut self, _: u32) {
+            unreachable!("no string buffer")
+        }
+
+        fn persona(&mut self, _: u32) -> u32 {
+            unreachable!("no persona record")
+        }
+
+        fn persona_drop(&mut self, _: u32) {
+            unreachable!("no persona record")
+        }
+
+        fn result_failed(&mut self, _: u32) -> bool {
+            unreachable!("no result object")
+        }
+
+        fn result_value(&mut self, _: u32, _: u32, _: u32) -> Vec<u8> {
+            unreachable!("no result object")
+        }
     }
 
     /// Compare the port's calls with the exe's, call by call.
@@ -168,7 +201,7 @@ mod support {
 }
 
 use mercs2_net::account::{self, AccountGlobals, FrontEnd, LoginScreen};
-use mercs2_net::game_list::{self, Handler};
+use mercs2_net::game_list::{self, Arg, Handler};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, decode, load, same_calls, word, Ev, Fake, Stub};
 
@@ -516,7 +549,7 @@ struct FakeFrontEnd {
     calls: Vec<InvokeCall>,
 }
 
-/// One call the port made: movie, name, the argument words, count, flag.
+/// One call the port made: movie, name, the argument words, count, flag. A word the exe leaves as it was is `None`.
 type InvokeCall = (u32, u32, Vec<Option<u32>>, u32, u32);
 
 impl FrontEnd for FakeFrontEnd {
@@ -524,8 +557,16 @@ impl FrontEnd for FakeFrontEnd {
         0x777
     }
 
-    fn invoke(&mut self, movie: u32, name: u32, args: &[Option<u32>], count: u32, flag: u32) {
-        self.calls.push((movie, name, args.to_vec(), count, flag));
+    fn invoke(&mut self, movie: u32, name: u32, args: &[Arg<'_>], count: u32, flag: u32) {
+        let args = args
+            .iter()
+            .map(|a| match a {
+                Arg::Unset => None,
+                Arg::Word(w) => Some(*w),
+                Arg::Data(_) => unreachable!("these events point at no bytes"),
+            })
+            .collect();
+        self.calls.push((movie, name, args, count, flag));
     }
 }
 
@@ -683,5 +724,522 @@ fn fn_00843640_start_lobby() {
         assert_eq!(eax, c.output_u32(2), "case {}: eax", c.index);
         assert_eq!(h.bytes.to_vec(), c.outputs[0], "case {}: the handler's bytes", c.index);
         same_calls(c.index, &host.ev, &exe);
+    }
+}
+
+/// The host, the front end and the decoder of the functions whose calls point at bytes: the port's calls go into one
+/// log, in order, and the exe's recorded calls are read into the same shape.
+mod record {
+    use mercs2_formats::fn_vectors::Case;
+    use mercs2_net::account::FrontEnd;
+    use mercs2_net::game_list::{Arg, SdkHost};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::support::word;
+
+    /// One argument word the port gave.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Word {
+        Unset,
+        Value(u32),
+        Data(Vec<u8>),
+    }
+
+    fn own(args: &[Arg<'_>]) -> Vec<Word> {
+        args.iter()
+            .map(|a| match a {
+                Arg::Unset => Word::Unset,
+                Arg::Word(w) => Word::Value(*w),
+                Arg::Data(d) => Word::Data(d.to_vec()),
+            })
+            .collect()
+    }
+
+    pub fn words(values: &[u32]) -> Vec<Word> {
+        values.iter().map(|&w| Word::Value(w)).collect()
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Call {
+        Core,
+        V { this: u32, slot: u32, args: Vec<Word> },
+        LoginService,
+        BufferNew(u32),
+        BufferDrop(u32),
+        Persona(u32),
+        PersonaDrop(u32),
+        Failed(u32),
+        Value { result: u32, key: u32, length: u32 },
+        Invoke { movie: u32, name: u32, args: Vec<Word>, count: u32, flag: u32 },
+    }
+
+    pub type Log = Rc<RefCell<Vec<Call>>>;
+
+    pub struct Host<'a> {
+        pub log: Log,
+        /// The answer to a virtual call: `this`, the slot.
+        pub answer: Box<dyn FnMut(u32, u32) -> u64 + 'a>,
+        /// What `0x96F8A0` answers.
+        pub failed: bool,
+        /// The block `0x96FA20` leaves, cut or zero-filled to the length asked for.
+        pub value: Vec<u8>,
+    }
+
+    /// The addresses the specs' stubs hand out.
+    pub const CORE: u32 = 0x0130_0000;
+    pub const SERVICE: u32 = 0x0130_0100;
+    /// What the port's host hands out for the SDK objects the exe builds on its own stack.
+    pub const BUFFER: u32 = 0xB0FF;
+    pub const PERSONA: u32 = 0x9E50;
+
+    impl Host<'_> {
+        pub fn new(log: &Log) -> Self {
+            Host { log: log.clone(), answer: Box::new(|_, _| 0), failed: false, value: Vec::new() }
+        }
+
+        fn push(&self, call: Call) {
+            self.log.borrow_mut().push(call);
+        }
+    }
+
+    impl SdkHost for Host<'_> {
+        fn core(&mut self) -> u32 {
+            self.push(Call::Core);
+            CORE
+        }
+        fn vcall(&mut self, this: u32, slot: u32, args: &[u32]) -> u64 {
+            self.push(Call::V { this, slot, args: words(args) });
+            (self.answer)(this, slot)
+        }
+        fn vcall_data(&mut self, this: u32, slot: u32, args: &[Arg<'_>]) -> u64 {
+            self.push(Call::V { this, slot, args: own(args) });
+            (self.answer)(this, slot)
+        }
+        fn login_service(&mut self) -> u32 {
+            self.push(Call::LoginService);
+            SERVICE
+        }
+        fn string_buffer(&mut self, size: u32) -> u32 {
+            self.push(Call::BufferNew(size));
+            BUFFER
+        }
+        fn string_buffer_drop(&mut self, buffer: u32) {
+            self.push(Call::BufferDrop(buffer));
+        }
+        fn persona(&mut self, name_global: u32) -> u32 {
+            self.push(Call::Persona(name_global));
+            PERSONA
+        }
+        fn persona_drop(&mut self, persona: u32) {
+            self.push(Call::PersonaDrop(persona));
+        }
+        fn result_failed(&mut self, result: u32) -> bool {
+            self.push(Call::Failed(result));
+            self.failed
+        }
+        fn result_value(&mut self, result: u32, key: u32, length: u32) -> Vec<u8> {
+            self.push(Call::Value { result, key, length });
+            let mut block = self.value.clone();
+            assert!(length <= 0x40, "a text of at most 64 bytes, not {length}");
+            block.resize(length as usize, 0);
+            block
+        }
+        fn release(&mut self, _: u32) {
+            unreachable!("no SDK object is released")
+        }
+        fn create(&mut self, _: u32, _: u32, _: u32) -> u32 {
+            unreachable!("no SDK object is made")
+        }
+        fn message(&mut self, _: u32, _: u32, _: u32) -> u32 {
+            unreachable!("no message is made")
+        }
+        fn auth_login(&mut self, _: u32, _: &[u8; 32], _: u32) {
+            unreachable!("no password request")
+        }
+    }
+
+    /// The front end as the specs poked it: the movie word `[[0x1176054] + 0xA884]` is 0x777.
+    pub struct Movie(pub Log);
+
+    impl FrontEnd for Movie {
+        fn movie(&mut self) -> u32 {
+            0x777
+        }
+        fn invoke(&mut self, movie: u32, name: u32, args: &[Arg<'_>], count: u32, flag: u32) {
+            self.0.borrow_mut().push(Call::Invoke { movie, name, args: own(args), count, flag });
+        }
+    }
+
+    /// One recorded argument of the exe: the word, and the bytes behind it where the spec records them.
+    pub type Recorded = (u32, Vec<u8>);
+
+    /// The exe's calls in the `calls` output `out` of `case`: `(stub index, arguments)`. `stubs[i]` gives, per argument
+    /// of stub `i`, how many bytes are recorded behind it (0 for a plain word).
+    pub fn exe_calls(case: &Case, out: usize, stubs: &[&[usize]]) -> Vec<(usize, Vec<Recorded>)> {
+        let out = &case.outputs[out];
+        let n = word(out, 0) as usize;
+        assert!(n <= (out.len() - 4) / 8, "case {}: {n} calls in a capture of {} bytes", case.index, out.len());
+        let mut at = 4;
+        let mut calls = Vec::new();
+        for _ in 0..n {
+            let stub = word(out, at) as usize;
+            at += 8;
+            let mut args = Vec::new();
+            for &length in stubs[stub] {
+                let value = word(out, at);
+                at += 4;
+                args.push((value, out[at..at + length].to_vec()));
+                at += length;
+            }
+            calls.push((stub, args));
+        }
+        assert_eq!(at, out.len(), "case {}: the calls output is decoded to its end", case.index);
+        calls
+    }
+
+    pub fn values(args: &[Recorded]) -> Vec<u32> {
+        args.iter().map(|a| a.0).collect()
+    }
+
+    /// The port's event against the exe's invoke (`esi`, `edi`, the array's address and bytes, the count, the flag).
+    /// An array of `count` elements (or the one word of an event with no argument) is compared word for word: a word
+    /// the port leaves unset must be an element's second word, a string's fourth, or the value of an element of type 0.
+    /// A pointer to bytes must point into the recorded block, where the bytes and their NUL stand.
+    pub fn same_invoke(case: u32, port: &Call, exe: &[Recorded]) {
+        let Call::Invoke { movie, name, args, count, flag } = port else {
+            panic!("case {case}: the port made {port:?} where the exe posts an event");
+        };
+        assert_eq!((*movie, *name, *count, *flag), (exe[0].0, exe[1].0, exe[3].0, exe[4].0), "case {case}: the event");
+        let (base, block) = (exe[2].0, &exe[2].1);
+        assert_eq!(args.len(), if *count == 0 { 1 } else { 4 * *count as usize }, "case {case}: the array's words");
+        for (i, arg) in args.iter().enumerate() {
+            match arg {
+                Word::Value(w) => assert_eq!(*w, word(block, 4 * i), "case {case}: array word {i}"),
+                Word::Data(bytes) => {
+                    let at = word(block, 4 * i).wrapping_sub(base) as usize;
+                    assert_eq!(at % 4, 0, "case {case}: word {i} points {at} bytes past the array");
+                    assert_eq!(&block[at..at + bytes.len()], &bytes[..], "case {case}: the text of word {i}");
+                    assert_eq!(block[at + bytes.len()], 0, "case {case}: the NUL after the text of word {i}");
+                }
+                Word::Unset => {
+                    let kind = word(block, 4 * (i & !3));
+                    let allowed = i % 4 == 1 || (i % 4 == 3 && (kind == 4 || kind == 0)) || (i % 4 == 2 && kind == 0);
+                    assert!(allowed, "case {case}: the port leaves word {i} of an element of type {kind} unset");
+                }
+            }
+        }
+    }
+}
+
+use record::{exe_calls, same_invoke, values, words, Call, Host, Log, Movie, Word};
+
+/// `0x848990`: the account form's message box.
+#[test]
+fn fn_00848990_account_form_message() {
+    let v = load(include_str!("fn_vectors/00848990.vec"), "0x00848990");
+    let mut texts = std::collections::HashSet::new();
+    for c in all_returned(&v, 15) {
+        let mut screen = screen_of(&c.inputs[4]);
+        let mut globals = account_inputs(&c.inputs[5]);
+        let log = Log::default();
+        let field = (c.input_u32(2) != 0).then_some(&c.inputs[6][..]);
+        account::account_form_message(&mut screen, &mut globals, &mut Movie(log.clone()), c.input_u32(1), field);
+        assert_eq!(screen.bytes.to_vec(), c.outputs[0], "case {}: the screen's bytes", c.index);
+        assert_eq!(globals.bytes.to_vec(), c.outputs[1], "case {}: the account region", c.index);
+        let exe = exe_calls(c, 2, &[&[0, 0, 96, 0, 0]]);
+        let port = log.borrow();
+        assert_eq!((port.len(), exe.len()), (1, 1), "case {}: one event", c.index);
+        same_invoke(c.index, &port[0], &exe[0].1);
+        texts.insert((word(&exe[0].1[2].1, 16), word(&exe[0].1[2].1, 24)));
+    }
+    assert!(texts.iter().any(|t| t.0 == 0), "the arm with no known field name is reached");
+}
+
+/// `0x848AE0` and `0x848BC0`: the login error event, in every row.
+fn check_login_error(text: &str, function: &str, rows: usize, screen_at: usize, saved_at: usize, run: LoginError) {
+    let v = load(text, function);
+    let (mut boxes, mut errors) = (0, 0);
+    for c in all_returned(&v, rows) {
+        let mut screen = screen_of(&c.inputs[screen_at]);
+        let log = Log::default();
+        run(&mut screen, &mut Movie(log.clone()), c.input_u32(1), &c.inputs[saved_at]);
+        assert_eq!(screen.bytes.to_vec(), c.outputs[0], "case {}: the screen's bytes", c.index);
+        let exe = exe_calls(c, 1, &[&[0, 0, 96, 0, 0], &[0, 0, 0, 0]]);
+        let port = log.borrow();
+        assert_eq!(port.len(), 1, "case {}: one event", c.index);
+        let (stub, event) = exe.last().expect("a call");
+        assert_eq!(*stub, 0, "case {}: the event comes last", c.index);
+        same_invoke(c.index, &port[0], event);
+        if exe.len() == 2 {
+            // The array constructor: the array posted afterwards, two elements of 16 bytes.
+            assert_eq!(values(&exe[0].1), [event[2].0, 16, 2, 0x006C_EA50], "case {}: the elements", c.index);
+            boxes += 1;
+        } else {
+            assert_eq!(exe.len(), 1, "case {}: the event only", c.index);
+            errors += 1;
+        }
+    }
+    assert!(boxes > 0 && errors > 0, "both events are reached");
+}
+
+type LoginError = fn(&mut LoginScreen, &mut Movie, u32, &[u8]);
+
+/// `0x848AE0`: the login error event, the state stored after it.
+#[test]
+fn fn_00848ae0_login_error() {
+    check_login_error(include_str!("fn_vectors/00848ae0.vec"), "0x00848ae0", 9, 2, 3, |s, m, state, name| {
+        account::login_error(s, m, state, name)
+    });
+}
+
+/// `0x848BC0`: the login error event, the state stored before it.
+#[test]
+fn fn_00848bc0_login_error_after_state() {
+    check_login_error(include_str!("fn_vectors/00848bc0.vec"), "0x00848bc0", 7, 4, 5, |s, m, state, name| {
+        account::login_error_after_state(s, m, state, name)
+    });
+}
+
+/// `0x847FE0`: the login request's callback, with an error and without.
+#[test]
+fn fn_00847fe0_login_result() {
+    let failed = load(include_str!("fn_vectors/00847fe0_failed.vec"), "0x00847fe0");
+    let mut ids = std::collections::HashSet::new();
+    for c in all_returned(&failed, 14) {
+        let log = Log::default();
+        let mut host = Host::new(&log);
+        host.failed = true;
+        let result = account::SdkResult { addr: c.input_u32(0), text: b"", status: word(&c.inputs[2], 0x20) };
+        account::login_result(&mut host, &mut Movie(log.clone()), &result, &c.inputs[3]);
+        let exe = exe_calls(c, 0, &[&[0, 0, 160, 0, 0], &[0, 0, 0, 0], &[0]]);
+        assert_eq!(exe.iter().map(|e| e.0).collect::<Vec<_>>(), [2, 1, 0], "case {}: the exe's calls", c.index);
+        assert_eq!(values(&exe[1].1), [exe[2].1[2].0, 16, 2, 0x006C_EA50], "case {}: the elements", c.index);
+        let port = log.borrow();
+        assert_eq!(port.len(), 2, "case {}: the port's calls", c.index);
+        assert_eq!(port[0], Call::Failed(exe[0].1[0].0), "case {}: the error test", c.index);
+        same_invoke(c.index, &port[1], &exe[2].1);
+        ids.insert(exe[2].1[2].1[32..45].to_vec());
+    }
+    assert_eq!(ids.len(), 4, "the four message ids are reached");
+
+    let ok = load(include_str!("fn_vectors/00847fe0_ok.vec"), "0x00847fe0");
+    for c in all_returned(&ok, 3) {
+        let log = Log::default();
+        let mut host = Host::new(&log);
+        let result = account::SdkResult { addr: c.input_u32(0), text: b"", status: word(&c.inputs[2], 0x20) };
+        account::login_result(&mut host, &mut Movie(log.clone()), &result, b"");
+        let exe = exe_calls(c, 0, &[&[0, 0, 96, 0, 0], &[0, 0, 0, 0], &[0], &[], &[0, 0, 0, 0]]);
+        assert_eq!(exe.iter().map(|e| e.0).collect::<Vec<_>>(), [2, 1, 0, 3, 4], "case {}: the exe's calls", c.index);
+        assert_eq!(values(&exe[1].1), [exe[2].1[2].0, 16, 6, 0x006C_EA50], "case {}: the elements", c.index);
+        let port = log.borrow();
+        assert_eq!(port.len(), 4, "case {}: the port's calls", c.index);
+        assert_eq!(port[0], Call::Failed(exe[0].1[0].0), "case {}: the error test", c.index);
+        same_invoke(c.index, &port[1], &exe[2].1);
+        assert_eq!(port[2], Call::LoginService, "case {}: the service", c.index);
+        let request = values(&exe[4].1);
+        let expected = Call::V { this: request[0], slot: 0x44, args: words(&request[1..]) };
+        assert_eq!(port[3], expected, "case {}: slot +0x44", c.index);
+    }
+}
+
+/// `0x848D50`: the persona list, positive, zero and negative counts.
+#[test]
+fn fn_00848d50_login_personas() {
+    let stubs: [&[usize]; 8] =
+        [&[0], &[0, 0], &[], &[0, 0], &[0, 0], &[0, 0, 0, 0, 0], &[0], &[0, 0, 4, 0, 0]];
+    let variants = [
+        (include_str!("fn_vectors/00848d50_some.vec"), 2, 2u64),
+        (include_str!("fn_vectors/00848d50_none.vec"), 2, 0),
+        (include_str!("fn_vectors/00848d50_neg.vec"), 1, 0x8000_0000),
+    ];
+    for (text, rows, count) in variants {
+        let v = load(text, "0x00848d50");
+        for c in all_returned(&v, rows) {
+            let mut globals = account_inputs(&c.inputs[1]);
+            let log = Log::default();
+            let mut host = Host::new(&log);
+            host.answer = Box::new(move |_, slot| match slot {
+                4 => count,
+                8 => 0x5555,
+                _ => 0,
+            });
+            account::login_personas(&mut host, &mut Movie(log.clone()), &mut globals, c.input_u32(0));
+            assert_eq!(globals.bytes.to_vec(), c.outputs[0], "case {}: the account region", c.index);
+            let exe = exe_calls(c, 1, &stubs);
+            let port = log.borrow();
+            assert_eq!(port.len(), exe.len(), "case {}: the number of calls\n{port:?}", c.index);
+            // The persona record is a local of the exe: one address in all its calls, the host's token in the port's.
+            let record = exe.iter().find(|e| e.0 == 5).map(|e| e.1[0].0);
+            for (call, (stub, args)) in port.iter().zip(&exe) {
+                let w = values(args);
+                let slot = |slot: u32| Call::V { this: w[0], slot, args: words(&w[1..]) };
+                let expected = match *stub {
+                    0 => slot(4),
+                    1 => slot(8),
+                    2 => Call::LoginService,
+                    3 => slot(0x4C),
+                    4 => {
+                        assert_eq!(Some(w[1]), record, "case {}: slot +0x48 gets the record", c.index);
+                        Call::V { this: w[0], slot: 0x48, args: words(&[record::PERSONA]) }
+                    }
+                    5 => {
+                        assert_eq!(w[2..], [0, 0, 0], "case {}: the record's three zero words", c.index);
+                        Call::Persona(w[1])
+                    }
+                    6 => {
+                        assert_eq!(Some(w[0]), record, "case {}: the record is destroyed", c.index);
+                        Call::PersonaDrop(record::PERSONA)
+                    }
+                    _ => {
+                        same_invoke(c.index, call, args);
+                        continue;
+                    }
+                };
+                assert_eq!(*call, expected, "case {}: a call", c.index);
+            }
+        }
+    }
+}
+
+/// `0x847F40`: the terms request's callback. The exe's arm for a block that cannot be had is not in the port.
+#[test]
+fn fn_00847f40_terms_received() {
+    let v = load(include_str!("fn_vectors/00847f40.vec"), "0x00847f40");
+    let (mut texts, mut errors) = (0, 0);
+    for c in all_returned(&v, 8) {
+        let owner = account::RequestOwner { bytes: c.inputs[3][..].try_into().expect("the owner is 0x20 bytes") };
+        let text = &c.inputs[5];
+        let result = account::SdkResult { addr: c.input_u32(1), text, status: word(&c.inputs[4], 0x20) };
+        let log = Log::default();
+        let mut host = Host::new(&log);
+        host.value = b"the terms".to_vec();
+        account::terms_received(&mut host, &owner, &result);
+        let exe = exe_calls(c, 0, &[&[0, 0, 0, 0], &[0, 0, 0, 0], &[0, 0], &[0]]);
+        let port = log.borrow();
+        if exe.len() == 1 {
+            let w = values(&exe[0].1);
+            assert_eq!(*port, [Call::V { this: w[0], slot: 0x1C, args: words(&w[1..]) }], "case {}", c.index);
+            errors += 1;
+            continue;
+        }
+        // The exe: the block's allocation, the value's write, the listener, the free. The port allocates with Rust's.
+        assert_eq!(exe.iter().map(|e| e.0).collect::<Vec<_>>(), [2, 1, 0, 3], "case {}: the exe's calls", c.index);
+        let (alloc, value, listen) = (values(&exe[0].1), values(&exe[1].1), values(&exe[2].1));
+        let length = alloc[0];
+        assert_eq!(alloc[1], 1, "case {}: the allocation's second word", c.index);
+        assert_eq!((value[3], listen[3]), (length, length), "case {}: one length", c.index);
+        assert_eq!((listen[2], exe[3].1[0].0), (value[2], value[2]), "case {}: one block", c.index);
+        let mut block = host.value.clone();
+        assert!(length <= 0x40, "case {}: a text of at most 64 bytes", c.index);
+        block.resize(length as usize, 0);
+        let expected = [
+            Call::Value { result: value[0], key: value[1], length },
+            Call::V {
+                this: listen[0],
+                slot: 0x1C,
+                args: vec![Word::Value(listen[1]), Word::Data(block), Word::Value(listen[3])],
+            },
+        ];
+        assert_eq!(*port, expected, "case {}", c.index);
+        texts += 1;
+    }
+    assert!(texts > 0 && errors > 0, "both arms of the status test are reached");
+}
+
+/// The calls of the two requests (`0x847E90`, `0x8482F0`) from the exe's record, in the port's shape. `build` is the
+/// builder's slot and how many words and pointed bytes it takes; the buffer's address, a local of the exe, is the same
+/// in all four calls and is the host's token on the port's side.
+fn request_calls(case: u32, exe: &[(usize, Vec<record::Recorded>)], build_slot: u32) -> Vec<Call> {
+    let buffer = exe[0].1[0].0;
+    let is_buffer = |w: u32| {
+        assert_eq!(w, buffer, "case {case}: the string buffer's address");
+        Word::Value(record::BUFFER)
+    };
+    exe.iter()
+        .map(|(stub, args)| {
+            let w = values(args);
+            match *stub {
+                0 => Call::BufferNew(w[2]),
+                1 => {
+                    is_buffer(w[0]);
+                    Call::BufferDrop(record::BUFFER)
+                }
+                2 => Call::Core,
+                3 => Call::V { this: w[0], slot: 4, args: vec![] },
+                5 => Call::V { this: w[0], slot: 4, args: vec![] },
+                4 => {
+                    let mut out = vec![is_buffer(w[1])];
+                    for (value, bytes) in &args[2..] {
+                        out.push(match bytes.len() {
+                            0 => Word::Value(*value),
+                            // The name: the port passes the string without its NUL.
+                            64 => {
+                                let end = bytes.iter().position(|&b| b == 0).expect("a NUL in the name");
+                                Word::Data(bytes[..end].to_vec())
+                            }
+                            _ => Word::Data(bytes.clone()),
+                        });
+                    }
+                    Call::V { this: w[0], slot: build_slot, args: out }
+                }
+                _ => Call::V {
+                    this: w[0],
+                    slot: 8,
+                    args: vec![is_buffer(w[1]), Word::Data(args[2].1.clone()), Word::Value(w[3]), Word::Value(w[4])],
+                },
+            }
+        })
+        .collect()
+}
+
+/// What the core's slots answer in the two requests' specs: `core +4` the builder first and then the object whose `+4`
+/// gives the sender.
+fn request_host<'a>(log: &Log) -> Host<'a> {
+    let mut host = Host::new(log);
+    let mut core_calls = 0;
+    host.answer = Box::new(move |this, slot| match (this, slot) {
+        (record::CORE, 4) => {
+            core_calls += 1;
+            [0x0130_0400, 0x0130_0800][core_calls - 1]
+        }
+        (0x0130_0800, 4) => 0x0130_0C00,
+        _ => 0,
+    });
+    host
+}
+
+/// `0x847E90`: the terms request.
+#[test]
+fn fn_00847e90_request_terms() {
+    let v = load(include_str!("fn_vectors/00847e90.vec"), "0x00847e90");
+    let stubs: [&[usize]; 7] = [&[0, 0, 0], &[0], &[], &[0], &[0, 0, 0], &[0], &[0, 0, 24, 0, 0]];
+    for c in all_returned(&v, 4) {
+        let log = Log::default();
+        account::request_terms(&mut request_host(&log), c.input_u32(0));
+        let exe = request_calls(c.index, &exe_calls(c, 0, &stubs), 0x14);
+        assert_eq!(*log.borrow(), exe, "case {}", c.index);
+    }
+}
+
+/// `0x8482F0`: the login request and the name it keeps.
+#[test]
+fn fn_008482f0_request_login() {
+    let v = load(include_str!("fn_vectors/008482f0.vec"), "0x008482f0");
+    let stubs: [&[usize]; 7] =
+        [&[0, 0, 0], &[0], &[], &[0], &[0, 0, 64, 32, 8, 0, 0, 0], &[0], &[0, 0, 24, 0, 0]];
+    for c in all_returned(&v, 4) {
+        let log = Log::default();
+        let mut saved = b"an earlier name".to_vec();
+        let got = account::request_login(&mut request_host(&log), &mut saved, &c.inputs[1], c.input_u32(0));
+        assert_eq!(u8::from(got), (c.output_u32(0) & 0xFF) as u8, "case {}: al", c.index);
+        // The global holds the name and its NUL; the bytes after them are as the spec filled them.
+        let mut global = c.inputs[2].clone();
+        assert!(saved.len() < global.len(), "case {}: a name shorter than the capture", c.index);
+        global[..saved.len()].copy_from_slice(&saved);
+        global[saved.len()] = 0;
+        assert_eq!(global, c.outputs[1], "case {}: the saved name", c.index);
+        let exe = request_calls(c.index, &exe_calls(c, 2, &stubs), 0x18);
+        assert_eq!(*log.borrow(), exe, "case {}", c.index);
     }
 }
