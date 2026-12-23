@@ -1,0 +1,38 @@
+# 0x611D50 when the waypoint key names no record (0x649C00 answers none). Layout as in 00611d50.yaml.
+function: 0x00611d50
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DF9CD8, bytes: "00009801"}
+  - {address: 0x00DF9D00, bytes: "00019801"}
+  - {address: 0x00DF9CB0, bytes: "00010000"}
+  - {address: 0x00DF9CB4, bytes: "20000800"}
+  - {address: 0x01980100, bytes: "0002980100000000"}
+  - {address: 0x00DF9BA8, bytes: "02000000"}
+  - {address: 0x00DF9BB0, bytes: "00010000"}
+  - {address: 0x00DF9BB4, bytes: "04000800"}
+  - {address: 0x00DF9C00, bytes: "00009901"}
+  - {address: 0x01990000, bytes: "00019901"}
+  - {address: 0x01990100, bytes: "0010990100209901"}
+  - {address: 0x017C0DD0, bytes: "02000000"}
+  - {address: 0x017BF250, bytes: "00000000"}
+  - {address: 0x017C02E0, bytes: "08000000"}
+  - {address: 0x0199102C, bytes: "00000000"}
+  - {address: 0x0199202C, bytes: "01000000"}
+stubs:
+  - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: 0}
+  - {name: localindex, at: 0x006cd960, convention: cdecl, args: [{name: n}], returns: 0}
+  - {name: marker, at: 0x00649c00, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: nohash, at: 0x0064a090, convention: cdecl, args: [], returns: 0xFFFFFFFF}
+args:
+  - {name: self, kind: int, min: 0x01900000, max: 0x01900000, edges: bounded}
+  - {name: index, kind: global, address: 0x01980000, size: 4, fields: [{name: i, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: xf, kind: global, address: 0x01980200, size: 32, fields: [{name: x, offset: 0, kind: f32, min: -900, max: 900}]}
+  - {name: p0c, kind: global, address: 0x01991454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: p1c, kind: global, address: 0x01992454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: c1, offset: 4, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
+cases:
+  - {self: 0x01900000, p0c: {key: 1}, p1c: {key: 1}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0c: {key: 1}, p1c: {key: 0}, counts: {c0: 3, c1: 0}}
