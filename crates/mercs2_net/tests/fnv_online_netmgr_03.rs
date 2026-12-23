@@ -949,10 +949,12 @@ fn fn_006cab90_guards_publish_nothing() {
         let b = connect(&v, c, &mut s, value(&v, c, "g_tr"));
         s.enabled = value(&v, c, "g_en") != 0;
         s.transport.field_7448 = 1;
+        s.lobby.block_d9c8.copy_from_slice(input(&v, c, "g_block"));
         let mut host = Host { loads: globals(&v, c), ..Host::default() };
         s.publish_session(&mut host, 0);
         assert!(host.calls.is_empty(), "case {}", c.index);
-        same_calls(c.index, &calls(&v, &c.outputs[0]), &host.calls, &b);
+        assert_eq!(c.outputs[0], s.lobby.block_d9c8, "case {}: the block +0xD9C8", c.index);
+        same_calls(c.index, &calls(&v, &c.outputs[1]), &host.calls, &b);
     }
 }
 
