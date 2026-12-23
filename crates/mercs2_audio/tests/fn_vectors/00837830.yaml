@@ -1,0 +1,80 @@
+name: PalSoundInstance CreateWave 0x837830 with no wave free (VoicePool::tick on a voice due a wave)
+function: 0x00837830
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+# Registers: eax = the instance; one stack argument (the emitter source's, not reached here). `ret 4`.
+# This spec covers the pool with every wave taken (and the two early exits on the distance volume): the +0x4C ring of
+# free waves is empty (count, head, tail, full all 0).
+# Inputs: inst +0x2C the source (its +0x98 = 2: the distance volume is read), +0x30 = 0 (no wave), +0x34 the cue (byte +0x0C
+#   1: own record at +0x2C; +0x10 f32 priority; +0x14 byte 1: the source is kept; byte +0x2C the loop count), +0x84 f32 the
+#   distance volume, which 0x837F00 returns as it is when it is not below 0 (`comiss` / `jbe` at 0x837F0C), +0x88 the state.
+# 0x82E790 (the wave's data record) is a stub answering `wd`, at a fixed address in .bss, whose +5 byte (wave count) is 1.
+# 0x82F990 and 0x837E10 (through its slot) run as they are, over the list at [[0x11763FC]+0x68] of up to two instances
+#   (+0x2C 0 there, so their priority is cue +0x10). 0x837C50 is a stub that records eax, the instance it is given; the real
+#   one returns the victim's wave to the ring (tested by 00837c50), so on a row that steals only the call is compared.
+# 0x834520 runs on the empty ring and returns 0; then +0x88 = 0 when the loop byte is 0xFF, else it stays 2 (0x837B15).
+# [0x1176404] is 0 in the image (no profiler).
+# The seeded draws also vary +0x98 (not 2: the volume is 1.0) and the cue's +0x0C (0: the default record's loop byte).
+# Branches: volume <= 0 looping (case 0); |volume| < 0.01 not looping (cases 1, 2); 0 < volume < 0.01 looping reaches the
+#   ring (case 3); volume exactly 0.01 (case 4); steal (cases 5, 8, 10); equal priority does not steal (case 6); lower does
+#   not (cases 7, 11); NaN does not (case 9). No instance holding a wave (no wave exists at all) is 00837830_empty.
+args:
+  - name: inst
+    kind: inout
+    reg: eax
+    size: 0x90
+    fields:
+      - {name: source, offset: 0x2C, kind: ptr, to: src}
+      - {name: cue, offset: 0x34, kind: ptr, to: cu}
+      # No generated edges: a volume below 0 means "not computed yet" and 0x837F00 then computes it through imports.
+      - {name: vol, offset: 0x84, kind: f32, min: 0, max: 1, default: 1, edges: none}
+      - {name: state, offset: 0x88, kind: int, default: 0, edges: none}
+  - {name: stackarg, kind: int, edges: none}
+  - {name: src, kind: heap, size: 0xA0, fields: [{name: three_d, offset: 0x98, kind: int, default: 2, edges: none}]}
+  - name: cu
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: own, offset: 0x0C, kind: u8, default: 1, edges: none}
+      - {name: prio, offset: 0x10, kind: f32, min: 0, max: 4, default: 2}
+      - {name: keep, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: loops, offset: 0x2C, kind: u8, default: 0, min: 0, max: 255}
+  - {name: wd, kind: global, address: 0x019C7100, size: 0x24, fields: [{name: waves, offset: 5, kind: u8, default: 1, edges: none}]}
+  - {name: allocp, kind: global, address: 0x01176400, size: 4, fields: [{name: ap, offset: 0, kind: ptr, to: alloc}]}
+  - {name: alloc, kind: heap, size: 0x80, fields: [{name: cap, offset: 0x50, kind: int, default: 64, edges: none}, {name: ring, offset: 0x60, kind: ptr, to: rdata}]}
+  - {name: rdata, kind: heap, size: 0x100}
+  - {name: catp, kind: global, address: 0x011763FC, size: 4, fields: [{name: cp, offset: 0, kind: ptr, to: m}]}
+  - {name: m, kind: heap, size: 0x78, fields: [{name: first, offset: 0x68, kind: ptr, to: n0}]}
+  - {name: n0, kind: heap, size: 0xC, fields: [{name: x0, offset: 0, kind: ptr, to: n1}, {name: i0p, offset: 8, kind: ptr, to: i0}]}
+  - {name: n1, kind: heap, size: 0xC, fields: [{name: x1, offset: 0, kind: ptr, to: m, at: 0x68}, {name: i1p, offset: 8, kind: ptr, to: i1}]}
+  - {name: i0, kind: heap, size: 0x90, fields: [{name: c0p, offset: 0x34, kind: ptr, to: c0}]}
+  - {name: i1, kind: heap, size: 0x90, fields: [{name: c1p, offset: 0x34, kind: ptr, to: c1}]}
+  - {name: c0, kind: heap, size: 0x14, fields: [{name: p0, offset: 0x10, kind: f32, min: 0, max: 4, default: 1}]}
+  - {name: c1, kind: heap, size: 0x14, fields: [{name: p1, offset: 0x10, kind: f32, min: 0, max: 4, default: 3}]}
+  - {name: ih, kind: inout, size: 8, fields: [{name: h0, offset: 0, kind: ptr, to: i0}, {name: h1, offset: 4, kind: ptr, to: i1}]}
+stubs:
+  - {name: wavedata, convention: cdecl, args: [], returns: 0x019C7100, at: 0x0082E790}
+  - {name: steal, convention: cdecl, args: [{name: victim, reg: eax}], returns: 0, at: 0x00837C50}
+capture: [calls, eax, "out:inst", "out:cu", "out:n0", "out:n1", "out:c0", "out:c1", "out:ih"]
+cases:
+  - {inst: {vol: 0}, cu: {loops: 255}}
+  - {inst: {vol: 0}, cu: {loops: 0}}
+  - {inst: {vol: 0.005}, cu: {loops: 0}}
+  - {inst: {vol: 0.005}, cu: {loops: 255}}
+  - {inst: {vol: 0.01}, cu: {loops: 0, prio: 500}}
+  - {cu: {prio: 2}}
+  - {cu: {prio: 1}}
+  - {cu: {prio: 0.5, loops: 255}}
+  - {cu: {prio: 4, loops: 255}, c0: {p0: 3}, c1: {p1: 1}}
+  - {cu: {prio: "nan"}}
+  - {inst: {vol: 0.5}, cu: {prio: 4}}
+  - {inst: {vol: 0.5}, cu: {prio: 2}}
+  - {inst: {vol: "nan"}, cu: {loops: 0, prio: 4}}
+  - {inst: {vol: "nan"}, cu: {loops: 255, prio: 4}}
+  - {inst: {vol: "inf"}, cu: {loops: 0}}
+  - {inst: {vol: "-0"}, cu: {loops: 0}}
+  - {inst: {vol: "-0"}, cu: {loops: 255}}
+  - {inst: {vol: 0.009999}, cu: {loops: 0, prio: 500}}
+generate: {seed: 29, count: 80, edges: true}
