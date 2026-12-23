@@ -1,0 +1,45 @@
+# 0x00842900: Endpoint::drop_one. ecx = the endpoint's +4; plain ret; al = 1 when a node was released. Over the first [+0x7410]
+# slots with +0x71 set: 0x008408B0 on slot +0x24, else 0x00840910 on slot +0x40; the node found goes to 0x00843060. With none,
+# 0x00840910 on +0x7440 and the same release inline. Pool and SecuROM slot as in 00840690.yaml.
+# Stale stack words: the region below the entry stack pointer (global `stk`) is filled with 0xA5, so the released node's +0x10 is
+# 0xA5A40000.
+# Branches: count 0; closed slot skipped; open with a pending node; with only a held node; no slot has one: send queue with and
+# without a node.
+function: 0x00842900
+name: fn_00842900
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245ACD0, bytes: "20BB08A0"}]
+args:
+  - {name: self, kind: heap, size: 0x745C, fields: [
+      {name: s0open, offset: 0x81, kind: u8, default: 0},
+      {name: s0ph, offset: 0x34, kind: int, default: 0}, {name: s0pt, offset: 0x38, kind: int, default: 0}, {name: s0pc, offset: 0x3C, kind: int, default: 1},
+      {name: s1open, offset: 0xF5, kind: u8, default: 1},
+      {name: s1ph, offset: 0xA8, kind: int, default: 1}, {name: s1pt, offset: 0xAC, kind: int, default: 1}, {name: s1pc, offset: 0xB0, kind: int, default: 1},
+      {name: s1hh, offset: 0xC4, kind: int, default: 2}, {name: s1ht, offset: 0xC8, kind: int, default: 2}, {name: s1hc, offset: 0xCC, kind: int, default: 1},
+      {name: count, offset: 0x7410, kind: int, default: 2},
+      {name: qh, offset: 0x7440, kind: int, default: 3}, {name: qt, offset: 0x7444, kind: int, default: 3}, {name: qc, offset: 0x7448, kind: int, default: 1}]}
+  - {name: thisp, kind: ptr, reg: ecx, to: self, at: 4}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x5A, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: -1}, {name: n0prev, offset: 0x04, kind: int, default: -1},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: -1},
+      {name: n2next, offset: 0x48, kind: int, default: -1}, {name: n2prev, offset: 0x4C, kind: int, default: -1},
+      {name: n3next, offset: 0x6C, kind: int, default: -1}, {name: n3prev, offset: 0x70, kind: int, default: -1}]}
+  - {name: free, kind: heap, size: 0x1C, fields: [{name: head, offset: 0, kind: int, default: -1}, {name: tail, offset: 4, kind: int, default: -1}, {name: flag, offset: 0x18, kind: u8, default: 1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: freep, kind: global, address: 0x01176418, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: free}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+  - {name: stk, kind: global, address: 0x0F0EFE00, size: 0x200, fill: 0xA5, fields: [{name: last, offset: 0x1FC, kind: int, default: -1515870811}]}
+capture: [eax, "mem:0x0E000110:0xE8", "mem:0x0E007540:0x0C", "out:nodes", "out:free"]
+cases:
+  - {}
+  - {self: {s0open: 1}}
+  - {self: {s1pc: 0}}
+  - {self: {s1open: 0}}
+  - {self: {count: 0}}
+  - {self: {s1pc: 0, s1hc: 0, qc: 0}}
+  - {self: {count: 1, qc: 0}}
+  - {self: {s1ph: 0, s1pt: 1, s1pc: 2}, nodes: {n0next: 1, n1prev: 0}}
+  - {self: {s1pc: 0, s1hh: 0, s1ht: 2, s1hc: 2}, nodes: {n0next: 2, n2prev: 0}}
+  - {self: {count: 0, qh: 0, qt: 3, qc: 2}, nodes: {n0next: 3, n3prev: 0}}
