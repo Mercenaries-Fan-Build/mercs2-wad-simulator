@@ -6,13 +6,14 @@ fpu_cw: 0x027F
 # Reads: ecx = manager + 0x14 (this), one stack word `arg` (ret 4), [0xDFBD74] byte, [0x17C0BC8] dword == 1, +0x158 byte,
 #   the transport pointer +0x144, [transport+9] byte, [[transport+0x3C]+0x24] == 2. When all hold: byte this+0x1A8 (manager +0x1BC)
 #   = 0, memset(manager +0xDA65, 0, 0x1680) (a recording stub), dwords this+0x1A4 (+0x1B8) = 0, this+0x15C (+0x170) = 0 and
-#   this+0x160 (+0x174) = 1, then 0x8468F0 with (inner + 0x38, arg, 0x1E) (stdcall, three words). Then 0x609940([0x1175FB0])
+#   this+0x160 (+0x174) = 1, then 0x8468F0 with (inner + 0x38, arg, 0x1E) (stdcall, three words) and edi = 1 (`mov edi,1`
+#   at 0x6CA571; all four callers of 0x8468F0 set edi). Then 0x609940([0x1175FB0])
 #   (stdcall, one word) answers 0 p, here the constant 0x14D8000 (the image page g_obj sits in): when p != 0 and
 #   [p+0x1E8] == 3 it calls 0x61C550 with esi = p, edi = 0xBCFD80 and three zero stack words (popped by the callee).
 # Branches: the six guards and p == 0 (the 006ca560_obj.yaml file has [p+0x1E8] == 3 and not).
 stubs:
   - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
-  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: a}, {name: n}], returns: 0, at: 0x008468F0}
+  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: a}, {name: n}, {name: e, reg: edi}], returns: 0, at: 0x008468F0}
   - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
   - {name: sel, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
 args:
