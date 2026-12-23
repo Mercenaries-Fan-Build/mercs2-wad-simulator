@@ -8,6 +8,8 @@
 //! (the Winsock peer mesh `FUN_009cf970`/`FUN_009cfa10`, the FESL/Theater lobby) is a *replace* layer
 //! (§8/§10); this is the deterministic in-memory session model the replication logic reads.
 
+use crate::session_callbacks::{invoke, push_number, shell_movie};
+
 /// The recovered active-slot ceiling — `FUN_006cdac0` returns active slots, **max 2** (co-op is a
 /// two-player title). The player-count gate that decides whether there is a peer to replicate to.
 pub const MAX_PLAYERS: usize = 2;
@@ -136,6 +138,8 @@ pub struct TransportFields {
     pub inner_ready: u8,
     /// transport `+0x7448`: a byte `0x6CAB90` tests.
     pub field_7448: u8,
+    /// `[transport+0x3C]+0xE8`: a byte `0x6CA1A0` clears.
+    pub field_e8: u8,
 }
 
 /// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
@@ -714,6 +718,217 @@ impl Session {
             self.transport.phase = 8;
             host.call(0x844F60, &[NetArg::Inner(0x38)]);
         }
+    }
+
+    /// `0x6CA1A0` (`ret 4`, the stack word unused, `ecx` = manager + `0x14`): [`ready`](Self::ready) (the exe tests
+    /// `[0xDFBD74]` and `[0x17C0BC8]` first). With `[inner+8]` set and the inner state 2: the transport's `+0x1C` = 4,
+    /// `[inner+0xE8]` = 0, and the virtual slot `+0x58` of the object the virtual slot `+0x3C` of `0x96DAC0`'s object
+    /// answers. Then: posts the event hash `0x51BFF7B1` through `0x4BDD10`, clears the byte `+0xD` and the dword `+0x10` of
+    /// the object `[0x1175FB0]`, sets the flag byte of every player but the last (see `set_player_flags`), and copies the byte
+    /// `[0x1175BFF]` to `[[0x117634C]+4]`.
+    pub fn start_optimatch(&mut self, host: &mut dyn NetHost) {
+        if !self.ready(host) {
+            return;
+        }
+        if self.transport.inner_ready != 0 && self.connection.is_some_and(|c| c.state == 2) {
+            self.transport.phase = 4;
+            self.transport.field_e8 = 0;
+            let object = host.call(0x96DAC0, &[]);
+            let next = Session::call_virtual(host, object, 0x3C);
+            Session::call_virtual(host, next, 0x58);
+        }
+        Session::post_hash_event(host, 0x51BF_F7B1);
+        let ui = host.load(0x117_5FB0, 4);
+        host.store_byte(ui.wrapping_add(0xD), 0);
+        host.store(ui.wrapping_add(0x10), 0);
+        Session::set_player_flags(host, 1);
+        Session::copy_byte_to_117634c(host, 0x117_5BFF);
+    }
+
+    /// `0x4BDD10` (`esi` = the event): posts the event whose hash is `hash` and whose words at `+8` and `+0xC` are 0.
+    fn post_hash_event(host: &mut dyn NetHost, hash: u32) {
+        host.call(0x4BDD10, &[NetArg::Record(&[(0, 4, hash), (8, 4, 0), (0xC, 4, 0)])]);
+    }
+
+    /// The loop of `0x6CA1A0`, `0x6CB5E0` and `0x6CB800`: with `p` = `[0xDFC2F8]` and `n` the word at `p+0x2B90`, when `n` is
+    /// more than 1, writes `value` to the byte `p + 0xEBC + 0xE80 * k` for `k` below `n - 1`.
+    fn set_player_flags(host: &mut dyn NetHost, value: u8) {
+        let players = host.load(0xDF_C2F8, 4);
+        let count = host.load(players.wrapping_add(0x2B90), 4) & 0xFFFF;
+        for k in 0..count.saturating_sub(1) {
+            host.store_byte(players.wrapping_add(0xEBC + 0xE80 * k), value);
+        }
+    }
+
+    /// `[[0x117634C]+4]` = the byte at `from`.
+    fn copy_byte_to_117634c(host: &mut dyn NetHost, from: u32) {
+        let value = host.load(from, 1) as u8;
+        let object = host.load(0x117_634C, 4);
+        host.store_byte(object.wrapping_add(4), value);
+    }
+
+    /// The shell event `{EventType = name}` of `0x6CB5E0` and `0x6CB800`: a 12-byte node from `0x84AC20` is zeroed and, unless
+    /// the allocation fails, filled by `0x60D420(node, "EventType", name)` and handed to the UI object `[0x1175FB0]`. With
+    /// its byte `+4` set it is queued by `0x60D570` (`esi` = the list `+0x5C`) when `open` is false and the byte `+0xC` is
+    /// clear and the list's count `+8` is at most `0x40` (signed), or when `open` is true and `0x60EB20` (`esi` = `+0x64`)
+    /// answers 0 (when it answers non-zero the node is left). Otherwise `0x60D530` empties it and `0x84ACD0` frees it.
+    fn post_shell_event(host: &mut dyn NetHost, name: u32, open: bool) {
+        let node = host.call(0x84AC20, &[NetArg::Word(0), NetArg::Word(0), NetArg::Word(0xC), NetArg::Word(1)]);
+        if node == 0 {
+            return;
+        }
+        for k in 0..3 {
+            host.store(node.wrapping_add(4 * k), 0);
+        }
+        host.call(0x60D420, &[NetArg::Word(node), NetArg::Word(0xBA_D37C), NetArg::Word(name)]);
+        let ui = host.load(0x117_5FB0, 4);
+        if host.load(ui.wrapping_add(4), 1) & 0xFF != 0 {
+            if open {
+                let other = host.load(ui.wrapping_add(0x64), 4);
+                if host.call(0x60EB20, &[NetArg::Word(other)]) & 0xFF == 0 {
+                    let list = host.load(ui.wrapping_add(0x5C), 4);
+                    host.call(0x60D570, &[NetArg::Word(node), NetArg::Word(list)]);
+                }
+                return;
+            }
+            if host.load(ui.wrapping_add(0xC), 1) & 0xFF == 0 {
+                let list = host.load(ui.wrapping_add(0x5C), 4);
+                if host.load(list.wrapping_add(8), 4) as i32 <= 0x40 {
+                    host.call(0x60D570, &[NetArg::Word(node), NetArg::Word(list)]);
+                    return;
+                }
+            }
+        }
+        host.call(0x60D530, &[NetArg::Word(node)]);
+        host.call(0x84ACD0, &[NetArg::Word(node)]);
+    }
+
+    /// `0x6CB5E0` (`ret 4`, `ecx` = manager + `0x18`; the stack word points to the result: a byte `joined` and the dword
+    /// `reason` at `+4`): calls `0x6158C0`.
+    ///
+    /// With `joined` set: the shell event `CloseShell`; `0x6CCB00` (`eax` = `[[0x1176184]+0x24]`, the transport, 1) and,
+    /// when it answers 0, the event `{0x14, 2}`; then the event hash `0x38929BF7`.
+    ///
+    /// Otherwise: player 2's name cleared, the shell event `OpenShell`, the UI object's `+0xD` and `+0x10` cleared, the
+    /// player flags set, `[0x1175BFF]` copied to `[[0x117634C]+4]`, and the question box `0xBBC38C`
+    /// ("errorCouldNotJoinGame") with the text `reason` picks; a non-zero answer stores `0x1D` in `[0x1175FE4]`.
+    pub fn join_finished(&mut self, host: &mut dyn NetHost, joined: u8, reason: u32) {
+        host.call(0x6158C0, &[]);
+        if joined != 0 {
+            Session::post_shell_event(host, 0xBA_D410, false);
+            let holder = host.load(0x117_6184, 4);
+            let object = host.load(holder.wrapping_add(0x24), 4);
+            let transport = if self.connection.is_some() { NetArg::Transport } else { NetArg::Word(0) };
+            if host.call(0x6CCB00, &[NetArg::Word(object), transport, NetArg::Word(1)]) & 0xFF == 0 {
+                host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x14), (8, 4, 2)])]);
+            }
+            Session::post_hash_event(host, 0x3892_9BF7);
+            return;
+        }
+        self.player2_name.clear();
+        Session::post_shell_event(host, 0xBC_FCC4, true);
+        let ui = host.load(0x117_5FB0, 4);
+        host.store_byte(ui.wrapping_add(0xD), 0);
+        host.store(ui.wrapping_add(0x10), 0);
+        Session::set_player_flags(host, 1);
+        Session::copy_byte_to_117634c(host, 0x117_5BFF);
+        // the jump table at 0x6CB7DC
+        let text = match reason {
+            0 => 0x8FBD_C017,
+            2 => 0xDCB5_6BC0,
+            4 => 0x0F6B_9295,
+            5 => 0x2683_CE19,
+            _ => 0xE0F5_D1DC,
+        };
+        if Session::ask(host, 0x1A7C_4871, text, 0xBB_C38C, 0x4C75_712E) {
+            host.store(0x117_5FE4, 0x1D);
+        }
+    }
+
+    /// `0x6CB800` (`ret 4`; the stack word points to the result: bytes `done` and `failed`): nothing without `done`. With
+    /// `failed` the question box `0xBCFE18` ("optimatch"), storing `0x1F` in `[0x1175FE4]` on a non-zero answer. Otherwise
+    /// the shell event `CloseShell`, the event hash `0x72558BE0`, the UI object's byte `+0xD` = 1 and `+0x10` = 5, the player
+    /// flags cleared and `[0x1175BFE]` copied to `[[0x117634C]+4]`.
+    pub fn optimatch_result(host: &mut dyn NetHost, done: u8, failed: u8) {
+        if done == 0 {
+            return;
+        }
+        if failed != 0 {
+            Session::ask_optimatch(host);
+            return;
+        }
+        Session::post_shell_event(host, 0xBA_D410, false);
+        Session::post_hash_event(host, 0x7255_8BE0);
+        let ui = host.load(0x117_5FB0, 4);
+        host.store_byte(ui.wrapping_add(0xD), 1);
+        host.store(ui.wrapping_add(0x10), 5);
+        Session::set_player_flags(host, 0);
+        Session::copy_byte_to_117634c(host, 0x117_5BFE);
+    }
+
+    /// The question box of `0x6CB800` and `0x6CB930`.
+    fn ask_optimatch(host: &mut dyn NetHost) {
+        if Session::ask(host, 0x5227_54D6, 0x14AB_1EB9, 0xBC_FE18, 0x4C75_712E) {
+            host.store(0x117_5FE4, 0x1F);
+        }
+    }
+
+    /// `0x6CB930` (`ret 4`; `row` = the stack word, the address `row_at` of at least `0x98` bytes): when the first byte is 0,
+    /// the question box of [`optimatch_result`](Self::optimatch_result). Otherwise, with a shell movie from
+    /// `0x609940([0x1175FB0])` whose `+0x1E8` is 3, invokes `AddOptimatchResult` (`0xBBC4F4`) with eight values: the string
+    /// at `row`, the signed dwords at `+0x40`, `+0x44`, `+0x48`, `+0x8C`, `+0x90`, the string at `+0x4C`, the dword `+0x94`.
+    pub fn add_optimatch_row(host: &mut dyn NetHost, row_at: u32, row: &[u8]) {
+        if row[0] == 0 {
+            Session::ask_optimatch(host);
+            return;
+        }
+        let Some(movie) = shell_movie(host) else { return };
+        let number = |at: usize| f64::from(i32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]]));
+        let mut list = vec![(0, 4, 4), (8, 4, row_at)];
+        for (i, at) in [0x40, 0x44, 0x48, 0x8C, 0x90].into_iter().enumerate() {
+            push_number(&mut list, 0x10 * (i as u32 + 1), number(at));
+        }
+        list.extend([(0x60, 4, 4), (0x68, 4, row_at.wrapping_add(0x4C))]);
+        push_number(&mut list, 0x70, number(0x94));
+        invoke(host, movie, 0xBB_C4F4, &list, 8);
+    }
+
+    /// `0x6CA6F0` (`ret 4`, `ecx` = manager + `0x14`, `arg` = the stack word): the guard of
+    /// [`request_leaderboard_page`](Self::request_leaderboard_page). The step is `0x1E` when `+0x174` is over `0x1E` (signed)
+    /// and `+0x174 - 1` otherwise, and nothing happens when that is 0 or less. `+0x174` drops by the step. When `+0x1B8` is
+    /// not less than `+0x174 + 0x5A` (signed), invokes `removeLeaderboardEntries` with `+0x174 + 0x5A` and
+    /// `+0x1B8 - +0x174 - 0x59` and sets `+0x1B8` to `+0x174 + 0x59`. Then `+0x1BC` = 1, `0x8468F0` with the inner object
+    /// + `0x38`, `arg`, the step and `edi` = `+0x174`, and `pleaseWaitStart`.
+    pub fn request_leaderboard_previous(&mut self, host: &mut dyn NetHost, arg: u32) {
+        if !self.ready(host) || !matches!(self.lobby.field_170, 0 | 2) {
+            return;
+        }
+        let Some(movie) = shell_movie(host) else { return };
+        if self.lobby.field_1bc != 0 {
+            return;
+        }
+        let mut step = 0x1E_u32;
+        if self.lobby.field_174 as i32 <= 0x1E {
+            step = self.lobby.field_174.wrapping_sub(1);
+            if step as i32 <= 0 {
+                return;
+            }
+        }
+        self.lobby.field_174 = self.lobby.field_174.wrapping_sub(step);
+        let (first, last) = (self.lobby.field_174, self.lobby.field_1b8);
+        if last as i32 >= first.wrapping_add(0x5A) as i32 {
+            let numbers = [first.wrapping_add(0x5A) as i32, last.wrapping_sub(first).wrapping_sub(0x59) as i32];
+            let mut list = Vec::new();
+            for (i, n) in numbers.into_iter().enumerate() {
+                push_number(&mut list, 0x10 * i as u32, f64::from(n));
+            }
+            invoke(host, movie, 0xBC_FD90, &list, 2);
+            self.lobby.field_1b8 = self.lobby.field_174.wrapping_add(0x59);
+        }
+        self.lobby.field_1bc = 1;
+        let edi = self.lobby.field_174;
+        host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Word(arg), NetArg::Word(step), NetArg::Word(edi)]);
+        invoke(host, movie, 0xBC_FD80, &[], 0);
     }
 
     /// `0x6CBA70` (`ret 4`, `ecx` = manager + `0x18`): `+0xF189` = 0 and the event `{4}` posted through `0x4BDE40`.
