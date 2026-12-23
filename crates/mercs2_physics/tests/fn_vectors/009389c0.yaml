@@ -1,0 +1,48 @@
+# 0x009389C0 (PC v1.0): moves an hkArray of vertices into a unit box, cdecl (&array, &extent, &centre), pops 0. array =
+# {data +0, count +4}. Writes extent (4 floats), centre (4 floats) and every vertex.
+# The frame's `sub esp` is the jump 0x9389C6 -> [0x2455390], whose body no dump holds; the code from 0x9389CC on is in the
+# file. The poke replaces the jump with `sub esp, 0x94`: the deepest local is the dword at [esp+0x9C] after three pushes
+# (0x938AF5), so N + 0xC >= 0xA0 with N + 0xC a multiple of 16 (the twin 0x938BE0 has 0x74).
+# The count is at least 1: with 0, 0x938810 leaves the box as the stack held it.
+# Branches: each of the three axes with an extent above 2^-23 and not (flat axes: cases 0 and 1; the field edges);
+# one vertex (case 2, every extent 0).
+function: 0x009389c0
+name: fn_009389c0
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x009389C6, bytes: "81EC94000000"}]
+args:
+  - name: arr
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: pts}
+      - {name: count, offset: 4, kind: int, min: 1, max: 4, default: 4, edges: none}
+  - {name: extent, kind: out, size: 16, fill: 0xCD}
+  - {name: centre, kind: out, size: 16, fill: 0xCD}
+  - name: pts
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -4, max: 4}
+      - {name: p0y, offset: 0x04, kind: f32, min: -4, max: 4}
+      - {name: p0z, offset: 0x08, kind: f32, min: -4, max: 4}
+      - {name: p0w, offset: 0x0C, kind: f32, min: -4, max: 4}
+      - {name: p1x, offset: 0x10, kind: f32, min: -4, max: 4}
+      - {name: p1y, offset: 0x14, kind: f32, min: -4, max: 4}
+      - {name: p1z, offset: 0x18, kind: f32, min: -4, max: 4}
+      - {name: p1w, offset: 0x1C, kind: f32, min: -4, max: 4}
+      - {name: p2x, offset: 0x20, kind: f32, min: -4, max: 4}
+      - {name: p2y, offset: 0x24, kind: f32, min: -4, max: 4}
+      - {name: p2z, offset: 0x28, kind: f32, min: -4, max: 4}
+      - {name: p2w, offset: 0x2C, kind: f32, min: -4, max: 4}
+      - {name: p3x, offset: 0x30, kind: f32, min: -4, max: 4}
+      - {name: p3y, offset: 0x34, kind: f32, min: -4, max: 4}
+      - {name: p3z, offset: 0x38, kind: f32, min: -4, max: 4}
+      - {name: p3w, offset: 0x3C, kind: f32, min: -4, max: 4}
+capture: ["out:extent", "out:centre", "out:pts"]
+cases:
+  - {pts: {p0x: 1, p0y: 2, p0z: 0, p1x: -1, p1y: 3, p1z: 0, p2x: 0, p2y: -2, p2z: 0, p3x: 2, p3y: 1, p3z: 0}}
+  - {pts: {p0x: 1, p0y: 2, p0z: 3, p1x: 1, p1y: 2, p1z: -3, p2x: 1, p2y: 2, p2z: 0, p3x: 1, p3y: 2, p3z: 1}}
+  - {arr: {count: 1}, pts: {p0x: 1.5, p0y: -2, p0z: 0.25}}
+generate: {seed: 62, count: 200, edges: true}
