@@ -396,14 +396,22 @@ pub trait NetHostFill: NetHost {
     /// at `+0x1F` and `+0x2F`.
     fn call_fill(&mut self, target: u32, object: u32, buffer: &mut [u8; NAME_BUFFER_SIZE]);
 
-    /// Call the exe's function at `target` with `args`, a callee after which the exe reads the transport again, and leave
-    /// in `connection` and `transport` what it finds there: the pointer `[manager+0x144]`, its byte `+9` and dword
-    /// `+0x1C`, and the object at its `+0x3C` (`+8`, `+0x24`, `+0x140`).
+    /// Call the exe's function at `target` with `args`, a callee that writes state the method or a later one reads, and
+    /// leave in the other arguments what it leaves: `connection` and `transport` for the pointer `[manager+0x144]`, its
+    /// byte `+9` and dword `+0x1C` and the object at its `+0x3C` (`+8`, `+0x24`, `+0x140`); `records` for the manager's
+    /// records (`+0x1C8`, their count at `+0x1C4`).
     ///
     /// The targets: `0x6C8EE0` (`esi` = the manager), which calls `0x8410D0`: that leaves `+9` = 1. `0x6C9640` (`eax` =
-    /// the manager), virtualised, so what it writes is not known. `0x844060`, which stores the dword `[inner+0x140]`
-    /// (`0x84408B`).
-    fn call_writing(&mut self, target: u32, args: &[NetArg], connection: &mut Option<Connection>, transport: &mut TransportFields);
+    /// the manager), virtualised in this image; its v1.1 counterpart `0x6C97F0` (body `0x29BE000`) zeroes the count and
+    /// the `0x100` records. `0x844060`, which stores the dword `[inner+0x140]` (`0x84408B`).
+    fn call_writing(
+        &mut self,
+        target: u32,
+        args: &[NetArg],
+        connection: &mut Option<Connection>,
+        transport: &mut TransportFields,
+        records: &mut Vec<[u8; RECORD_SIZE]>,
+    );
 }
 
 /// The bytes of the buffer `0x636B60` writes a date into (`memset`, `0x6CBDCB`).
@@ -572,7 +580,7 @@ impl Session {
         }
         if self.connection.is_some_and(|c| !c.up) {
             self.enabled = true;
-            host.call_writing(0x6C8EE0, &[NetArg::Manager], &mut self.connection, &mut self.transport);
+            host.call_writing(0x6C8EE0, &[NetArg::Manager], &mut self.connection, &mut self.transport, &mut self.records);
         }
         let Some(c) = self.connection else { return };
         if !c.up || c.state == 2 {
@@ -669,7 +677,7 @@ impl Session {
             let object = host.load(holder.wrapping_add(0x24), 4);
             if object != 0 {
                 if self.connection.is_some_and(|c| !c.up) {
-                    host.call_writing(0x6C8EE0, &[NetArg::Manager], &mut self.connection, &mut self.transport);
+                    host.call_writing(0x6C8EE0, &[NetArg::Manager], &mut self.connection, &mut self.transport, &mut self.records);
                 }
                 let transport = if self.connection.is_some() { NetArg::Transport } else { NetArg::Word(0) };
                 if host.call(0x6CCB00, &[NetArg::Word(object), transport, NetArg::Word(2)]) & 0xFF == 0 {
@@ -896,7 +904,7 @@ impl Session {
             }
             return;
         }
-        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport);
+        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport, &mut self.records);
         // the exe reads the transport again after `0x6C9640` and tests the inner state (`0x6C9F37`)
         if self.transport.inner_ready != 0 && self.connection.is_some_and(|c| c.state == 2) {
             self.transport.phase = 8;
@@ -935,7 +943,7 @@ impl Session {
             }
             return;
         }
-        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport);
+        host.call_writing(0x6C9640, &[NetArg::Manager], &mut self.connection, &mut self.transport, &mut self.records);
         let name = c_str(&params[0x40..]);
         let mut known = false;
         let mut values = Vec::with_capacity(0x31 * 4);
@@ -965,7 +973,7 @@ impl Session {
         if let Some(selected) = selected {
             args.extend([NetArg::Record(&moded), NetArg::Word(selected)]);
         }
-        host.call_writing(0x844060, &args, &mut self.connection, &mut self.transport);
+        host.call_writing(0x844060, &args, &mut self.connection, &mut self.transport, &mut self.records);
         let object = host.call(0x96DAC0, &[]);
         let next = Session::call_virtual(host, object, 0x3C);
         let vtable = host.load(next, 4);
