@@ -1,0 +1,41 @@
+name: source music, add a playlist, 0x600620 (FUN_00600620)
+function: 0x00600620
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# edx = the source-music block (M + 0xD350; here 0x01180000 in the image), [esp+4] = the playlist hash, [esp+8] = the
+# delay (moved with MOVSS, so its bits are kept). `ret 8`.
+# Walks the 24 records at +0xA4 (0x30 bytes each) to the first whose hash word is 0; writes the hash at +0 and the delay
+# at +0x28. eax = the record's address, or 0x18 (the loop counter) when none is free (the exe's second test of the
+# address at 0x600648 cannot fail).
+# The whole block (0x524 bytes) is filled with 0xA5 and captured, so every word the function could write is compared.
+# Branches: a free record at 0, at 7, at 23; two free records (the first is taken); none free; a record that already
+# has the hash before a free one (it takes a second record); hash 0 (the record still counts as free).
+args:
+  - {name: block, kind: int, reg: edx, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+  - {name: hash, kind: int, min: 0, max: 5, default: 2, edges: none}
+  - {name: delay, kind: f32, min: -10, max: 10}
+  - {name: pl, kind: global, address: 0x011800A4, size: 0x480, fill: 0xA5, fields: [
+      {name: h00, offset: 0x000, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h01, offset: 0x030, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h02, offset: 0x060, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h03, offset: 0x090, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h04, offset: 0x0C0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h05, offset: 0x0F0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h06, offset: 0x120, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h07, offset: 0x150, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h08, offset: 0x180, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h09, offset: 0x1B0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h10, offset: 0x1E0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h11, offset: 0x210, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h12, offset: 0x240, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h13, offset: 0x270, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h14, offset: 0x2A0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h15, offset: 0x2D0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h16, offset: 0x300, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h17, offset: 0x330, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h18, offset: 0x360, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h19, offset: 0x390, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h20, offset: 0x3C0, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h21, offset: 0x3F0, kind: int, min: 0, max: 5, default: 7, edges: none},
+      {name: h22, offset: 0x420, kind: int, min: 0, max: 5, default: 7, edges: none}, {name: h23, offset: 0x450, kind: int, min: 0, max: 5, default: 7, edges: none}]}
+capture: [eax, "mem:0x01180000:1316"]
+cases:
+  - {pl: {h00: 0}}
+  - {pl: {h07: 0}, delay: 2.5}
+  - {pl: {h23: 0}, delay: -0.0}
+  - {pl: {h03: 0, h09: 0}, delay: "inf"}
+  - {pl: {h05: 0, h02: 2}}
+  - {pl: {h04: 0}, delay: "0x7FA00001"}
+  - {hash: 0, pl: {h01: 0}}
+  - {}
+generate: {seed: 6293024, count: 80, edges: false}
