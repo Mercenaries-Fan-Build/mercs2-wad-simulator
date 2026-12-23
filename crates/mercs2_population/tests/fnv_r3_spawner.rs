@@ -50,8 +50,10 @@ mod support {
 }
 
 use mercs2_formats::spawner_record::SpawnerRecord;
-use mercs2_population::adjust::{bucket_records, SpawnerBuckets, BUCKET_CAP};
+use mercs2_core::random::Lcg;
+use mercs2_population::adjust::{bucket_records, SpawnerAdjust, SpawnerBuckets, BUCKET_CAP};
 use mercs2_population::lists::KeySet;
+use mercs2_population::spawner::{activate_no_model, SpawnerCreators};
 use mercs2_population::runtime_spawner::{EffectTransform,RespawnArray,RuntimeSpawner, SpawnOwner, SpawnTransform, SpawnerUnits, StampedTransform};
 use support::{float, load, rows, same_f32, signalling, word};
 
@@ -162,7 +164,8 @@ fn fn_004e3cd0_spawn_transform() {
             let same = if i == 3 { exe == *w } else { same_f32(exe, *w, quiet) };
             // Not compared bit for bit: a signalling NaN in the local position times a matrix of NaNs. The exe's
             // `D3DXVec3TransformNormal` keeps the matrix's NaN, `mercs2_core::d3dx::vec3_transform_normal` the
-            // vector's. Both sides must still be NaN, and only the position words take this path.
+            // vector's (seen on arm64; an x86 build was not run). Both sides must still be NaN, and only the position
+            // words take this path.
             if !same && i < 3 && block[..12].chunks(4).any(|b| signalling(word(b, 0))) && f32::from_bits(exe).is_nan() {
                 assert!(f32::from_bits(*w).is_nan(), "case {}: transform word {i}: exe {exe:#010x} port {w:#010x}", c.index);
                 payloads += 1;
@@ -349,6 +352,104 @@ fn fn_004e3130_bucket_records() {
         full += held_before.iter().filter(|&&h| h == BUCKET_CAP).count();
     }
     assert!(unnamed > 0 && held > 0 && full > 0 && appended.iter().all(|&a| a > 0), "{unnamed} {held} {full} {appended:?}");
+}
+
+/// The record at `b` as `0x4E4840` and the `0x4E2480` it calls read it: UnitList `+0x2C`, DefaultState `+0x50`,
+/// SpawnerType `+0x54`, SpawnerGroup `+0x58`, ChanceNotActive `+0x5F`, then [`record_of`]'s.
+fn activation_record(b: &[u8]) -> SpawnerRecord {
+    SpawnerRecord {
+        unit_list: word(b, 0x2C),
+        default_state: word(b, 0x50),
+        spawner_type: word(b, 0x54),
+        group: word(b, 0x58),
+        chance_not_active: b[0x5F],
+        ..record_of(b)
+    }
+}
+
+/// The creators and the uniqueness test as the specs stub them: stub 0 `0x4E4AF0`, 1 `0x4E4F70`, 2 `0x4E4DC0`,
+/// 3 `0x4E4E50`, each call with the argument words the port's call stands for.
+struct Creators {
+    unique: bool,
+    /// The record buffer's words cannot be compared (an emulator address): the tweak pointer can only be null or not.
+    calls: Vec<(u32, u32, bool)>,
+}
+
+impl SpawnerCreators for Creators {
+    fn is_unique(&mut self, owner: u32, _record: &SpawnerRecord) -> bool {
+        self.calls.push((0, owner, false));
+        self.unique
+    }
+    fn create_path(&mut self, _record: &SpawnerRecord, owner: u32, tweak: Option<&SpawnerAdjust>) {
+        self.calls.push((1, owner, tweak.is_some()));
+    }
+    fn spawn_once(&mut self, _record: &SpawnerRecord, owner: u32) {
+        self.calls.push((2, owner, false));
+    }
+    fn create_no_model(&mut self, _record: &SpawnerRecord, owner: u32, tweak: Option<&SpawnerAdjust>) {
+        self.calls.push((3, owner, tweak.is_some()));
+    }
+}
+
+/// `FUN_004E4840` with `0x4E4AF0` and the three creators stubbed and `0x4E2480` run as the exe's code, in the three specs
+/// (a tweak, no tweak, a spawner of the name already there): `spawner::activate_no_model` on every row: the calls and the
+/// random state.
+#[test]
+fn fn_004e4840_activate_no_model() {
+    let specs = [
+        ("tweak", include_str!("fn_vectors/004e4840_tweak.vec"), true, true),
+        ("record", include_str!("fn_vectors/004e4840_record.vec"), false, true),
+        ("there", include_str!("fn_vectors/004e4840_there.vec"), false, false),
+    ];
+    let mut reached = [0usize; 4];
+    let (mut silent, mut drew, mut off_by_tweak) = (0, 0, 0);
+    for (name, text, has_tweak, unique) in specs {
+        let v = load(text, "0x004e4840");
+        for c in rows(&v) {
+            let owner = c.input_u32(0);
+            let record = activation_record(&c.inputs[1]);
+            let tweak = has_tweak.then(|| {
+                let b = &c.inputs[2];
+                let mut t = SpawnerAdjust { state_mask: b[0], chance_not_active_mask: b[1], ..SpawnerAdjust::default() };
+                t.state.copy_from_slice(&b[0x05..0x0D]);
+                t.chance_not_active.copy_from_slice(&b[0x0D..0x15]);
+                t
+            });
+            // the random state is the last input
+            let seed = word(c.inputs.last().expect("the random state"), 0);
+            let mut rng = Lcg::new(seed);
+            let mut world = Creators { unique, calls: Vec::new() };
+            activate_no_model(&record, tweak.as_ref(), owner, &mut rng, &mut world);
+            assert_eq!(rng.state, word(&c.outputs[1], 0), "{name} case {}: the random state", c.index);
+            // stub 0 has the record and the owner; 1 and 3 the record, the owner and the tweak; 2 the record and the owner
+            let exe = exe_creator_calls(&c.outputs[0]);
+            assert_eq!(world.calls, exe, "{name} case {}: the calls", c.index);
+            for &(stub, _, _) in &world.calls {
+                reached[stub as usize] += 1;
+            }
+            silent += usize::from(world.calls.is_empty());
+            drew += usize::from(rng.state != seed);
+            off_by_tweak += usize::from(tweak.is_some() && world.calls.is_empty() && record.default_state != 0);
+        }
+    }
+    assert!(reached.iter().all(|&n| n > 0) && silent > 0 && drew > 0 && off_by_tweak > 0, "{reached:?} {silent} {drew} {off_by_tweak}");
+}
+
+/// The creator stubs' calls of a `calls` capture: the stub, the owner and whether a tweak pointer was passed.
+fn exe_creator_calls(bytes: &[u8]) -> Vec<(u32, u32, bool)> {
+    let n = word(bytes, 0) as usize;
+    let mut at = 4;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let stub = word(bytes, at);
+        at += 8;
+        let words = if stub == 1 || stub == 3 { 3 } else { 2 };
+        let tweak = words == 3 && word(bytes, at + 8) != 0;
+        out.push((stub, word(bytes, at + 4), tweak));
+        at += 4 * words;
+    }
+    assert_eq!(at, bytes.len(), "the calls capture is read to its end");
+    out
 }
 
 /// `FUN_004E2C10` with `0x648D80`, `0x535A30` and `0x4239F0` stubbed, in the three specs (a seat with an entrance, no
