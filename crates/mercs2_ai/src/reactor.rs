@@ -981,7 +981,8 @@ impl Reactor {
     }
 
     /// `0x59B580` (every [`DODGE_PERIOD`]): for each of the two players' characters in `players` that is attached to
-    /// something (its `RuntimePhysicalLink` owner: the vehicle) moving at [`DODGE_SPEED_SQ`] or more, every actor within
+    /// something (its `RuntimePhysicalLink` owner, INFERRED to be the vehicle the character is in: "vehicle" below) moving at
+    /// [`DODGE_SPEED_SQ`] or more, every actor within
     /// [`NEAR_SQ`] of the vehicle's path of the next [`DODGE_AHEAD`] seconds, in three dimensions, is to flee from it
     /// ([`Actor::flee_from`]); the first such vehicle counts for each actor. Sets the timer, moves nobody, answers who.
     pub fn dodge_targets(&mut self, players: [u32; 2], link_owner: Lookup, velocities: Velocities, positions: Positions) -> Vec<Dodge> {
