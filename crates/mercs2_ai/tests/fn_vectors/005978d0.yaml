@@ -1,0 +1,17 @@
+# 0x5978D0: `behaviours::flee_enter`, the +0x20 of "Flee". ECX = the node. Byte +0x70 = 0; one integer draw of [0xDFCBAC] (two steps);
+# +0x74 = (f32)(draw % 10 + 25).
+function: 0x005978D0
+name: fn_005978d0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x80
+    fields:
+      - {name: trigger, offset: 0x70, kind: int, default: 1}
+      - {name: duration, offset: 0x74, kind: int, default: 0}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+capture: ["out:self", "mem:0x00DFCBAC:4"]
+generate: {seed: 54, count: 50, edges: true}
