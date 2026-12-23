@@ -1,0 +1,84 @@
+# 0x0082D3B0: the stream table's pump, slot +0x2C (RegionReads::pump).
+#
+# ECX = the table, plain `ret`.
+# Reads: +0x50 (returns if set), the pending list +0x30 and count +0x3C, each node's +0x4C / +0x4D.
+# A node with either set is unlinked (when the count is not 0) and released under tag 1; the first other one goes to
+# +0x50, gets history tag 7 and a reference, is passed to slot +0x04 (the stub `read`), and, +0x50 read again and not 0,
+# is unlinked and released under tag 1. Both lists hold `first` then `second`.
+# Branches: in flight (0x82D3C7) = flight 1; list end (0x82D3DC, 0x82D427) = both flagged; dropped by +0x4C and by +0x4D;
+# count 0 (0x82D3F9, 0x82D471); history full (0x82D442) = held 8. The branch at 0x82D46A (the read cleared +0x50) is in
+# 0082d3b0_cleared.yaml.
+function: 0x0082d3b0
+name: stream table pump
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: read, convention: thiscall, args: [{name: table}, {name: node}], returns: 0}
+  - {name: destroy, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+  - {name: release_record, convention: thiscall, args: [{name: record}], returns: 0, at: 0x00606A80}
+args:
+  - {name: table, kind: this, size: 0x100, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vtable},
+      {name: lnext, offset: 0x20, kind: ptr, to: first, at: 8},
+      {name: lprev, offset: 0x24, kind: ptr, to: second, at: 8},
+      {name: lcount, offset: 0x2C, kind: int, min: 0, max: 5, edges: bounded, default: 2},
+      {name: pnext, offset: 0x30, kind: ptr, to: first, at: 0x14},
+      {name: pprev, offset: 0x34, kind: ptr, to: second, at: 0x14},
+      {name: pcount, offset: 0x3C, kind: int, min: 0, max: 5, edges: bounded, default: 2},
+      {name: flight, offset: 0x50, kind: int, min: 0, max: 1, edges: bounded, default: 0}]}
+  - {name: first, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: vt, offset: 0, kind: ptr, to: nvt},
+      {name: lnext, offset: 8, kind: ptr, to: second, at: 8},
+      {name: lprev, offset: 0xC, kind: ptr, to: table, at: 0x20},
+      {name: lnode, offset: 0x10, kind: ptr, to: first},
+      {name: pnext, offset: 0x14, kind: ptr, to: second, at: 0x14},
+      {name: pprev, offset: 0x18, kind: ptr, to: table, at: 0x30},
+      {name: pnode, offset: 0x1C, kind: ptr, to: first},
+      {name: record, offset: 0x2C, kind: ptr, to: rec},
+      {name: done, offset: 0x4C, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: dropped, offset: 0x4D, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: held, offset: 0x50, kind: int, min: 0, max: 9, edges: bounded},
+      {name: released, offset: 0x74, kind: int, min: 0, max: 9, edges: bounded},
+      {name: refs, offset: 0x98, kind: u16, min: 1, max: 3, edges: bounded, default: 1}]}
+  - {name: second, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: vt, offset: 0, kind: ptr, to: nvt},
+      {name: lnext, offset: 8, kind: ptr, to: table, at: 0x20},
+      {name: lprev, offset: 0xC, kind: ptr, to: first, at: 8},
+      {name: lnode, offset: 0x10, kind: ptr, to: second},
+      {name: pnext, offset: 0x14, kind: ptr, to: table, at: 0x30},
+      {name: pprev, offset: 0x18, kind: ptr, to: first, at: 0x14},
+      {name: pnode, offset: 0x1C, kind: ptr, to: second},
+      {name: record, offset: 0x2C, kind: ptr, to: rec},
+      {name: done, offset: 0x4C, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: dropped, offset: 0x4D, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: held, offset: 0x50, kind: int, min: 0, max: 9, edges: bounded},
+      {name: released, offset: 0x74, kind: int, min: 0, max: 9, edges: bounded},
+      {name: refs, offset: 0x98, kind: u16, min: 1, max: 3, edges: bounded, default: 1}]}
+  - {name: rec, kind: heap, size: 8}
+  - {name: alloc, kind: heap, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: 0, max: 4, edges: bounded, default: 0},
+      {name: cap, offset: 0x80, kind: int, min: 4, max: 4, edges: bounded},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 0, edges: bounded},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 3, edges: bounded},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 3, edges: bounded},
+      {name: data, offset: 0x90, kind: ptr, to: slots},
+      {name: pooling, offset: 0x128, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: alive, offset: 0x130, kind: u16, default: 4}]}
+  - {name: slots, kind: heap, size: 0x10}
+  - {name: vtable, kind: heap, size: 0x40, fields: [{name: read, offset: 4, kind: stub, to: read}]}
+  - {name: nvt, kind: heap, size: 8, fields: [{name: slot0, offset: 0, kind: stub, to: destroy}]}
+  - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: galloc, kind: global, address: 0x01176400, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: alloc}]}
+capture: ["out:table", "out:first", "out:second", "out:alloc", "out:slots", calls]
+cases:
+  - {table: {flight: 0}}
+  - {table: {flight: 1}}
+  - {first: {done: 1}}
+  - {first: {dropped: 1, refs: 2}}
+  - {first: {done: 1}, second: {done: 1}}
+  - {first: {done: 1}, second: {dropped: 1}, alloc: {pooling: 1}}
+  - {first: {done: 1}, table: {pcount: 0, lcount: 0}}
+  - {table: {pcount: 0, lcount: 0}}
+  - {first: {held: 8, released: 8}}
+generate: {seed: 82340, count: 60}
