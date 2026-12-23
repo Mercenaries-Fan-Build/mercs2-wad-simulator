@@ -1,0 +1,24 @@
+name: player owed a send, 0x6F8D30 (FactionSync::owe)
+function: 0x006f8d30
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: cl = the player, the byte at [esp+4]; [0xF77C98] = the pair count. Writes the four masks, the nine bytes at
+# 0xF78008 and byte i of 0xF77E9C for each i below the count. Counts are kept at 64 or less (the port's pairs).
+args:
+  - {name: player, kind: int, reg: ecx, default: 0, edges: none}
+  - {name: all, kind: int, default: 0, edges: none}
+  - {name: count, kind: global, address: 0x00F77C98, size: 1, fields: [{name: n, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: sent, kind: global, address: 0x00F77E9C, size: 0x40, fill: 0x33}
+  - {name: parts, kind: global, address: 0x00F78008, size: 12, fill: 0x44}
+  - {name: masks, kind: global, address: 0x00EDAD24, size: 5, fill: 0x10}
+  - {name: mask_ff, kind: global, address: 0x00ED27FF, size: 1, fill: 0x80}
+capture: ["mem:0x00F77E9C:0x40", "mem:0x00F78008:12", "mem:0x00EDAD24:5", "mem:0x00ED27FF:1"]
+cases:
+  - {}
+  - {player: 1, all: 1}
+  - {player: 7, all: 1, count: {n: 1}}
+  - {player: 8, all: 1, count: {n: 9}}
+  - {player: 31, all: 1, count: {n: 63}}
+  - {player: 32, all: 1, count: {n: 64}}
+  - {player: 0x10A, all: 0x100, count: {n: 3}}
+  - {player: 2, all: 0xFF, count: {n: 64}}
