@@ -9,8 +9,9 @@ use std::{cell::RefCell, path::Path, rc::Rc};
 use mercs2_core::{ModelRef, NodeMatrices, SkinPalette};
 use mercs2_engine::asset::AssetSource;
 use mercs2_engine::game_world::{clip_event_list, load_clip, StreamingWorld};
+use mercs2_engine::havok::ShownWheels;
 use mercs2_engine::object_anim::ObjectAnimationController;
-use mercs2_engine::pose::{bind_qs, compose};
+use mercs2_engine::pose::{bind_qs, compose, pose_wheels, ShownWheel};
 use mercs2_engine::script::{Guid, ScriptHost};
 use mercs2_engine::script_host::GameScriptHost;
 use mercs2_formats::hash::pandemic_hash_m2;
@@ -56,6 +57,11 @@ fn hijack_clips() -> std::collections::BTreeMap<String, String> {
     clips
 }
 
+/// A template's `_CarWheel` records, none for another vehicle.
+struct Records {
+    wheels: Vec<mercs2_formats::car_physics::CarWheel>,
+}
+
 struct Scene {
     sw: Rc<RefCell<StreamingWorld>>,
     host: Rc<RefCell<GameScriptHost>>,
@@ -68,10 +74,17 @@ impl Scene {
     /// A spawned vehicle of [`TEMPLATE`] with the components a drawn one carries (the headless spawn builds no
     /// visual), bound to `uVeh`.
     fn new() -> (Scene, u32) {
+        let (scene, model, _) = Scene::of(TEMPLATE);
+        (scene, model)
+    }
+
+    /// [`Scene::new`] for `template`, with what the test reads of its records.
+    fn of(template: u32) -> (Scene, u32, Records) {
         let path = wad_path();
         let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
         let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-        let model = *templates.models.get(&TEMPLATE).expect("the template's ModelName");
+        let model = *templates.models.get(&template).expect("the template's ModelName");
+        let records = Records { wheels: templates.cars.get(&template).map(|c| c.wheels.clone()).unwrap_or_default() };
         let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         let guids = mercs2_engine::script::EngineHost::guids(&*host.borrow());
@@ -85,11 +98,11 @@ impl Scene {
         let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
         sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
         let pos = [at[0], at[1], at[2]];
-        let key = sw.borrow_mut().spawn(TEMPLATE, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+        let key = sw.borrow_mut().spawn(template, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         let entity = guids.borrow().entity_of(key).expect("the vehicle's entity");
         ecs.borrow_mut().insert(entity, (ModelRef { model }, SkinPalette::default())).expect("the entity");
         sh.lua().globals().set("uVeh", Guid(u64::from(key))).unwrap_or_else(|e| panic!("{e}"));
-        (Scene { sw, host, sh, ecs, entity }, model)
+        (Scene { sw, host, sh, ecs, entity }, model, records)
     }
 
     /// One frame: the calls the scripts made, then the animation pass. Answers the clip events.
@@ -304,13 +317,76 @@ fn every_hijack_clip_with_a_vehicle_poses_it() {
     assert_eq!(posed, 243);
 }
 
-// OPEN 0x00695D10: the order of the clip layer and the wheel pose controller.
-//   The list an entity's controllers are in is sorted by vtable slot 7 (`0x685BF5..0x685C08` inserts the animation
-//   controller): the clip `0xBCD358` answers 8 (`0x69F790`), the wheel pose `0xBCD490` answers 10 (`0x68EAE0`), so the
-//   exe poses the wheels after the clip and a wheel bone both write ends at the wheel's pose.
-//   Case: the three `hijack_lav3` clips on `al_veh_apc_lav3_mgs` key all twelve `bone_wheel_*` / `bone_hub_*` bones at
-//   the reference pose. Exe: suspension, steering and spin stay. Port (`StreamingWorld::animate` lays the clip over the
-//   posed wheels): while the clip is held the twelve bones stand at the reference pose.
+/// "LAVIII (MGS)", a car, and the clips `hijack_lav3.lua` plays on it.
+const LAV3: u32 = 0x8000_85B3;
+const LAV3_CLIPS: [&str; 3] = [
+    "all_LAV3_driverdoor_actionhijack_getin_section01_fb",
+    "all_LAV3_driverdoor_actionhijack_getin_failsection01_fb",
+    "all_LAV3_driverdoor_actionhijack_getin_section02_fb",
+];
+
+/// The list an entity's controllers are in is sorted by vtable slot 7 (`0x685BF5..0x685C08`): the clips `0xBCD358`
+/// answer 8 (`0x69F790`), the wheel pose `0xBCD490` answers 10 (`0x68EAE0`), so the exe poses the wheels after the
+/// clips. A LAV3 whose clip keys its wheel bones keeps their sag, steer and spin while the clip is held.
+#[test]
+fn a_held_clip_leaves_the_cars_wheels_to_the_wheel_pose() {
+    let hijack = hijack_clips();
+    let (scene, model, templates) = Scene::of(LAV3);
+    let path = wad_path();
+    let mut w = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let rig = mercs2_engine::game_world::civ_skeleton_of(&mut w, model).unwrap_or_else(|e| panic!("{e}")).rig;
+    let at = |hash: u32| rig.iter().position(|b| b.name_hash == hash).unwrap_or_else(|| panic!("no node 0x{hash:08X}"));
+    let rest = compose(&rig, &bind_qs(&rig));
+    let records = &templates.wheels;
+    assert!(records.len() >= 4, "{} wheel records", records.len());
+    // Each wheel 0.1 m below its reference middle, turned about its axle, the first two steered; the bones are the
+    // record's, a `Vis*Bone` of 0 being the `SuspBone` (`0x44E096..0x44E0C0`).
+    let or = |bone: u32, susp: u32| if bone == 0 { susp } else { bone };
+    let wheels: Vec<ShownWheel> = records
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let position_bone = or(r.vis_pos_bone, r.susp_bone);
+            let mut position = rest.model[at(position_bone)].translation;
+            position[1] -= 0.1;
+            let (yaw_bone, spin_bone) = (or(r.vis_yaw_bone, r.susp_bone), or(r.vis_rot_bone, r.susp_bone));
+            ShownWheel { position, yaw: (i < 2).then_some(0.3), spin: 1.0, position_bone, yaw_bone, spin_bone }
+        })
+        .collect();
+    let driven = pose_wheels(&rig, &bind_qs(&rig), &wheels);
+    let wheel_nodes: std::collections::BTreeSet<usize> = wheels.iter().flat_map(|w| [w.position_bone, w.yaw_bone, w.spin_bone]).map(at).collect();
+    for &b in &wheel_nodes {
+        assert!(apart(&driven.nodes[b], &rest.nodes[b]) > 0.05, "the control: the wheel pose moves node {b}");
+    }
+    scene.ecs.borrow_mut().insert_one(scene.entity, ShownWheels(wheels)).expect("the car");
+
+    for name in LAV3_CLIPS {
+        assert_eq!(hijack.get(name).map(String::as_str), Some("hijack_lav3"), "{name}");
+        let (asset, clip) = load_clip(&mut w, pandemic_hash_m2(name)).unwrap_or_else(|e| panic!("{e}"));
+        let tracks = &asset.clip.track_bones[..clip.num_tracks];
+        let keyed = wheel_nodes.iter().filter(|&&b| tracks.contains(&rig[b].name_hash)).count();
+        assert!(keyed > 0, "{name}: the clip keys wheel nodes");
+        scene.lua(&format!(r#"assert(Object.PlayAnimation(uVeh, "{name}", false, "hijack", 0.2, true))"#));
+        // Every frame of the clip and some of the held one. A clip may end where it began, so the other nodes are
+        // looked at over the whole run.
+        let mut moved = 0.0f32;
+        for _ in 0..(clip.duration / DT) as usize + 8 {
+            scene.frame();
+            for (b, (got, want)) in scene.nodes().iter().zip(&driven.nodes).enumerate() {
+                if wheel_nodes.contains(&b) {
+                    assert!(apart(got, want) < 1e-3, "{name}: node {b} is {got:?}, the wheel pose has {want:?}");
+                } else {
+                    moved = moved.max(apart(got, want));
+                }
+            }
+        }
+        assert_eq!(scene.clips(), [(clip.duration, 1.0)], "{name}: held");
+        assert!(moved > 0.05, "{name}: and the clip still poses the rest: {moved}");
+        scene.lua(r##"Object.StopAllAnimation(uVeh)"##);
+        scene.frame();
+        assert_eq!(scene.nodes(), driven.nodes, "{name}: released, the wheels as they were");
+    }
+}
 
 /// `wifbriefingdata.lua`'s one actor that is not a human, the hero's chair: it is awake as `Pg.Spawn` returns, so
 /// `Object.PlayAnimation` starts its six clips, and each, with no event, poses the chair's model.
