@@ -1,0 +1,10 @@
+name: set the wave state +0xF0 from a word, 0x83E7B0 (slot +0xB4)
+function: 0x0083e7b0
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave; the stack word points at the new state (ret 4).
+args:
+  - {name: obj, kind: this, size: 0x120, fill: 0xCD}
+  - {name: state, kind: in, size: 4}
+capture: ["out:obj"]
+generate: {seed: 837, count: 30, edges: true}
