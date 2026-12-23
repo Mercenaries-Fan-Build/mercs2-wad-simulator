@@ -1,0 +1,30 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f8d90
+# name: owed faction sends, 0x6F8D90, players gone after the loop starts; player objects missing
+# spec_sha256: 9377a806f24545b099d0185bb7c9ff279b4bdcaa3314ef60c6dd642385eeb5fa
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: server:global1@0x00dfbd78,owed_rel:global1@0x00edad25,owed_rec:global1@0x00edad26,part:global1@0x014a4700,parts:global12@0x00f78008,pb:global96@0x014a3500
+# captures: mem:0x00EDAD25:2,mem:0x00F78008:12,calls
+# cases: 1
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 players at=0x006cdac0 args=
+# stub: 1 player at=0x006cdaf0 args=i:word
+# stub: 2 records at=0x006f8650 args=message:72
+# stub: 3 done at=0x006f86e0 args=message:72
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 players unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006cdac0 does not say how many arguments its callers push
+# stub_args: 1 player unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006cdaf0 does not say how many arguments its callers push
+# stub_args: 2 records unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006f8650 does not say how many arguments its callers push
+# stub_args: 3 done unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006f86e0 does not say how many arguments its callers push
+# via: 0 | memsetx2
+# via: 0 | stub donex1
+# via: 0 | stub playersx3
+# via: 0 | stub playerx3
+# via: 0 | stub recordsx1
+0	returned	-	01,03,03,08,010101010101010100000000,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000	0101,010101010101010101000000,0800000000000000a98d6f0001000000c68d6f000000000001000000c68d6f000100000001000000e08d6f000100000000000000298e6f00020000009d8e6f00b4ff0e0f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a28e6f0003000000be8e6f00b4ff0e0f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
