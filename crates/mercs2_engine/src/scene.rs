@@ -237,23 +237,34 @@ pub struct LightList {
 pub const LIGHT_LIST_CAPACITY: usize = 0x400;
 
 impl LightList {
-    /// `0x004A6690` (eax = the list, ecx = `node`): re-adds a node. `slots` gives each node's own slot (`[+0x1F4]`, negative
-    /// when it is in no list). A node with a slot `>= 0` is first taken out, the last entry moving into its place (that
-    /// entry's slot set to the freed one), its slot set to -1 and the count lowered; then, when the count is below `0x400`,
-    /// the node becomes the last entry with that slot and the count rises. Returns false, changing nothing, when the exe
-    /// would read or write a list word outside the `0x400` entries (a slot of `0x400` or more, or a removal from an
-    /// empty list).
-    pub fn readd(&mut self, node: u32, slots: &mut std::collections::BTreeMap<u32, i32>) -> bool {
+    /// `0x004A5D70` (ecx = `node`; the list is the light manager at `[[0x00E7ADFC] + 0x104] + 0x430`): the
+    /// swap-remove. `slots` gives each node's own slot (`[+0x1F4]`, negative when it is in no list). A node with a
+    /// slot `>= 0` is taken out: the last entry moves into its place (that entry's slot set to the freed one), the
+    /// node's slot becomes -1 and the count falls. Returns false, changing nothing, when the exe would read or write a
+    /// list word outside the `0x400` entries (a slot of `0x400` or more, or a removal from an empty list).
+    pub fn remove(&mut self, node: u32, slots: &mut std::collections::BTreeMap<u32, i32>) -> bool {
         let slot = slots.get(&node).copied().unwrap_or(-1);
-        if slot >= 0 {
-            let last = self.count as i64 - 1;
-            if slot as usize >= LIGHT_LIST_CAPACITY || !(0..LIGHT_LIST_CAPACITY as i64).contains(&last) {
-                return false;
-            }
-            self.entries[slot as usize] = self.entries[last as usize];
-            slots.insert(self.entries[slot as usize], slot);
-            slots.insert(node, -1);
-            self.count -= 1;
+        if slot < 0 {
+            return true;
+        }
+        let last = self.count as i64 - 1;
+        if slot as usize >= LIGHT_LIST_CAPACITY || !(0..LIGHT_LIST_CAPACITY as i64).contains(&last) {
+            return false;
+        }
+        self.entries[slot as usize] = self.entries[last as usize];
+        slots.insert(self.entries[slot as usize], slot);
+        slots.insert(node, -1);
+        self.count -= 1;
+        true
+    }
+
+    /// `0x004A6690` (eax = the list, ecx = `node`): re-adds a node. A node with a slot `>= 0` is first taken out as
+    /// [`LightList::remove`] does; then, when the count is below `0x400`, the node becomes the last entry with that
+    /// slot and the count rises. Returns false, changing nothing, when the exe would read or write a list word outside
+    /// the `0x400` entries.
+    pub fn readd(&mut self, node: u32, slots: &mut std::collections::BTreeMap<u32, i32>) -> bool {
+        if !self.remove(node, slots) {
+            return false;
         }
         if self.count < LIGHT_LIST_CAPACITY as i32 {
             if self.count < 0 {
@@ -391,7 +402,7 @@ pub const LIGHT_COUNT_MASKS: [[u32; 4]; 9] = [
 
 /// The `0x2B0`-byte light packet of one draw, which `0x004A66F0` builds on its stack and copies into a row of the ring
 /// at `0x01815FE0`; the draw carries the row number.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DrawLightPacket {
     /// `+0x000`: eight point nodes' records (`PointLightNode::record`, the node's `+0x210..+0x240`).
     pub points: [[f32; 12]; 8],
@@ -411,20 +422,345 @@ impl DrawLightPacket {
     /// by whether a spot is counted, with some 1 or 3. Returns `None` when a count is outside the table (`0..=8` points,
     /// `0..=4` spots; `0x004A66F0` caps them there).
     pub fn pack(points: [[f32; 12]; 8], spots: [[f32; 16]; 4], point_count: i32, spot_count: i32) -> Option<DrawLightPacket> {
-        let point_mask = *LIGHT_COUNT_MASKS.get(usize::try_from(point_count).ok()?)?;
-        if !(0..=4).contains(&spot_count) {
+        if !(0..=8).contains(&point_count) || !(0..=4).contains(&spot_count) {
             return None;
         }
-        let spot_mask = LIGHT_COUNT_MASKS[spot_count as usize];
-        let class = if point_count < 1 {
-            if spot_count < 1 { 0 } else { 2 }
-        } else if spot_count > 0 {
-            3
-        } else {
-            1
-        };
-        Some(DrawLightPacket { points, spots, point_mask, spot_mask, class })
+        Some(DrawLightPacket::assemble(points, spots, point_count as usize, spot_count as usize))
     }
+
+    /// The body of [`DrawLightPacket::pack`] for counts inside the mask table.
+    fn assemble(points: [[f32; 12]; 8], spots: [[f32; 16]; 4], point_count: usize, spot_count: usize) -> DrawLightPacket {
+        let point_mask = LIGHT_COUNT_MASKS[point_count];
+        let spot_mask = LIGHT_COUNT_MASKS[spot_count];
+        let class = match (point_count > 0, spot_count > 0) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (false, true) => 2,
+            (true, true) => 3,
+        };
+        DrawLightPacket { points, spots, point_mask, spot_mask, class }
+    }
+}
+
+/// The records of the two nodes that stand in the slots a draw found no light for: the point node at `0x0144C840`
+/// (`+0x210..+0x240`) and the spot node at `0x0144CA80` (`+0x220..+0x260`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaceholderLights {
+    pub point: [f32; 12],
+    pub spot: [f32; 16],
+}
+
+/// An oriented box as the light tests read it: the corners of the box in its own frame and the matrix that places it.
+/// A light node's is `+0x94` (min), `+0xA0` (max) under `+0x40`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrientedBox {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub matrix: [f32; 16],
+}
+
+/// `0x004A5DC0` (edi = the light's box, `[ebp+8]` its matrix, eax = the drawn box, `[ebp+0xC]` its matrix): the
+/// separating-axis test of two oriented boxes. The drawn box's centre frame is taken into the light box's through
+/// `D3DXMatrixMultiply` and the rigid inverse `0x4017A0`, and fifteen axes are tried in order: the light box's three
+/// (0..3), the drawn box's three (3..6) and the nine cross products (6..15). The result is the first axis whose
+/// projected centre distance is greater than the two boxes' reach on it, or `None` when the boxes meet. Each axis
+/// keeps the exe's own order of additions; every comparison is `comiss; ja`, so a NaN separates nothing.
+pub fn box_separating_axis(light: &OrientedBox, drawn: &OrientedBox) -> Option<usize> {
+    use mercs2_core::d3dx::{matrix_multiply, IDENTITY};
+    let half = |b: &OrientedBox| [0, 1, 2].map(|i| (b.max[i] - b.min[i]) * 0.5);
+    let placed = |b: &OrientedBox| {
+        let mut t = IDENTITY;
+        for i in 0..3 {
+            t[12 + i] = (b.max[i] + b.min[i]) * 0.5;
+        }
+        matrix_multiply(&t, &b.matrix)
+    };
+    let [a0, a1, a2] = half(light);
+    let [b0, b1, b2] = half(drawn);
+    let inverse = crate::physics::hkp::raycast::matrix_rigid_inverse(&placed(light));
+    let m = matrix_multiply(&placed(drawn), &inverse);
+    let [r00, r01, r02, r10, r11, r12, r20, r21, r22] = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]];
+    let [t0, t1, t2] = [m[12], m[13], m[14]];
+    let [f00, f01, f02] = [r00.abs(), r01.abs(), r02.abs()];
+    let [f10, f11, f12] = [r10.abs(), r11.abs(), r12.abs()];
+    let [f20, f21, f22] = [r20.abs(), r21.abs(), r22.abs()];
+    // (the projected distance, the reach), in the order the exe tries them
+    let axes: [(f32, f32); 15] = [
+        (t0, ((b0 * f00 + b1 * f10) + b2 * f20) + a0),
+        (t1, ((b1 * f11 + b2 * f21) + b0 * f01) + a1),
+        (t2, ((b1 * f12 + b2 * f22) + b0 * f02) + a2),
+        ((r02 * t2 + r01 * t1) + r00 * t0, ((a0 * f00 + a2 * f02) + a1 * f01) + b0),
+        ((r12 * t2 + r11 * t1) + r10 * t0, ((a0 * f10 + a2 * f12) + a1 * f11) + b1),
+        ((r22 * t2 + r21 * t1) + r20 * t0, ((a0 * f20 + a2 * f22) + a1 * f21) + b2),
+        (t2 * r01 - r02 * t1, (b2 * f10 + b1 * f20) + (a1 * f02 + a2 * f01)),
+        (t2 * r11 - r12 * t1, (a1 * f12 + a2 * f11) + (b0 * f20 + b2 * f00)),
+        (t2 * r21 - r22 * t1, (a1 * f22 + a2 * f21) + (b0 * f10 + b1 * f00)),
+        (r02 * t0 - t2 * r00, (b2 * f11 + b1 * f21) + (f02 * a0 + a2 * f00)),
+        (r12 * t0 - t2 * r10, (a0 * f12 + a2 * f10) + (b2 * f01 + b0 * f21)),
+        (r22 * t0 - t2 * r20, (b1 * f01 + b0 * f11) + (a0 * f22 + a2 * f20)),
+        (t1 * r00 - r01 * t0, (a1 * f00 + a0 * f01) + (b2 * f12 + b1 * f22)),
+        (t1 * r10 - r11 * t0, (b2 * f02 + b0 * f22) + (a1 * f10 + a0 * f11)),
+        (t1 * r20 - r21 * t0, (b1 * f02 + b0 * f12) + (a1 * f20 + a0 * f21)),
+    ];
+    axes.iter().position(|&(distance, reach)| distance.abs() > reach)
+}
+
+/// The bounds a light node is culled and chosen by: its matrix (`+0x40`; row 3 is its position, `+0x70`), its bounding
+/// sphere (centre `+0x84`, radius `+0x90`) and its box (`+0x94`, `+0xA0`), both in the matrix's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightBounds {
+    pub matrix: [f32; 16],
+    pub centre: [f32; 3],
+    pub radius: f32,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl LightBounds {
+    fn oriented_box(&self) -> OrientedBox {
+        OrientedBox { min: self.min, max: self.max, matrix: self.matrix }
+    }
+}
+
+/// `D3DXVec3TransformCoord` (`0x96BC70`) as the light tests run it. For a `w` of zero or not finite the instruction
+/// sequence gives NaN in every lane (an infinite or zero `rcpps` meets the Newton step), which is what is returned.
+/// For a `w` other than 1 the estimate is `1 / w` ([`mercs2_core::d3dx::vec3_transform_coord`]).
+fn light_transform(v: [f32; 3], m: &[f32; 16]) -> [f32; 3] {
+    mercs2_core::d3dx::vec3_transform_coord(v, m, mercs2_core::d3dx::RCPPS_ONE_CAPTURE_CPU).unwrap_or([f32::NAN; 3])
+}
+
+/// The planes a light is culled against, from the view's record: six planes `[nx, ny, nz, d]` (normals at `+0xCC`,
+/// distances at `+0xB4`) and the occluders (count at `+0x214`), each a pair of planes (normals at `+0x154 + 0x18 i` and
+/// `+0x160 + 0x18 i`, distances at `+0x114 + 8 i`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CullView {
+    pub planes: [[f32; 4]; 6],
+    pub occluders: Vec<[[f32; 4]; 2]>,
+}
+
+/// `0x00858150` (edi = the view, eax = the matrix, stack = the sphere and the occluder mask): the sphere, its centre
+/// put through the matrix and its radius scaled by the length of the matrix's first row, against the view's six planes:
+/// 0 when it lies wholly outside one, 2 when it lies wholly inside all six, else 1. Unless the result is 0, bit `i` of
+/// `mask` is cleared for each occluder `i` of which one plane has the sphere wholly outside.
+pub fn view_sphere_test(view: &CullView, matrix: &[f32; 16], centre: [f32; 3], radius: f32, mask: &mut u32) -> u32 {
+    let c = light_transform(centre, matrix);
+    let scale = ((matrix[0] * matrix[0] + matrix[1] * matrix[1]) + matrix[2] * matrix[2]).sqrt();
+    let reach = scale * radius;
+    let distance = |p: &[f32; 4]| ((p[1] * c[1] + p[0] * c[0]) + p[2] * c[2]) + p[3];
+    let mut inside = 0;
+    for plane in &view.planes {
+        let d = distance(plane);
+        if -reach > d {
+            return 0;
+        }
+        if d >= reach {
+            inside += 1;
+        }
+    }
+    for (i, pair) in view.occluders.iter().enumerate() {
+        if pair.iter().any(|p| -reach > distance(p)) {
+            *mask &= !1u32.wrapping_shl(i as u32);
+        }
+    }
+    if inside == view.planes.len() { 2 } else { 1 }
+}
+
+/// `0x00857C00` for eight points (the view, the points, their count, the occluder mask): false when all eight lie
+/// behind one of the view's six planes. Otherwise true, and bit `i` of `mask` is cleared for each occluder `i` of which
+/// one plane has all eight behind it. The exe adds the three products in its own order: `(x + z) + y` for the view's
+/// planes and an occluder's second plane, and for an occluder's first plane `(x + y) + z` except on points 1 and 5.
+pub fn view_points_test(view: &CullView, points: &[[f32; 3]; 8], mask: &mut u32) -> bool {
+    let xzy = |p: &[f32; 4], v: &[f32; 3]| ((v[0] * p[0] + v[2] * p[2]) + v[1] * p[1]) + p[3];
+    let xyz = |p: &[f32; 4], v: &[f32; 3]| ((v[0] * p[0] + v[1] * p[1]) + v[2] * p[2]) + p[3];
+    if view.planes.iter().any(|p| points.iter().all(|v| 0.0 > xzy(p, v))) {
+        return false;
+    }
+    for (i, [first, second]) in view.occluders.iter().enumerate() {
+        let first_behind =
+            points.iter().enumerate().all(|(k, v)| 0.0 > if k % 4 == 1 { xzy(first, v) } else { xyz(first, v) });
+        let second_behind = points.iter().all(|v| 0.0 > xzy(second, v));
+        if first_behind || second_behind {
+            *mask &= !1u32.wrapping_shl(i as u32);
+        }
+    }
+    true
+}
+
+/// `0x00857A90` (esi = the matrix, eax = the box, stack = the view and the occluder mask): the box's eight corners, in
+/// the exe's order, put through the matrix and tested by [`view_points_test`].
+pub fn view_box_test(view: &CullView, matrix: &[f32; 16], min: [f32; 3], max: [f32; 3], mask: &mut u32) -> bool {
+    let [lx, ly, lz] = min;
+    let [hx, hy, hz] = max;
+    let corners = [
+        [lx, ly, lz],
+        [lx, ly, hz],
+        [lx, hy, hz],
+        [lx, hy, lz],
+        [hx, hy, lz],
+        [hx, ly, lz],
+        [hx, ly, hz],
+        [hx, hy, hz],
+    ];
+    view_points_test(view, &corners.map(|v| light_transform(v, matrix)), mask)
+}
+
+/// What `0x004A6590` reads of one light of the manager's list before it lists it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ManagedLight {
+    /// `[+0x10] & 1`: the light is left out.
+    pub hidden: bool,
+    /// `+0x1F0`.
+    pub intensity: f32,
+    pub bounds: LightBounds,
+}
+
+/// `0x004A6590` (`PgLightManager::UpVis`, stack = the manager): builds a view's visible list from the manager's list, in
+/// the manager's order, as indexes. A light is left out when it is hidden, when its intensity is at most 0 (a NaN is
+/// kept), when its sphere is outside the view, or when its sphere crosses the view's edge and its box is outside.
+/// `update` is the node's per-view update (vtable slot `+0x40`), run on each listed light before it is appended. The
+/// occluder mask the two tests write is read by nothing, so a light behind an occluder is listed.
+pub fn list_visible_lights(lights: &[ManagedLight], view: &CullView, mut update: impl FnMut(usize)) -> Vec<usize> {
+    let mut visible = Vec::new();
+    for (i, light) in lights.iter().enumerate() {
+        if light.hidden || 0.0 >= light.intensity {
+            continue;
+        }
+        let b = &light.bounds;
+        let mut mask = 0xFF;
+        match view_sphere_test(view, &b.matrix, b.centre, b.radius, &mut mask) {
+            0 => continue,
+            2 => {}
+            _ => {
+                if !view_box_test(view, &b.matrix, b.min, b.max, &mut mask) {
+                    continue;
+                }
+            }
+        }
+        update(i);
+        visible.push(i);
+    }
+    visible
+}
+
+/// One light of the visible list as a draw's choice reads it: its bounds, the words [`pick_draw_lights`] reads and
+/// writes, and the record the packet takes (the point record for type 2, the spot record for type 3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListedLight {
+    pub bounds: LightBounds,
+    pub candidate: DrawLightCandidate,
+    /// `+0x210..+0x240` of a point node.
+    pub point_record: [f32; 12],
+    /// `+0x220..+0x260` of a spot node.
+    pub spot_record: [f32; 16],
+}
+
+/// What a light choice is made for: the drawn thing's box and matrix (`0x004A66F0`), and for `0x004A68F0` also its
+/// bounding sphere in its own frame (centre, radius).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawnBounds {
+    pub oriented_box: OrientedBox,
+    pub sphere: Option<([f32; 3], f32)>,
+}
+
+/// The ring of light packets: two buffers of [`DRAW_LIGHT_RING_ROWS`] rows at `0x01815FE0`, the buffer being filled
+/// (`[0x00FF464C]`) and the next free row (`u16` at `0x00FF46D8`). A draw carries a row number; rows 0 and 1 hold the
+/// packet with no light.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawLightRing {
+    pub head: u16,
+    pub buffer: u32,
+    pub rows: [Vec<DrawLightPacket>; 2],
+    /// The packet with no light, `None` until the first frame: the exe packs it from the placeholder nodes then and
+    /// keeps it (at `+0x40` of the block `0x00853B70` returns).
+    pub empty: Option<DrawLightPacket>,
+}
+
+impl Default for DrawLightRing {
+    fn default() -> DrawLightRing {
+        let buffer = || vec![DrawLightPacket::default(); DRAW_LIGHT_RING_ROWS as usize];
+        DrawLightRing { head: 0, buffer: 0, rows: [buffer(), buffer()], empty: None }
+    }
+}
+
+impl DrawLightRing {
+    /// The part of `0x00853E00` that works on the light ring, once a frame: the other buffer becomes the one filled,
+    /// its rows 0 and 1 get the packet with no light (packed from `placeholders` the first time and copied after), and
+    /// the next free row is 2.
+    pub fn begin_frame(&mut self, placeholders: &PlaceholderLights) {
+        self.buffer = self.buffer.wrapping_sub(1) & 1;
+        let empty = self
+            .empty
+            .get_or_insert_with(|| {
+                DrawLightPacket::assemble([placeholders.point; 8], [placeholders.spot; 4], 0, 0)
+            })
+            .clone();
+        let rows = &mut self.rows[self.buffer as usize];
+        rows[0] = empty.clone();
+        rows[1] = empty;
+        self.head = 2;
+    }
+
+    /// `0x004A66F0` (`drawn.sphere` = `None`) and `0x004A68F0` (with the sphere) whole: chooses the lights of one draw
+    /// from the view's visible list `lights` and returns the row the draw carries. Every light is queried and aged
+    /// ([`pick_draw_lights`]); with a sphere, a light must reach it ([`light_reaches_sphere`], the sphere's centre put
+    /// through the drawn matrix by `D3DXVec3TransformCoord`); the light's box must meet the drawn box
+    /// ([`box_separating_axis`]). The chosen lights' records fill the first slots of the packet, the placeholders the
+    /// rest, and the packet is written to the taken row of the buffer being filled. Row 1, which has no light, is the
+    /// result when nothing is chosen or the ring is full ([`take_draw_light_row`]).
+    pub fn choose(
+        &mut self,
+        lights: &mut [ListedLight],
+        drawn: &DrawnBounds,
+        frame: u32,
+        queries_enabled: bool,
+        answer: impl FnMut(u32) -> QueryAnswer,
+        placeholders: &PlaceholderLights,
+    ) -> u16 {
+        let sphere = drawn.sphere.map(|(c, radius)| (light_transform(c, &drawn.oriented_box.matrix), radius));
+        let mut candidates: Vec<DrawLightCandidate> = lights.iter().map(|l| l.candidate).collect();
+        let pick = pick_draw_lights(
+            &mut candidates,
+            frame,
+            queries_enabled,
+            answer,
+            |i| match sphere {
+                Some((centre, radius)) => {
+                    let b = &lights[i].bounds;
+                    light_reaches_sphere([b.matrix[12], b.matrix[13], b.matrix[14]], b.radius, centre, radius)
+                }
+                None => true,
+            },
+            |i| box_separating_axis(&lights[i].bounds.oriented_box(), &drawn.oriented_box).is_none(),
+        );
+        for (light, candidate) in lights.iter_mut().zip(candidates) {
+            light.candidate = candidate;
+        }
+        let (row, build) = take_draw_light_row(&pick, &mut self.head);
+        if build {
+            let mut points = [placeholders.point; 8];
+            let mut spots = [placeholders.spot; 4];
+            for (slot, &i) in points.iter_mut().zip(&pick.points) {
+                *slot = lights[i].point_record;
+            }
+            for (slot, &i) in spots.iter_mut().zip(&pick.spots) {
+                *slot = lights[i].spot_record;
+            }
+            self.rows[(self.buffer & 1) as usize][row as usize] =
+                DrawLightPacket::assemble(points, spots, pick.points.len(), pick.spots.len());
+        }
+        row
+    }
+}
+
+/// `0x005280B0` (reached from `0x00472A50` through `0x00477820`, for a model whose radius `+0x90` is not above 10.0):
+/// the row of a whole object. `cached` is the object's word `+0x346`: when it is not zero it is the row and nothing is
+/// chosen or queried; else `choose` (`0x004A68F0` with the object's sphere `+0x84`, matrix `+0x40` and box `+0x94`)
+/// runs and its row, 1 included, is stored in the word.
+pub fn object_light_row(cached: &mut u16, choose: impl FnOnce() -> u16) -> u16 {
+    if *cached == 0 {
+        *cached = choose();
+    }
+    *cached
 }
 
 /// A point light node (vtable `0x00BACA38`), the fields `0x004A71B0` works on.
