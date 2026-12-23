@@ -1,0 +1,96 @@
+# 0x611310: the marks over players; [esp+4] = the overlay; ret 4.
+# The player pool, 0x6CDAF0, 0x6CDAC0 and GetTransform run on built tables (as in 00611d50.yaml). 0x6A38C0 is the
+# exe's own jump through [0x245EA8C] to the body at 0x3570000 (in the unpacked image); its globals: the view array
+# base [[0x245A724] + [0x6CE663]] = 0x019A1000 (records of 0x620 bytes from +0x20, position at [rec]*0x70+0x40),
+# [0x245FE44] = 0. A local player (+0x58 = 0) with +0x30 >= 0 has view record 0; a remote one record +0x2C.
+# Stubs: 0x6CD960 (local index, 0), 0x6496B0 (slots 0, 1, 2 in call order; index 0x100 is the empty page),
+# 0x5857E0 (nothing), 0x6116B0 (0: not in the local set; 00611310c.yaml: 1), 0x6657F0 (0; 00611310b.yaml: 1),
+# 0x6CDB70, _snprintf, strncpy. Branches: no local record, one player, gone, remote of another view, local of
+# the same view counting down or not, countdown byte off, seconds 0 / negative / NaN.
+function: 0x00611310
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DF9CD8, bytes: "00009801"}
+  - {address: 0x00DF9D00, bytes: "00019801"}
+  - {address: 0x00DF9CB0, bytes: "00010000"}
+  - {address: 0x00DF9CB4, bytes: "20000800"}
+  - {address: 0x01980100, bytes: "0002980100000000"}
+  - {address: 0x00DF9BA8, bytes: "02000000"}
+  - {address: 0x00DF9BB0, bytes: "00010000"}
+  - {address: 0x00DF9BB4, bytes: "04000800"}
+  - {address: 0x00DF9C00, bytes: "00009901"}
+  - {address: 0x01990000, bytes: "00019901"}
+  - {address: 0x01990100, bytes: "0010990100209901"}
+  - {address: 0x017C0DD0, bytes: "02000000"}
+  - {address: 0x0199102C, bytes: "00000000"}
+  - {address: 0x0199202C, bytes: "01000000"}
+  - {address: 0x0245EA8C, bytes: "00005703"}
+  - {address: 0x0245A724, bytes: "00009A01"}
+  - {address: 0x006CE663, bytes: "00000000"}
+  - {address: 0x019A0000, bytes: "00109A01"}
+  - {address: 0x0245FE44, bytes: "00000000"}
+  - {address: 0x019A1020, bytes: "00000000"}
+  - {address: 0x019A1640, bytes: "00000000"}
+  - {address: 0x00EDAFA8, bytes: "1111111122222222"}
+  - {address: 0x00B05304, bytes: "6000200D"}
+  - {address: 0x00B052EC, bytes: "7000200D"}
+stubs:
+  - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: [0, 1, 2, 3]}
+  - {name: localindex, at: 0x006cd960, convention: cdecl, args: [{name: n}], returns: 0}
+  - {name: fallback, at: 0x005857e0, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: inset, at: 0x006116b0, convention: stdcall, args: [{name: other}, {name: mine, reg: eax}], returns: 0}
+  - {name: flagged, at: 0x006657f0, convention: cdecl, args: [{name: guid, reg: esi}], returns: 0}
+  - {name: owner, at: 0x006cdb70, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0x01940000}
+  - {name: snprintf, convention: cdecl, args: [{name: buf}, {name: count}, {name: fmt, bytes: 3}, {name: n}], returns: 0}
+  - {name: strncpy, convention: cdecl, args: [{name: dst}, {name: src}, {name: n}], returns: 0}
+args:
+  - {name: self, kind: int, min: 0x01900000, max: 0x01900000, edges: bounded}
+  - {name: index, kind: global, address: 0x01980000, size: 16, fields: [{name: i0, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: i1, offset: 4, kind: int, min: 1, max: 1, edges: none}, {name: i2, offset: 8, kind: int, min: 2, max: 2, edges: none}]}
+  - name: xf
+    kind: global
+    address: 0x01980200
+    size: 96
+    fields:
+      - {name: x0, offset: 0, kind: f32, min: -80, max: 80}
+      - {name: y0, offset: 4, kind: f32, min: -80, max: 80}
+      - {name: z0, offset: 8, kind: f32, min: -80, max: 80}
+      - {name: x1, offset: 32, kind: f32, min: -80, max: 80}
+      - {name: y1, offset: 36, kind: f32, min: -80, max: 80}
+      - {name: z1, offset: 40, kind: f32, min: -80, max: 80}
+      - {name: x2, offset: 64, kind: f32, min: -80, max: 80}
+      - {name: y2, offset: 68, kind: f32, min: -80, max: 80}
+      - {name: z2, offset: 72, kind: f32, min: -80, max: 80}
+  - name: viewpos
+    kind: global
+    address: 0x019A1060
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -80, max: 80}
+      - {name: y, offset: 4, kind: f32, min: -80, max: 80}
+      - {name: z, offset: 8, kind: f32, min: -80, max: 80}
+  - {name: p0a, kind: global, address: 0x01991020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 1, max: 100}]}
+  - {name: p0b, kind: global, address: 0x01991030, size: 4, fields: [{name: state, offset: 0, kind: int, min: -1, max: 0, edges: bounded}]}
+  - {name: p0r, kind: global, address: 0x01991058, size: 1, fields: [{name: remote, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - {name: p0t, kind: global, address: 0x01991458, size: 8, fields: [{name: seconds, offset: 0, kind: f32, min: -5, max: 90}, {name: on, offset: 4, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: p1a, kind: global, address: 0x01992020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 101, max: 200}]}
+  - {name: p1b, kind: global, address: 0x01992030, size: 4, fields: [{name: state, offset: 0, kind: int, min: -1, max: 0, edges: bounded}]}
+  - {name: p1r, kind: global, address: 0x01992058, size: 1, fields: [{name: remote, offset: 0, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: p1t, kind: global, address: 0x01992458, size: 8, fields: [{name: seconds, offset: 0, kind: f32, min: -5, max: 90}, {name: on, offset: 4, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: enabled, kind: global, address: 0x00DFBD75, size: 1, fields: [{name: on, offset: 0, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: buffer, kind: global, address: 0x01900004, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: c1, offset: 4, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: owner, kind: global, address: 0x0194005C, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
+cases:
+  - {self: 0x01900000, p0b: {state: -1}, p1b: {state: 0}, p1r: {remote: 1}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: -1}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: 0}, p1r: {remote: 1}, counts: {c0: 0, c1: 0}, p0t: {on: 1, seconds: 4.5}, enabled: {on: 1}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: 0}, p1r: {remote: 0}, counts: {c0: 0, c1: 0}, p0t: {on: 1, seconds: 4.5}, p1t: {on: 1, seconds: 61.99}, enabled: {on: 1}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: 0}, p1r: {remote: 0}, counts: {c0: 0, c1: 0}, p0t: {on: 1, seconds: 0}, p1t: {on: 1, seconds: "nan"}, enabled: {on: 1}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: 0}, p1r: {remote: 0}, counts: {c0: 0, c1: 0}, p0t: {on: 1, seconds: 4}, p1t: {on: 0, seconds: 4}, enabled: {on: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: 0}, p1r: {remote: 0}, counts: {c0: 0, c1: 0}, p0t: {on: 1, seconds: 1e10}, p1t: {on: 1, seconds: "inf"}, enabled: {on: 1}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: 0}, p1r: {remote: 1}, index: {i1: 0x100}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p1b: {state: 0}, p1r: {remote: 1}, index: {i0: 0x100}, counts: {c0: 0, c1: 0}}
+generate: {seed: 67, count: 80, edges: false}
