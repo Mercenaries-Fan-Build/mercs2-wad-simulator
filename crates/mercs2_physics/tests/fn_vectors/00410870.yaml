@@ -1,0 +1,31 @@
+name: "0x410870: wake a gate's two bodies and set how they deactivate"
+# EAX = the row. A slot jump to 0x246F8D0: the PhysicsActor row (0x5857E0, stubbed: 0x00DFE000, which holds a pointer),
+# the links of bodies A (+0x0C) and B (+0x10) from 0x433690 (stubbed: the two link records below, +0x38 the body), then
+# activate 0x8DDA50 and setDeactivator 0x8D52D0 on each. Body A's setDeactivator argument is the answer of a protected
+# call (0x9B726440 ^ [0x246026C] = 0x01A551C0, the dump's word poked in); it is stubbed with the marker 7, so these rows
+# say that the call is made and not what it passes. Body B's argument is the plain `push 1` at 0x246F9D8.
+function: 0x00410870
+convention: cdecl
+fpu_cw: 0x027F
+# Run with --dump game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp (the slots).
+imports: auto
+slots: auto
+poke:
+  - {address: 0x0246026C, bytes: "8035D79A"}
+stubs:
+  - {name: physics_row, at: 0x005857E0, convention: cdecl, args: [], returns: 0x00DFE000}
+  - {name: link, at: 0x00433690, convention: stdcall, args: [{name: id}], returns: [0x00DFE100, 0x00DFE200]}
+  - {name: activate, at: 0x008DDA50, convention: thiscall, args: [{name: body, bytes: 4}], returns: 0}
+  - {name: deactivator, at: 0x008D52D0, convention: thiscall, args: [{name: body, bytes: 4}, {name: value}], returns: 0}
+  - {name: protected, at: 0x01A551C0, convention: stdcall, args: [{name: key}, {name: stack}], returns: 7}
+args:
+  - {name: row, kind: this, size: 0x30, fill: 0, reg: eax, fields: [{name: entity, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: body_a, offset: 0x0C, kind: int, min: 100, max: 100, edges: none, default: 100}, {name: body_b, offset: 0x10, kind: int, min: 101, max: 101, edges: none, default: 101}]}
+  - {name: pool_row, kind: global, address: 0x00DFE000, size: 4, fields: [{name: instance, offset: 0, kind: ptr, to: inst}]}
+  - {name: inst, kind: heap, size: 0x58}
+  - {name: link_a, kind: global, address: 0x00DFE100, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body_a_obj}]}
+  - {name: link_b, kind: global, address: 0x00DFE200, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body_b_obj}]}
+  - {name: body_a_obj, kind: heap, size: 0x10, fields: [{name: tag, offset: 0, kind: int, min: 10, max: 10, edges: none, default: 10}]}
+  - {name: body_b_obj, kind: heap, size: 0x10, fields: [{name: tag, offset: 0, kind: int, min: 11, max: 11, edges: none, default: 11}]}
+capture: [calls]
+cases:
+  - {}
