@@ -1,0 +1,49 @@
+name: the player of a guid, 0x52E8C0 (FUN_0052E8C0, homing::player_of)
+function: 0x0052e8c0
+convention: cdecl
+fpu_cw: 0x027F
+# EDI = the guid. Replaced: 0x648D80 (stack key, esi = table, `ret 4`; recorded) answers the slot [0x1100000 + 4*(key&15)];
+# 0x5362E0 (eax = guid; recorded) answers [0x1100040]. The pool 0xDF9BD4 / 0xDF9BF4: slot i holds page i, whose value
+# is [0x1100200 + 4*i]. Cases: 1 found at once; 2 found with value 0, then the other key; 3 not found, other found;
+# 4 no other key; 5 the other key not found; 6 the other key's value 0.
+poke:
+  - {address: 0x00648D80, bytes: "FF742404E87772BB0C8B44240483E00F8B048500001001C20400"}
+  - {address: 0x005362E0, bytes: "E82B9DCC0CA140001001C3"}
+  - {address: 0x00DF9BF4, bytes: "00011001"}
+  - {address: 0x00DF9BD4, bytes: "00021001"}
+  - {address: 0x01100100, bytes: "000000000100000002000000030000000400000005000000060000000700000008000000090000000a0000000b0000000c0000000d0000000e0000000f000000"}
+stubs:
+  - {name: find, convention: stdcall, args: [{name: key}, {name: table, reg: esi}], returns: 0}
+  - {name: other, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0}
+args:
+  - {name: guid, kind: int, reg: edi, min: 1, max: 1, edges: none}
+  - name: slots
+    kind: global
+    address: 0x01100000
+    size: 0x40
+    fields:
+      - {name: s1, offset: 0x04, kind: int, min: -1, max: 3, default: 1, edges: bounded}
+      - {name: s2, offset: 0x08, kind: int, min: -1, max: 3, default: 2, edges: bounded}
+  - name: other
+    kind: global
+    address: 0x01100040
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: 0, max: 2, default: 2, edges: none}]
+  - name: values
+    kind: global
+    address: 0x01100200
+    size: 0x40
+    fields:
+      - {name: v0, offset: 0x0, kind: int, min: 0, max: 100, default: 0, edges: none}
+      - {name: v1, offset: 0x4, kind: int, min: 0, max: 100, default: 41, edges: none}
+      - {name: v2, offset: 0x8, kind: int, min: 0, max: 100, default: 42, edges: none}
+      - {name: v3, offset: 0xC, kind: int, min: 0, max: 100, default: 43, edges: none}
+capture: [eax, calls]
+cases:
+  - {}
+  - {values: {v1: 0}}
+  - {slots: {s1: -1}}
+  - {slots: {s1: -1}, other: {v: 0}}
+  - {slots: {s1: -1, s2: -1}}
+  - {slots: {s1: -1}, values: {v2: 0}}
+generate: {seed: 19, count: 40, edges: true}
