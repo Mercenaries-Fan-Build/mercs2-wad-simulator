@@ -56,6 +56,9 @@ use crate::wave::{DecodedClip, WaveError, Wavebank};
 /// returns −1 and the wave is not created).
 const STREAM_TABLE_FULL: &str = "the stream table is full, so its streamed wave was not created";
 
+/// The not-played reason of a sound that does not loop and was refused a wave when it was due (`0x00837830`).
+const NO_WAVE: &str = "it was refused a wave: out of range, or every wave is held by a sound at least as important";
+
 /// Why a cue did not resolve ([`AudioEngine::resolve_cue`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolveError {
@@ -2867,6 +2870,9 @@ impl AudioEngine {
                     if inst.waved || due.contains(&id) {
                         self.mixer.detach(id);
                         inst.waved = false;
+                        if due.contains(&id) && self.pool.get(id).is_some_and(|v| v.state == InstanceState::Finished) {
+                            self.unplayed.note(pb.req.cue_guid, NO_WAVE);
+                        }
                     }
                 } else {
                     inst.waved = true;
