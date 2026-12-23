@@ -8,7 +8,7 @@
 //!
 //! What the functions ask of the rest of the game is [`RoadWorld`].
 
-use mercs2_core::d3dx::{matrix_multiply, matrix_rotation_quaternion, quaternion_normalize};
+use mercs2_core::d3dx::{matrix_multiply, matrix_rotation_quaternion, normalize, quaternion_normalize, rotate_by};
 use mercs2_core::random::Lcg;
 
 /// The values [`RoadDriver::drive`] answers in place of a speed.
@@ -122,11 +122,37 @@ pub trait RoadWorld {
     fn node_row(&mut self, node: u32) -> u32;
     /// `0x4DE0A0` on a node's row with the driver's word `+0x34`; -1: no way on.
     fn way_on(&mut self, row: u32, way: u32) -> i32;
+    /// `0x504680`: the vehicle filed on its road.
+    fn join_road(&mut self, join: &RoadJoin);
+    /// The four words of `owner`'s row in the pool `0x17BFAB8` (`0x5857E0`): the next direction, word, road and lane.
+    fn store_next(&mut self, owner: u32, next: [u32; 4]);
 }
+
+/// The membership `0x553390` files: the arguments of `0x504680`, the population's "add a road member"
+/// (`mercs2_population`'s `Membership::Riding`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadJoin {
+    /// `eax`: the vehicle.
+    pub vehicle: u32,
+    pub road: u32,
+    pub lane: i32,
+    /// The lane it is leaving for (`+0x33C`).
+    pub to_lane: i32,
+    pub t: f32,
+    /// How far across the road (`+0x340`).
+    pub side: f32,
+    /// `edi`.
+    pub direction: i32,
+}
+
+/// The five values of the table `0xD17BE4`, one of which `0x554650` draws into `+0x334`.
+const TABLE_D17BE4: [f32; 5] = [0.13, 0.14, 0.15, 0.16, 0.17];
 
 /// The road driver's record, the fields these functions read and write, each with its offset.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RoadDriver {
+    /// `+0x00`: the driver's own key.
+    pub owner: u32,
     /// `+0x04`: the vehicle's key.
     pub vehicle: u32,
     /// `+0x08`: the road.
@@ -147,22 +173,65 @@ pub struct RoadDriver {
     pub way: u32,
     /// `+0x3C`: the vehicle's position.
     pub position: [f32; 3],
+    /// `+0x48`: the pose's stamp.
+    pub stamp: u32,
     /// `+0x4C`: its rotation.
     pub rotation: [f32; 4],
+    /// `+0x6C`: the rotation `0x553AF0` turns the road's direction by.
+    pub road_rotation: [f32; 4],
     /// `+0x7C`: the `t` the driver steers for.
     pub target_t: f32,
+    /// `+0x80`, `+0x84`: cleared by [`Self::reset`].
+    pub words_80: [u32; 2],
+    /// `+0x88`: the velocity.
+    pub velocity: [f32; 3],
+    /// `+0x94`: the velocity's direction, the forward when it hardly moves.
+    pub heading: [f32; 3],
     /// `+0xA0`: the position the sensing uses.
     pub point: [f32; 3],
     /// `+0xAC`: the vehicle's forward.
     pub forward: [f32; 3],
+    /// `+0xB8`: the vehicle's +X axis.
+    pub side: [f32; 3],
+    /// `+0xE0`, `+0xE4`: the `t` one step ahead and one step behind.
+    pub t_ahead: f32,
+    pub t_behind: f32,
     /// `+0x124`: from the vehicle to the road point ahead of it.
     pub to_ahead: [f32; 3],
     /// `+0x130`: from the vehicle to the road point behind it.
     pub to_behind: [f32; 3],
+    /// `+0x13C`, `+0x148`: the road's direction ahead and behind.
+    pub tangent_ahead: [f32; 3],
+    pub tangent_behind: [f32; 3],
+    /// `+0x154`: the `t` the membership is filed with.
+    pub member_t: f32,
+    /// `+0x158`, `+0x15C`, `+0x16C`: the lane, road and direction the membership is filed with.
+    pub member_lane: i32,
+    pub member_road: u32,
+    pub member_direction: i32,
+    /// `+0x160`, `+0x164`, `+0x168`, `+0x170`: the road to go on to (0: none), a word filed with it, its lane and
+    /// its direction.
+    pub next_road: u32,
+    pub next_word: u32,
+    pub next_lane: i32,
+    pub next_direction: i32,
+    /// `+0x174`: which of four lanes there are.
+    pub lane_there: [u8; 4],
+    /// `+0x178`, `+0x188`: each lane's least and greatest distance across the road.
+    pub lane_min: [f32; 4],
+    pub lane_max: [f32; 4],
     /// `+0x1B8`: the bits of [`flag`].
     pub flags: u8,
     /// `+0x1B9`: bit 0, set when the vehicle ahead stands and passes `0x6CD880`.
     pub flags2: u8,
+    /// `+0x1BA`, `+0x1BC`: cleared by [`Self::reset`].
+    pub byte_1ba: u8,
+    pub byte_1bc: u8,
+    /// `+0x1BB`: where the vehicle is across the road: 1 in its lane, 2 at an end of the road, 3 on the other side,
+    /// 4 short of the lane, 5 past it.
+    pub across: u8,
+    /// `+0x1C0`: cleared by [`Self::reset`].
+    pub word_1c0: u32,
     /// `+0x1C4`: the key of the signal in the pool `0x17BFD88`.
     pub signal: u32,
     /// `+0x1DC`: the kind of junction at the road's end.
@@ -175,9 +244,174 @@ pub struct RoadDriver {
     pub probe_timer: f32,
     /// `+0x2F4`: how long the way has been blocked.
     pub blocked_time: f32,
+    /// `+0x32C`: a draw of 0 to 99.
+    pub draw_100: u32,
+    /// `+0x330`: cleared by [`Self::reset`].
+    pub word_330: u32,
+    /// `+0x334`: one of five values drawn by [`Self::reset`].
+    pub draw_table: f32,
+    /// `+0x338`: a draw from 1.125 down to -1.125.
+    pub draw_338: f32,
+    /// `+0x33C`: the lane the vehicle is in.
+    pub lane_at: i32,
+    /// `+0x340`: how far across the road it is, in the direction of travel.
+    pub across_distance: f32,
 }
 
 impl RoadDriver {
+    /// `0x554650` (`ecx` = record; answers it): a new record. Flags keep bits 3 and 6 only; the timers and counts are
+    /// cleared; three draws.
+    pub fn reset(&mut self, rng: &mut Lcg) {
+        self.flags &= 0xC8;
+        self.probe_timer = 0.0;
+        self.blocked_time = 0.0;
+        self.word_1c0 = 0;
+        self.words_80 = [0; 2];
+        self.draw_table = TABLE_D17BE4[(rng.next_draw() % 5) as usize];
+        self.draw_338 = (0.5 - rng.next_unit()) * 2.25;
+        let draw = rng.next_draw() % 100;
+        self.flags &= 0x7F;
+        self.draw_100 = draw;
+        self.word_330 = 0;
+        self.byte_1ba = 0;
+        self.byte_1bc = 0;
+    }
+
+    /// `0x553420` (stack record; `ret 4`) after its read of the vehicle's transform (`0x665AF0`): the pose taken, the
+    /// stamp past both the old one and the transform's, and from the rotation the forward and +X axes.
+    pub fn take_pose(&mut self, position: [f32; 3], rotation: [f32; 4], stamp: u32) {
+        self.position = position;
+        self.rotation = rotation;
+        self.stamp = self.stamp.max(stamp).wrapping_add(1);
+        self.point = position;
+        let [x, y, z, w] = rotation;
+        let s = 2.0 / (((x * x + y * y) + z * z) + w * w);
+        let (xs, ys, zs, ws) = (x * s, y * s, z * s, w * s);
+        self.forward = [x * zs + y * ws, y * zs - x * ws, (z * zs + w * ws) - 1.0];
+        self.side = [(xs * x + w * ws) - 1.0, ys * x + z * ws, zs * x - y * ws];
+    }
+
+    /// `0x5535F0` (`esi` = record, stack agent; `ret 4`) after it has chosen whose velocity to take: the vehicle's
+    /// physics object's (`body`, when the vehicle's row in the pool `0x17BF888` has one of type 2), else the agent's
+    /// (`+0x37C`). Above 0.0001 m/s the heading is its direction and `+0x1C` the speed, signed by how the heading lies
+    /// to the forward; else the heading is the forward and the speed 0.
+    pub fn take_velocity(&mut self, body: Option<[f32; 3]>, agent: [f32; 3]) {
+        let v = body.unwrap_or(agent);
+        self.velocity = v;
+        let root = f64::from((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]).sqrt();
+        if root > f64::from(0.0001f32) {
+            let inverse = 1.0 / root as f32;
+            self.heading = [v[0] * inverse, v[1] * inverse, v[2] * inverse];
+            let h = self.heading.map(f64::from);
+            let f = self.forward.map(f64::from);
+            self.speed = (((h[2] * f[2] + h[1] * f[1]) + h[0] * f[0]) * root) as f32;
+        } else {
+            self.speed = 0.0;
+            self.heading = self.forward;
+        }
+    }
+
+    /// `0x553830` (`edx` = record): the lane whose stretch across the road holds the distance at `+0x340`, into
+    /// `+0x33C`: its number from 0, negated for a negative direction, and negated again for a negative distance.
+    /// None holds it: the driver's lane `+0x0C`.
+    pub fn find_lane(&mut self) {
+        let d = self.across_distance;
+        let magnitude = if 0.0 > d { -0.0 - d } else { d };
+        self.lane_at = self.lane;
+        for i in 0..4 {
+            if self.lane_there[i] != 0 && magnitude > self.lane_min[i] && self.lane_max[i] > magnitude {
+                let mut lane = i as i32;
+                if self.direction < 0 {
+                    lane = -lane;
+                }
+                if 0.0 > d {
+                    lane = -lane;
+                }
+                self.lane_at = lane;
+                return;
+            }
+        }
+    }
+
+    /// `0x553AF0` (stack record; `ret 4`): where the vehicle is across the road. Within 0.0001 of an end of the road:
+    /// state 2, no distance, the membership's lane. Else the vehicle's offset from the road point, measured square to
+    /// the road's direction (`0x401630`, `0x824EF0`), its lane ([`Self::find_lane`]), and the state at `+0x1BB`.
+    pub fn measure_across(&mut self) {
+        if 0.0001 > self.t || 0.0001 > 1.0 - self.t {
+            self.across = 2;
+            self.across_distance = 0.0;
+            self.lane_at = self.member_lane;
+            return;
+        }
+        let lane = self.lane.unsigned_abs() as usize;
+        let (offset, tangent) = if self.direction < 0 { (self.to_behind, self.tangent_behind) } else { (self.to_ahead, self.tangent_ahead) };
+        let across = rotate_by(self.road_rotation, normalize(tangent));
+        let mut d = (offset[2] * (-0.0 - across[0]) + offset[1] * 0.0) + across[2] * offset[0];
+        // A lane past the four has no stretch.
+        let (min, max) = match self.lane_there.get(lane) {
+            Some(&there) if there != 0 => (self.lane_min[lane], self.lane_max[lane]),
+            _ => (0.0, 0.0),
+        };
+        self.across_distance = if self.direction < 0 { -0.0 - d } else { d };
+        self.find_lane();
+        let other_side = if self.lane < 0 { d > 0.0 } else { 0.0 > d };
+        if other_side {
+            self.across = 3;
+            return;
+        }
+        if self.lane < 0 {
+            d = -0.0 - d;
+        }
+        self.across = if min > d {
+            4
+        } else if d > max {
+            5
+        } else {
+            1
+        };
+    }
+
+    /// `0x554190` (`ecx` = record): at the road's end (`t` one step on reads 1, or one step back reads 0 for a negative
+    /// direction) with a road to go on to, the membership takes it over and the next one is cleared. The `t` filed is 1
+    /// for a negative new direction, else 0. Answers whether it did.
+    pub fn go_on(&mut self) -> bool {
+        if self.next_road == 0 {
+            return false;
+        }
+        let at_end = if self.direction < 0 { self.t_behind == 0.0 } else { self.t_ahead == 1.0 };
+        if !at_end {
+            return false;
+        }
+        let direction = self.next_direction;
+        self.member_road = self.next_road;
+        self.member_lane = self.next_lane;
+        self.member_direction = direction;
+        self.next_road = 0;
+        self.next_word = 0;
+        self.next_lane = 0;
+        self.next_direction = 1;
+        self.member_t = if direction < 0 { 1.0 } else { 0.0 };
+        true
+    }
+
+    /// `0x553390` (`esi` = record; the body `0x50CCC5`, `0x553398`): with flags bit 3, the vehicle is filed on its road
+    /// (`0x504680`) and the driver's row in the pool `0x17BFAB8` given what comes next.
+    pub fn file_membership(&self, world: &mut dyn RoadWorld) {
+        if self.flags & 0x08 == 0 {
+            return;
+        }
+        world.join_road(&RoadJoin {
+            vehicle: self.vehicle,
+            road: self.member_road,
+            lane: self.member_lane,
+            to_lane: self.lane_at,
+            t: self.member_t,
+            side: self.across_distance,
+            direction: self.member_direction,
+        });
+        world.store_next(self.owner, [self.next_direction as u32, self.next_word, self.next_road, self.next_lane as u32]);
+    }
+
     /// `0x5515F0` (`ecx` = record, stack `distance`; `ret 4`): whether the point steered for is within `distance`
     /// metres of the road's end in the direction of travel. A share of the road above `[0xBB3E44]` = 0.9 counts as 0.75.
     pub fn near_end(&self, distance: f32) -> bool {
