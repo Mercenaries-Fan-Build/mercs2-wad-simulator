@@ -1,0 +1,31 @@
+# FUN_008B5110, the clean-up of agent2 #37 `hkpSphereBoxAgent` (vtable 0xB57684 slot +0x1C), thiscall, `ret 4`: the
+# instructions of 0x8B1FC0 (008b1fc0.yaml has the reads, the stubs and the branches). The port's item is
+# `Agent2Instance::cleanup` (agent2.rs).
+function: 0x008B5110
+name: fn_008b5110
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DFE880, bytes: "8B442404A334E9DF008B442408A338E9DF00FF053CE9DF00C20800"}
+  - {address: 0x00DFE8C0, bytes: "8B442404A340E9DF00FF0544E9DF00C20400"}
+args:
+  - {name: vt_owner, kind: heap, size: 0x20, fields: [
+      {name: remove, offset: 0x14, kind: int, edges: none, min: 0x00DFE880, max: 0x00DFE880, default: 0x00DFE880}]}
+  - {name: owner, kind: heap, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt_owner}]}
+  - {name: vt_self, kind: heap, size: 0x10, fields: [
+      {name: dtor, offset: 0, kind: int, edges: none, min: 0x00DFE8C0, max: 0x00DFE8C0, default: 0x00DFE8C0}]}
+  - {name: sink, kind: global, address: 0x00DFE900, size: 0x50}
+  - {name: self, kind: this, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt_self},
+      {name: owner, offset: 8, kind: ptr, to: owner},
+      {name: id, offset: 0xC, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF}]}
+  - {name: island, kind: in, size: 0x10}
+capture: ["mem:0x00DFE900:80", "out:self"]
+cases:
+  - {}
+  - {self: {id: 5}}
+  - {self: {id: 0}}
+  - {self: {id: 0xFFFE}}
+generate: {seed: 37, count: 40, edges: true}
