@@ -1107,6 +1107,17 @@ pub fn push_on_massed_body(
     (along.abs() > 0.0001).then_some(impulse)
 }
 
+/// The state `0x42DE80` leaves in the step's context (`+0x40C`).
+pub const PLACED_STATE: u32 = 6;
+
+/// `0x42DE80` (`eax` = the proxy, `edi` = a transform), the end of the job `0x429040`: the transform into the
+/// proxy's phantom (`[[proxy + 0x30] + 0x18]`), the twelve rotation words through `0x41F2C0` and the four of
+/// the translation, all `fld` / `fstp`, and the answer [`PLACED_STATE`] for the context's `+0x40C`.
+pub fn place_phantom_transform(phantom: &mut Transform, from: &Transform) -> u32 {
+    *phantom = from.map(|x| st(ld(x)));
+    PLACED_STATE
+}
+
 /// One human's share of the character pass: where its feet go without the moving bodies, and what it stands on.
 pub struct HumanMove<'a> {
     pub actor: &'a mut HumanPhysicsActor,
