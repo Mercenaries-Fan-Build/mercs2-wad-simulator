@@ -1,0 +1,41 @@
+# 0x588B20 mind::Known::linked: stdcall (entry), ret 4. JMP [0x245F600] -> 0x5855C0: the entry's +0x48, or 0 with bit 0 of
+#   +0x00 and with +0x00 & 0x1E = 4 (and +0x00 & [0x24600A8] = 0; the mask is 1, the mid-mission dump's) or 0xC.
+# Cases: every value of the low five bits, the upper bits set, seeded words.
+name: fn_00588b20_linked
+function: 0x00588b20
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x024600A8, bytes: "01000000"}
+  - {address: 0x0245F600, bytes: "C0555800"}
+args:
+  - name: k
+    kind: in
+    size: 0x4C
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0}
+      - {name: flags2, offset: 0x04, kind: int, default: 0}
+      - {name: source, offset: 0x48, kind: int, default: 0x301}
+capture: [eax]
+cases:
+  - {k: {flags: 0}}
+  - {k: {flags: 1}}
+  - {k: {flags: 2}}
+  - {k: {flags: 3}}
+  - {k: {flags: 4}}
+  - {k: {flags: 5}}
+  - {k: {flags: 6}}
+  - {k: {flags: 8}}
+  - {k: {flags: 0xA}}
+  - {k: {flags: 0xC}}
+  - {k: {flags: 0xD}}
+  - {k: {flags: 0xE}}
+  - {k: {flags: 0x10}}
+  - {k: {flags: 0x14}}
+  - {k: {flags: 0x1C}}
+  - {k: {flags: 0x24}}
+  - {k: {flags: 0xFFFFFFE4}}
+  - {k: {flags: 0xFFFFFFE0, flags2: 0xFFFFFFFF}}
+  - {k: {flags: 4, source: 0}}
+generate: {seed: 6, count: 80, edges: true}
