@@ -1,0 +1,18 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cb800
+# name: network manager optimatch result, 0x6CB800, failed and the box answering 0 (Session::optimatch_result)
+# spec_sha256: 0080dc9c76f5fd44594e08628603a15c4bccf92d648a7f630f0ed9b058659265
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: a0:in16,g_res:global4@0x01175fe4
+# captures: mem:0x01175FE4:4,calls
+# cases: 1
+# stub: 0 ask at=0x00615680 args=q0:word,q1:word,q2:word,q3:word,q4:word,q5:word,q6:word,q7:word,q8:word
+# stub_args: 0 ask unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00615680 does not say how many arguments its callers push
+# via: 0 | stub askx1
+0	returned	-	01010000000000000000000000000000,aaaaaaaa	aaaaaaaa,010000000000000040b86c00d6542752b91eab14010000002e71754c0000000018febc00010000000000000000000000
