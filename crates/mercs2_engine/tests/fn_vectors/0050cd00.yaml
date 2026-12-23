@@ -1,0 +1,9 @@
+# 0x50CD00: the rumble manager's static constructor. No arguments; writes the object at 0x14CA158 and returns its
+# address. The object's bytes before the call are the case's.
+function: 0x0050CD00
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mgr, kind: global, address: 0x014CA158, size: 0x30}
+capture: [eax, "mem:0x014CA158:0x30"]
+generate: {seed: 1, count: 24, edges: true}
