@@ -359,6 +359,7 @@ mod retail {
             println!("{}: {differing} (template, first word) pair(s) with differing records", r.class);
         }
         assert!(problems.is_empty(), "{problems:#?}");
-        assert!(without.len() < VAS.len(), "no class has a retail group");
+        // `group_records` finds nothing for a misnamed class, so the list of classes without a group is pinned.
+        assert_eq!(without, ["Carryable"], "the classes with no retail group");
     }
 }
