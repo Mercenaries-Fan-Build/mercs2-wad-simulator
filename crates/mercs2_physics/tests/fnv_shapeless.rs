@@ -314,13 +314,13 @@ mod retail {
         gates.make_prop_joints(&mut w, &model, &args, &bodies, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
         assert!(!gates.joints().is_empty(), "the joints are made");
         assert!(gates.joints().iter().all(|j| bare.contains(&j.body_a)), "each joint's holder has no shape");
-        gates.create_rows(&mut w, 1, &model, &bodies);
+        gates.create_rows(&mut w, 1, true, &model, &bodies);
         let rest: Vec<[[f32; 4]; 3]> = bodies.iter().map(|b| w.motion(b.body).rotation).collect();
         gates.open(&mut w, 1);
         let mut events: Vec<GateEvent> = Vec::new();
         for _ in 0..120 {
             w.step(1.0 / 60.0, &mut NoListener, &mut |_, _, _| {});
-            gates.update(&w, &mut events);
+            gates.update(&w, |_| true, &mut events);
         }
         let turned: Vec<bool> = bodies.iter().zip(&rest).map(|(b, r)| w.motion(b.body).rotation != *r).collect();
         let jointed: Vec<bool> = bodies.iter().map(|b| !bare.contains(&b.body)).collect();
