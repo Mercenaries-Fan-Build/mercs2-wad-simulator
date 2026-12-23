@@ -1633,8 +1633,8 @@ pub struct EmoteNode {
     pub looping: u8,
     /// `+0x34`: the sampler; `None` without a row or an asset, and then `+0x28` is null too.
     pub child: Option<EmoteSampler>,
-    /// The pose the Result node's input `+0x28` holds.
-    pose: Option<PoseRef>,
+    /// The pose the Result node's input `+0x28` holds. Owned, not a [`PoseRef`]: the node lives in a component.
+    pose: Option<Vec<BonePose>>,
 }
 
 impl EmoteNode {
@@ -1685,10 +1685,10 @@ impl EmoteNode {
         self.result.evaluate_once(|| {
             let reference = reference.ok_or("0x74378A: a sampler is evaluated without a skeleton")?;
             let hash = child.sampler.clip.as_ref().map_or(0, |c| c.hash);
-            *pose = Some(child.sampler.evaluate(reference, |time| sample_tracks(hash, time))?);
+            *pose = Some(child.sampler.evaluate(reference, |time| sample_tracks(hash, time))?.to_vec());
             Ok(())
         })?;
-        Ok(self.pose.clone())
+        Ok(self.pose.clone().map(Rc::new))
     }
 
     /// `0x736E60` (slot 5): the graph's walk before a pass; the next [`EmoteNode::evaluate`] samples again.
