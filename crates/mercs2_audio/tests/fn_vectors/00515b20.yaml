@@ -1,0 +1,47 @@
+name: the VO manager's may-this-line-start test (FUN_00515B20, called by 0x00515000 at 0x00515021)
+function: 0x00515b20
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: esi = the manager, edi = the new line's priority (signed), one stack argument: the speaker. RET 4.
+# +0x528 byte non-zero and edi != 0 -> al = 0. Then the sequences (+0x524 of them, 8 bytes at +0x424) and the lines
+# (+0x420 of them, 0x20 bytes at +0x20): a record with this speaker (+4) and a priority (+0) below edi -> al = 0.
+# Else al = 1. Counts are bounded to the records the spec fills; speakers and priorities are drawn from small sets
+# so both loops match. The explicit cases reach each exit; the two count-32 cases walk the whole tables.
+args:
+  - {name: mgr, kind: inout, size: 0x52C, reg: esi, fields: [
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 3, edges: bounded},
+      {name: ns, offset: 0x524, kind: int, min: 0, max: 3, edges: bounded},
+      {name: cin, offset: 0x528, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: p0, offset: 0x20, kind: int, min: -1, max: 3},
+      {name: s0, offset: 0x24, kind: int, min: 0, max: 1},
+      {name: p1, offset: 0x40, kind: int, min: -1, max: 3},
+      {name: s1, offset: 0x44, kind: int, min: 0, max: 1},
+      {name: p2, offset: 0x60, kind: int, min: -1, max: 3},
+      {name: s2, offset: 0x64, kind: int, min: 0, max: 1},
+      {name: q0, offset: 0x424, kind: int, min: -1, max: 3},
+      {name: t0, offset: 0x428, kind: int, min: 0, max: 1},
+      {name: q1, offset: 0x42C, kind: int, min: -1, max: 3},
+      {name: t1, offset: 0x430, kind: int, min: 0, max: 1},
+      {name: q2, offset: 0x434, kind: int, min: -1, max: 3},
+      {name: t2, offset: 0x438, kind: int, min: 0, max: 1},
+      {name: p31, offset: 0x400, kind: int},
+      {name: s31, offset: 0x404, kind: int},
+      {name: q31, offset: 0x51C, kind: int},
+      {name: t31, offset: 0x520, kind: int}]}
+  - {name: priority, kind: int, reg: edi, min: -1, max: 3, edges: bounded}
+  - {name: speaker, kind: int, min: 0, max: 1, edges: bounded}
+capture: [eax, "out:mgr"]
+cases:
+  - {priority: 2, speaker: 1}
+  - {priority: 1, speaker: 1, mgr: {cin: 1}}
+  - {priority: 0, speaker: 1, mgr: {cin: 1}}
+  - {priority: 2, speaker: 1, mgr: {ns: 1, q0: 1, t0: 1}}
+  - {priority: 2, speaker: 1, mgr: {ns: 1, q0: 2, t0: 1}}
+  - {priority: 2, speaker: 1, mgr: {ns: 1, q0: 1, t0: 0}}
+  - {priority: 2, speaker: 1, mgr: {nl: 1, p0: 1, s0: 1}}
+  - {priority: 2, speaker: 1, mgr: {nl: 1, p0: 2, s0: 1}}
+  - {priority: 2, speaker: 1, mgr: {nl: 1, p0: -1, s0: 1}}
+  - {priority: -1, speaker: 1, mgr: {nl: 1, p0: 3, s0: 1}}
+  - {priority: 2, speaker: 1, mgr: {nl: 32, p31: 1, s31: 1}}
+  - {priority: 2, speaker: 1, mgr: {ns: 32, q31: 1, t31: 1}}
+generate: {seed: 11, count: 120, edges: false}
