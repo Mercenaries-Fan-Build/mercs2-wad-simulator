@@ -1,0 +1,55 @@
+# 0x00466A00: the walk 0x00466B80 runs over the RuntimeSceneObject records (32 at a time). ecx = count, eax = the keys,
+# stack = the record pointers, ret 4. For each record with a render object (+0x34): node +0x14 bit 3 is cleared (and
+# copied to record +0x20 bit 0, with node +0x18..+0x20 to record +0x24..+0x2C when it was set); when node +0x16 bit 1 is
+# set and +0x12 bit 13 clear, 0x0050F730(eax = key, [0x00ED56F8], !(fade1 > [0x00BEAA74])) is called and, for
+# fade1 > 0.9999, the fade window +0x1B0/+0x1B4 is made from record +0x22 times [0x0179C7E8] less node +0x90, and
+# +0x16 |= 0xF; then the byte [[0x01176168]+0x1C] gates a component write (kept 0 here: not a light's); then vtable
+# slot +0x20 (the registration) with the record. 0x0050F730 and the slot are recording stubs. One record per case.
+# [0x0179C7E8] is 1.0 in the running game (the image holds 0 before start-up).
+function: 0x00466a00
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: hibernate, convention: stdcall, at: 0x0050f730, args: [{name: manager}, {name: hidden}], returns: 0}
+  - {name: register, convention: thiscall, args: [{name: node}, {name: record}], returns: 0}
+args:
+  - {name: ecx, kind: int, reg: ecx, default: 1, min: 1, max: 1, edges: none}
+  - {name: eax, kind: ptr, reg: eax, to: keys}
+  - {name: records, kind: in, size: 4, fields: [{name: r0, offset: 0, kind: ptr, to: record}]}
+  - {name: keys, kind: heap, size: 4, fields: [{name: k0, offset: 0, kind: int, min: 1, max: 1000000, edges: none}]}
+  - name: record
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: f20, offset: 0x20, kind: u16, min: 0, max: 7}
+      - {name: wake, offset: 0x22, kind: u16, default: 120, min: 0, max: 600}
+      - {name: node, offset: 0x34, kind: ptr, to: node}
+  - name: node
+    kind: heap
+    size: 0x260
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vtable}
+      - {name: f12, offset: 0x12, kind: u16, default: 0x82, min: 0, max: 65535}
+      - {name: f14, offset: 0x14, kind: u16, min: 0, max: 65535}
+      - {name: f16, offset: 0x16, kind: u16, default: 2, min: 0, max: 15, edges: bounded}
+      - {name: fade1, offset: 0x28, kind: f32, default: 1.0, min: 0.999, max: 1.001}
+      - {name: radius, offset: 0x90, kind: f32, default: 9.0, min: 0, max: 80}
+      - {name: start, offset: 0x1b0, kind: f32, min: 0, max: 500}
+      - {name: span, offset: 0x1b4, kind: f32, min: 0, max: 100}
+  - {name: vtable, kind: heap, size: 0x40, fields: [{name: slot, offset: 0x20, kind: stub, to: register}]}
+  - {name: scale, kind: global, address: 0x0179c7e8, size: 4, fields: [{name: s, offset: 0, kind: f32, default: 1.0, min: 1.0, max: 1.0, edges: none}]}
+  - {name: manager, kind: global, address: 0x00ed56f8, size: 4, fields: [{name: m, offset: 0, kind: int, default: 305419896, min: 305419896, max: 305419896, edges: none}]}
+  - {name: gate, kind: heap, size: 0x20}
+  - {name: gateptr, kind: global, address: 0x01176168, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: gate}]}
+capture: ["out:node", calls]
+cases:
+  # fade exactly at the constant, one above, one below; bit 13 set; view 1 unchanged; no wake radius
+  - {node: {fade1: "0x3F7FF972"}}
+  - {node: {fade1: "0x3F7FF973"}}
+  - {node: {fade1: "0x3F7FF971"}}
+  - {node: {f12: 0x2000}}
+  - {node: {f16: 0}}
+  - {node: {f16: 13}}
+  - {record: {wake: 0}}
+  - {node: {f14: 8}}
+generate: {seed: 5, count: 80}
