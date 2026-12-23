@@ -1,0 +1,34 @@
+# 0x8411E0: stop. edi = the object, plain ret. Nothing when the byte +9 is clear. For the endpoint at +0x28, when not null:
+# with its virtual +8 (0x842410) of slot 0 true and its virtual +0x10 (0x842C70, the count) not 0, its virtual +0x20
+# (close a slot) for every index below the count; then its virtual +0 with 1 (delete) and +0x28 = 0. The same for +0x24
+# but only the indexes whose open byte (+0x81 + 0x74 i) is set. Then the ring at +0x7444 is released and freed, +9 = 0.
+# The endpoints (0x017E0000 at +0x28, 0x017F0000 at +0x24) have the stub vtable 0x017D1000 whose +8 and +0x10 are the
+# image's own 0x842410 and 0x842C70. Branches: slot 0 closed and open; null endpoint; no ring; +9 clear.
+function: 0x008411E0
+name: fn_008411e0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: delete, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+  - {name: close, convention: thiscall, args: [{name: self}, {name: index}], returns: 0}
+  - {name: release, convention: cdecl, at: 0x00843300, args: [{name: ring, reg: eax}], returns: 0}
+  - {name: free, convention: cdecl, at: 0x0084ACD0, args: [{name: at, reg: esi}], returns: 0}
+args:
+  - {name: self, kind: int, reg: edi, edges: bounded, min: 0x017C8000, max: 0x017C8000, default: 0x017C8000}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: started, offset: 9, kind: u8, default: 1}, {name: ep24, offset: 0x24, kind: int, default: 0x017F0000}, {name: ep28, offset: 0x28, kind: int, default: 0x017E0000}]}
+  - {name: ringp, kind: global, address: 0x017CF444, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D3000}]}
+  - {name: a, kind: global, address: 0x017E0000, size: 0x100, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}, {name: o0, offset: 0x81, kind: u8, default: 1}]}
+  - {name: acount, kind: global, address: 0x017E7410, size: 4, fields: [{name: n, offset: 0, kind: int, default: 1}]}
+  - {name: b, kind: global, address: 0x017F0000, size: 0x100, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}, {name: o0, offset: 0x81, kind: u8, default: 1}, {name: o1, offset: 0xF5, kind: u8, default: 0}]}
+  - {name: bcount, kind: global, address: 0x017F7410, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x24, fields: [
+      {name: del, offset: 0, kind: stub, to: delete}, {name: open, offset: 8, kind: int, default: 0x00842410}, {name: count, offset: 0x10, kind: int, default: 0x00842C70}, {name: close, offset: 0x20, kind: stub, to: close}]}
+capture: ["out:obj", "out:ringp", calls]
+cases:
+  - {}
+  - {b: {o1: 1}}
+  - {a: {o0: 0}, b: {o0: 0, o1: 1}}
+  - {obj: {ep28: 0}}
+  - {obj: {ep24: 0}, ringp: {p: 0}}
+  - {acount: {n: 0}}
+  - {obj: {started: 0}}
