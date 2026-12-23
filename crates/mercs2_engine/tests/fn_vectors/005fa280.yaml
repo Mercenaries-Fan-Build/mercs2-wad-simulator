@@ -1,0 +1,38 @@
+name: the sound system's start, its subscribes to the command and cue report queues, 0x5FA280 (part)
+function: 0x005FA280
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# ecx = the sound system object, with the sound-enabled byte [0x00DF67F4] set (as the image has it). [this+0x48] + 0xD3D4 is
+# the source block's report reader (subscribe 0x4F2460 when 0); [this+0x64] is the performer, +0 its message handle
+# (0x58C720, stubbed) and +4 its command handle (0x58C8E0 when 0). The other callees (0x608160, 0x5FE020, 0x605D50) are
+# stubs. The reader at [this+0x60]+0xC, another subscriber of the report queue, is given a handle already (nonzero), as the
+# port does not have it; +0x1230 and +0x1234 of [this+0x6C] are zeroed by the exe and not captured.
+stubs:
+  - {name: banks, convention: cdecl, args: [], returns: 0, at: 0x00608160}
+  - {name: messages, convention: cdecl, args: [], returns: 0x44, at: 0x0058C720}
+  - {name: other, convention: cdecl, args: [], returns: 0, at: 0x005FE020}
+  - {name: third, convention: cdecl, args: [], returns: 0, at: 0x00605D50}
+args:
+  - {name: self, kind: this, reg: ecx, size: 0x78, fields: [
+      {name: music, offset: 0x48, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none},
+      {name: vo, offset: 0x60, kind: ptr, to: vo}, {name: perf, offset: 0x64, kind: ptr, to: perf},
+      {name: a, offset: 0x68, kind: ptr, to: vo}, {name: b, offset: 0x6C, kind: ptr, to: big}]}
+  - {name: vo, kind: heap, size: 0x10, fields: [{name: h, offset: 0xC, kind: int, min: -8, max: -8, default: -8, edges: none}]}
+  - {name: perf, kind: heap, size: 0x10, fields: [
+      {name: msg, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none},
+      {name: cmd, offset: 4, kind: int, min: -8, max: 0, default: 0, edges: bounded}]}
+  - {name: big, kind: heap, size: 0x1238}
+  - {name: reader, kind: global, address: 0x0118D3D4, size: 4, fields: [{name: h, offset: 0, kind: int, min: -8, max: 0, default: 0, edges: bounded}]}
+  - {name: cmask, kind: global, address: 0x0122CEFC, size: 4, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: rmask, kind: global, address: 0x0122DDC4, size: 4, fields: [{name: v, offset: 0, kind: u8}]}
+capture: ["mem:0x0118D3D4:4", "out:perf", "mem:0x0122CEFC:4", "mem:0x0122DDC4:4"]
+cases:
+  - {}
+  - {cmask: {v: 1}, rmask: {v: 3}}
+  - {cmask: {v: 0xFF}, rmask: {v: 0xFF}}
+  - {reader: {h: -2}, perf: {cmd: -3}, cmask: {v: 4}, rmask: {v: 2}}
+  - {reader: {h: -1}, cmask: {v: 5}}
+  - {perf: {cmd: -1}, rmask: {v: 7}}
+generate: {seed: 6267520, count: 60, edges: true}
