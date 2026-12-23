@@ -271,6 +271,7 @@ mod fn_vectors {
         for c in &v.cases {
             let this = &c.inputs[0];
             let count = word(this, 0) as usize;
+            assert!(count <= 3, "case {}: the list holds 3 entries, the row says {count}", c.index);
             let entries = (0..count)
                 .map(|i| SlotEntry {
                     guid: word(this, 4 + 16 * i),
@@ -388,7 +389,10 @@ mod fn_vectors_w_sound {
     /// The stubs' record: `u32 count`, then per call the stub's index, the return address and its argument words.
     fn exe_calls(out: &[u8]) -> Vec<Call> {
         let mut at = 4;
-        (0..word(out, 0))
+        let count = word(out, 0);
+        // One record makes at most two lookups, two keys, the table, the filter and the start.
+        assert!(count <= 7, "a row of at most 7 calls says {count}");
+        (0..count)
             .map(|_| {
                 let stub = word(out, at);
                 let args = [1, 6, 2, 3, 4][stub as usize];
