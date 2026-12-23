@@ -33,21 +33,28 @@ pub struct PoolRecord {
     pub field_20: u32,
     /// `+0x24`: cleared by `0x6C66F0`.
     pub flag_24: u8,
+    /// `+0x25`: the byte `0x6C67F0` hands `0x6C6D90`.
+    pub tag_25: u8,
 }
 
-/// The object at `[+0x14]` of the transform cache (`0x1008` bytes): a count word at `+0` and `0x200` dwords from `+0x808`
-/// (`0x6C6EB0` clears both). The `0x804` bytes between them are not read by the functions of this file.
+/// The object at `[+0x14]` of the transform cache (`0x1008` bytes), a key to record map: a count word at `+0`, the value
+/// of a key that is not there at `+4`, `0x200` values from `+8` and their `0x200` keys from `+0x808` (probed by
+/// `0x8242B0`). `0x6C6EB0` clears `+0` and the keys. A value is a record handle: `index + 1`, `0` for none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexPool {
     /// `+0`.
     pub head: u32,
-    /// `+0x808`: [`INDEX_SLOTS`] dwords.
+    /// `+4`: the value slot `0x6C6760` reads when the key is not there.
+    pub absent: u32,
+    /// `+8`: [`INDEX_SLOTS`] values.
+    pub values: Vec<u32>,
+    /// `+0x808`: [`INDEX_SLOTS`] keys, `0` empty.
     pub slots: Vec<u32>,
 }
 
 impl Default for IndexPool {
     fn default() -> IndexPool {
-        IndexPool { head: 0, slots: vec![0; INDEX_SLOTS] }
+        IndexPool { head: 0, absent: 0, values: vec![0; INDEX_SLOTS], slots: vec![0; INDEX_SLOTS] }
     }
 }
 
@@ -63,6 +70,86 @@ pub trait TransformHost {
     fn entry_expired(&mut self, entry: &[u32; 7]) -> bool;
     /// `0x6CDAF0` (`0x6C6AD0`, id word with bit 31 set): the object for the low 30 bits, and its word at `+0x20`.
     fn object_key(&mut self, id: u32) -> Option<u32>;
+}
+
+/// `[0xB9B664]`: `1.0`.
+pub const PRIORITY_ONE: f32 = 1.0;
+/// Records `0x6C67F0` sends in one call (`mov [esp+0xc],5` at `0x6C6804`).
+pub const SENDS_PER_DRAIN: usize = 5;
+
+/// The calls `0x6C6640` makes into code outside this file.
+pub trait PriorityHost {
+    /// `0x648D80` on the table `0xDF9BE0` and the two array reads behind it (`[0xDF9BF4]`, `[0xDF9BD4]`): the object of
+    /// `guid`'s row, `None` when there is no row or its pointer is 0.
+    fn row_object(&mut self, guid: u32) -> Option<u32>;
+    /// `0x6CDBF0` (a jump through the SecuROM slot `[0x245A3E4]`, `eax` = the object): the word at `+0x20` of what it
+    /// returns, `None` when it returns 0.
+    fn object_guid(&mut self, object: u32) -> Option<u32>;
+    /// `0x665AF0` (`edi` = the guid): the position, `None` when it answers false.
+    fn position(&mut self, guid: u32) -> Option<[f32; 3]>;
+    /// `0x424770(viewers, point)`: the `xmm0` it leaves. `point` is the position and the radius of the local whose vtable
+    /// word is `0xBA8FE4`.
+    fn score(&mut self, viewers: u32, position: [f32; 3], radius: f32) -> f32;
+}
+
+/// `0x6C6640` (`eax` = the guid, one stack argument): the send priority of the object. [`PRIORITY_ONE`] when the object
+/// of the guid's row answers with the same guid; `0` when the guid has no position; otherwise `0x424770`'s score of the
+/// viewer list against a point of radius [`PRIORITY_ONE`] at the position.
+pub fn send_priority(guid: u32, viewers: u32, host: &mut dyn PriorityHost) -> f32 {
+    if let Some(object) = host.row_object(guid) {
+        if host.object_guid(object) == Some(guid) {
+            return PRIORITY_ONE;
+        }
+    }
+    match host.position(guid) {
+        Some(position) => host.score(viewers, position, PRIORITY_ONE),
+        None => 0.0,
+    }
+}
+
+/// The calls `0x6C6D90` makes into code outside this file.
+pub trait UpdateHost {
+    /// `0x6C61C0` (a jump through the SecuROM slot `[0x245910C]`, `eax` = the guid, one stack argument: the 28-byte local):
+    /// the local as the call leaves it, `None` when it answers false.
+    fn build_update(&mut self, guid: u32) -> Option<[u32; 7]>;
+    /// `0x6F8FD0` (`edi` = the local; `ecx`, `edx` and three stack arguments: the five words of `source` in the order
+    /// words 1, 2, then 0, 3, 4): writes the five words into the local.
+    fn fill_update(&mut self, source: &[u32; 5], update: &mut [u32; 7]);
+    /// `0x6CDAC0`: the number of players.
+    fn player_count(&mut self) -> i32;
+    /// `[[[[0x1176184] + 0x24] + 0x5EC4] + 0x94]`: the word `0x6BC730` is handed, `None` when `[[0x1176184] + 0x24]` is 0.
+    fn session_peer(&mut self) -> Option<u32>;
+    /// `0x6BC730` (`eax` = 1 on the server, else 0; the peer and the local).
+    fn queue_update(&mut self, server: bool, peer: u32, update: &[u32; 7]);
+}
+
+/// `0x6C6D90` (a jump through the SecuROM slot `[0x245EB18]`, body `0x35A0000` in the memory dumps; `esi` = the source
+/// words or 0, two stack arguments: the guid and a byte): builds the update of `guid` (`0x6C61C0`), stores `tag` at `+5`,
+/// fills it from `source` or else stores 1 at `+4`, and with more than one player and a session object queues it
+/// (`0x6BC730`).
+pub fn send_update(guid: u32, tag: u8, source: Option<&[u32; 5]>, server: bool, host: &mut dyn UpdateHost) {
+    let Some(mut update) = host.build_update(guid) else {
+        return;
+    };
+    update[1] = (update[1] & !0xFF00) | (u32::from(tag) << 8);
+    match source {
+        Some(words) => host.fill_update(words, &mut update),
+        None => update[1] = (update[1] & !0xFF) | 1,
+    }
+    if host.player_count() <= 1 {
+        return;
+    }
+    if let Some(peer) = host.session_peer() {
+        host.queue_update(server, peer, &update);
+    }
+}
+
+/// The calls `0x6C67F0` and what it calls make into code outside this file.
+pub trait DrainHost: UpdateHost {
+    /// `0x6654B0`: the engine word of a stored id.
+    fn resolve_id(&mut self, id: u32) -> u32;
+    /// `0x50B4B0` (`ecx` = the key, `edi` = the index pool): takes the key out of the map.
+    fn index_remove(&mut self, key: u32);
 }
 
 /// The entity-transform replication cache, the static object at `0x14A2824` (vtable `0xBCF6F8`), `0x3C` bytes.
@@ -199,6 +286,59 @@ impl TransformCache {
         if (self.pend.len() as i32) < self.pend_cap {
             self.pend.push(record);
         }
+    }
+
+    /// `0x6C6760` (a jump through the SecuROM slot `[0x245DD44]`, body `0x2F40000` in the memory dumps; `ecx` = the key):
+    /// looks `key` up in the index pool; when the value is a record, clears the record's key, puts it at the head of the
+    /// free list and takes `key` out of the pool (`0x50B4B0`).
+    pub fn release_record(&mut self, key: u32, index: &IndexPool, host: &mut dyn DrainHost) {
+        let value = match mercs2_formats::shader_registry::pool_find(key, &index.slots) {
+            Some(slot) => index.values.get(slot).copied().unwrap_or(0),
+            None => index.absent,
+        };
+        if value == 0 {
+            return;
+        }
+        let Some(rec) = self.pool.get_mut((value - 1) as usize) else {
+            println!("[unported] 0x006C6760 record handle {value} of key 0x{key:08X} is outside the pool: left alone");
+            return;
+        };
+        rec.key = 0;
+        rec.body[0] = self.free_head;
+        self.free_head = value;
+        host.index_remove(key);
+    }
+
+    /// `0x6C67F0`: sorts the pending records by priority ([`sort_by_priority`]) and sends the first
+    /// [`SENDS_PER_DRAIN`] of them or all, if fewer. A record with `+0x18` set is sent without source words and released
+    /// ([`TransformCache::release_record`]); otherwise the words are its `+4..+0x10` through `0x6654B0` and its `+0x14`.
+    /// After each send the last pending handle is copied over the sent one and the count drops by one; the loop's index
+    /// still advances over the array as it then stands, past the count when it has fallen below it.
+    pub fn drain_pending(&mut self, priority: &dyn Fn(u32) -> f32, index: &IndexPool, server: bool, host: &mut dyn DrainHost) {
+        if self.pend.is_empty() {
+            return;
+        }
+        sort_by_priority(&mut self.pend, priority);
+        let sends = self.pend.len().min(SENDS_PER_DRAIN);
+        let mut count = self.pend.len();
+        for i in 0..sends {
+            let handle = self.pend[i];
+            let Some(rec) = self.pool.get(handle as usize).copied() else {
+                println!("[unported] 0x006C67F0 pending handle {handle} is outside the pool: not sent");
+                return;
+            };
+            let source = (rec.flag_18 == 0).then(|| {
+                let [a, b, c, d, e] = rec.body;
+                [host.resolve_id(a), host.resolve_id(b), host.resolve_id(c), host.resolve_id(d), e]
+            });
+            send_update(rec.key, rec.tag_25, source.as_ref(), server, host);
+            if rec.flag_18 != 0 {
+                self.release_record(rec.key, index, host);
+            }
+            count -= 1;
+            self.pend[i] = self.pend[count];
+        }
+        self.pend.truncate(count);
     }
 
     /// `0x6C6AD0` (`edi` = the cache, `id` one stack argument, `table` the array behind `[0x1176140]`: element `k` is the word at
