@@ -594,9 +594,20 @@ pub(crate) fn write_png(path: &Path, size: [u32; 2], rgba: &[u8]) -> Result<(), 
     enc.write_header().and_then(|mut w| w.write_image_data(rgba)).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+/// The shell goes on past a movie's script failure, as the exe does, so `tick` does not return it: the verb fails
+/// on it here.
+fn fail_on_movie_errors(shell: &mercs2_engine::shell::Shell, frame: u32) -> Result<(), String> {
+    let errors: Vec<String> = shell.movie_errors().into_iter().map(|(movie, message)| format!("error in {movie}: {message}")).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("frame {frame}: {}", errors.join("; ")))
+    }
+}
+
 /// Boot the shipped shell headless on a `screen` of that many pixels and walk it: each step is
 /// `wait:<frames>`, `down:<button>`, `up:<button>`, `mouse:<x>,<y>,<buttons>` or `call:<name>,<args>`,
-/// at 60 frames a second. The final frame goes to `png_path`.
+/// at 60 frames a second. The final frame goes to `png_path`. A movie's script failure fails it.
 pub fn gfx_shell(png_path: &Path, screen: [u32; 2], steps: &[String], wads: &[String]) -> Result<(), String> {
     use mercs2_engine::gfx_pass::render_to_rgba;
     use mercs2_engine::shell::Shell;
@@ -686,13 +697,17 @@ pub fn gfx_shell(png_path: &Path, screen: [u32; 2], steps: &[String], wads: &[St
         for _ in 0..frames {
             frame += 1;
             shell.pad_frame(&held)?;
-            if let Some(exit) = shell.tick(DT, pointer, screen_px).map_err(|e| format!("frame {frame}: {e}"))? {
+            let exit = shell.tick(DT, pointer, screen_px).map_err(|e| format!("frame {frame}: {e}"))?;
+            fail_on_movie_errors(&shell, frame)?;
+            if let Some(exit) = exit {
                 println!("frame {frame}: the shell exits: {exit:?}");
                 return Ok(());
             }
         }
         println!("frame {frame}: after {step}: {:?}", shell.describe());
     }
+    // A step that runs no frame still runs the movies' scripts (`pad:`, `get:`).
+    fail_on_movie_errors(&shell, frame)?;
     // What building the draw lists costs a frame, as the game builds them every frame.
     const TIMED: u32 = 30;
     let started = std::time::Instant::now();
