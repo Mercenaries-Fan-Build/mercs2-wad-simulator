@@ -342,18 +342,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(handle.is_some_and(|n| h.borrow_mut().ai_remove_goal(guid, n as u32)))
     })?)?;
 
-    // Ai.Enable(guid, on) (`0x5A8AE0`): an agent that is off does nothing. Answers whether the arguments read (the exe
-    // answers whether the agent lookup `0x58F5D0` found one too; the host call does not say).
+    // Ai.Enable(guid, on) (`0x5A8AE0`): an agent that is off does nothing. The exe always pushes one boolean: false for
+    // arguments it rejects, and for accepted ones whether the agent lookup `0x58F5D0` answered an agent (`0x5A8BC2`).
+    // `ai_enable` does not say what the lookup answers, so on accepted arguments nothing is pushed.
     let h = host.clone();
     b.real("Enable", lua.create_function(move |_, args: MultiValue| {
-        let Some((guid, on)) = enable_args(&args) else { return Ok(false) };
+        let Some((guid, on)) = enable_args(&args) else { return Ok(MultiValue::from_vec(vec![Value::Boolean(false)])) };
         h.borrow_mut().ai_enable(guid, on);
-        // `0x5A8BC2`: the exe pushes false when the lookup `0x58F5D0` answers 0; `ai_enable` does not say, so true is pushed
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] 0x0058F5D0 Ai.Enable: whether the agent lookup found an agent is not known to the host; true is pushed");
+            println!("[unported] 0x0058F5D0 Ai.Enable: whether the agent lookup found an agent is not known to the host; no value is pushed");
         }
-        Ok(true)
+        Ok(MultiValue::new())
     })?)?;
 
     // Relation get/set tolerate a nil faction guid (faction-manager setup queries relations for
