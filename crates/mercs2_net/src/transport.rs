@@ -1,13 +1,18 @@
-//! The game's own net transport under the network manager: connection slots of 0x74 bytes, a timed send queue, a
-//! thread-safe packet ring and a packet read/write buffer (exe `0x842350..0x843540`; its init `0x842E70` is called
-//! from `0x6CEBC0`). The network manager holds it at `+0x144` (0x7450 bytes, allocated by `0x6C8CD0`, which runs the
-//! constructor `0x840E80` on it); see [`crate::session::Connection`].
+//! The game's own net transport under the network manager: an endpoint with connection slots of 0x74 bytes and a
+//! timed send queue, the pool of packet buffers its queues link, a thread-safe packet ring and a listener array (exe
+//! `0x840690..0x843540`; the pool's init `0x842E70` is called from `0x6CEBC0`).
 //!
-//! The object has two vtables, `0xBE29D8` at `+0` and `0xBE2A1C` at `+4` (`0x842370` stores both; `0x842CB0` is the
-//! adjustor that steps `ecx` back by 4 and jumps to the deleting destructor `0x842350`). Its layout as far as the ported
-//! methods read it: 256 slots of [`SLOT_STRIDE`] bytes from `+0x10`, the slot count at `+0x7410`, the list head at
-//! `+0x7414`, the timed send queue at `+0x7440`. The queue's own helpers (`0x840690`, `0x840840`, `0x8407C0`,
-//! `0x8408B0`, `0x840910`) lie outside this module's range and are not ported here.
+//! The endpoint ([`Endpoint`]) is the 0x745C-byte class with the constructor `0x842230` and the vtables `0xBE29D8` at
+//! `+0` and `0xBE2A1C` at `+4` (`0x842CB0` is the adjustor that steps `ecx` back by 4 and jumps to the deleting
+//! destructor `0x842350`). `0x8410D0` creates two of them and stores them at `+0x24` and `+0x28` of another object, the
+//! 0x7450-byte one (constructor `0x840E80`) that the network manager holds at `+0x144`; that one is not modelled here.
+//! The endpoint's layout: 256 slots of [`SLOT_STRIDE`] bytes from `+0x10`, the slot count at `+0x7410`, the handler
+//! object's address at `+0x7414`, the loopback peer at `+0x7424`, the lobby at `+0x7428`, the silence limit at
+//! `+0x742C`, the clock at `+0x743C` and the timed send queue at `+0x7440`.
+//!
+//! The queues hold indexes into the node pool ([`NodePool`]; the exe's globals `0x01176414..0x0117642C`), whose nodes
+//! are [`PacketBuffer`]s. Several functions store a word of their own stack frame that nothing wrote, masked with
+//! [`STALE_WORD_MASK`]; the port takes that word as an argument.
 
 /// The size of one connection slot (`imul eax,eax,0x74` in `0x842410`, `0x8427A0`, `0x842580`; `add edx,0x74` in
 /// `0x8429C0`).
@@ -268,8 +273,8 @@ pub struct RingNode {
     pub free: bool,
 }
 
-/// The transport's thread-safe packet ring: nodes of a fixed block size, a singly linked list of the filled ones, a
-/// critical section at `+0x1C` (the port is single-threaded here and takes no lock). Layout: `+0` head node, `+4` tail
+/// The thread-safe packet ring (the 0x7450-byte object holds one at `+0x7444`): nodes of a fixed block size, a singly
+/// linked list of the filled ones, a critical section at `+0x1C` (the port is single-threaded here and takes no lock). Layout: `+0` head node, `+4` tail
 /// node, `+8` the node array, `+0xC` the data blocks, `+0x10` the number of filled nodes, `+0x14` the block size,
 /// `+0x18` the node count. Nodes are named by index here; the exe holds their addresses.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -281,6 +286,48 @@ pub struct PacketRing {
 }
 
 impl PacketRing {
+    /// `0x843270` (`ecx` = the ring, `eax` = the node count, stack: the block size; `ret 4`): a ring of `count` nodes of
+    /// `size` bytes each with no head and no tail, then the reset `0x843340`. A count of 0 or below gives no node. The
+    /// exe leaves each node's id and length as the allocator's memory held them; they are 0 here, and
+    /// [`PacketRing::store`] writes both before [`PacketRing::pop`] can hand the node out.
+    pub fn new(count: i32, size: u32) -> PacketRing {
+        let nodes = (0..count).map(|_| RingNode { data: vec![0; size as usize], ..RingNode::default() }).collect();
+        let mut ring = PacketRing { head: None, tail: None, nodes, filled: 0 };
+        ring.reset();
+        ring
+    }
+
+    /// `0x843390` (`eax` = the ring; stack: the id, the bytes, the length; `ret 0xC`): appends a packet under the lock.
+    /// With every node filled it overwrites the head node's bytes, length and id and rotates that node to the tail (the
+    /// filled count stays; a full ring of one node ends with no head). Otherwise [`PacketRing::store`] fills a free node
+    /// and the node is linked at the tail. Answers the node written. It answers `None` where the exe goes through a
+    /// null or out-of-range node: a full ring with no head or no tail, and no free node.
+    pub fn push(&mut self, id: u32, bytes: &[u8]) -> Option<usize> {
+        if self.filled == self.nodes.len() as i32 {
+            let node = self.head?;
+            let tail = self.tail?;
+            let n = self.nodes.get_mut(node)?;
+            let take = bytes.len().min(n.data.len());
+            n.data[..take].copy_from_slice(&bytes[..take]);
+            n.len = bytes.len() as u32;
+            n.id = id;
+            self.head = n.next;
+            self.nodes.get_mut(tail)?.next = Some(node);
+            self.tail = Some(node);
+            self.nodes.get_mut(node)?.next = None;
+            return Some(node);
+        }
+        let node = self.store(id, bytes)?;
+        if self.filled == 1 {
+            self.head = Some(node);
+        } else if let Some(t) = self.tail.and_then(|t| self.nodes.get_mut(t)) {
+            t.next = Some(node);
+        }
+        self.tail = Some(node);
+        self.nodes.get_mut(node)?.next = None;
+        Some(node)
+    }
+
     /// `0x843340` (`esi` = the ring): zeroes every data block, marks every node free with no next, and sets the filled
     /// count to 0. Head and tail stay as they are.
     pub fn reset(&mut self) {
@@ -328,5 +375,547 @@ impl PacketRing {
         n.free = false;
         self.filled = self.filled.wrapping_add(1);
         Some(node)
+    }
+}
+
+/// What `0x8427E0` adds to the endpoint's clocks on each call: the float 1.0 at `0x00B9B664`, which nothing writes. The
+/// clocks and the silence limit therefore count calls.
+pub const TICK_STEP: f32 = 1.0;
+
+/// The bits of a stale stack word the exe keeps (`and …, 0xFFFE0000` in `0x843200`, `0x840690`, `0x842610`, `0x842900`
+/// and `0x843060`).
+pub const STALE_WORD_MASK: u32 = 0xFFFE_0000;
+
+/// A queue of pool nodes, by index, `-1` for none (0x1C bytes): `+0` head, `+4` tail, `+8` count, `+0xC`, `+0x10`,
+/// `+0x14`, and at `+0x18` a byte that is 1. A node's `id0` (`+0`) is the next node and its `id1` (`+4`) the previous.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeQueue {
+    pub head: i32,
+    pub tail: i32,
+    pub count: i32,
+    pub f0c: u32,
+    pub f10: u32,
+    pub f14: u32,
+    pub flag: u8,
+}
+
+impl Default for NodeQueue {
+    /// The empty queue `0x842E70`, `0x842610` and `0x843180` set up.
+    fn default() -> Self {
+        NodeQueue { head: -1, tail: -1, count: 0, f0c: 0, f10: 0, f14: 0, flag: 1 }
+    }
+}
+
+/// The pool node `index` names, or `None` for `-1` and for an index outside the pool.
+fn node_at(nodes: &mut [PacketBuffer], index: i32) -> Option<&mut PacketBuffer> {
+    usize::try_from(index).ok().and_then(|i| nodes.get_mut(i))
+}
+
+impl NodeQueue {
+    /// `0x840840` (`edi` = the node, `esi` = the queue): appends `node`. An index outside the pool does nothing (the
+    /// exe's callers only pass pool nodes or ones they took from a queue).
+    pub fn push_back(&mut self, nodes: &mut [PacketBuffer], node: usize) {
+        let tail = self.tail;
+        let Some(n) = nodes.get_mut(node) else { return };
+        n.id1 = tail as u32;
+        if self.count == 0 {
+            self.head = node as i32;
+        } else if let Some(t) = node_at(nodes, tail) {
+            t.id0 = node as u32;
+        }
+        self.tail = node as i32;
+        if let Some(n) = nodes.get_mut(node) {
+            n.id0 = 0xFFFF_FFFF;
+        }
+        self.count = self.count.wrapping_add(1);
+    }
+
+    /// `0x8407C0` (`edi` = the node; the queue is the pool's free queue `[0x01176418]`): puts `node` at the head. The
+    /// function jumps through the SecuROM slot `0x0244F548`, whose native body `0x004B2876` loads the pool base and
+    /// goes on at `0x008407C9`.
+    pub fn push_front(&mut self, nodes: &mut [PacketBuffer], node: usize) {
+        let head = self.head;
+        let Some(n) = nodes.get_mut(node) else { return };
+        n.id0 = head as u32;
+        if self.count == 0 {
+            self.tail = node as i32;
+        } else if let Some(h) = node_at(nodes, head) {
+            h.id1 = node as u32;
+        }
+        self.head = node as i32;
+        if let Some(n) = nodes.get_mut(node) {
+            n.id1 = 0xFFFF_FFFF;
+        }
+        self.count = self.count.wrapping_add(1);
+    }
+
+    /// `0x8408B0` (`ecx` = the queue): takes the head node. `None`, with nothing changed, when the count is 0 or the
+    /// head names no node. When the count reaches 0 only the tail is set to `-1`: the head is the node's next.
+    pub fn pop_front(&mut self, nodes: &mut [PacketBuffer]) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        let node = usize::try_from(self.head).ok()?;
+        self.head = nodes.get(node)?.id0 as i32;
+        self.count = self.count.wrapping_sub(1);
+        if self.count == 0 {
+            self.tail = -1;
+        } else if let Some(h) = node_at(nodes, self.head) {
+            h.id1 = 0xFFFF_FFFF;
+        }
+        let n = nodes.get_mut(node)?;
+        n.id1 = 0xFFFF_FFFF;
+        n.id0 = 0xFFFF_FFFF;
+        Some(node)
+    }
+
+    /// `0x840910` (`ecx` = the queue): takes the tail node, the mirror of [`NodeQueue::pop_front`].
+    pub fn pop_back(&mut self, nodes: &mut [PacketBuffer]) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        let node = usize::try_from(self.tail).ok()?;
+        self.tail = nodes.get(node)?.id1 as i32;
+        self.count = self.count.wrapping_sub(1);
+        if self.count == 0 {
+            self.head = -1;
+        } else if let Some(t) = node_at(nodes, self.tail) {
+            t.id0 = 0xFFFF_FFFF;
+        }
+        let n = nodes.get_mut(node)?;
+        n.id1 = 0xFFFF_FFFF;
+        n.id0 = 0xFFFF_FFFF;
+        Some(node)
+    }
+
+    /// `0x840690` (`esi` = the queue): releases every node to the pool's free queue (head first) and resets the header.
+    /// A queue whose count is 0 is left as it is. `node_word` is the stale stack word each released node gets (see
+    /// [`PacketBuffer::recycle`]).
+    pub fn clear(&mut self, pool: &mut NodePool, node_word: u32) {
+        if self.count == 0 {
+            return;
+        }
+        while let Some(node) = self.pop_front(&mut pool.nodes) {
+            pool.release(node, node_word);
+        }
+        *self = NodeQueue::default();
+    }
+}
+
+/// The pool of packet buffers: the node array `[0x01176414]` (its length is `[0x0117641C]`), the free queue
+/// `[0x01176418]` and each node's data size `[0x01176420]`. The data blocks are one allocation at `[0x0117642C]` in the
+/// exe; here each node's `data` holds its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodePool {
+    pub nodes: Vec<PacketBuffer>,
+    pub free: NodeQueue,
+    pub size: u32,
+}
+
+impl NodePool {
+    /// `0x842E70` (stack: the node count, the data size): `count` reset buffers (`0x842CC0`), each with a block of
+    /// `size` bytes, appended to the free queue in order. A count of 0 or below gives no node. The exe's blocks hold
+    /// what the allocator's memory held, and so does the masked part of each node's `+0x10`; both are 0 here.
+    pub fn new(count: i32, size: u32) -> NodePool {
+        let mut pool = NodePool { nodes: Vec::new(), free: NodeQueue::default(), size };
+        for i in 0..usize::try_from(count).unwrap_or(0) {
+            let mut n = PacketBuffer::default();
+            n.reset();
+            n.data = vec![0; size as usize];
+            pool.nodes.push(n);
+            pool.free.push_back(&mut pool.nodes, i);
+        }
+        pool
+    }
+
+    /// `0x842F90`: frees the blocks, the nodes and the free queue and zeroes the four globals.
+    pub fn shutdown(&mut self) {
+        self.nodes = Vec::new();
+        self.free = NodeQueue::default();
+        self.size = 0;
+    }
+
+    /// `0x843060` (`eax` = the node): recycles `node` and puts it at the head of the free queue. The same instructions
+    /// stand inline in `0x840690`, `0x842610` and `0x842900`.
+    pub fn release(&mut self, node: usize, node_word: u32) {
+        if let Some(n) = self.nodes.get_mut(node) {
+            n.recycle(node_word);
+            self.free.push_front(&mut self.nodes, node);
+        }
+    }
+}
+
+impl PacketBuffer {
+    /// The reset of a node on its way back to the pool (`0x8406AD..0x8406EF`, `0x843063..0x8430A8`): `+0xC` is zeroed,
+    /// `+0x10` takes the masked stale word `node_word`, `+0x14` and `+0x18` are zeroed, both links are `-1`, cursor and
+    /// capacity are zero. The data and the error byte stay. The exe also leaves stale bytes in `+0x15..+0x17`, which
+    /// none of these functions reads.
+    pub fn recycle(&mut self, node_word: u32) {
+        self.f0c = 0;
+        self.f10 = node_word & STALE_WORD_MASK;
+        self.f14 = 0;
+        self.f18 = 0;
+        self.id0 = 0xFFFF_FFFF;
+        self.id1 = 0xFFFF_FFFF;
+        self.pos = 0;
+        self.cap = 0;
+    }
+}
+
+/// The rest of one 0x74-byte connection slot: what [`Slot`] does not hold. The names of the five clocks say when
+/// `0x8427E0` advances each.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlotLink {
+    /// `+0` and `+4`: the peer's address. Bit 16 of the second word marks a loopback slot (`0x842580`).
+    pub address: [u32; 2],
+    /// `+8`.
+    pub f08: u32,
+    /// `+0xC`: how many held nodes `0x8427A0` has taken.
+    pub taken_count: u32,
+    /// `+0x10`: advances while the slot is not open and its state is neither 0 nor 3.
+    pub closed_busy: f32,
+    /// `+0x14`: advances while the slot is open.
+    pub open_time: f32,
+    /// `+0x18`: advances while the slot is not open and its state is 0 or 3.
+    pub closed_idle: f32,
+    /// `+0x1C`: advances while the slot is open.
+    pub open_time2: f32,
+    /// `+0x20`: advances while the slot is open, zeroed by `0x8427A0`; `0x8427E0` times it against the silence limit.
+    pub silence: f32,
+    /// `+0x24`: the nodes `0x8428D0` holds for this slot.
+    pub pending: NodeQueue,
+    /// `+0x40`: the second node queue of the slot.
+    pub held: NodeQueue,
+    /// `+0x64`.
+    pub f64: u32,
+    /// `+0x68`: its low byte is the send byte a packet for this slot carries.
+    pub route: u32,
+    /// `+0x6C`.
+    pub f6c: u32,
+}
+
+impl SlotLink {
+    /// `0x843180` (`ecx` = the slot; the element constructor of the slot array): a fresh slot. Both queues are empty,
+    /// `taken` is 0, and everything else is what `0x843200` leaves; `slot_word` is that function's stale word.
+    pub fn construct(slot_word: u32) -> (Slot, SlotLink) {
+        let link = SlotLink { address: [0, slot_word & STALE_WORD_MASK], ..SlotLink::default() };
+        (Slot::default(), link)
+    }
+}
+
+/// The stale stack words one call hands on: `slot` for the address word `0x843200` leaves, `node` for every node
+/// released on the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StaleWords {
+    pub slot: u32,
+    pub node: u32,
+}
+
+/// The `addss` of the exe: when an operand is a NaN the result is that NaN, quieted, the first operand's before the
+/// second's (an arm64 addition picks a signalling second operand first).
+fn addss(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        quiet(a)
+    } else if b.is_nan() {
+        quiet(b)
+    } else {
+        a + b
+    }
+}
+
+/// A NaN with its quiet bit set, as `addss` and `fld m32` give it; any other value as it is.
+fn quiet(x: f32) -> f32 {
+    if x.is_nan() {
+        f32::from_bits(x.to_bits() | 0x0040_0000)
+    } else {
+        x
+    }
+}
+
+/// The endpoint: the fields the ported methods read and write. `table.slots.len()` is the slot count at `+0x7410`;
+/// `links` holds the rest of each slot and may be longer than the table, as the exe's 256 slots are all there whatever
+/// the count. A function that writes a slot past the table writes its link only.
+///
+/// The handler object at `[+0x7414]` is reached through the closures the methods take; its virtual calls get `context`
+/// (`+8`), the endpoint and a slot index.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Endpoint {
+    pub table: Transport,
+    pub links: Vec<SlotLink>,
+    /// `+8`.
+    pub context: u32,
+    /// `+0xC`: 0 or 1; with 0 every packet is sent with send byte 1.
+    pub role: u32,
+    /// `+0x7424`: the other endpoint of the process, 0 for none.
+    pub peer: u32,
+    /// `+0x7428`: the lobby object `0x846010` sends through.
+    pub lobby: u32,
+    /// `+0x742C`: the silence limit of an open slot; 0 or below for none.
+    pub silence_limit: f32,
+    /// `+0x743C`: the clock.
+    pub now: f32,
+    /// `+0x7440`: the timed send queue.
+    pub queue: NodeQueue,
+}
+
+impl Endpoint {
+    /// `0x843200` (`edi` = slot `index`): resets the slot. The address becomes `(0, words.slot & 0xFFFE_0000)`: the
+    /// exe reads the second word from its own frame before anything wrote it. `+8`, `+0xC`, the five clocks, `open`,
+    /// `state`, `substate` and `+0x64..+0x6C` are zeroed and both queues cleared (`pending` first). `taken` stays.
+    pub fn reset_slot(&mut self, index: usize, pool: &mut NodePool, words: StaleWords) {
+        if let Some(s) = self.table.slots.get_mut(index) {
+            s.open = 0;
+            s.state = 0;
+            s.substate = 0;
+        }
+        let Some(l) = self.links.get_mut(index) else { return };
+        l.address = [0, words.slot & STALE_WORD_MASK];
+        l.f08 = 0;
+        l.taken_count = 0;
+        l.closed_busy = 0.0;
+        l.open_time = 0.0;
+        l.closed_idle = 0.0;
+        l.open_time2 = 0.0;
+        l.silence = 0.0;
+        l.pending.clear(pool, words.node);
+        l.held.clear(pool, words.node);
+        l.f64 = 0;
+        l.route = 0;
+        l.f6c = 0;
+    }
+
+    /// `0x8431E0` (`ecx` = slot `index`; the element destructor of the slot array): `0x843200`, then clears `held` and
+    /// `pending` again.
+    pub fn destroy_slot(&mut self, index: usize, pool: &mut NodePool, words: StaleWords) {
+        self.reset_slot(index, pool, words);
+        let Some(l) = self.links.get_mut(index) else { return };
+        l.held.clear(pool, words.node);
+        l.pending.clear(pool, words.node);
+    }
+
+    /// `0x842540` (`esi` = the endpoint): for every open slot of the table, in order, the handler's virtual `+8`
+    /// (`closed(context, index)`) and then `0x843200`. The function jumps through the SecuROM slot `0x02450148`, whose
+    /// native body `0x005347A1` goes on at `0x0084254A`.
+    pub fn close_open_slots(&mut self, pool: &mut NodePool, words: StaleWords, mut closed: impl FnMut(u32, u32)) {
+        for i in 0..self.table.slots.len() {
+            if self.table.slots[i].open != 0 {
+                closed(self.context, i as u32);
+                self.reset_slot(i, pool, words);
+            }
+        }
+    }
+
+    /// `0x842370` (`edi` = the endpoint): the destructor's body. Closes the open slots (`0x842540`), clears the send
+    /// queue, removes `listener` (the endpoint's `+4`) from the listener array when `listening` (the byte
+    /// `[0x01176347]`), zeroes `context`, the slot count, `peer` and `lobby`, clears the send queue again, then runs
+    /// `0x8431E0` on every slot from the last to the first. The exe also points `+0x7414` back at its own handler at
+    /// `+0x7418` and stores the base vtables; the port holds neither.
+    pub fn teardown(
+        &mut self,
+        pool: &mut NodePool,
+        listeners: &mut ListenerSet,
+        listener: Option<u32>,
+        words: StaleWords,
+        closed: impl FnMut(u32, u32),
+    ) {
+        self.close_open_slots(pool, words, closed);
+        self.queue.clear(pool, words.node);
+        if let Some(handle) = listener {
+            listeners.remove(handle);
+        }
+        self.context = 0;
+        self.table.slots.clear();
+        self.peer = 0;
+        self.lobby = 0;
+        self.queue.clear(pool, words.node);
+        for i in (0..self.links.len()).rev() {
+            self.destroy_slot(i, pool, words);
+        }
+    }
+
+    /// Writes the fields `0x8424B0` and `0x842A00` give a slot they open, after `0x843200`.
+    fn set_open(&mut self, index: usize, address: [u32; 2], route: u32, f6c: u32) {
+        if let Some(s) = self.table.slots.get_mut(index) {
+            s.open = 1;
+            s.state = 3;
+            s.substate = 0;
+        }
+        if let Some(l) = self.links.get_mut(index) {
+            l.address = address;
+            l.route = route;
+            l.f6c = f6c;
+        }
+    }
+
+    /// `0x8424B0` (`esi` = the endpoint; stack: the address, the route word; `ret 8`): resets slot 0 and opens it for
+    /// `address` (state 3, substate 0, `+0x68` and `+0x6C` both `route`), then calls the handler's virtual `+4`
+    /// (`opened(context, 0)`).
+    pub fn open_first(
+        &mut self,
+        address: [u32; 2],
+        route: u32,
+        pool: &mut NodePool,
+        words: StaleWords,
+        opened: impl FnOnce(u32, u32),
+    ) {
+        self.reset_slot(0, pool, words);
+        self.set_open(0, address, route, route);
+        opened(self.context, 0);
+    }
+
+    /// `0x842A00` (`esi` = the endpoint; stack: the address, the route word; `ret 8`): opens the first claimable slot
+    /// (`0x8429C0`) the same way, with its index at `+0x6C`, and answers `true`; `false` when there is none.
+    pub fn claim(
+        &mut self,
+        address: [u32; 2],
+        route: u32,
+        pool: &mut NodePool,
+        words: StaleWords,
+        opened: impl FnOnce(u32, u32),
+    ) -> bool {
+        let index = self.table.first_claimable_slot();
+        if index == 0xFFFF_FFFF {
+            return false;
+        }
+        self.reset_slot(index as usize, pool, words);
+        self.set_open(index as usize, address, route, index);
+        opened(self.context, index);
+        true
+    }
+
+    /// `0x8427A0` (`ecx` = the endpoint, stack: the index; `ret 4`): when slot `index` is open, takes the head node of
+    /// its `pending` queue; a node taken raises `taken_count` and zeroes `silence`. Answers the node.
+    pub fn take_pending(&mut self, index: u32, pool: &mut NodePool) -> Option<usize> {
+        let i = index as usize;
+        if self.table.slots.get(i).is_none_or(|s| s.open == 0) {
+            return None;
+        }
+        let l = self.links.get_mut(i)?;
+        let node = l.pending.pop_front(&mut pool.nodes)?;
+        l.taken_count = l.taken_count.wrapping_add(1);
+        l.silence = 0.0;
+        Some(node)
+    }
+
+    /// `0x8428D0` (`ecx` = the endpoint, `eax` = the index, stack: the node; `ret 4`): when the endpoint's own virtual
+    /// `+8` (`ask(index)`) answers true, appends `node` to slot `index`'s `pending` queue. Otherwise the node stays
+    /// where it is: in no queue.
+    pub fn hold(&mut self, index: u32, node: usize, pool: &mut NodePool, ask: impl FnOnce(u32) -> bool) {
+        if !ask(index) {
+            return;
+        }
+        if let Some(l) = self.links.get_mut(index as usize) {
+            l.pending.push_back(&mut pool.nodes, node);
+        }
+    }
+
+    /// `0x842580` (`ecx` = the endpoint; stack: the node, the slot index; `ret 8`): when the slot is open, stamps the
+    /// node with the slot's address, send byte (`+0x68`) and the clock, queues it and runs the send pump `0x842610`.
+    /// A loopback slot (bit 16 of the address's second word) of an endpoint with a peer hands the node to the peer in
+    /// place of this send queue: `to_peer(self.peer, index, node, pool)` stands for the peer's `0x8428D0`
+    /// ([`Endpoint::hold`]). A closed slot leaves the node untouched.
+    pub fn submit(
+        &mut self,
+        node: usize,
+        index: u32,
+        pool: &mut NodePool,
+        node_word: u32,
+        to_peer: impl FnOnce(u32, u32, usize, &mut NodePool),
+        send: impl FnMut(u32, u32, &[u8], i32),
+    ) {
+        let i = index as usize;
+        if self.table.slots.get(i).is_none_or(|s| s.open == 0) {
+            return;
+        }
+        let Some(l) = self.links.get(i) else { return };
+        let (address, route) = (l.address, l.route);
+        let now = quiet(self.now);
+        let Some(n) = pool.nodes.get_mut(node) else { return };
+        n.f18 = now.to_bits();
+        n.f0c = address[0];
+        n.f10 = address[1];
+        n.f14 = route as u8;
+        if (address[1] >> 16) & 1 != 0 && self.peer != 0 {
+            to_peer(self.peer, index, node, pool);
+        } else {
+            self.queue.push_back(&mut pool.nodes, node);
+        }
+        self.flush(pool, node_word, send);
+    }
+
+    /// `0x842610` (stack: the endpoint; `ret 4`): the send pump. Takes the send queue's nodes from the head. A node
+    /// whose time (`+0x18`) is above the clock is set aside (an unordered compare counts as due); any other is sent
+    /// through `0x846010` (`send(lobby, send byte, data, length)`: the send byte is 1 when `role` is 0, else the node's
+    /// `+0x14`, and 0 sends nothing; the length is the i16 at `+0xA`) and released. The nodes set aside go back in
+    /// their order.
+    pub fn flush(&mut self, pool: &mut NodePool, node_word: u32, mut send: impl FnMut(u32, u32, &[u8], i32)) {
+        let mut later = NodeQueue::default();
+        while let Some(node) = self.queue.pop_front(&mut pool.nodes) {
+            let Some(n) = pool.nodes.get(node) else { break };
+            if f32::from_bits(n.f18) > self.now {
+                later.push_back(&mut pool.nodes, node);
+                continue;
+            }
+            let byte = if self.role == 0 { 1 } else { u32::from(n.f14) };
+            if byte != 0 {
+                send(self.lobby, byte, &n.data, i32::from(n.cap as i16));
+            }
+            pool.release(node, node_word);
+        }
+        while let Some(node) = later.pop_front(&mut pool.nodes) {
+            self.queue.push_back(&mut pool.nodes, node);
+        }
+        later.clear(pool, node_word);
+    }
+
+    /// `0x8427E0` (`edi` = the endpoint): one step. Adds [`TICK_STEP`] to the clock, then to the clocks [`SlotLink`]
+    /// names on each slot of the table; an open, taken slot whose `silence` is above a positive limit gets the handler's
+    /// virtual `+0x10` (`silent(context, index)`) and `substate` 2. Ends with the send pump.
+    pub fn tick(
+        &mut self,
+        pool: &mut NodePool,
+        node_word: u32,
+        mut silent: impl FnMut(u32, u32),
+        send: impl FnMut(u32, u32, &[u8], i32),
+    ) {
+        self.now = addss(self.now, TICK_STEP);
+        for (i, (s, l)) in self.table.slots.iter_mut().zip(self.links.iter_mut()).enumerate() {
+            if s.open != 0 {
+                l.open_time = addss(l.open_time, TICK_STEP);
+                l.open_time2 = addss(l.open_time2, TICK_STEP);
+                l.silence = addss(l.silence, TICK_STEP);
+            } else if s.state == 3 || s.state == 0 {
+                l.closed_idle = addss(l.closed_idle, TICK_STEP);
+            } else {
+                l.closed_busy = addss(l.closed_busy, TICK_STEP);
+            }
+            if s.taken != 0 && s.open != 0 && self.silence_limit > 0.0 && l.silence > self.silence_limit {
+                silent(self.context, i as u32);
+                s.substate = 2;
+            }
+        }
+        self.flush(pool, node_word, send);
+    }
+
+    /// `0x842900` (`ecx` = the endpoint's `+4`): releases one waiting node: of the first open slot that has one, the
+    /// head of `pending` or else the tail of `held`; with none, the tail of the send queue. Answers whether it did.
+    pub fn drop_one(&mut self, pool: &mut NodePool, node_word: u32) -> bool {
+        for (s, l) in self.table.slots.iter().zip(self.links.iter_mut()) {
+            if s.open == 0 {
+                continue;
+            }
+            let node = l.pending.pop_front(&mut pool.nodes).or_else(|| l.held.pop_back(&mut pool.nodes));
+            if let Some(node) = node {
+                pool.release(node, node_word);
+                return true;
+            }
+        }
+        match self.queue.pop_back(&mut pool.nodes) {
+            Some(node) => {
+                pool.release(node, node_word);
+                true
+            }
+            None => false,
+        }
     }
 }
