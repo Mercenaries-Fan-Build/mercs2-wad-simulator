@@ -1,0 +1,41 @@
+# 0x4F01E0 Chatter::mission_index (post.rs), the slot [0x245F3FC] = 0x5A0F90 (poked with the dump's value). ecx = the
+# mission's name, one stack word: the manager (ret 4). The index of missions: values at +0xEF81, keys at +0xF004 (0x80
+# slots), the number of keys at +0xEF7C, the number of missions at +0xF244, their states at +0xF204. A new name goes in
+# through 0x57FD50. Branches: name 0, a known name, a new one (at its home and probed past a taken slot), the last free
+# index, 64 named, past 64.
+name: fn_004f01e0
+function: 0x004f01e0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245F3FC, bytes: "900f5a00"}
+args:
+  - {name: mgr, kind: int, default: 0x014BAF08, edges: none, min: 0x014BAF08, max: 0x014BAF08}
+  - {name: mission, kind: int, reg: ecx, min: 0, max: 0x200, default: 5, edges: none}
+  - name: m
+    kind: global
+    address: 0x014C9E84
+    size: 0x2CC
+    fields:
+      - {name: held, offset: 0x000, kind: int, min: 0, max: 9, default: 2, edges: none}
+      - {name: v5, offset: 0x00A, kind: u8, min: 0, max: 63, default: 1, edges: bounded}
+      - {name: v6, offset: 0x00B, kind: u8, min: 0, max: 63, default: 0, edges: bounded}
+      - {name: k5, offset: 0x09C, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: k6, offset: 0x0A0, kind: int, min: 0x85, max: 0x85, default: 0x85, edges: none}
+      - {name: s0, offset: 0x288, kind: int, min: 0, max: 0, default: 0x01020100, edges: none}
+      - {name: count, offset: 0x2C8, kind: u8, min: 0, max: 0x41, default: 2, edges: bounded}
+capture: [eax, "mem:0x014C9E84:0x2CC"]
+cases:
+  - {mission: 0}
+  - {mission: 5}
+  - {mission: 0x85}
+  - {mission: 9}
+  - {mission: 0x105}
+  - {mission: 0x7F}
+  - {mission: 9, m: {count: 0}}
+  - {mission: 9, m: {count: 0x3F}}
+  - {mission: 9, m: {count: 0x40}}
+  - {mission: 9, m: {count: 0x41}}
+  - {mission: 9, m: {count: 0x7F}}
+generate: {seed: 72, count: 30, edges: false}
