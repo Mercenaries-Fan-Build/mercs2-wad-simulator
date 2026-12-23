@@ -36,15 +36,16 @@ cases:
   - {rung: 2, tex: {width: 1024, height: 512, levels: 11, resident: 3, handle: 5, bytes: 99, format: 0x31545844, m0: 0x7FC, m1: 0x7FE, m2: 0x7FF, m3: 0x7F8}}
   - {rung: 3, tex: {width: 1024, height: 512, levels: 11, resident: 3, handle: 5, bytes: 99, format: 0x35545844, m0: 0x7FC, m1: 0x7FE, m2: 0x7FF, m3: 0x7F8}}
   # a side that shifts to 0 is held at 1
-  - {rung: 0, tex: {width: 256, height: 2, levels: 9, format: 0x15, m1: 0x100}}
-  - {rung: 0, tex: {width: 2, height: 256, levels: 9, format: 0x15, m1: 0x100}}
+  - {rung: 0, tex: {width: 256, height: 2, levels: 9, format: 0x15, m0: 0x100}}
+  - {rung: 0, tex: {width: 2, height: 256, levels: 9, format: 0x15, m0: 0x100}}
+  - {rung: 0, tex: {width: 256, height: 2, levels: 9, format: 0x15, m0: 0x4}}
   # no bit below the level count: first = -1
-  - {rung: 0, tex: {width: 64, height: 64, levels: 7, format: 0x31545844, m1: 0}}
-  - {rung: 0, tex: {width: 64, height: 64, levels: 3, format: 0x31545844, m1: 0xFFF8}}
+  - {rung: 0, tex: {width: 64, height: 64, levels: 7, format: 0x31545844, m0: 0}}
+  - {rung: 0, tex: {width: 64, height: 64, levels: 3, format: 0x31545844, m0: 0xFFF8}}
   # level count 0 and negative: the scan does not run
-  - {rung: 0, tex: {width: 64, height: 64, levels: 0, format: 0x31545844, m1: 0xFFFF}}
-  - {rung: 0, tex: {width: 64, height: 64, levels: 0xFFFF, format: 0x31545844, m1: 0xFFFF}}
-  # more levels than mask bits, and past 32 where the shift count wraps
-  - {rung: 0, tex: {width: 0xFFFF, height: 0xFFFF, levels: 20, format: 0x1C, m1: 0x8000}}
-  - {rung: 0, tex: {width: 0xFFFF, height: 0xFFFF, levels: 40, format: 0x1C, m1: 0}}
-  - {rung: 1, tex: {width: 0xFFFF, height: 1, levels: 1, format: 0, m2: 1}}
+  - {rung: 0, tex: {width: 64, height: 64, levels: 0, format: 0x31545844, m0: 0xFFFF}}
+  - {rung: 0, tex: {width: 64, height: 64, levels: 0xFFFF, format: 0x31545844, m0: 0xFFFF}}
+  # mask bit 15; more levels than mask bits, and past 32 where the shift count wraps
+  - {rung: 0, tex: {width: 0xFFFF, height: 0xFFFF, levels: 20, format: 0x1C, m0: 0x8000}}
+  - {rung: 0, tex: {width: 0xFFFF, height: 0xFFFF, levels: 40, format: 0x1C, m0: 0}}
+  - {rung: 1, tex: {width: 0xFFFF, height: 1, levels: 1, format: 0, m1: 1}}
