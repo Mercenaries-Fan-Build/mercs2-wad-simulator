@@ -359,7 +359,7 @@ fn fn_006c8a20_reset() {
     // outputs: 0 +0x144, 1 +0x158.., 2 +0x1B8.., 3 +0xF189, 4 +0xF18A, 5 +0xDA64, 6 +0xF125, 7 calls
     for c in ok {
         let memsets = calls(&c.outputs[7], &[&[0, 0, 0]]);
-        for (dst, len) in [(0xF0E5, 0x40), (0x178, 0x40), (0xDA65, 0x1680)] {
+        for (dst, len) in [(0x78, 0xCC), (0xF0E5, 0x40), (0x178, 0x40), (0xDA65, 0x1680)] {
             let m = memsets.iter().find(|m| m.words[0] == MANAGER + dst).expect("the reset clears the field");
             assert_eq!((m.words[1], m.words[2]), (0, len), "case {} memset at +{dst:#x}", c.index);
         }
@@ -369,6 +369,7 @@ fn fn_006c8a20_reset() {
         s.lobby.field_da64 = c.inputs[5][0];
         s.lobby.field_f125 = c.inputs[6][0];
         s.lobby.block_da65.fill(0xAA);
+        s.lobby.record_78.fill(0xAA);
         if word(&c.inputs[1], 0) != 0 {
             s.connection = Some(Connection { mode: 1, up: true, state: 2 });
         }
@@ -383,6 +384,7 @@ fn fn_006c8a20_reset() {
         assert_eq!(s.lobby.field_f125, c.outputs[6][0], "case {} +0xF125", c.index);
         assert!(s.player2_name.is_empty(), "case {} player 2's name", c.index);
         assert!(s.lobby.block_da65.iter().all(|b| *b == 0), "case {} +0xDA65", c.index);
+        assert!(s.lobby.record_78.iter().all(|b| *b == 0), "case {} +0x78", c.index);
         assert!(s.lobby.name_178.iter().all(|b| *b == 0), "case {} +0x178", c.index);
         // +0x158..+0x1B8 as the exe leaves it, except the memset'd name (a recording stub in the exe's run)
         let (m, m2) = regions_from(&c.inputs[2], &c.inputs[3], &s);
