@@ -473,6 +473,40 @@ fn proximity_paths() {
     assert_eq!(polls(&sh, "nowhere"), 3);
 }
 
+/// The objects' path: `<` is strictly within (`0x5F36DD`), an object at the distance has left for `>` (`0x5F334F`), and
+/// `flat` leaves the height out of both loops.
+#[test]
+fn objects_are_measured_strictly_and_flat_drops_the_height() {
+    let (sh, _, places) = support::placed_host();
+    place(&places, A, 0.0, 0.0);
+    place(&places, B, 3.0, 4.0);
+    sh.exec(
+        r#"
+        near, flat, gone, flat_gone = 0, 0, 0, 0
+        local function count(name) return function() _G[name] = _G[name] + 1 end end
+        Event.CreatePersistent(Event.ObjectProximity, { B, A, "<", 5 }, count("near"))
+        Event.CreatePersistent(Event.ObjectProximity, { B, A, "<", 6, false, true }, count("flat"))
+        Event.CreatePersistent(Event.ObjectProximity, { B, A, ">", 6 }, count("gone"))
+        Event.CreatePersistent(Event.ObjectProximity, { B, A, ">", 7, false, true }, count("flat_gone"))
+        "#,
+        "register",
+    )
+    .expect("registers");
+    assert_eq!(polls(&sh, "near"), 0, "at the distance is not within");
+    places.borrow_mut().insert(B, [3.0, 40.0, 4.0]);
+    assert_eq!(polls(&sh, "flat"), 3, "40 m above, height left out");
+    assert_eq!(polls(&sh, "near"), 0, "40 m above, height counted");
+    place(&places, B, 1.0, 0.0);
+    assert_eq!((polls(&sh, "gone"), polls(&sh, "flat_gone")), (0, 0), "within");
+    places.borrow_mut().insert(B, [1.0, 40.0, 0.0]);
+    assert_eq!(polls(&sh, "flat_gone"), 0, "40 m above has not left a flat distance");
+    place(&places, B, 1.0, 0.0);
+    polls(&sh, "gone");
+    let before = sh.eval::<i64>("return gone").expect("count");
+    place(&places, B, 0.0, 6.0);
+    assert_eq!((polls(&sh, "gone"), before), (1, 2), "once for each climb before, once at exactly the distance");
+}
+
 /// `resident/mrxtaskobjectiveaction.lua`: the shipped `Activated` registers `{0, self._uTgtObjFilter}`, and the fire
 /// hands `_TargetActioned` the actioner and the object (`0x5F4800`), which takes that target out of the set.
 #[test]
