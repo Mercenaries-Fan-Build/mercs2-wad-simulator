@@ -144,8 +144,9 @@ fn fn_007265b0_remove_anim_group() {
         let g_addr = [word(sent, 20), word(gs[0], 20), word(gs[1], 20)];
         let name = spec_name(word(namev, 0));
         let actor = empty_actor();
+        let listed_groups: Vec<AnimGroup> = gs.iter().map(|g| AnimGroup { name: spec_name(word(g, 4)), anims: vec![] }).collect();
         let mut rt = FxActorRuntime::new(&actor);
-        rt.added_groups = gs.iter().map(|g| AnimGroup { name: spec_name(word(g, 4)), anims: vec![] }).collect();
+        rt.added_groups = listed_groups.iter().collect();
         rt.instances = if listed { vec![0, 1, 2] } else { vec![] };
         let mut insts: Vec<FxActorInstance> = (0..3)
             .map(|k| {
@@ -249,9 +250,10 @@ fn fn_00726430_add_anim_group() {
             groups_v.push(AnimGroup { name: spec_name(word(groups, 4 + 0x14 * i)), anims: vec![] });
         }
         let actor = Actor { groups: groups_v, ..empty_actor() };
-        let mut rt = FxActorRuntime::new(&actor);
-        rt.added_groups = vec![AnimGroup { name: spec_name(word(g0, 4)), anims: vec![] }, AnimGroup { name: spec_name(word(g1, 4)), anims: vec![] }];
+        let listed_groups = [AnimGroup { name: spec_name(word(g0, 4)), anims: vec![] }, AnimGroup { name: spec_name(word(g1, 4)), anims: vec![] }];
         let group = AnimGroup { name: spec_name(word(set, 0x10)), anims: vec![] };
+        let mut rt = FxActorRuntime::new(&actor);
+        rt.added_groups = listed_groups.iter().collect();
         let got = rt.add_anim_group(&group);
 
         let out = |i: usize| &c.outputs[i];
