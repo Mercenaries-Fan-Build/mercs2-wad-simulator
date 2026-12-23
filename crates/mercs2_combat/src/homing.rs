@@ -5,8 +5,8 @@
 //!   evaluate lock geometry (angle/distance), advance the per-weapon lock timer, and emit
 //!   `HomingLockStart` (acquire, state 2) / `HomingLockUpdate` (hold, state 3) / `HomingLockClear`
 //!   (lost, state 1) — the exact `local_44 ∈ {1,2,3}` selector.
-//! - **Launch** `FUN_0052d120` → [`launch_missile`]: an error. The guided missile's spawn path and its
-//!   speed are unread (see the function).
+//! - **Launch** `FUN_0052d120` → [`launch_missile`]: an error. The exe adds the spawned round's homing row
+//!   there (see the function).
 //! - **The missile in flight** `FUN_0052cbb0` → [`step_missile`], on a [`RuntimeHomingProjectile`] row
 //!   (`0x017BF6F8`): it turns the round's own frame toward the aim point ([`aim_point`], `FUN_0052eab0`).
 //!   The round's flight is the projectile pass's; the step has no velocity operand.
@@ -133,15 +133,15 @@ pub fn homing_lock_system(world: &mut World, dt: f32, bus: &mut EventBus) {
     }
 }
 
-/// Launch a guided missile from a homing [`WeaponStatsStandIn`] that is `Locked` — the `FUN_0052d120` path:
-/// an error, because what the exe launches is unread. `FUN_0052D120` inserts a record into pool
-/// `0x017BF710` through `FUN_0064A600` and writes no speed; the missile's spawn path is not found, and
-/// its speed is INFERRED to be a RuntimeProjectile `+0x84` from ControllerVelocity (`FUN_0052CB50` walks
-/// the RuntimeProjectile container `0x017BED48`). Called from [`crate::firing::weapon_firing_system`].
+/// Launch a guided missile from a homing [`WeaponStatsStandIn`] that is `Locked`: an error. In the exe the fire
+/// path `FUN_0051E550` spawns an ordinary round and then calls `FUN_0052D120(owner, weapon, round)`
+/// (`0x0051EA0E`), which builds the round's [`RuntimeHomingProjectile`] row: `FUN_0052CB50` default-builds it
+/// (it only sets the two handles), `FUN_0052D120` fills it and inserts it into pool `0x017BF710`. Called from
+/// [`crate::firing::weapon_firing_system`].
 pub fn launch_missile(_world: &mut World, _bus: &mut EventBus, weapon: Entity) -> Result<(), String> {
     Err(format!(
-        "weapon {weapon:?}: the guided launch FUN_0052D120 is not ported (its spawn path, the pool 0x017BF710 insert \
-         via FUN_0064A600, and the missile's speed, INFERRED RuntimeProjectile +0x84 from ControllerVelocity, are unread)"
+        "weapon {weapon:?}: no guided launch here; the exe's FUN_0052D120 adds the spawned round's \
+         RuntimeHomingProjectile row to pool 0x017BF710"
     ))
 }
 
