@@ -137,8 +137,11 @@ args:
     address: 0x0117604C
     size: 4
     fields: [{name: v, offset: 0, kind: int, default: 3, min: 3, max: 3, edges: none}]
-capture: ["out:mgr", calls]
+capture: ["out:mgr", calls, "out:bad", "out:junk", "out:g0", "out:g1", "out:g2"]
 cases:
+  # No good save at all (an empty list), and a newest save that wins on the high dword with the smaller low one.
+  - {mgr: {newest: 1, sname: 0}, g0: {ok: 0}, g1: {ok: 0}, g2: {ok: 0}}
+  - {mgr: {newest: 1, sname: 65}, g0: {lo: 1, hi: 1}, g1: {lo: 2, hi: 0}}
   - {mgr: {newest: 0, sname: 65, n00: 1, n01: 2, n03: 3, n04: 4, n07: 5, n08: 6, n09: 7, n10: 8, n13: 9, n17: 10, n19: 11, n23: 12}}
   - {mgr: {newest: 1, sname: 0, n02: 1, n05: 2, n11: 3, n22: 4}}
 generate: {seed: 12, count: 1, edges: false}
