@@ -1,0 +1,25 @@
+name: RuntimeSpawner::post_released, FUN_004E2C10, the rider lookup finds slot 2 and 0x535A30 answers an entrance
+function: 0x004e2c10
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: edi = the spawner. [+0x50] == 0 -> return. 0x4E2C2B: 0x648D80(esi=0xDF8458, eax=-1, [esp]=handle; ret 4) -> idx; idx < 0 -> return
+# (004e2c10_noseat.yaml). seat = [[0xDF844C] + [[0xDF846C] + idx*4]*4]; 0 -> return. 0x4E2C4A: 0x535A30(seat) (cdecl) -> entrance; 0 -> return
+# (004e2c10_noentrance.yaml). Else the record at esp+8: the three words of 0x11766F0 (0 in the image), 4, [+0x50], entrance, 0, 0, byte 0, byte 0; 0x4239F0(esi =
+# record); [+0x50] = 0. The record is 0x22 bytes; what follows it is stack.
+# Cases: handle 0 (explicit), every table word 0 (explicit: seat 0); the draws give seats in -3..6.
+stubs:
+  - {name: slot, convention: stdcall, args: [{name: handle}, {name: base, reg: esi}, {name: start, reg: eax}], returns: 2, at: 0x00648D80}
+  - {name: entrance, convention: cdecl, args: [{name: seat}], returns: 0x00ABC123, at: 0x00535A30}
+  - {name: post, convention: cdecl, args: [{name: record, reg: esi, bytes: 34}], returns: 0, at: 0x004239F0}
+args:
+  - {name: edi, kind: inout, size: 0x94, reg: edi, fields: [{name: handle, offset: 0x50, kind: int, default: 0x10001}]}
+  - {name: t1p, kind: global, address: 0x00DF846C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: t1}]}
+  - {name: t2p, kind: global, address: 0x00DF844C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: t2}]}
+  - {name: t1, kind: heap, size: 16, fields: [{name: s2, offset: 8, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: t2, kind: heap, size: 16, fields: [{name: a, offset: 0, kind: int, min: -3, max: 6, edges: bounded}, {name: b, offset: 4, kind: int, min: -3, max: 6, edges: bounded}, {name: c, offset: 8, kind: int, min: -3, max: 6, edges: bounded}, {name: d, offset: 12, kind: int, min: -3, max: 6, edges: bounded}]}
+capture: ["out:edi", calls]
+cases:
+  - {edi: {handle: 0}}
+  - {t2: {a: 0, b: 0, c: 0, d: 0}}
+generate: {seed: 51, count: 60, edges: true}
