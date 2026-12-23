@@ -58,6 +58,7 @@ args:
       {name: w15, offset: 0x94, kind: f32, min: 0, max: 1, edges: none}]}
 capture: ["out:rg", xmm0_lo32]
 cases:
+  - {rg: {sum: 0.25, head: 1}}
   - {rg: {head: 5, tail: 5, count: 2, full: 0}}
   - {rg: {dirty: 0, head: 3, tail: 9, count: 7, full: 0}}
   - {rg: {head: 0, tail: 0, count: 0, full: 0}}
