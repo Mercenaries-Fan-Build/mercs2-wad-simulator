@@ -240,6 +240,7 @@ fn fn_006c7000_link_free_list() {
             assert_eq!(rec.flag_18, out[0x18], "case {} record {i} +0x18", c.index);
             assert_eq!(rec.field_20, word(out, 0x20), "case {} record {i} +0x20", c.index);
             assert_eq!(rec.flag_24, out[0x24], "case {} record {i} +0x24", c.index);
+            assert_eq!(rec.priority_bits, word(out, 0x1C), "case {} record {i} +0x1C", c.index);
             // the bytes the port does not model stay as they were in the exe
             for k in [0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27] {
                 assert_eq!(out[k], pool_in[at + k], "case {} record {i} byte {k:#x} untouched", c.index);
@@ -305,6 +306,7 @@ fn fn_006c66f0_take_record() {
                 assert_eq!(cache.pool[0].flag_18, out[0x18], "case {} +0x18", c.index);
                 assert_eq!(cache.pool[0].field_20, word(out, 0x20), "case {} +0x20", c.index);
                 assert_eq!(cache.pool[0].flag_24, out[0x24], "case {} +0x24", c.index);
+                assert_eq!(cache.pool[0].priority_bits, word(out, 0x1C), "case {} +0x1C", c.index);
                 if word(pool_in, 4) != 0 {
                     chained += 1;
                 }
@@ -407,6 +409,7 @@ fn fn_006c6eb0_reset() {
             assert_eq!(rec.key, word(out, 0), "case {} record {i} key", c.index);
             assert_eq!(rec.inventory[0], link_of(word(out, 4), base), "case {} record {i} link", c.index);
             assert_eq!(rec.inventory[1], word(out, 8), "case {} record {i} body", c.index);
+            assert_eq!(rec.priority_bits, word(out, 0x1C), "case {} record {i} +0x1C", c.index);
         }
     }
 }
@@ -617,6 +620,8 @@ fn assert_table(case: u32, t: &NetStateTable, out: &[u8], shift: usize) {
         assert_eq!(s.flags, u16::from_le_bytes([out[at(o + 0xA)], out[at(o + 0xB)]]), "case {case} slot {k} flags");
         assert_eq!(s.flags_12, u16::from_le_bytes([out[at(o + 0x12)], out[at(o + 0x13)]]), "case {case} slot {k} +0x12");
         assert_eq!(s.flags_14, out[at(o + 0x14)], "case {case} slot {k} +0x14");
+        assert_eq!(s.incoming_key, word(out, at(o + 0xC)), "case {case} slot {k} +0xC");
+        assert_eq!(s.incoming_id, u16::from_le_bytes([out[at(o + 0x10)], out[at(o + 0x11)]]), "case {case} slot {k} +0x10");
     }
     assert_eq!(t.block, out[at(0x54B0)..at(0x54B0) + 0x80], "case {case} +0x54B0 block");
     for (k, q) in t.quad.iter().enumerate() {
@@ -1022,6 +1027,9 @@ fn assert_queue(case: u32, q: &EventQueue, out: &[u8], shift: usize, with_id: bo
         assert_eq!(e.payload[..], out[at(o + 4)..at(o + 4) + PAYLOAD_BYTES], "case {case} entry {i} record");
         assert_eq!(e.flags_80, out.get(at(o + 0x80)).copied().unwrap_or(0), "case {case} entry {i} +0x80");
         assert_eq!(e.flags_84, out.get(at(o + 0x84)).copied().unwrap_or(0), "case {case} entry {i} +0x84");
+        // the incoming half, zero where the capture ends before it, as `queue_from` loads it
+        let half: [u8; PAYLOAD_BYTES] = std::array::from_fn(|k| out.get(at(o + 0x44) + k).copied().unwrap_or(0));
+        assert_eq!(e.incoming(), half, "case {case} entry {i} incoming half");
     }
     if with_id {
         assert_eq!(q.mask_id as u32, word(out, at(0x11018)), "case {case} +0x11018");
@@ -1544,7 +1552,12 @@ fn two_records(b: &[u8], base: u32) -> Vec<PoolRecord> {
     (0..b.len() / 0x28)
         .map(|i| {
             let r = &b[i * 0x28..(i + 1) * 0x28];
-            PoolRecord { key: word(r, 0), inventory: [link_of(word(r, 4), base), 0, 0, 0, 0], ..PoolRecord::default() }
+            PoolRecord {
+                key: word(r, 0),
+                inventory: [link_of(word(r, 4), base), 0, 0, 0, 0],
+                priority_bits: word(r, 0x1C),
+                ..PoolRecord::default()
+            }
         })
         .collect()
 }
