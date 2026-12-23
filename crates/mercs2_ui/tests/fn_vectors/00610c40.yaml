@@ -1,0 +1,23 @@
+# 0x610C40: AL = a kind, ESI = out word. Kinds 2, 3, 4, 8 and 10 call one of five getters and store the word at
+# +4 of the block it returns; the others store nothing. The getters are stubs; getter k answers a block whose
+# +4 holds 0x100 + k.
+function: 0x00610c40
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: g0, at: 0x00435fd0, convention: cdecl, args: [], returns: 0x01950000}
+  - {name: g1, at: 0x00441830, convention: cdecl, args: [], returns: 0x01950010}
+  - {name: g2, at: 0x00439280, convention: cdecl, args: [], returns: 0x01950020}
+  - {name: g3, at: 0x00439f00, convention: cdecl, args: [], returns: 0x01950030}
+  - {name: g4, at: 0x00435400, convention: cdecl, args: [], returns: 0x01950040}
+poke:
+  - {address: 0x01950004, bytes: "00010000"}
+  - {address: 0x01950014, bytes: "01010000"}
+  - {address: 0x01950024, bytes: "02010000"}
+  - {address: 0x01950034, bytes: "03010000"}
+  - {address: 0x01950044, bytes: "04010000"}
+args:
+  - {name: kind, kind: int, reg: eax}
+  - {name: out, kind: out, reg: esi, size: 4, fill: 0xCD}
+capture: ["out:out", calls]
+cases: [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9], [10], [11], [255], [256], [258], [0x1234560A], [0xFFFFFFFF]]
