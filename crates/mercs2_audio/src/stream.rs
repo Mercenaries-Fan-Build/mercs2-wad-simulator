@@ -46,11 +46,10 @@
 //! `FUN_00606DC0`), then walks the cues, which opens new waves (`0x00839620`), then steps every live wave
 //! (engine `FUN_00836400` → `FUN_00838380` → `FUN_00838670`, wave slot `+0x54` `0x0083E140`). The poll
 //! tests the one request in flight and has no loop, so **at most one wave read finishes per update**.
-//! [`StreamWorker::run`] is that update's stream work: [`StreamWorker::step_waves`], then
-//! [`StreamWorker::poll`]. The engine calls it once per update, before its cue walk, so it opens the waves
-//! the walk before made, steps the older ones, then polls: the exe's order, read from the middle of one
-//! update to the middle of the next, which puts a wave's state one update behind the exe's. The read itself
-//! is done at the poll (the exe's worker thread has had a frame for it).
+//! The engine does the same once per update: [`StreamWorker::poll`], its cue walk, then
+//! [`StreamWorker::step_waves`], which opens the waves the walk made and steps the older ones. The read
+//! itself is done at the poll (the exe's worker thread has had a frame for it). [`StreamWorker::run`] is a
+//! sound update's stream work for a caller with no cue walk.
 //!
 //! **The wave's reads** (`FUN_0083E060`, `FUN_0083AB00`): `min(size − position, 0x10000)` bytes rounded
 //! down to whole IMA blocks, 65,520 bytes for mono (36-byte blocks) and stereo (72-byte blocks); the
@@ -409,7 +408,7 @@ impl WaveHost for Host<'_> {
 /// Counts of what the stream reads did, for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamStats {
-    /// Reads finished (never more than one per [`StreamWorker::run`]).
+    /// Reads finished (never more than one per [`StreamWorker::poll`]).
     pub read: u64,
     /// Reads refused because no region node was free.
     pub refused: u64,
@@ -1376,7 +1375,7 @@ impl Drop for StreamedPcm {
 
 impl StreamedPcm {
     /// The wave of the clip at `base`..`base + size` in `file`, `length` decoded PCM16 bytes long. It asks
-    /// for its first data at the next [`StreamWorker::run`].
+    /// for its first data at the next [`StreamWorker::step_waves`].
     pub fn new(
         table: &StreamTable,
         file: Arc<StreamFile>,
