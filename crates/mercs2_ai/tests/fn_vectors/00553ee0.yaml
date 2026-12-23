@@ -1,0 +1,48 @@
+# 0x553EE0: the point of the lane to head for. Stack: record; `ret 4`; al = 1.
+# Reads +0x0C, +0x10, +0x6C..+0x78, +0xA0..+0xA8, +0x100..+0x114, +0x13C..+0x150, +0x174..+0x197. Writes +0xC4..+0xD8.
+# Calls 0x401630 and D3DX (quaternion normalize, rotation, transform normal; from the dump's d3dx9_36), as they are.
+# [0xBBB99C] = 0.5, [0xDFDB5C] = -1, [0xBEAA2C] = -0.0, [0xB9B690] = 0.
+# Branches: the lane not there (case 1), a negative lane (2), negative direction (3), zero tangent (4).
+function: 0x00553ee0
+name: aim_at_lane
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+args:
+  - name: rec
+    kind: inout
+    size: 0x200
+    fields:
+      - {name: lane, offset: 0x0C, kind: int, min: -3, max: 3, default: 1, edges: bounded}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: qx, offset: 0x6C, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qy, offset: 0x70, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: qz, offset: 0x74, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qw, offset: 0x78, kind: f32, min: -1, max: 1, default: 0.8, edges: none}
+      - {name: px, offset: 0xA0, kind: f32, min: -3000, max: 3000, default: 101}
+      - {name: py, offset: 0xA4, kind: f32, min: -100, max: 300, default: 5}
+      - {name: pz, offset: 0xA8, kind: f32, min: -3000, max: 3000, default: -201}
+      - {name: ax, offset: 0x100, kind: f32, min: -3000, max: 3000, default: 110}
+      - {name: ay, offset: 0x104, kind: f32, min: -100, max: 300, default: 6}
+      - {name: az, offset: 0x108, kind: f32, min: -3000, max: 3000, default: -190}
+      - {name: bx, offset: 0x10C, kind: f32, min: -3000, max: 3000, default: 90, edges: none}
+      - {name: by, offset: 0x110, kind: f32, min: -100, max: 300, default: 4, edges: none}
+      - {name: bz, offset: 0x114, kind: f32, min: -3000, max: 3000, default: -210, edges: none}
+      - {name: tx, offset: 0x13C, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: ty, offset: 0x140, kind: f32, min: -1, max: 1, default: 0}
+      - {name: tz, offset: 0x144, kind: f32, min: -1, max: 1, default: 0.8}
+      - {name: ux, offset: 0x148, kind: f32, min: -1, max: 1, default: -0.3, edges: none}
+      - {name: uy, offset: 0x14C, kind: f32, min: -1, max: 1, default: 0.1, edges: none}
+      - {name: uz, offset: 0x150, kind: f32, min: -1, max: 1, default: -0.9, edges: none}
+      - {name: there, offset: 0x174, kind: int, default: 0x01010101, edges: none}
+      - {name: lo1, offset: 0x17C, kind: f32, min: 0, max: 8, default: 3}
+      - {name: hi1, offset: 0x18C, kind: f32, min: 0, max: 12, default: 6}
+capture: [eax, "out:rec"]
+cases:
+  - {rec: {there: 0x01010001}}
+  - {rec: {lane: -1}}
+  - {rec: {direction: -1}}
+  - {rec: {tx: 0, ty: 0, tz: 0}}
+  - {rec: {lane: 0}}
+generate: {seed: 7, count: 60, edges: true}
