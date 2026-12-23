@@ -21,11 +21,13 @@ stubs:
   - name: ps_set
     convention: stdcall
     args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
-    returns: 0
+    # One HRESULT a call, all successes and all distinct (the n-th Set answers n, the n-th Get 0x100 + n), so the word each
+    # 0x831F60 check receives shows which call it checks.
+    returns: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
   - name: ps_get
     convention: stdcall
     args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
-    returns: 0
+    returns: [257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288]
   - name: hr_ok
     convention: stdcall
     at: 0x00831F60
