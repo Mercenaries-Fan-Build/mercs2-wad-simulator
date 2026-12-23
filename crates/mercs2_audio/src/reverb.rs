@@ -328,7 +328,8 @@ pub trait EaxPlatform {
     /// GUID, property 2 of it is set to a zero dword; at version 2, property `0xB` of it is set to a zero dword; then for each
     /// effect slot `n` in 0..4 whose `+0x3CC + 0x20 * n` is not null, property 1 of the GUID at `+0x3BC + 0x20 * n` is set to a
     /// zero dword; the property set is released and `+0x388` cleared. Then each of `+0x384`, `+0x380` and `+0x37C` that is not
-    /// zero is released and cleared. It writes no other field.
+    /// zero is released and cleared. It writes no other field. The results of the property 2 and property `0xB` Sets go to
+    /// `0x831F60` (its answer unused; on a failure it makes its Gets); those of the property 1 Sets are not looked at.
     fn teardown(&mut self, obj: &mut EaxObject);
     /// `IDirectSound::CreateSoundBuffer` (vtable `+0xC`): returns the `HRESULT`. `out` is the object's `+0x37C` itself: what
     /// the callee stores there stays, whatever the `HRESULT`.
@@ -577,8 +578,9 @@ impl EaxObject {
     /// values. Returns true.
     ///
     /// `None` means a step the exe makes was left out. For a listener of 4 or more the exe writes its block past the object's
-    /// four, which the object here does not hold: nothing is done. For an `env` below `preset_count` but outside the table the
-    /// listener and `+0x290` are written and `+0x300` is left as it is.
+    /// four, which the object here does not hold: nothing is done. For an `env` below `preset_count` but outside the table,
+    /// with a property set and version 2 or later, the listener and `+0x290` are written and `+0x300` is left as it is (without
+    /// those the exe reads no row, and the answer is true).
     pub fn select_environment(&mut self, table: &PresetTable, preset_count: i32, env: i32, flag: u8, listener: usize) -> Option<bool> {
         if env < 0 || preset_count <= env {
             return Some(false);
