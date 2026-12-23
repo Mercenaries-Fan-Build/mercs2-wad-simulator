@@ -1,0 +1,21 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006c9f50
+# name: network manager opti-match request, 0x6C9F50, the question box answering 0 (Session::optimatch_search)
+# spec_sha256: 84043f3e70fb74a1ad94821065d030bc7b25f0c1b41acd19d9e24e989233a29b
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,params:in132,g_net:global1@0x00dfbd74,g_mode:global4@0x017c0bc8,g_res:global4@0x01175fe4
+# captures: mem:0x01175FE4:4,calls
+# cases: 2
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 ask at=0x00615680 args=a0:word,a1:word,a2:word,a3:word,a4:word,a5:word,a6:word,a7:word,a8:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 ask unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00615680 does not say how many arguments its callers push
+# via: 0-1 | stub askx1
+0	returned	-	3cf24c01,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00,01000000,aaaaaaaa	aaaaaaaa,010000000000000009a06c0071487c1a8d39cd62010000002e71754c0000000064fdbc00010000000000000000000000
+1	returned	-	3cf24c01,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00,00000000,aaaaaaaa	aaaaaaaa,0100000000000000919f6c00318265bf6befb38c010000002e71754c0000000048fdbc00010000000000000000000000
