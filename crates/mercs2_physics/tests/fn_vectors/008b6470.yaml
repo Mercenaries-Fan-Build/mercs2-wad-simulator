@@ -1,0 +1,25 @@
+# FUN_008B6470, the create of agent2 #38 `hkpCapsuleCapsuleAgent` (record +0x00), cdecl (cdBodyA, cdBodyB, input, contactManager):
+# a 0x14-byte block from the thread's memory (0x88CB70, thiscall, `ret 8`), +4 = 0x14, +6 = 1, +8 = the manager, +0 = the vtable
+# 0xB57724, the u16 ids at +0xC, +0xE, +0x10 = 0xFFFF. The port's item is `Agent2Instance::create` (agent2.rs).
+function: 0x008B6470
+name: fn_008b6470
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_slots: {22: 0x0E000100}
+poke:
+  - {address: 0x00DFE750, bytes: "16000000"}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+args:
+  - {name: cd_a, kind: int}
+  - {name: cd_b, kind: int}
+  - {name: input, kind: int}
+  - {name: mgr, kind: int}
+capture: [eax, "mem:0x0C000000:20"]
+cases:
+  - [0, 0, 0, 0x0E000200]
+generate: {seed: 38, count: 24, edges: true}
