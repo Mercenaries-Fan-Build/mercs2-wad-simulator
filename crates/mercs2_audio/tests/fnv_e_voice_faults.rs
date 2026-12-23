@@ -6,7 +6,7 @@
 
 use mercs2_audio::decks::MusicCues;
 use mercs2_audio::encode::{build_general, CueBodySpec, CueDef, GroupFormSpec, GroupHeadParams, GroupSpec, MultiGroupParams, Pcm16, TablesSpec, WaveSpec};
-use mercs2_audio::multitrack::{MultiTrackCue, Sound, SoundEntry, Track};
+use mercs2_audio::multitrack::{Automation, MultiTrackCue, Sound, SoundEntry, Track};
 use mercs2_audio::sounddb::SoundDb;
 use mercs2_audio::wave::{DecodedClip, StreamRange, Wavebank};
 use mercs2_audio::{AudioEngine, CueHandle, MixerConfig, VoiceId};
@@ -18,12 +18,13 @@ const BANK: &str = "fnv_e_voice_faults";
 const DT: f32 = 1.0 / 30.0;
 
 /// `(cue name, group priority, loops for ever, positional)`; every wave is 4 s long.
-const CUES: [(&str, f32, bool, bool); 5] = [
+const CUES: [(&str, f32, bool, bool); 6] = [
     ("quiet", 0.3, false, false),
     ("quiet_loop", 0.3, true, false),
     ("filler_loop", 0.95, true, false),
     ("speech", 0.98, false, false),
     ("placed", 0.5, false, true),
+    ("placed_loop", 0.5, true, true),
 ];
 
 fn group(priority: f32, looping: bool, positional: bool) -> GroupSpec {
@@ -80,13 +81,31 @@ fn body(index: usize, start_s: f32) -> CueBodySpec {
     })
 }
 
-/// An engine holding the bank: the cues of [`CUES`], and `late_loop`, which plays `quiet_loop`'s sound 0.2 s after it
-/// starts.
+/// A cue that loops once, 0.5 s long, whose one track has no sound and starts the cue `placed_loop` when it is done.
+fn looping_parent() -> CueBodySpec {
+    let child = Automation::Kind7 { start_bits: 0, cue: m2("placed_loop") };
+    CueBodySpec::MultiTrack(MultiTrackCue {
+        byte_10: 1,
+        sound_slots: 0,
+        unknown_18: 1.0,
+        unknown_1c: 0.0,
+        unknown_20: 0.5,
+        unknown_24: 0.0,
+        events: Vec::new(),
+        curves: Vec::new(),
+        tracks: vec![Track { byte_00: 0, unknown_04: -1.0, unknown_08: -1.0, automation: vec![child], sounds: Vec::new() }],
+        params: Vec::new(),
+    })
+}
+
+/// An engine holding the bank: the cues of [`CUES`], `late_loop`, which plays `quiet_loop`'s sound 0.2 s after it
+/// starts, and `looping_parent` ([`looping_parent`]).
 fn engine() -> AudioEngine {
     let groups = CUES.iter().map(|&(_, priority, looping, positional)| group(priority, looping, positional)).collect();
     let def = |name: &str, body| CueDef { name: name.into(), guid: m2(name), byte_06: 0, gain: 1.0, body };
     let mut cues: Vec<CueDef> = CUES.iter().enumerate().map(|(i, c)| def(c.0, body(i, 0.0))).collect();
     cues.push(def("late_loop", body(1, 0.2)));
+    cues.push(def("looping_parent", looping_parent()));
     let spec = TablesSpec {
         name: BANK.into(),
         hash: m2(BANK),
@@ -435,6 +454,38 @@ fn no_emitter_is_left_when_the_positional_cues_end() {
     assert_eq!(emitters(&eng, 1000), 0, "after a flush");
 }
 
+/// A cue loop restarts a track whose child still runs, and the track starts a second child. When the first ends, the
+/// parent is done and the second child plays on through the parent's emitter: a loop waiting there for a wave keeps the
+/// emitter until it has ended.
+#[test]
+fn a_child_that_outlives_its_parent_keeps_the_emitter_it_waits_at() {
+    let mut eng = engine();
+    for _ in 0..64 {
+        cue(&mut eng, "filler_loop", None);
+    }
+    frames(&mut eng, 3);
+    let parent = cue(&mut eng, "looping_parent", Some(Vec3::new(3.0, 0.0, 0.0)));
+    frames(&mut eng, 6);
+    let first = *eng.cue_children(parent).first().expect("the first child");
+    frames(&mut eng, 20);
+    let second = *eng.cue_children(parent).first().expect("the second child");
+    assert_ne!(first, second, "the loop started another child");
+    eng.stop_sound(first);
+    frames(&mut eng, 10);
+    assert!(!eng.cue_is_playing(parent) && eng.cue_is_playing(second), "the second child outlives its parent");
+    assert!(!heard(&eng, second), "it waits for a wave");
+    let fillers: Vec<CueHandle> = (1..=64).map(CueHandle).collect();
+    for &f in &fillers {
+        eng.stop_sound(f);
+    }
+    frames(&mut eng, 30);
+    assert!(heard(&eng, second), "it got a wave");
+    eng.stop_sound(second);
+    frames(&mut eng, 30);
+    assert_nothing_left(&eng, &[parent, first, second]);
+    assert_eq!(emitters(&eng, 1000), 0);
+}
+
 // ---- when a wave's source is made ------------------------------------------------------------------
 
 /// `0x00837830` opens the stream only once the wave is won, so a sound refused a wave reads nothing and does not hold
@@ -509,8 +560,8 @@ fn a_loop_being_tried_again_can_be_stopped() {
     assert_nothing_left(&eng, &[h]);
 }
 
-/// A wave whose bank is not resident leaves through `0x00837C30` with no wave, which a loop survives the same way: the
-/// bank gone before the loop's sound fires, and gone under a loop that waits for a wave.
+/// A wave whose bank is not resident leaves through `0x00837C30` with no wave, which a loop survives the same way: here
+/// the bank is gone before the loop's sound fires.
 #[test]
 fn a_loop_whose_bank_is_gone_waits_for_it() {
     let mut eng = engine();
