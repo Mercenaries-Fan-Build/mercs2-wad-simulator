@@ -99,6 +99,8 @@ pub struct Lobby {
     pub block_da65: Vec<u8>,
     /// `+0xF125`: a byte, 1 after `0x6CA2A0`.
     pub field_f125: u8,
+    /// `+0x78`: the `0xCC` bytes the reset zeroes (`0x6C8A6B`), the record `0x6C98B0` copies.
+    pub record_78: [u8; 0xCC],
 }
 
 impl Lobby {
@@ -126,6 +128,7 @@ impl Lobby {
             field_da64: 0,
             block_da65: vec![0; 0x1680],
             field_f125: 0,
+            record_78: [0; 0xCC],
         }
     }
 }
@@ -565,6 +568,98 @@ impl Session {
         );
         if answer & 0xFF != 0 {
             host.store(0x117_5FE4, 0);
+        }
+        self.lobby.field_164 = 15.0_f32.to_bits();
+    }
+
+    /// `0x6C98B0` (`ret 4`, `ecx` = manager + `0x14`, `record` = the stack word, `0xCC` bytes: the host's name at `+0x40`,
+    /// a second string at `+0x80`, a byte at `+0xC5`): with `[0x17C0BC8]` == 1 copies the record to `+0x78`.
+    ///
+    /// [`ready`](Self::ready): calls `0x841370` with the record, the record `+ 0x40`, `0x1175B38`, the bytes
+    /// `[[0x1176054]+0x61]`, `[[0x1176054]+0xB5]` and `record+0xC5`, then `cl` = whether the bytes `[0x17C0DE8]` and
+    /// `[0xDF67F4]` are both set, `dl` = the byte `[0xDFC365]` and `esi` = the transport. It copies the two strings into
+    /// [`Lobby::block_d9c8`] (`strncpy`, `0x3F` bytes) at `+0` and `+0x40`, fills `+0x80..+0x98` from the same bytes and
+    /// `[[0x1176054]+0x2C]`, `+0x30`, `+0x28`, asks `0x615680` with `0xBCFCE4` (storing `0x23` in `[0x1175FE4]` on a
+    /// non-zero answer) and sets `+0x164` to the constant at `0xB977CC` (15.0).
+    ///
+    /// Otherwise, with no object at `[[0x1176184]+0x24]`, calls `0x4B8A90` with `eax` = `record+0x80`, `edx` =
+    /// `record+0x40` and 2. With one: a transport that is not up gets `0x6C8EE0` (`esi` = the manager); then `0x6CCB00`
+    /// (`eax` = the object, the transport, 2) and, when it answers non-zero, the object's virtual `+0x28` with a buffer
+    /// that starts with a NUL, and `0x4B8A90` with two empty strings and 2.
+    pub fn host_game(&mut self, host: &mut dyn NetHost, record: &[u8; 0xCC]) {
+        if host.load(0x17C0BC8, 4) != 1 {
+            return;
+        }
+        self.lobby.record_78 = *record;
+        if !self.ready(host) {
+            let holder = host.load(0x117_6184, 4);
+            let object = host.load(holder.wrapping_add(0x24), 4);
+            if object != 0 {
+                if self.connection.is_some_and(|c| !c.up) {
+                    host.call(0x6C8EE0, &[NetArg::Manager]);
+                }
+                let transport = if self.connection.is_some() { NetArg::Transport } else { NetArg::Word(0) };
+                if host.call(0x6CCB00, &[NetArg::Word(object), transport, NetArg::Word(2)]) & 0xFF == 0 {
+                    return;
+                }
+                let vtable = host.load(object, 4);
+                let function = host.load(vtable.wrapping_add(0x28), 4);
+                host.call(function, &[NetArg::Word(object), NetArg::Bytes(&[0])]);
+                host.call(0x4B8A90, &[NetArg::Bytes(b""), NetArg::Bytes(b""), NetArg::Word(2)]);
+            } else {
+                host.call(0x4B8A90, &[NetArg::Bytes(c_str(&record[0x80..])), NetArg::Bytes(c_str(&record[0x40..])), NetArg::Word(2)]);
+            }
+            return;
+        }
+        let flag = host.load(0x17C_0DE8, 1) & 0xFF != 0 && host.load(0xDF_67F4, 1) & 0xFF != 0;
+        let byte_c365 = host.load(0xDF_C365, 1) & 0xFF;
+        let game = host.load(0x117_6054, 4);
+        let byte_61 = host.load(game.wrapping_add(0x61), 1) & 0xFF;
+        let byte_b5 = host.load(game.wrapping_add(0xB5), 1) & 0xFF;
+        host.call(
+            0x841370,
+            &[
+                NetArg::Bytes(record),
+                NetArg::Bytes(c_str(&record[0x40..])),
+                NetArg::Word(0x117_5B38),
+                NetArg::Word(byte_61),
+                NetArg::Word(byte_b5),
+                NetArg::Word(u32::from(record[0xC5])),
+                NetArg::Word(u32::from(flag)),
+                NetArg::Word(byte_c365),
+                NetArg::Transport,
+            ],
+        );
+        strncpy_into(&mut self.lobby.block_d9c8[..0x3F], &record[0x40..], 0x3F);
+        strncpy_into(&mut self.lobby.block_d9c8[0x40..0x7F], &record[0x80..], 0x3F);
+        let words = [
+            (0x80, host.load(game.wrapping_add(0x61), 1) & 0xFF),
+            (0x84, host.load(game.wrapping_add(0xB5), 1) & 0xFF),
+            (0x8C, host.load(game.wrapping_add(0x2C), 4)),
+            (0x90, host.load(game.wrapping_add(0x30), 4)),
+            (0x94, host.load(game.wrapping_add(0x28), 4)),
+        ];
+        for (at, value) in words {
+            self.lobby.block_d9c8[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        self.lobby.block_d9c8[0x88] = byte_c365 as u8;
+        self.lobby.block_d9c8[0x89] = record[0xC5];
+        let answer = host.call(
+            0x615680,
+            &[
+                NetArg::Word(0x9631_E560),
+                NetArg::Word(0x9A4B_CEDE),
+                NetArg::Word(0),
+                NetArg::Word(0),
+                NetArg::Word(0),
+                NetArg::Word(0xBC_FCE4),
+                NetArg::Word(1),
+                NetArg::Word(0),
+                NetArg::Word(0),
+            ],
+        );
+        if answer & 0xFF != 0 {
+            host.store(0x117_5FE4, 0x23);
         }
         self.lobby.field_164 = 15.0_f32.to_bits();
     }
