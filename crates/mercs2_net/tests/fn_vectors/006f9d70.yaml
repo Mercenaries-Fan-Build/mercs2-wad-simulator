@@ -1,0 +1,24 @@
+name: layer record send, 0x6F9D70 (LayerRecord::send), two players, send accepted
+function: 0x006f9d70
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the record: +4 key, +8 id, +0xA flags, +0x14 pending. Stubbed: 0x6CDAC0, 0x6BA070 (edi = 1, the eight bytes).
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [2], at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: message, bytes: 8}, {name: one, reg: edi}], returns: 1, at: 0x006BA070}
+args:
+  - {name: rec, kind: this, size: 0x18, fields: [{name: key, offset: 4, kind: int, default: 0x1234, edges: none}, {name: id, offset: 8, kind: u16, default: 7, edges: none}, {name: flags, offset: 0xA, kind: u16, default: 9, edges: none}, {name: pend, offset: 0x14, kind: u8, default: 2, edges: none}]}
+capture: [eax, this, calls]
+cases:
+  - {}
+  - {rec: {pend: 0}}
+  - {rec: {pend: 0xFD}}
+  - {rec: {pend: 0xFF}}
+  - {rec: {flags: 0}}
+  - {rec: {flags: 1}}
+  - {rec: {flags: 8}}
+  - {rec: {flags: 0x0A}}
+  - {rec: {flags: 0x0B}}
+  - {rec: {flags: 0x0C}}
+  - {rec: {flags: 0xFFF9, key: -1, id: 0xFFFF}}
+  - {rec: {flags: 0xFFF7}}
