@@ -373,14 +373,15 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         h.borrow_mut().sys_write_to_console(&msg);
         Ok(())
     })?)?;
-    // `0x5E4E70`: argument 1 is a float (`0x59F780`); a bad read answers one nil and changes nothing. The clamp to 0..1, the
-    // 1e-4 and 5 ms floors and the slow-motion flag bit are the host's (`sys_set_time_scale`); the answer is `true`.
+    // `0x5E4E70`: argument 1 is a float (`0x59F780`); a bad read answers one nil and changes nothing. The clamp to 0..1 and the
+    // 1e-4 and 5 ms floors are the host's (`sys_set_time_scale`); the answer is `true`. The exe also sets the slow-motion bit
+    // (value 4) of `[[0x1175CDC]+0x40]` when 0.9999 (`0xBEAA74`) is above the scale (`0x5E4F11..0x5E4F31`); nothing keeps it.
     let h = host.clone();
     let said = std::cell::Cell::new(false);
     b.real("SetTimeScale", lua.create_function(move |lua, args: MultiValue| {
         let Some([scale]) = super::number_args::<1>(lua, &args) else { return Ok(super::nil_unless(false)) };
         if !said.replace(true) {
-            println!("[unported] 0x005E4F11 Sys.SetTimeScale: bit 2 of [[0x1175CDC]+0x40] (0.99999 > scale) is not kept");
+            println!("[unported] 0x005E4F11 Sys.SetTimeScale: bit 2 of [[0x1175CDC]+0x40] (0.9999 > scale, the constant at 0xBEAA74) is not kept");
         }
         h.borrow_mut().sys_set_time_scale(scale);
         Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
@@ -398,7 +399,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetMasterScriptName", lua.create_function(move |_, n: String| { h.borrow_mut().sys_set_master_script_name(&n); Ok(()) })?)?;
     // `0x5E6070`: argument 1 is a boolean or nil (`0x59F6D0`: nil reads as false); any other value, or none, answers one nil and
-    // changes nothing. A good read sets the settings block's `gameTutorials` through `0x634A30` and answers nothing.
+    // changes nothing. A good read hands `0x634A30` the hash of `gameTutorials` (`0xBB7514`) and "true" or "false", and answers
+    // nothing. Its key switch has no case for that hash: it only calls `0x6366C0` (`0x634E8B`) and stores no tutorials flag.
     let h = host.clone();
     let said = std::cell::Cell::new(false);
     b.real("SetTutorialsEnabled", lua.create_function(move |_, args: MultiValue| {
@@ -408,7 +410,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             _ => return Ok(super::nil_unless(false)),
         };
         if !said.replace(true) {
-            println!("[unported] 0x00634A30 Sys.SetTutorialsEnabled: the settings setter for gameTutorials is the host's sys_set_tutorials_enabled");
+            println!("[unported] 0x006366C0 Sys.SetTutorialsEnabled: 0x634A30 has no gameTutorials case and only calls 0x6366C0, which is not called; the host stores a flag the exe does not");
         }
         h.borrow_mut().sys_set_tutorials_enabled(on);
         Ok(super::nil_unless(true))
