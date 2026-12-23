@@ -26,6 +26,8 @@ args:
       - {name: tsem, offset: 0x10, kind: int, default: "0x0E100000", edges: none}
       - {name: lat, offset: 0x14, kind: int, default: 0x11f, edges: none}
       - {name: lsem, offset: 0x18, kind: int, default: "0x40490fdb", edges: none}
+      # not read by the exe: holds ls's own address, so the test can check which `ls` llex gets.
+      - {name: self, offset: 0x38, kind: ptr, to: ls}
 capture: [eax, "out:ls", calls]
 cases:
   - {ls: {lat: 0x11f}}
