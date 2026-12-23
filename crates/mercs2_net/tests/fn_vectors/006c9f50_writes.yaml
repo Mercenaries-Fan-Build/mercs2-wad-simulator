@@ -1,0 +1,30 @@
+name: network manager opti-match request, 0x6C9F50, with the callee 0x6C9640 writing the inner object (Session::optimatch_search)
+function: 0x006c9f50
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# The guard holds, then 0x6C9640 is code that leaves the inner object failing the second test (0x6CA149, 0x6CA14F):
+#   mov ecx,[eax+0x144] ; mov ecx,[ecx+0x3c] ; mov dl,[0x017C0E20] ; mov [ecx+8],dl ; mov edx,[0x017C0E24] ;
+#   mov [ecx+0x24],edx ; ret
+# 0x844060 and 0x96DAC0 are recording stubs: a row that reached them would record the call. Case 1 fails at the state
+# (0x6CA14F), case 2 at the ready byte (0x6CA149).
+imports: auto
+poke:
+  - {address: 0x006C9640, bytes: "8B88440100008B493C8A15200E7C018851088B15240E7C01895124C3"}
+stubs:
+  - {name: send, convention: stdcall, args: [{name: n}, {name: r}], returns: 0, at: 0x00844060}
+  - {name: sdk, convention: cdecl, args: [], returns: 0, at: 0x0096DAC0}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: params, kind: in, size: 0x84, fill: 0}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, default: 1}, {name: ph, offset: 0x1C, kind: int, default: 3}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x150, fields: [{name: rdy, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, default: 1}]}
+  - {name: g_w, kind: global, address: 0x017C0E20, size: 8, fields: [{name: r, offset: 0, kind: u8, default: 1}, {name: s, offset: 4, kind: int, default: 3}]}
+capture: ["out:trn", "out:stt", calls, "mem:0x00D02188:0x188", "mem:0x00BCFA78:0x250"]
+cases:
+  - {}
+  - {g_w: {r: 0, s: 2}}
