@@ -749,7 +749,9 @@ fn fn_006c77b0_receive() {
         }
         let list = [Some(0), Some(0)];
         let mut host = RestartRec::new(&c.inputs, 11, &list);
-        t.receive(&mut message, c.inputs[8][0] != 0, c.inputs[9][0] != 0, word(&c.inputs[10], 0) as i32, &mut host);
+        let players = word(&c.inputs[10], 0) as i32;
+        assert!(players <= 1, "case {} players {players}: the spec has one", c.index);
+        t.receive(&mut message, c.inputs[8][0] != 0, c.inputs[9][0] != 0, players, &mut host);
         for (index, out, at) in mapped {
             let mut want = c.inputs[3 + out][at..at + 0x18].to_vec();
             want[0x12..0x14].copy_from_slice(&t.slots[index].flags_12.to_le_bytes());
@@ -1780,6 +1782,183 @@ fn fn_006c6910_receive_update_refused() {
         removed += usize::from(cache.entries.len() < count);
     }
     assert!(removed > 0, "a case removes an entry");
+}
+
+/// A host whose `0x424770` answers what the exe's own answered in a standalone run, and only for that run's inputs.
+struct Standalone {
+    viewers: u32,
+    position: [u32; 3],
+    radius: u32,
+    answer: f32,
+    chunk_position: [f32; 3],
+    asked: usize,
+}
+
+impl PriorityHost for Standalone {
+    fn row_object(&mut self, _guid: u32) -> Option<u32> {
+        None
+    }
+    fn object_guid(&mut self, _object: u32) -> Option<u32> {
+        None
+    }
+    fn position(&mut self, _guid: u32) -> Option<[f32; 3]> {
+        Some(self.chunk_position)
+    }
+    fn score(&mut self, viewers: u32, position: [f32; 3], radius: f32) -> f32 {
+        assert_eq!(
+            (viewers, position.map(f32::to_bits), radius.to_bits()),
+            (self.viewers, self.position, self.radius),
+            "0x424770 is handed the standalone run's inputs"
+        );
+        self.asked += 1;
+        self.answer
+    }
+}
+
+/// `0x6C6640` with `0x424770` run as it is on a viewer: the score, not zero, is the answer as it stands. The host's score is
+/// what `0x424770` alone answers for the same viewer list and point.
+#[test]
+fn fn_006c6640_send_priority_score() {
+    let v = load(include_str!("fn_vectors/006c6640_score.vec"), "0x006c6640");
+    let score = load(include_str!("fn_vectors/00424770_score.vec"), "0x00424770");
+    let (cases, alone) = (returned(&v), returned(&score));
+    assert_eq!(cases.len(), alone.len(), "case for case");
+    let mut nonzero = 0;
+    for (c, s) in cases.iter().zip(alone) {
+        assert_eq!(c.inputs[7], s.inputs[3], "case {} the same viewer list", c.index);
+        // no object row in this spec: the exe reaches no stub
+        assert!(calls(&c.outputs[1], &[&[0]]).is_empty(), "case {} the exe's 0x6CDBF0 calls", c.index);
+        let point = &s.inputs[2];
+        let mut host = Standalone {
+            viewers: s.input_u32(0),
+            position: [word(point, 4), word(point, 8), word(point, 12)],
+            radius: word(point, 16),
+            answer: f32::from_bits(s.output_u32(0)),
+            chunk_position: [0x40, 0x44, 0x48].map(|o| f32::from_bits(word(&c.inputs[6], o))),
+            asked: 0,
+        };
+        let got = send_priority(c.input_u32(1), c.input_u32(0), &mut host);
+        assert_eq!(host.asked, 1, "case {}", c.index);
+        assert_eq!(got.to_bits(), c.output_u32(0), "case {} xmm0", c.index);
+        nonzero += usize::from(got != 0.0 && got != 1.0);
+    }
+    assert!(nonzero > 0, "a case scores neither 0 nor 1");
+}
+
+/// A host whose `0x6F90E0` answers what the exe's own wrote in a standalone run for the same update words.
+struct RealWords {
+    expected: [u32; 5],
+    words: [u32; 5],
+    from: [u32; 4],
+}
+
+impl TransformHost for RealWords {
+    fn slot_6c6fb0(&mut self) {}
+    fn index_insert(&mut self, _container: u32, _record: u32) {}
+    fn object_key(&mut self, _id: u32) -> Option<u32> {
+        None
+    }
+    fn entry_expired(&mut self, _entry: &[u32; 7]) -> bool {
+        false
+    }
+}
+
+impl ReceiveHost for RealWords {
+    fn row_word(&mut self, _guid: u32) -> u32 {
+        0
+    }
+    fn expected_words(&mut self, _payload: &[u32; 5]) -> [u32; 5] {
+        self.expected
+    }
+    fn update_words(&mut self, update: &[u32; 7], row: u32) -> [u32; 5] {
+        assert_eq!((&update[2..6], row), (&self.from[..], 0), "the standalone run's update words");
+        self.words
+    }
+}
+
+/// `0x6C6910`'s untagged branch with the words `0x6F90E0` really writes: the record is marked when any one of the five
+/// differs from `0x6C6BF0`'s and not when all five agree.
+#[test]
+fn fn_006c6910_receive_update_words() {
+    let v = load(include_str!("fn_vectors/006c6910_real.vec"), "0x006c6910");
+    let w = load(include_str!("fn_vectors/006f90e0.vec"), "0x006f90e0");
+    let alone = returned(&w)[0];
+    let (mut marked, mut same) = (0, 0);
+    for c in returned(&v) {
+        let update: [u32; 7] = std::array::from_fn(|k| word(&c.inputs[1], 4 * k));
+        let rec_in = &c.inputs[3];
+        let mut cache = TransformCache {
+            pool: vec![PoolRecord {
+                key: word(rec_in, 0),
+                body: std::array::from_fn(|k| word(rec_in, 4 + 4 * k)),
+                flag_24: rec_in[0x24],
+                ..PoolRecord::default()
+            }],
+            ..TransformCache::default()
+        };
+        let mut host = RealWords {
+            expected: std::array::from_fn(|k| word(&c.inputs[5], 4 * k)),
+            words: std::array::from_fn(|k| word(&alone.outputs[0], 4 * k)),
+            from: std::array::from_fn(|k| word(&alone.inputs[3], 8 + 4 * k)),
+        };
+        cache.receive_update(&update, None, &index_handles(&c.inputs[4], 0x014A_3000), &mut host);
+        let mut want = rec_in.clone();
+        want[0x24] = cache.pool[0].flag_24;
+        assert_eq!(want, c.outputs[0], "case {} the record", c.index);
+        marked += usize::from(c.outputs[0][0x24] == 1);
+        same += usize::from(c.outputs[0][0x24] == 0);
+    }
+    assert_eq!((same, marked), (1, 5), "all five equal, then each word alone");
+}
+
+/// A host whose `0x6F8FD0` writes what the exe's own wrote in a standalone run for the same source words, and keeps the
+/// local it is then handed to queue.
+struct RealFill {
+    from: [u32; 5],
+    local: Vec<u8>,
+    queued: Option<[u32; 7]>,
+}
+
+impl UpdateHost for RealFill {
+    fn build_update(&mut self, _guid: u32) -> Option<[u32; 7]> {
+        Some([0; 7])
+    }
+    fn fill_update(&mut self, source: &[u32; 5], update: &mut [u32; 7]) {
+        assert_eq!(*source, self.from, "the standalone run's source words");
+        update[1] = (update[1] & !0xFF) | u32::from(self.local[4]);
+        for (k, out) in update.iter_mut().enumerate().skip(2) {
+            *out = word(&self.local, 4 * k);
+        }
+    }
+    fn player_count(&mut self) -> i32 {
+        2
+    }
+    fn session_peer(&mut self) -> Option<u32> {
+        Some(0x5EE5)
+    }
+    fn queue_update(&mut self, _server: bool, _peer: u32, update: &[u32; 7]) {
+        self.queued = Some(*update);
+    }
+}
+
+/// `0x6C6D90` with `0x6F8FD0` run as it is: what is queued is the local that was filled, `+4`, `+5` and the five words.
+#[test]
+fn fn_006c6d90_send_update_fill() {
+    let v = load(include_str!("fn_vectors/006c6d90_fill.vec"), "0x006c6d90");
+    let w = load(include_str!("fn_vectors/006f8fd0.vec"), "0x006f8fd0");
+    let (cases, alone) = (returned(&v), returned(&w));
+    assert_eq!(cases.len(), alone.len(), "case for case");
+    for (c, s) in cases.iter().zip(alone) {
+        let source: [u32; 5] = std::array::from_fn(|k| word(&c.inputs[3], 4 * k));
+        let from = [s.input_u32(2), s.input_u32(0), s.input_u32(1), s.input_u32(3), s.input_u32(4)];
+        let mut host = RealFill { from, local: s.outputs[0].clone(), queued: None };
+        send_update(c.input_u32(0), c.input_u32(1) as u8, Some(&source), c.inputs[8][0] != 0, &mut host);
+        let exe = calls(&c.outputs[0], &[&[0, 0], &[], &[0, 0, 28]]);
+        let queued = &exe.iter().find(|s| s.stub == 2).expect("the exe queues").bytes[2];
+        let got: Vec<u8> = host.queued.expect("the port queues").iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(got[4..6], queued[4..6], "case {} +4, +5", c.index);
+        assert_eq!(got[8..], queued[8..], "case {} the five words", c.index);
+    }
 }
 
 /// The queue's input slot and `0x6D3A10` argument of each post, and the port's item behind the vectors' words.
