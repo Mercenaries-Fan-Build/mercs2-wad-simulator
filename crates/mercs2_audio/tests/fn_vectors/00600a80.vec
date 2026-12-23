@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x00600a80
 # name: source music, drain the engine events (the queue empty), 0x600A80 (FUN_00600a80)
-# spec_sha256: 3f4e54333566f9bf82098726d7139c797d7c617fa6ca5c44b764e04de101dfb9
+# spec_sha256: 130b977cd748f8775dba23504d95875f882b144137dc47e950a6142c9379ce5c
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
