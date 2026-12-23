@@ -24,9 +24,10 @@ mod support {
     }
 }
 
+use mercs2_ai::mind::Known;
 use mercs2_ai::post::{
-    loads_version, AssetError, Chatter, ChatterAsset, ChatterEngine, Cue, LineReport, LineReports, Message, Playing,
-    NO_LINE,
+    loads_version, remembered_575e10, AssetError, Chatter, ChatterAsset, ChatterEngine, Cue, LineReport, LineReports,
+    Message, Playing, RemarkBoxes, NO_LINE,
 };
 use mercs2_formats::fn_vectors::Vectors;
 use support::{load, word};
@@ -336,6 +337,84 @@ fn fn_004ef4bd_loads_version() {
         taken += u32::from(got);
     }
     assert!(taken >= 4 && (taken as usize) < v.cases.len(), "{taken}");
+}
+
+/// The cue record of 24 bytes.
+fn cue_of(b: &[u8]) -> Cue {
+    let flag = b[16];
+    Cue {
+        speaker: word(b, 0),
+        kind: word(b, 4),
+        a08: word(b, 8),
+        seconds: f32::from_bits(word(b, 12)),
+        flag,
+        a14: word(b, 20),
+    }
+}
+
+/// A cue's 24 bytes against the exe's, the three bytes after the flag aside: the port holds the flag byte alone.
+fn assert_cue(exe: &[u8], port: &Cue, case: u32) {
+    let exe = cue_of(exe);
+    let words = |c: &Cue| [c.speaker, c.kind, c.a08, c.seconds.to_bits(), u32::from(c.flag), c.a14];
+    assert_eq!(words(&exe), words(port), "case {case}");
+}
+
+/// `0x5733D0`: the 24 bytes at mind `+0x1734`.
+#[test]
+fn fn_005733d0_store_a_cue() {
+    let v = load(include_str!("fn_vectors/005733d0.vec"), "0x005733d0");
+    assert!(v.cases.len() >= 40, "{}", v.cases.len());
+    let (mut stored, mut full) = (0, 0);
+    for c in &v.cases {
+        let before = cue_of(&c.inputs[1]);
+        let mut boxes = RemarkBoxes { cue: before, ..RemarkBoxes::default() };
+        boxes.store_cue(&cue_of(&c.inputs[0]));
+        assert_cue(&c.outputs[0], &boxes.cue, c.index);
+        if before.flag == 0 {
+            stored += 1;
+        } else {
+            full += 1;
+        }
+    }
+    assert!(stored > 5 && full > 5, "stored {stored} full {full}");
+}
+
+/// `0x5734C0`: the 48 bytes at mind `+0x17F4` and the byte `+0x1824`.
+#[test]
+fn fn_005734c0_store_an_urgent_message() {
+    let v = load(include_str!("fn_vectors/005734c0.vec"), "0x005734c0");
+    assert!(v.cases.len() >= 20, "{}", v.cases.len());
+    for c in &v.cases {
+        let message = Message::from_words(std::array::from_fn(|k| word(&c.inputs[0], 4 * k)));
+        let mut boxes = RemarkBoxes::default();
+        boxes.store_urgent(&message);
+        let held: Vec<u8> = boxes.urgent.to_words().iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(&c.outputs[0][..48], &held[..], "case {}", c.index);
+        assert_eq!((c.outputs[0][48], boxes.urgent_waiting), (1, true), "case {}", c.index);
+    }
+}
+
+/// `0x575E10`: al and the value written.
+#[test]
+fn fn_00575e10_remembered_attitude() {
+    let v = load(include_str!("fn_vectors/00575e10.vec"), "0x00575e10");
+    assert!(v.cases.len() >= 60, "{}", v.cases.len());
+    let (mut capped, mut none) = (0, 0);
+    for c in &v.cases {
+        // The spec's one record is that of guid 1.
+        let record = &c.inputs[5];
+        let known = Known { at_e4: f32::from_bits(word(record, 0)), flags_e8: word(record, 4), ..Known::default() };
+        let got = remembered_575e10((c.input_u32(0) == 1).then_some(&known));
+        assert_eq!(c.output_u32(0) & 0xFF, u32::from(got.is_some()), "case {}", c.index);
+        let written = got.map_or(0x5555_5555, f32::to_bits);
+        assert_eq!(word(&c.outputs[1], 0), written, "case {}", c.index);
+        match got {
+            None => none += 1,
+            Some(x) if x.to_bits() != known.at_e4.to_bits() => capped += 1,
+            Some(_) => {}
+        }
+    }
+    assert!(capped > 3 && none > 0, "capped {capped} none {none}");
 }
 
 /// A version the loader does not take names itself in the error.
