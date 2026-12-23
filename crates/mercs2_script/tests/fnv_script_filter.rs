@@ -222,6 +222,18 @@ fn fn_005f86a0_iterator_goes_on_with_the_players() {
     }
 }
 
+/// `0x02474020` asks for the player of the index past the count, so a player without a character ends the list
+/// (`GetObjects` stops at the first 0): the next player's character is not listed. The vectors give every player one
+/// record and cannot see this.
+#[test]
+fn player_entries_stop_at_the_first_player_without_a_character() {
+    let entries = |held: [u64; 2]| mercs2_core::object_filter::player_entries(2, |i| Some(held[i]));
+    assert_eq!(entries([7, 8]), [7, 8]);
+    assert_eq!(entries([0, 8]), Vec::<u64>::new());
+    assert_eq!(entries([7, 0]), [7]);
+    assert_eq!(mercs2_core::object_filter::player_entries(2, |i| (i == 1).then_some(8)), Vec::<u64>::new());
+}
+
 #[test]
 fn fn_005f8390_set_then_labels() {
     let mut rows = 0;
