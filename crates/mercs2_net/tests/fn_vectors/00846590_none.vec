@@ -1,0 +1,27 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00846590
+# name: 0x846590: the core has no slot 0x24 object: the request object is only built and destroyed
+# spec_sha256: 1d8409cd926bfb700fd3ba8cde65ab39a13c760476916320c7aec11e51917190
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: user:int,value:int,clock:global8@0x017d6100,records:global40@0x017d6000,obj_c:global4@0x017d0c00,vt_c:global96@0x017d2000
+# captures: calls,mem:0x017D6000:40
+# cases: 1
+# stub: 0 x975650 at=0x00975650 args=this:word,buf:word,n:word
+# stub: 1 x9756b0 at=0x009756b0 args=this:word
+# stub: 2 dac0 at=0x0096dac0 args=
+# stub: 3 s24_0C00 at=0x0d200030 args=this:word
+# stub_args: 0 x975650 checked ret=8 at=0x00975650
+# stub_args: 1 x9756b0 checked ret=0 at=0x009756b0
+# stub_args: 2 dac0 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dac0 does not say how many arguments its callers push
+# stub_args: 3 s24_0C00 unchecked no function of the image stands at 0x0d200030 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0 | stub dac0x1
+# via: 0 | stub s24_0C00x1
+# via: 0 | stub x975650x1
+# via: 0 | stub x9756b0x1
+0	returned	-	01000000,02000000,0000000000000000,00000000000000000000000000000000000000000000000000000000000000000000000000000000,00207d01,0000000000000000000000000000000000000000000000000000000000000000000000003000200d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000	0400000000000000b8658400b8fe0e0ff8fe0e0f0001000002000000bd65840003000000c6658400000c7d010100000055678400b8fe0e0f,00000000000000000000000000000000000000000000000000000000000000000000000000000000
