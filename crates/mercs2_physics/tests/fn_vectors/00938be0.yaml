@@ -1,0 +1,50 @@
+# 0x00938BE0 (PC v1.0): the inverse of 0x9389C0, cdecl (&array, &extent, &centre), pops 0 (0x938D0D). array = {data +0,
+# count +4}. Each vertex: x, y, z times the extent's diagonal (0x8946F0), w 0, then the centre added to all four lanes.
+# Branches: count 0 (case 0) and above; the field edges (zeros of both signs, infinities, NaNs) through the matrix product.
+function: 0x00938be0
+name: fn_00938be0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: arr
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: pts}
+      - {name: count, offset: 4, kind: int, min: 0, max: 3, default: 3, edges: bounded}
+  - name: extent
+    kind: in
+    size: 16
+    fields:
+      - {name: ex, offset: 0, kind: f32, min: -4, max: 4}
+      - {name: ey, offset: 4, kind: f32, min: -4, max: 4}
+      - {name: ez, offset: 8, kind: f32, min: -4, max: 4}
+      - {name: ew, offset: 12, kind: f32, min: -4, max: 4}
+  - name: centre
+    kind: in
+    size: 16
+    fields:
+      - {name: cx, offset: 0, kind: f32, min: -4, max: 4}
+      - {name: cy, offset: 4, kind: f32, min: -4, max: 4}
+      - {name: cz, offset: 8, kind: f32, min: -4, max: 4}
+      - {name: cw, offset: 12, kind: f32, min: -4, max: 4}
+  - name: pts
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -4, max: 4}
+      - {name: p0y, offset: 0x04, kind: f32, min: -4, max: 4}
+      - {name: p0z, offset: 0x08, kind: f32, min: -4, max: 4}
+      - {name: p0w, offset: 0x0C, kind: f32, min: -4, max: 4}
+      - {name: p1x, offset: 0x10, kind: f32, min: -4, max: 4}
+      - {name: p1y, offset: 0x14, kind: f32, min: -4, max: 4}
+      - {name: p1z, offset: 0x18, kind: f32, min: -4, max: 4}
+      - {name: p1w, offset: 0x1C, kind: f32, min: -4, max: 4}
+      - {name: p2x, offset: 0x20, kind: f32, min: -4, max: 4}
+      - {name: p2y, offset: 0x24, kind: f32, min: -4, max: 4}
+      - {name: p2z, offset: 0x28, kind: f32, min: -4, max: 4}
+      - {name: p2w, offset: 0x2C, kind: f32, min: -4, max: 4}
+capture: ["out:pts"]
+cases:
+  - {arr: {count: 0}}
+generate: {seed: 63, count: 200, edges: true}
