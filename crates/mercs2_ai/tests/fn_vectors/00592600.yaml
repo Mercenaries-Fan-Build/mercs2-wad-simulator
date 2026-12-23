@@ -1,0 +1,44 @@
+# 0x592600: `behaviours::tick_leaf`, the update of a leaf. ECX = the node, stack dt; `ret 4`; EAX = the answer.
+# It adds dt to +0x40; while the period +0x30[lod] (lod = actor+0x74) is above the sum it answers 0; else +0x40 = 0 and it answers the
+# body +0x28 called with the sum. The body is a function poked into unused image memory that logs (5, this), (3, arg) at 0x011A5000 and
+# answers [ecx+0x9C].
+function: 0x00592600
+name: fn_00592600
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175E52, bytes: "00"}
+  - {address: 0x011A4D80, bytes: "8b1500501a01c704d504501a0105000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b819c000000c20400"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: dt, kind: f32, min: 0, max: 0.5, default: 0.1}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields: [{name: body, offset: 0x28, kind: int, edges: none, min: 0x011A4D80, max: 0x011A4D80, default: 0x011A4D80}]
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: p0, offset: 0x30, kind: f32, min: 0, max: 0.3, default: 0}
+      - {name: p1, offset: 0x34, kind: f32, edges: none, min: 0, max: 0.3, default: 0}
+      - {name: p2, offset: 0x38, kind: f32, edges: none, min: 0, max: 0.3, default: 0}
+      - {name: p3, offset: 0x3C, kind: f32, min: 0, max: 0.3, default: 0.2}
+      - {name: acc, offset: 0x40, kind: f32, min: 0, max: 0.5, default: 0}
+      - {name: actor, offset: 0x68, kind: ptr, to: a}
+      - {name: body, offset: 0x9C, kind: int, edges: none, min: 0, max: 0x7FFFFFFF, default: 0}
+  - name: a
+    kind: inout
+    size: 0x98
+    fields: [{name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 3, default: 3}]
+  - {name: log, kind: global, address: 0x011A5000, size: 0x44, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: [eax, "out:p", "mem:0x011A5000:0x44"]
+cases:
+  - {dt: 0.1, p: {p3: 0.2, acc: 0.1}}
+  - {dt: 0.125, p: {p3: 0.25, acc: 0.125, body: 7}}
+  - {a: {lod: 0}, p: {p0: 1.0}}
+  - {a: {lod: 1}, p: {p1: 1.0}}
+  - {a: {lod: 2}, p: {p2: 1.0}}
+generate: {seed: 41, count: 40, edges: true}
