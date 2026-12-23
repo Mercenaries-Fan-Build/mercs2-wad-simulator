@@ -655,15 +655,17 @@ fn fn_00844df0_update_game() {
     }
 }
 
-/// `0x845000` (stack: the source object). The exe's buffer is whatever its stack held (no stub writes it), so the bytes of
-/// each slot `0x6C` call are compared with what the port's host wrote for that key: the buffer the port read is the buffer
-/// it hands on.
+/// `0x845000` (stack: the source object). The exe's buffer is whatever its stack held (no stub writes it), so what is
+/// compared is that the buffer filled is the buffer handed on: in the exe's calls, each slot `0x6C` gets the pointer the
+/// slot `0x20` before it got; in the port's, it gets the bytes the host wrote for that key.
 #[test]
 fn fn_00845000_copy_attributes() {
     for r in [rig!("00845000", "0x00845000", 1), rig!("00845000_nosession", "0x00845000", 1)] {
         for c in &r.v.cases {
             let mut host = r.host();
             Lobby::copy_attributes(&mut host, r.input_word(c, "source"));
+            // The buffer pointer of the exe's last slot 0x20 call.
+            let filled = std::cell::Cell::new(None);
             r.assert_calls_with(c, &host, |i, got, want| {
                 if let Callee::Slot(_, 0x6C) = got.callee {
                     assert_eq!(got.buf.len(), 0x80, "call {i}");
@@ -671,7 +673,12 @@ fn fn_00845000_copy_attributes() {
                     got.buf.clear();
                 }
                 // The buffer's address on the exe's stack: slot 0x20's second argument and slot 0x6C's second.
-                if let Callee::Slot(_, 0x20 | 0x6C) = want.callee {
+                if let Callee::Slot(_, slot @ (0x20 | 0x6C)) = want.callee {
+                    if slot == 0x20 {
+                        filled.set(Some(want.args[1]));
+                    } else {
+                        assert_eq!(Some(want.args[1]), filled.get(), "call {i}: the exe hands on the buffer it had filled");
+                    }
                     want.args[1] = 0;
                 }
             });
