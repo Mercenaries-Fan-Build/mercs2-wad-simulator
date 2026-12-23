@@ -67,21 +67,22 @@ struct Listed {
 const CODE_DIFFERS: [Listed; 3] = [
     Listed {
         chunk: "resident/fx",
-        differences: &["[0] constant 2"],
+        differences: &["[0] constant 2, e3ff25c6c7167f0e/113ccc107cfe0491"],
         why: "Decompiled source: a line break at the start of a long string is one more than retail's \
               string holds, and Lua drops only the first.",
     },
     Listed {
         chunk: "resident/mrxguihudfactiongauge",
-        differences: &["[4] code 169/169, first at 78"],
+        differences: &["[4] code 169/169, first at 78, 6e0cda42ed70e725/84fe2d6bd304dcd7"],
         why: "Compiler and source. Retail's instruction 78 is the bare jump Lua 5.1.2 emits for `if false \
               then` (its luaK_goiftrue has a VFALSE case that 5.1.5 dropped), over to the `else` at 156. \
               The corpus text writes it as `repeat ... do break end ... until true`, whose jump lands at 168. \
-              The exe's own parser has the 5.1.2 case (0x008720F0, the table at 0x00872168).",
+              The exe's own parser has the 5.1.2 case (0x008720F0, the table at 0x00872168). Instruction 78 \
+              follows a `return` and nothing jumps to it: the script does the same either way.",
     },
     Listed {
         chunk: "vz/oilcon001",
-        differences: &["[94] code 26/29, first at 5"],
+        differences: &["[94] code 26/29, first at 5, 9faf4a324b88bd0e/a3d78374da06a669"],
         why: "Decompiled source: `_RabbitStart`'s `if` is written as the boolean expression `local res = \
               not uDriver or Object.IsPlayerControlled(uDriver) or Ai.Goal(...)`, which stores a result in \
               `res` on three paths (instructions 25 to 27) that retail does not have.",
@@ -91,7 +92,7 @@ const CODE_DIFFERS: [Listed; 3] = [
 /// The chunks whose debug names differ.
 const DEBUG_DIFFERS: [Listed; 1] = [Listed {
     chunk: "vz/oilcon001",
-    differences: &["[94] locals"],
+    differences: &["[94] locals, c7284a4242509d3a/f33590b4c0b10e5e"],
     why: "The three extra instructions of the code difference lengthen the ranges of `_RabbitStart`'s locals.",
 }];
 
@@ -159,6 +160,15 @@ fn shipped(vz: &Path, wad: &str) -> Result<Vec<Shipped>, String> {
     Ok(out)
 }
 
+/// The FNV-1a 64 of a value's `Debug` text, for both sides of a difference: a listed chunk whose differing list
+/// changes anywhere, not only at the first place, is then a different finding.
+fn digests<T: std::fmt::Debug + ?Sized>(retail: &T, ours: &T) -> String {
+    let fnv = |v: &T| {
+        format!("{v:?}").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    };
+    format!("{:016x}/{:016x}", fnv(retail), fnv(ours))
+}
+
 /// Every difference in code between two functions and those nested in them, as `[path] what`.
 fn code_differences(retail: &Proto, ours: &Proto, path: &str, out: &mut Vec<String>) {
     let here = if path.is_empty() { "[]" } else { path };
@@ -168,13 +178,15 @@ fn code_differences(retail: &Proto, ours: &Proto, path: &str, out: &mut Vec<Stri
     }
     if retail.code != ours.code {
         let first = retail.code.iter().zip(&ours.code).position(|(a, b)| a != b).unwrap_or(retail.code.len().min(ours.code.len()));
-        out.push(format!("{here} code {}/{}, first at {first}", retail.code.len(), ours.code.len()));
+        let both = digests(&retail.code, &ours.code);
+        out.push(format!("{here} code {}/{}, first at {first}, {both}", retail.code.len(), ours.code.len()));
     }
     if retail.constants != ours.constants {
         let first = retail.constants.iter().zip(&ours.constants).position(|(a, b)| a != b);
+        let both = digests(&retail.constants, &ours.constants);
         match first {
-            Some(k) if retail.constants.len() == ours.constants.len() => out.push(format!("{here} constant {k}")),
-            _ => out.push(format!("{here} constants {}/{}", retail.constants.len(), ours.constants.len())),
+            Some(k) if retail.constants.len() == ours.constants.len() => out.push(format!("{here} constant {k}, {both}")),
+            _ => out.push(format!("{here} constants {}/{}, {both}", retail.constants.len(), ours.constants.len())),
         }
     }
     if retail.protos.len() != ours.protos.len() {
@@ -192,7 +204,7 @@ fn debug_differences(retail: &Proto, ours: &Proto, path: &str, out: &mut Vec<Str
         out.push(format!("{here} source name"));
     }
     if retail.loc_vars != ours.loc_vars {
-        out.push(format!("{here} locals"));
+        out.push(format!("{here} locals, {}", digests(&retail.loc_vars, &ours.loc_vars)));
     }
     if retail.upvalues != ours.upvalues {
         out.push(format!("{here} upvalue names"));
@@ -365,8 +377,16 @@ fn the_comparison_sees_each_change_and_ignores_lines() {
 
     assert!(code(&changed(|f| f.code[0] ^= 1 << 6))[0].starts_with("[0] code"));
     assert!(code(&changed(|f| f.code.push(0x1e)))[0].starts_with("[0] code"));
-    assert_eq!(code(&changed(|f| f.constants.swap(0, 1))), ["[0] constant 0"]);
-    assert_eq!(code(&changed(|f| f.constants.truncate(1))), ["[0] constants 2/1"]);
+    assert!(code(&changed(|f| f.constants.swap(0, 1)))[0].starts_with("[0] constant 0, "));
+    assert!(code(&changed(|f| f.constants.truncate(1)))[0].starts_with("[0] constants 2/1, "));
+    // A second change behind the first one is a different finding.
+    assert_ne!(
+        code(&changed(|f| f.code[0] ^= 1 << 6)),
+        code(&changed(|f| {
+            f.code[0] ^= 1 << 6;
+            f.code[1] ^= 1 << 6;
+        }))
+    );
     for edit in [
         (|f: &mut Proto| f.max_stack += 1) as fn(&mut Proto),
         |f| f.nups += 1,
@@ -379,8 +399,8 @@ fn the_comparison_sees_each_change_and_ignores_lines() {
     without.protos.clear();
     assert_eq!(code(&without), ["[] nested functions 1/0"]);
 
-    assert_eq!(debug(&changed(|f| f.loc_vars[1].name.push(b'2'))), ["[0] locals"]);
-    assert_eq!(debug(&changed(|f| f.loc_vars[1].end_pc += 1)), ["[0] locals"]);
+    assert!(debug(&changed(|f| f.loc_vars[1].name.push(b'2')))[0].starts_with("[0] locals, "));
+    assert!(debug(&changed(|f| f.loc_vars[1].end_pc += 1))[0].starts_with("[0] locals, "));
     assert_eq!(debug(&changed(|f| f.upvalues[0].push(b'2'))), ["[0] upvalue names"]);
     assert_eq!(debug(&changed(|f| f.source = Some(b"other".to_vec()))), ["[0] source name"]);
 }
