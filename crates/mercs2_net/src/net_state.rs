@@ -450,8 +450,28 @@ pub struct ChannelSlot {
     pub id: u16,
     /// `+0xA`: bits 0..2 the kind, `0x8` in use.
     pub flags: u16,
-    /// `+0x14`: bit 0 cleared by the element constructor `0x6C71B0`; bit 1 set by `0x6C7320`.
+    /// `+0x12`: `0x6C77B0` clears bit `0x20` after the slot took a message.
+    pub flags_12: u16,
+    /// `+0x14`: bit 0 cleared by the element constructor `0x6C71B0`; bit 1 set by `0x6C7320` and `0x6C7390`.
     pub flags_14: u8,
+}
+
+/// The words `0x6C77B0` reads of a message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlotMessage {
+    /// `+4`: the slot's index.
+    pub id: u16,
+    /// `+6`: bits 0..2 the kind, bit 6 the restart flag of a kind-6 message.
+    pub flags: u16,
+}
+
+/// The words `0x6C75B0` reads of a player object (`0x6CDAF0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayerWords {
+    /// `+0x20`: the character, `0` for none.
+    pub character: u32,
+    /// `+0x30`: `0xFFFFFFFF` skips the player.
+    pub word_30: u32,
 }
 
 impl ChannelSlot {
@@ -471,6 +491,15 @@ pub trait ChannelHost {
     fn release_id(&mut self, id: i32);
     /// `0x700650` (one stack argument).
     fn call_700650(&mut self, arg: u32);
+    /// `0x6CDAF0(i)`: the player object's words, `None` when it returns 0.
+    fn player(&mut self, i: i32) -> Option<PlayerWords>;
+    /// `0x6C7620` (`eax` = the character): revive at full health.
+    fn revive(&mut self, character: u32);
+    /// The slot's vtable `+0x14`, `ecx` = the slot, called by `0x6C77B0` with the message.
+    fn slot_receive(&mut self, index: u32, message: &mut SlotMessage);
+    /// The script event `0x6C77B0` posts after a restart: `0x59DD70` on `[[0x1175F30]+0x18]`, `0x4B29C0(value)`, then the
+    /// core `0x5A0CC0` under `hash` with one argument.
+    fn post_event(&mut self, hash: u32, value: u32);
 }
 
 /// The 902-channel net state table, the static `0x14F9F48` that `[0x1176164]` holds (`0x5558` bytes).
@@ -603,6 +632,85 @@ impl NetStateTable {
             }
         }
         self.clear_tail();
+    }
+
+    /// `0x6C7390` (`eax` = the table, `esi` = the key, two stack bytes): `+0x1C` = 0; the exe then makes a `SendMessageA`
+    /// call (`[0xB054D4]`, not made here). With `server` (`[0xDFBD78]`) the slot `0x6C7880` picks for `key` is filled,
+    /// unless it already holds the key, is in use and is of kind 0: the key, its index as the id, flags of kind 0 with bit
+    /// `0x8` set, bit `0x10` = `first != 0`, bit `0x80` = `second != 0` and the other bits of `residue` (the stack word the
+    /// exe builds the flags from), and bit 1 of `+0x14`.
+    pub fn claim_slot(&mut self, key: u32, first: u8, second: u8, server: bool, residue: u16, cursor: &mut u16) {
+        self.word_1c = 0;
+        println!("[unported] 0x01DDF610 SendMessageA of 0x6C7390 (window hook on [0xB054D4]): no message is sent");
+        if !server {
+            return;
+        }
+        let index = self.find_slot(key, cursor);
+        let Some(slot) = self.slots.get_mut(usize::from(index)) else {
+            println!("[unported] 0x006C7390 cursor {index} is past the 902 slots: the exe writes beyond the table");
+            return;
+        };
+        if slot.key == key && slot.flags & 0x7 == 0 && slot.flags & 0x8 != 0 {
+            return;
+        }
+        slot.key = key;
+        slot.id = index;
+        slot.flags = (residue & 0xFF68) | 0x8 | (u16::from(first != 0) << 4) | (u16::from(second != 0) << 7);
+        slot.flags_14 |= 0x2;
+    }
+
+    /// `0x6C75B0` (a jump through the SecuROM slot `[0x245EC08]`, body `0x538E50` in the memory dumps; `edi` = the table,
+    /// `al` = `value`): stores `value` at `+0x5550` on a server, else at `+0x5551`. When it is not 0, every one of
+    /// `players` (`[0x17C0DD0]`) whose `+0x30` is not `-1` has its character revived (`0x6C7620`). `+0x5552` = 0.
+    pub fn set_restart(&mut self, value: u8, server: bool, players: i32, host: &mut dyn ChannelHost) {
+        if server {
+            self.flag_5550 = value;
+        } else {
+            self.flag_5551 = value;
+        }
+        if value != 0 {
+            for i in 0..players.max(0) {
+                if !host.player(i).is_some_and(|p| p.word_30 != u32::MAX) {
+                    continue;
+                }
+                if let Some(player) = host.player(i).filter(|p| p.character != 0) {
+                    host.revive(player.character);
+                }
+            }
+        }
+        self.flag_5552 = 0;
+    }
+
+    /// `0x6C77B0` (`eax` = the table, one stack argument: the message). Kind 6: on a client (`[0xDFBD77]`) `+0x5550` = bit 6
+    /// of the flags, and when it is set and `+0x5551` is 0, [`NetStateTable::set_restart`] with 1 and the event
+    /// `0x44568127`; otherwise `+0x5551` = bit 6. Then the slot the id names takes the message and loses bit `0x20` of
+    /// `+0x12`: a kind-3 message only for an id of `0x384` or more, another kind but 6 only below `0x384`.
+    pub fn receive(&mut self, message: &mut SlotMessage, client: bool, server: bool, players: i32, host: &mut dyn ChannelHost) {
+        let kind = message.flags & 0x7;
+        if kind == 6 {
+            let restart = ((message.flags >> 6) & 1) as u8;
+            if client {
+                self.flag_5550 = restart;
+                if restart != 0 && self.flag_5551 == 0 {
+                    self.set_restart(1, server, players, host);
+                    host.post_event(0x4456_8127, 2);
+                }
+            } else {
+                self.flag_5551 = restart;
+            }
+        } else if (kind == 3) != (message.id >= CHANNEL_SEARCH) {
+            return;
+        }
+        if usize::from(message.id) >= self.slots.len() {
+            println!("[unported] 0x006C77B0 message id {} is past the 902 slots: the exe calls through what lies there", message.id);
+            return;
+        }
+        host.slot_receive(u32::from(message.id), message);
+        let Some(slot) = self.slots.get_mut(usize::from(message.id)) else {
+            println!("[unported] 0x006C77B0 message id {} is past the 902 slots after the call", message.id);
+            return;
+        };
+        slot.flags_12 &= !0x20;
     }
 
     /// `0x6C7880` (`edi` = the table, `edx` = the key, `[0x1176194]` the cursor): the index of the first of the first `0x384`
