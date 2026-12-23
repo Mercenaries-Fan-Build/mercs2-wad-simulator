@@ -1,0 +1,23 @@
+name: network manager end pending, 0x6CC170 (Session::end_pending)
+function: 0x006cc170
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ecx = manager + 0x1C. Reads byte ecx+0x140 (manager +0x15C) == 1, then the transport ecx+0x128 (manager +0x144): when not null
+# calls 0x841330 with esi = the transport; then stores 0 in the byte. The stack word is not read.
+# Branches: byte != 1 (0, 2, 255), byte 1 with and without a transport.
+stubs:
+  - {name: leave, convention: cdecl, args: [{name: tr, reg: esi}], returns: 0, at: 0x00841330}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x1C, reg: ecx}
+  - {name: arg0, kind: int, edges: none}
+  - {name: trn, kind: heap, size: 0x10}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: flag, offset: 0x15C, kind: u8, default: 1}]}
+capture: ["out:mgr", calls]
+cases:
+  - {}
+  - {mgr: {flag: 0}}
+  - {mgr: {flag: 2}}
+  - {mgr: {flag: 255}}
+  - {trn: null}
+  - {trn: null, mgr: {flag: 0}}
