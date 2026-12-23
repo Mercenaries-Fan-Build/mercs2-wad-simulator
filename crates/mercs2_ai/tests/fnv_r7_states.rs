@@ -1,7 +1,7 @@
 //! The road driver (`road_driver`), against the exe's bytes. The specs beside the vectors files say what stands in for
 //! the callees the port does not have.
 
-use mercs2_ai::road_driver::{AheadAsk, ProbeBox, RoadDriver, RoadWorld, VehicleAhead};
+use mercs2_ai::road_driver::{AheadAsk, ProbeBox, RoadDriver, RoadJoin, RoadWorld, VehicleAhead};
 use mercs2_core::random::Lcg;
 use support::*;
 
@@ -81,9 +81,10 @@ mod support {
 /// The record's fields from its bytes; a field past the buffer's end is 0.
 fn record_of(b: &[u8]) -> RoadDriver {
     let mut all = b.to_vec();
-    all.resize(0x300.max(b.len()), 0);
+    all.resize(0x348.max(b.len()), 0);
     let b = &all[..];
     RoadDriver {
+        owner: word(b, 0x00),
         vehicle: word(b, 0x04),
         road: word(b, 0x08),
         lane: word(b, 0x0C) as i32,
@@ -94,31 +95,129 @@ fn record_of(b: &[u8]) -> RoadDriver {
         end_node: word(b, 0x30),
         way: word(b, 0x34),
         position: floats(b, 0x3C),
+        stamp: word(b, 0x48),
         rotation: floats(b, 0x4C),
+        road_rotation: floats(b, 0x6C),
         target_t: float(b, 0x7C),
+        words_80: [word(b, 0x80), word(b, 0x84)],
+        velocity: floats(b, 0x88),
+        heading: floats(b, 0x94),
         point: floats(b, 0xA0),
         forward: floats(b, 0xAC),
+        side: floats(b, 0xB8),
+        t_ahead: float(b, 0xE0),
+        t_behind: float(b, 0xE4),
         to_ahead: floats(b, 0x124),
         to_behind: floats(b, 0x130),
+        tangent_ahead: floats(b, 0x13C),
+        tangent_behind: floats(b, 0x148),
+        member_t: float(b, 0x154),
+        member_lane: word(b, 0x158) as i32,
+        member_road: word(b, 0x15C),
+        member_direction: word(b, 0x16C) as i32,
+        next_road: word(b, 0x160),
+        next_word: word(b, 0x164),
+        next_lane: word(b, 0x168) as i32,
+        next_direction: word(b, 0x170) as i32,
+        lane_there: [b[0x174], b[0x175], b[0x176], b[0x177]],
+        lane_min: floats(b, 0x178),
+        lane_max: floats(b, 0x188),
         flags: b[0x1B8],
         flags2: b[0x1B9],
+        byte_1ba: b[0x1BA],
+        across: b[0x1BB],
+        byte_1bc: b[0x1BC],
+        word_1c0: word(b, 0x1C0),
         signal: word(b, 0x1C4),
         junction_kind: word(b, 0x1DC) as i32,
         junction_state: word(b, 0x1E4) as i32,
         blocker: word(b, 0x2EC),
         probe_timer: float(b, 0x2F0),
         blocked_time: float(b, 0x2F4),
+        draw_100: word(b, 0x32C),
+        word_330: word(b, 0x330),
+        draw_table: float(b, 0x334),
+        draw_338: float(b, 0x338),
+        lane_at: word(b, 0x33C) as i32,
+        across_distance: float(b, 0x340),
     }
 }
 
-/// `b` with the words the functions write replaced by the record's.
+/// `b` with every field of the record written back at its offset, as far as the buffer reaches. A word that has no
+/// field keeps its bytes, so a write of the exe's that the record does not have shows as a difference.
 fn written(b: &[u8], d: &RoadDriver) -> Vec<u8> {
     let mut out = b.to_vec();
+    out.resize(0x348.max(b.len()), 0);
+    let words = [
+        (0x00, d.owner),
+        (0x04, d.vehicle),
+        (0x08, d.road),
+        (0x0C, d.lane as u32),
+        (0x10, d.direction as u32),
+        (0x18, d.t.to_bits()),
+        (0x1C, d.speed.to_bits()),
+        (0x20, d.inverse_length.to_bits()),
+        (0x30, d.end_node),
+        (0x34, d.way),
+        (0x48, d.stamp),
+        (0x7C, d.target_t.to_bits()),
+        (0x80, d.words_80[0]),
+        (0x84, d.words_80[1]),
+        (0xE0, d.t_ahead.to_bits()),
+        (0xE4, d.t_behind.to_bits()),
+        (0x154, d.member_t.to_bits()),
+        (0x158, d.member_lane as u32),
+        (0x15C, d.member_road),
+        (0x160, d.next_road),
+        (0x164, d.next_word),
+        (0x168, d.next_lane as u32),
+        (0x16C, d.member_direction as u32),
+        (0x170, d.next_direction as u32),
+        (0x1C0, d.word_1c0),
+        (0x1C4, d.signal),
+        (0x1DC, d.junction_kind as u32),
+        (0x1E4, d.junction_state as u32),
+        (0x2EC, d.blocker),
+        (0x2F0, d.probe_timer.to_bits()),
+        (0x2F4, d.blocked_time.to_bits()),
+        (0x32C, d.draw_100),
+        (0x330, d.word_330),
+        (0x334, d.draw_table.to_bits()),
+        (0x338, d.draw_338.to_bits()),
+        (0x33C, d.lane_at as u32),
+        (0x340, d.across_distance.to_bits()),
+    ];
+    for (at, w) in words {
+        put(&mut out, at, w);
+    }
+    let vectors: [(usize, &[f32]); 14] = [
+        (0x3C, &d.position),
+        (0x4C, &d.rotation),
+        (0x6C, &d.road_rotation),
+        (0x88, &d.velocity),
+        (0x94, &d.heading),
+        (0xA0, &d.point),
+        (0xAC, &d.forward),
+        (0xB8, &d.side),
+        (0x124, &d.to_ahead),
+        (0x130, &d.to_behind),
+        (0x13C, &d.tangent_ahead),
+        (0x148, &d.tangent_behind),
+        (0x178, &d.lane_min),
+        (0x188, &d.lane_max),
+    ];
+    for (at, v) in vectors {
+        for (i, x) in v.iter().enumerate() {
+            put(&mut out, at + 4 * i, x.to_bits());
+        }
+    }
+    out[0x174..0x178].copy_from_slice(&d.lane_there);
     out[0x1B8] = d.flags;
     out[0x1B9] = d.flags2;
-    put(&mut out, 0x2EC, d.blocker);
-    put(&mut out, 0x2F0, d.probe_timer.to_bits());
-    put(&mut out, 0x2F4, d.blocked_time.to_bits());
+    out[0x1BA] = d.byte_1ba;
+    out[0x1BB] = d.across;
+    out[0x1BC] = d.byte_1bc;
+    out.truncate(b.len());
     out
 }
 
@@ -132,6 +231,8 @@ struct World {
     probes: Vec<ProbeBox>,
     hit: u32,
     asked: Vec<AheadAsk>,
+    joined: Vec<RoadJoin>,
+    stored: Vec<(u32, [u32; 4])>,
 }
 
 impl World {
@@ -198,6 +299,114 @@ impl RoadWorld for World {
         put(&mut self.log, 0x2C, way);
         self.count(0x30);
         word(&self.log, 0x28) as i32
+    }
+    fn join_road(&mut self, join: &RoadJoin) {
+        self.joined.push(*join);
+    }
+    fn store_next(&mut self, owner: u32, next: [u32; 4]) {
+        self.stored.push((owner, next));
+    }
+}
+
+#[test]
+fn fn_00554650_a_new_record() {
+    let v = load("00554650.vec", 0x0055_4650);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut d = record_of(before);
+        let mut rng = Lcg::new(word(input(&v, c, "seed"), 0));
+        d.reset(&mut rng);
+        agree(c, output(&v, c, "this"), &written(before, &d), "rec");
+        assert_eq!(word(output(&v, c, "mem:0x00DFCBAC:4"), 0), rng.state, "case {}: seed", c.index);
+    }
+}
+
+#[test]
+fn fn_00553420_the_vehicles_pose() {
+    let v = load("00553420.vec", 0x0055_3420);
+    for c in &v.cases {
+        let (before, xform) = (input(&v, c, "rec"), input(&v, c, "xform"));
+        let mut d = record_of(before);
+        d.take_pose(floats(xform, 0x00), floats(xform, 0x10), word(xform, 0x0C));
+        agree(c, output(&v, c, "out:rec"), &written(before, &d), "rec");
+    }
+}
+
+#[test]
+fn fn_005535f0_the_vehicles_velocity() {
+    let v = load("005535f0.vec", 0x0055_35F0);
+    for c in &v.cases {
+        let (before, agent, log) = (input(&v, c, "rec"), input(&v, c, "agent"), input(&v, c, "log"));
+        let mut d = record_of(before);
+        let body = (d.vehicle == 0x900 && word(log, 0x04) == 2).then(|| floats(log, 0x10));
+        d.take_velocity(body, floats(agent, 0x37C));
+        agree(c, output(&v, c, "out:rec"), &written(before, &d), "rec");
+    }
+}
+
+#[test]
+fn fn_00553830_the_lane_across_the_road() {
+    let v = load("00553830.vec", 0x0055_3830);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut d = record_of(before);
+        d.find_lane();
+        agree(c, output(&v, c, "out:rec"), &written(before, &d), "rec");
+    }
+}
+
+#[test]
+fn fn_00553af0_where_it_is_across_the_road() {
+    let v = load("00553af0.vec", 0x0055_3AF0);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut d = record_of(before);
+        d.measure_across();
+        agree(c, output(&v, c, "out:rec"), &written(before, &d), "rec");
+    }
+}
+
+#[test]
+fn fn_00554190_going_on_to_the_next_road() {
+    let v = load("00554190.vec", 0x0055_4190);
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut d = record_of(before);
+        let got = d.go_on();
+        assert_eq!(u32::from(got), word(output(&v, c, "eax"), 0) & 0xFF, "case {}", c.index);
+        agree(c, output(&v, c, "this"), &written(before, &d), "rec");
+    }
+}
+
+#[test]
+fn fn_00553390_the_membership_filed() {
+    let v = load("00553390.vec", 0x0055_3390);
+    let calls_at = v.header("captures").expect("captures").split(',').position(|a| a == "calls").expect("a calls capture");
+    for c in &v.cases {
+        let (before, log, row) = (input(&v, c, "rec"), input(&v, c, "log"), input(&v, c, "row"));
+        let d = record_of(before);
+        let mut world = World::default();
+        d.file_membership(&mut world);
+        agree(c, output(&v, c, "out:rec"), before, "rec");
+
+        let calls = v.calls(c.index as usize, calls_at).expect("calls decode");
+        assert_eq!(calls.len(), world.joined.len(), "case {}: 0x504680 calls", c.index);
+        let mut expected = row.to_vec();
+        if let ([call], [j], [(owner, next)]) = (&calls[..], &world.joined[..], &world.stored[..]) {
+            let exe: Vec<u8> = call.args.iter().flat_map(|a| a.word.to_le_bytes()).collect();
+            let port = [j.vehicle, j.direction as u32, j.road, j.lane as u32, j.to_lane as u32, j.t.to_bits(), j.side.to_bits(), 1, 0];
+            agree(c, &exe, &port.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>(), "0x504680");
+            for (i, w) in next.iter().enumerate() {
+                put(&mut expected, 4 * i, *w);
+            }
+            // The lookup of the driver's row: its key, the pool, one call.
+            let after = output(&v, c, "out:log");
+            assert_eq!([word(after, 4), word(after, 8), word(after, 0xC)], [*owner, 0x017B_FAB8, 1], "case {}: 0x5857E0", c.index);
+            assert_eq!(word(after, 0), word(log, 0), "case {}", c.index);
+        } else {
+            assert!(world.joined.is_empty() && world.stored.is_empty(), "case {}: one membership", c.index);
+        }
+        agree(c, output(&v, c, "out:row"), &expected, "row");
     }
 }
 
