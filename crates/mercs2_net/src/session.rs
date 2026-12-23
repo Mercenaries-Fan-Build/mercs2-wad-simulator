@@ -50,7 +50,7 @@ pub struct Session {
 }
 
 /// The manager's fields (offsets from the manager, `0x14CF228`) the lobby methods use, every one zero after the reset
-/// `0x6C8A20`. The interface methods of the vtable `0xBCFEB0` run with `this` = manager + `0x14`, those of `0xBCFFB0` with
+/// `0x6C8A20` but `+0xF18A`, which it sets to 1. The interface methods of the vtable `0xBCFEB0` run with `this` = manager + `0x14`, those of `0xBCFFB0` with
 /// manager + `0x18`, those of `0xBD0040` with manager + `0x1C`; every offset here is from the manager itself.
 #[derive(Clone, Debug)]
 pub struct Lobby {
@@ -76,8 +76,12 @@ pub struct Lobby {
     pub name_178: [u8; 0x40],
     /// `+0x1B8`: a dword the reset and `0x6CA3F0`..`0x6CA640` zero.
     pub field_1b8: u32,
-    /// `+0x1BC`: a byte the reset, `0x6CA3F0`..`0x6CA640` and `0x6CBE80` zero.
+    /// `+0x1BC`: a byte the reset, `0x6CA3F0`..`0x6CA640` and `0x6CBE80` zero; `0x6CA880` sets it to 1.
     pub field_1bc: u8,
+    /// `+0x1BD`: a byte the reset zeroes (`0x6C8ACE`). `0x6CCA30` stores it, `0x6CC920` sets it, `0x6CA9E0` tests it.
+    pub field_1bd: u8,
+    /// `+0xF18A`: a byte the reset sets to 1 (`0x6C8B42`), and `0x6CC520` sets to 1.
+    pub field_f18a: u8,
     /// `+0xDA64`: a byte, 1 after `0x6CBAA0`.
     pub field_da64: u8,
     /// `+0xDA65`: `0x1680` bytes the reset and `0x6CA3F0`..`0x6CA640` zero.
@@ -103,6 +107,8 @@ impl Lobby {
             name_178: [0; 0x40],
             field_1b8: 0,
             field_1bc: 0,
+            field_1bd: 0,
+            field_f18a: 1,
             field_da64: 0,
             block_da65: vec![0; 0x1680],
             field_f125: 0,
@@ -173,7 +179,8 @@ impl Session {
 
     /// `0x6C8A20` (`eax` = the manager): `+0x158` back to 1, the transport pointer `+0x144` to 0 (`0x6C8A4A`), the server-online
     /// byte `+0xF189` to 0 (`0x6C8B30`), player 2's name cleared, the record count (`+0x1C4`) back to 0 and the [`Lobby`] fields
-    /// to zero. The exe's other stores of the reset are to fields the port does not model.
+    /// to zero (`+0xF18A` to 1). The exe's other stores of the reset are to fields the port does not model.
+    /// [`TransportFields`] go back to their defaults: in the exe they are behind the pointer the reset nulls.
     pub fn reset(&mut self) {
         self.enabled = true;
         self.connection = None;
@@ -181,6 +188,13 @@ impl Session {
         self.player2_name.clear();
         self.records.clear();
         self.lobby = Lobby::zeroed();
+        self.transport = TransportFields::default();
+    }
+
+    /// `strncpy(manager + 0xF0E5, name, 0x3F)`, the copy `0x6C97B0` and `0x6CCA60` make: the bytes of `name` up to its NUL,
+    /// at most `0x3F` of them.
+    pub(crate) fn set_player2_name(&mut self, name: &[u8]) {
+        self.player2_name = name.iter().take(0x3F).take_while(|b| **b != 0).map(|b| *b as char).collect();
     }
 
     /// `0x6C95E0` (`edx` = the manager, the name's address on the stack, `ret 4`): the index of the **last** record whose
@@ -307,8 +321,10 @@ pub trait NetHost {
     fn load(&mut self, addr: u32, size: u8) -> u32;
     /// Store a dword at `addr`.
     fn store(&mut self, addr: u32, value: u32);
-    /// Call the exe's function at `target` with `args` (the stack words in push order, then the register arguments);
-    /// the answer is `eax`.
+    /// Call the exe's function at `target` with `args`; the answer is `eax`. The order of `args` is fixed per target, not by
+    /// one rule: stack words come in argument order (the last pushed first), and a register argument stands before them
+    /// (`eax`/`ecx`: `0x844B60`, `0x846760`, `0x847550`) or after them (`esi`/`edi`: `0x61C550`, `0x74BA90`; `edi`:
+    /// `0x8468F0`). Each call site in the port is the list for its target.
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32;
 }
 
@@ -341,7 +357,7 @@ fn cvttss2si(x: f32) -> u32 {
 }
 
 /// `strncpy(dst, src, dst.len())` for a byte field: copies up to the NUL (or `n` bytes) and pads with zeros.
-fn strncpy_into(dst: &mut [u8], src: &[u8], n: usize) {
+pub(crate) fn strncpy_into(dst: &mut [u8], src: &[u8], n: usize) {
     let n = n.min(dst.len());
     let len = src.iter().take(n).take_while(|b| **b != 0).count();
     dst[..len].copy_from_slice(&src[..len]);
@@ -349,18 +365,17 @@ fn strncpy_into(dst: &mut [u8], src: &[u8], n: usize) {
 }
 
 /// The bytes before the first NUL.
-fn c_str(b: &[u8]) -> &[u8] {
+pub(crate) fn c_str(b: &[u8]) -> &[u8] {
     b.split(|c| *c == 0).next().unwrap_or(&[])
 }
 
 impl Session {
-    /// `[0xDFBD74]` set, `[0x17C0BC8]` == 1, `+0x158` set, the transport present and up, and its state 2: the guard of
-    /// `0x6C9E00`, `0x6CA330` and their neighbours.
-    fn ready(&self, host: &mut dyn NetHost) -> bool {
-        host.load(0xDFBD74, 1) & 0xFF != 0
-            && host.load(0x17C0BC8, 4) == 1
-            && self.enabled
-            && self.connection.is_some_and(|c| c.up && c.state == 2)
+    /// [`connected`](Self::connected) with `[0xDFBD74]` from the host: `[0xDFBD74]` set, `+0x158` set, the transport present,
+    /// in mode 1 (`[0x17C0BC8]`, [`Connection::mode`]), up, and its state 2: the guard of `0x6C9E00`, `0x6CA330` and
+    /// their neighbours.
+    pub(crate) fn ready(&self, host: &mut dyn NetHost) -> bool {
+        let net_enabled = host.load(0xDFBD74, 1) & 0xFF != 0;
+        self.connected(net_enabled)
     }
 
     /// The transport is present and its state is not 2, with `[0x17C0BC0]` == 1: the guard of `0x6C9BB0`..`0x6C9D00`.
@@ -368,7 +383,7 @@ impl Session {
         host.load(0x17C0BC0, 4) == 1 && self.connection.is_some_and(|c| c.state != 2)
     }
 
-    /// `0x6C9750` (vtable `0xBCFEB0`+`0x...`, `ret 4`, the stack word unused): with `[0x17C0BC8]` == 1 posts the event `0x50`
+    /// `0x6C9750` (vtable `0xBCFEB0`+`0x60`, `ret 4`, the stack word unused): with `[0x17C0BC8]` == 1 posts the event `0x50`
     /// through `0x4BDDA0`.
     pub fn post_event_50(&self, host: &mut dyn NetHost) {
         if host.load(0x17C0BC8, 4) == 1 {
@@ -494,7 +509,7 @@ impl Session {
     /// `0x4BDDA0` and returns. Otherwise, when `[inner+8]` is set and the inner state is 2, sets the transport's `+0x1C` to 0xB and
     /// calls `0x844B60` (`eax` = inner + `0x38`, the name on the stack); then copies at most `0x3F` bytes of the name to
     /// `+0xF0E5` (`strncpy`), calls `0x615680` (nine stack words, the string `0xBCFCD0` = "connectingToGame") and, when it
-    /// answers non-zero, stores 0 in `[0x1175FE4]`; `+0x164` is `[0xB977CC]`.
+    /// answers non-zero, stores 0 in `[0x1175FE4]`; `+0x164` is the constant at `0xB977CC` (`0x41700000`, 15.0).
     pub fn join_by_name(&mut self, host: &mut dyn NetHost, name: &[u8]) {
         if host.load(0x17C0BC8, 4) != 1 {
             return;
@@ -507,9 +522,7 @@ impl Session {
             self.transport.phase = 0xB;
             host.call(0x844B60, &[NetArg::Inner(0x38), NetArg::Bytes(c_str(name))]);
         }
-        let mut field = [0u8; 0x40];
-        strncpy_into(&mut field[..0x3F], name, 0x3F);
-        self.player2_name = field.iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+        self.set_player2_name(name);
         let answer = host.call(
             0x615680,
             &[
@@ -527,7 +540,7 @@ impl Session {
         if answer & 0xFF != 0 {
             host.store(0x117_5FE4, 0);
         }
-        self.lobby.field_164 = host.load(0xB9_77CC, 4);
+        self.lobby.field_164 = 15.0_f32.to_bits();
     }
 
     /// `0x6CA330` (`ret 4`, `ecx` = manager + `0x14`, `record` = the stack word, at least `0x44` bytes): [`ready`](Self::ready):
@@ -572,17 +585,17 @@ impl Session {
         self.lobby.field_1b8 = 0;
         self.lobby.field_170 = 2;
         host.call(0x846760, &[NetArg::Inner(0x38), NetArg::Bytes(c_str(name)), NetArg::Word(0)]);
-        Session::ping_world(host, 0xBC_FD80);
+        Session::shell_please_wait(host, 0xBC_FD80);
     }
 
     /// `0x609940([0x1175FB0])` and, when its answer is not 0 and the dword at its `+0x1E8` is 3, `0x61C550` (`esi` = the answer,
-    /// `edi` = `selector`, three zero stack words): the tail of `0x6CA470`, `0x6CA560`, `0x6CA640` (selector `0xBCFD80`) and
-    /// `0x6CBE80` (`0xBCFE38`).
-    fn ping_world(host: &mut dyn NetHost, selector: u32) {
+    /// `edi` = `method`, three zero stack words): invokes `pleaseWaitStart` (`0xBCFD80`, the tail of `0x6CA470`, `0x6CA560`
+    /// and `0x6CA640`) or `pleaseWaitStop` (`0xBCFE38`, `0x6CBE80`) on the shell movie.
+    fn shell_please_wait(host: &mut dyn NetHost, method: u32) {
         let world = host.load(0x117_5FB0, 4);
         let p = host.call(0x609940, &[NetArg::Word(world)]);
         if p != 0 && host.load(p.wrapping_add(0x1E8), 4) == 3 {
-            host.call(0x61C550, &[NetArg::Word(0), NetArg::Word(0), NetArg::Word(0), NetArg::Word(p), NetArg::Word(selector)]);
+            host.call(0x61C550, &[NetArg::Word(0), NetArg::Word(0), NetArg::Word(0), NetArg::Word(p), NetArg::Word(method)]);
         }
     }
 
@@ -599,7 +612,7 @@ impl Session {
         self.lobby.field_170 = 0;
         self.lobby.field_174 = 1;
         host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Word(arg), NetArg::Word(0x1E)]);
-        Session::ping_world(host, 0xBC_FD80);
+        Session::shell_please_wait(host, 0xBC_FD80);
     }
 
     /// `0x6CA640` (`ret 4`, `ecx` = manager + `0x14`, the stack word unused): [`ready`](Self::ready): `+0x1BC` = 0, `+0xDA65`
@@ -613,12 +626,12 @@ impl Session {
         self.lobby.field_1b8 = 0;
         self.lobby.field_170 = 1;
         self.lobby.field_174 = 1;
-        Session::ping_world(host, 0xBC_FD80);
+        Session::shell_please_wait(host, 0xBC_FD80);
     }
 
     /// The call of a virtual method of the object at `object`: its vtable word at `+0`, the function at `vtable + slot`, called with
     /// `ecx` = `object` and no stack word.
-    fn call_virtual(host: &mut dyn NetHost, object: u32, slot: u32) -> u32 {
+    pub(crate) fn call_virtual(host: &mut dyn NetHost, object: u32, slot: u32) -> u32 {
         let vtable = host.load(object, 4);
         let function = host.load(vtable.wrapping_add(slot), 4);
         host.call(function, &[NetArg::Word(object)])
@@ -651,7 +664,7 @@ impl Session {
 
     /// The question box `0x615680` with the nine stack words the quick-match and opti-match methods push (`text` is the address of
     /// the string); its answer is `AL`.
-    fn ask(host: &mut dyn NetHost, a: u32, b: u32, text: u32, c: u32) -> bool {
+    pub(crate) fn ask(host: &mut dyn NetHost, a: u32, b: u32, text: u32, c: u32) -> bool {
         host.call(0x615680, &[NetArg::Word(a), NetArg::Word(b), NetArg::Word(1), NetArg::Word(c), NetArg::Word(0), NetArg::Word(text), NetArg::Word(1), NetArg::Word(0), NetArg::Word(0)])
             & 0xFF
             != 0
@@ -676,7 +689,8 @@ impl Session {
             return;
         }
         host.call(0x6C9640, &[NetArg::Manager]);
-        if self.transport.inner_ready != 0 {
+        // the exe reads the transport again after `0x6C9640` and tests the inner state (`0x6C9F37`)
+        if self.transport.inner_ready != 0 && self.connection.is_some_and(|c| c.state == 2) {
             self.transport.phase = 8;
             host.call(0x844F60, &[NetArg::Inner(0x38)]);
         }
@@ -739,7 +753,7 @@ impl Session {
     /// `+0x1E8` is 3, `0x61C550` (`esi` = the answer, `edi` = `0xBCFE38`, three zero words).
     pub fn lobby_clear_selection(&mut self, host: &mut dyn NetHost) {
         self.lobby.field_1bc = 0;
-        Session::ping_world(host, 0xBC_FE38);
+        Session::shell_please_wait(host, 0xBC_FE38);
     }
 
     /// `0x6CC080` (`ret 4`, `ecx` = manager + `0x1C`): when `+0x15C` is not 1 posts the event `{0x56, byte 1 at +8, 0 at +0xC}`
