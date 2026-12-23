@@ -512,8 +512,8 @@ impl Session {
     ///
     /// Set: `+0x158` = 1; unless `[0xDFBD8A]` is set, `0x464230(0x6FD5272)` answers a string and, with a shell movie from
     /// `0x609940([0x1175FB0])` whose `+0x1E8` is 3 and the string not null, `connectingDisplay` (`0xBCFDBC`) is invoked with
-    /// it. Then, with a transport: `+0xF139` = 0 and, when `[inner+8]` is set, `0x847760` (`eax` = 0, `esi` = the transport)
-    /// and the transport's `+0x1C` = 2.
+    /// it. Then, with a transport: `+0xF139` = 0 and, when `[inner+8]` is set, `0x847760` (`eax` = 0) and the transport's
+    /// `+0x1C` = 2.
     ///
     /// Clear: with a transport, `0x841330` (`esi`) and `+0x15C` = 0; then `+0x158` = 0, the question box `0xBBC4BC`, and on a
     /// non-zero answer `[0x1175FE4]` = `0x1C`.
@@ -548,7 +548,7 @@ impl Session {
         }
         self.lobby.field_f139 = 0;
         if self.transport.inner_ready != 0 {
-            host.call(0x847760, &[NetArg::Word(0), NetArg::Transport]);
+            host.call(0x847760, &[NetArg::Word(0)]);
             self.transport.phase = 2;
         }
     }
