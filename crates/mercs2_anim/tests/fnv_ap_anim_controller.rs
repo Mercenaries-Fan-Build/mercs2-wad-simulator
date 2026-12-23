@@ -603,7 +603,9 @@ fn fn_0067b5c0_apply_pose() {
             })
             .collect();
         let hk = c.get("hk");
-        let skeleton = hka::HkaSkeletonRef { num_bones: word(hk, 0x10) as usize, num_float_slots: word(hk, 0x20) as usize, reference_pose: Vec::new() };
+        let (bones, slots) = (word(hk, 0x10) as usize, word(hk, 0x20) as usize);
+        assert!(bones <= 3 && slots <= 8, "{bones} bones, {slots} float slots");
+        let skeleton = hka::HkaSkeletonRef { num_bones: bones, num_float_slots: slots, reference_pose: Vec::new() };
         let mut controller = skeleton_of(controls, skeleton);
         let parents = c.get("parents");
         let ypose = c.get("ypose");
@@ -618,11 +620,13 @@ fn fn_0067b5c0_apply_pose() {
         controller.apply_pose(&mut pose).expect("applies");
         assert!(samples.lock().expect("one thread").is_empty(), "{what}: the port samples as often as the exe");
 
-        // outputs: local, flags, the pose object, the skeleton, its list, calls.
-        for (bone, p) in pose.local.iter().enumerate() {
-            let lanes: Vec<f32> = p.translation.iter().chain(&p.rotation).chain(&p.scale).copied().collect();
-            for (lane, x) in lanes.iter().enumerate() {
-                same_word(&format!("{what} bone {bone} lane {lane}"), word(&c.outputs[0], 0x30 * bone + 4 * lane), x.to_bits(), snan);
+        // outputs: local, flags, the pose object, the skeleton, its list, calls, model, c0, c1.
+        for (array, exe, port) in [("local", &c.outputs[0], &pose.local), ("model", &c.outputs[6], &pose.model)] {
+            for (bone, p) in port.iter().enumerate() {
+                let lanes: Vec<f32> = p.translation.iter().chain(&p.rotation).chain(&p.scale).copied().collect();
+                for (lane, x) in lanes.iter().enumerate() {
+                    same_word(&format!("{what} {array} bone {bone} lane {lane}"), word(exe, 0x30 * bone + 4 * lane), x.to_bits(), snan);
+                }
             }
         }
         for (bone, &flags) in pose.flags.iter().enumerate() {
@@ -633,6 +637,16 @@ fn fn_0067b5c0_apply_pose() {
         assert_eq!(word(&c.outputs[3], 0x14) as usize, s.controls.len(), "{what}: controls left");
         for (slot, (id, _)) in s.controls.iter().enumerate() {
             assert_eq!(word(&c.outputs[4], 4 * slot), AT[*id as usize], "{what}: slot {slot}");
+        }
+        // A control it removes loses the skeleton as its listener; no other word of a control is written.
+        for (i, name) in ["c0", "c1"].into_iter().enumerate() {
+            let (input, exe) = (c.get(name), &c.outputs[7 + i]);
+            if i < count && s.controls.iter().all(|(id, _)| *id as usize != i) {
+                assert_eq!(word(exe, 0x30), 0, "{what}: control {i} removed");
+                unchanged_except(&format!("{what} control {i}"), input, exe, &[0x30]);
+            } else {
+                assert_eq!(input, &exe[..], "{what}: control {i} is not written");
+            }
         }
     }
 }
@@ -693,5 +707,7 @@ fn fn_00885ed0_control_destroy() {
         // The spec captures the calls first; each is (listener, control).
         let made = calls(&c.outputs[0], &[0, 0]);
         assert_eq!(made.iter().map(|call| call.args[0].0).collect::<Vec<_>>(), told, "{what}: listeners told, in order");
+        // The vtable is the only word of the control it writes: these arrays are not its to free.
+        unchanged_except(&what, c.get("self"), &c.outputs[1], &[0]);
     }
 }
