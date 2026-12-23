@@ -1,0 +1,18 @@
+name: "0x8455E0: status -601 and no FESL core"
+function: 0x008455e0
+convention: thiscall
+fpu_cw: 0x027F
+# The core accessor answers 0 (the test at 0x8456CF), so slot 0x0C is not reached.
+stubs:
+  - {name: x96bf70, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0, at: 0x0096BF70}
+  - {name: x96c700, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0096C700}
+  - {name: dac0, convention: cdecl, args: [], returns: 0, at: 0x0096DAC0}
+args:
+  - {name: self, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: listener, kind: int}
+  - {name: status, kind: int}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200}
+  - {name: info, kind: global, address: 0x017D6200, size: 12}
+capture: [calls, "mem:0x017D0000:0x200"]
+cases:
+  - {status: -601}
