@@ -24,9 +24,12 @@ fn assets() -> AssetSource {
 struct Level {
     host: Rc<RefCell<GameScriptHost>>,
     sh: ScriptHost,
-    /// The holds the installed verbs work on; `None` leaves the host's `Pg` as it is.
+    /// The holds the installed verbs work on; `None` when the requests' callbacks are dropped.
     holds: Option<Rc<RefCell<AssetSource>>>,
 }
+
+/// A level host with the asset requests installed, or (`installed` false) with every callback kept from
+/// `Pg.LoadAsset`, as the binding that only records the call does.
 
 fn level(installed: bool) -> Level {
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
@@ -38,10 +41,13 @@ fn level(installed: bool) -> Level {
         asset_requests::install(sh.lua(), holds.clone()).expect("the verbs install");
     }
     // Every request the scripts make, as `name.type`.
+    let pass = if installed { ", ..." } else { "" };
     sh.exec(
-        r#"__asked = {}
-           local fLoad = Pg.LoadAsset
-           Pg.LoadAsset = function(sName, sType, ...) table.insert(__asked, sName .. "." .. sType); return fLoad(sName, sType, ...) end"#,
+        &format!(
+            r#"__asked = {{}}
+               local fLoad = Pg.LoadAsset
+               Pg.LoadAsset = function(sName, sType, ...) table.insert(__asked, sName .. "." .. sType); return fLoad(sName, sType{pass}) end"#
+        ),
         "@asked",
     )
     .expect("the note installs");
@@ -224,13 +230,15 @@ fn the_table_cancels_the_other_op_and_runs_requests_its_callbacks_make() {
     )
     .unwrap();
     let got = |l: &Level| -> String { l.sh.eval("return table.concat(__got, ', ')").unwrap() };
+    // One poll at a time, not a whole script update.
+    let poll = || asset_requests::pump(l.sh.lua()).expect("the asset poll");
     assert_eq!(got(&l), "load false, returned");
-    l.run(DT);
+    poll();
     // Slot 0 holds the unload, slot 1 the actor. The actor's callback runs after slot 0 is free: its
     // first request takes slot 0, already passed, and its second takes slot 1, already passed, so both
     // wait for the next poll.
     assert_eq!(got(&l), "load false, returned, unload true, first");
-    l.run(DT);
+    poll();
     assert_eq!(got(&l), "load false, returned, unload true, first, nested in slot 0, nested in a later slot");
 }
 
