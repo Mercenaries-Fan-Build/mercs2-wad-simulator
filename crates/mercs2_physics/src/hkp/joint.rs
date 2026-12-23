@@ -1781,13 +1781,20 @@ mod fn_vectors_prismatic_data {
         }
     }
 
-    /// 0x00A1C940 (its prismatic cases), 0x00A2F840 (opcodes 7, 8 and 9 with 5 and 0xB) and 0x00A3CE20 over one island:
-    /// the rows, the solver's impulses and accumulators and the joint's runtime, every word.
-    #[test]
-    fn fn_00a1c940_00a2f840_00a3ce20_slider_island() {
-        let v = load(include_str!("../../tests/fn_vectors/00a1c940_prismatic.vec"), "0x00404000");
-        let (mut records, mut skips) = (std::collections::BTreeMap::<u32, usize>::new(), 0);
-        let mut branches = std::collections::BTreeMap::<&str, usize>::new();
+    /// What the island rows reached: rows by opcode, the skips among them, the branches of the three solves (rows of one
+    /// step and one microstep only) and the motor rows whose last impulse was scaled.
+    #[derive(Default)]
+    struct Reached {
+        records: std::collections::BTreeMap<u32, usize>,
+        skips: usize,
+        branches: std::collections::BTreeMap<&'static str, usize>,
+        motor_saturated: usize,
+    }
+
+    /// Runs the port's walk, solver and export over every row of an island vectors file and compares every word. Body A
+    /// and B are the accumulators the row's query names (`+0x50`, `+0x54`; 0 is the fixed one).
+    fn island(v: &Vectors) -> Reached {
+        let Reached { mut records, mut skips, mut branches, mut motor_saturated } = Reached::default();
         for c in &v.cases {
             let [atoms, q, si, accs, ta, tb, motor, runtime] = [0, 2, 4, 9, 10, 11, 12, 13].map(|i| c.inputs[i].as_slice());
             let mut motors = Slab::default();
@@ -1799,7 +1806,9 @@ mod fn_vectors_prismatic_data {
             joint.runtime = Runtime(std::array::from_fn(|k| word(runtime, 4 * k)));
             let body = |t: &[u8], k: usize| JointBody { accumulator: &acc[k], axes: axes(t, 0), translation: v3(t, 0x30) };
             let mut schema = Vec::new();
-            build_joint(&joint.data, &mut joint.runtime, &motors, &query, body(ta, 1), body(tb, 2), (1, 2), 0, &mut schema);
+            let (ia, ib) = (word(q, 0x50) as usize, word(q, 0x54) as usize);
+            assert!(ia < 3 && ib < 3, "case {}: an accumulator index out of range", c.index);
+            build_joint(&joint.data, &mut joint.runtime, &motors, &query, body(ta, ia), body(tb, ib), (ia, ib), 0, &mut schema);
             let mut joints: Slab<Joint> = Slab::default();
             joints.insert(joint);
             let (si, step) = solver(si);
@@ -1831,6 +1840,11 @@ mod fn_vectors_prismatic_data {
                 assert_words(&words, &c.outputs[2][0x80 * k + 0x10..0x80 * (k + 1)], c.index, "accumulator");
             }
             assert_words(&joints[0].runtime.0, &c.outputs[3], c.index, "runtime");
+            let mut e = 0;
+            for record in &schema {
+                motor_saturated += usize::from(matches!(record, SchemaRecord::LinearMotor(_)) && elem[e + 1] != 1.0);
+                e += record.elem_temps();
+            }
             // Which branch each row's solve took, where one walk leaves it to be read: the impulse and its scale.
             if (si.num_steps, si.num_micro_steps) == (1, 1) {
                 let mut e = 0;
@@ -1854,13 +1868,36 @@ mod fn_vectors_prismatic_data {
                 }
             }
         }
+        Reached { records, skips, branches, motor_saturated }
+    }
+
+    /// 0x00A1C940 (its prismatic cases), 0x00A2F840 (opcodes 7, 8 and 9 with 5 and 0xB) and 0x00A3CE20 over one island
+    /// of random and hand-made sliders between two dynamic accumulators: the rows, the solver's impulses and
+    /// accumulators and the joint's runtime, every word. Case 16 has crossed limits, where both of `0xA3423F`'s bounds
+    /// push on one correction.
+    #[test]
+    fn fn_00a1c940_prismatic_island() {
+        let got = island(&load(include_str!("../../tests/fn_vectors/00a1c940_prismatic.vec"), "0x00404000"));
+        let branches = got.branches;
         for branch in ["motor inside its bounds", "motor at its most", "motor at its least", "friction under its most", "friction scaled", "limit with crossed bounds", "limit pushed from below", "limit pushed from above", "limit between its bounds"] {
             assert!(branches.contains_key(branch), "no row reaches: {branch} ({branches:?})");
         }
         for op in [1, 3, 5, 7, 8, 9, 0xB] {
-            assert!(records.get(&op).copied().unwrap_or(0) > 2, "opcode {op}: {records:?}");
+            assert!(got.records.get(&op).copied().unwrap_or(0) > 2, "opcode {op}: {:?}", got.records);
         }
-        assert!(skips > 2);
+        assert!(got.skips > 2);
+    }
+
+    /// The same three functions on a gate as the game has it: body A the fixed accumulator 0, the live frames, limits
+    /// [-7, -0] and motor, four solver steps, a door under gravity told to open, to hold, to close, past either limit,
+    /// and with its motor off. No friction row: a powered gate's friction is off.
+    #[test]
+    fn fn_00a1c940_prismatic_gate_island() {
+        let v = load(include_str!("../../tests/fn_vectors/00a1c940_prismatic_gate.vec"), "0x00404000");
+        assert!(v.cases.iter().all(|c| word(&c.inputs[2], 0x50) == 0 && c.inputs[9][0] == 1), "body A is the fixed one");
+        let got = island(&v);
+        assert!(got.records.get(&9).copied().unwrap_or(0) > 60 && !got.records.contains_key(&8), "{:?}", got.records);
+        assert!(got.motor_saturated > 0, "no row saturates the motor");
     }
 
     fn is_nan_bits(w: u32) -> bool {
@@ -1946,9 +1983,11 @@ mod fn_vectors_prismatic_data {
             let inputs: Vec<&[u8]> = c.inputs.iter().map(Vec::as_slice).skip(1).collect();
             // The port's vectors have no fourth lane. In an axis the exe's is 0 times the factor: 0, or a NaN after a
             // NaN length; it is taken from the exe's once that holds.
-            for at in [0x2C, 0x3C, 0x4C, 0x6C, 0x7C, 0x8C] {
+            // Each lane's axis, the inputs that make it: the frame's own two, and both for the cross product.
+            let unordered = |i: usize| (0..3).any(|k| float(&c.inputs[i], 4 * k).is_nan());
+            for (at, axis, perp) in [(0x2C, 3, 3), (0x3C, 5, 5), (0x4C, 3, 5), (0x6C, 4, 4), (0x7C, 6, 6), (0x8C, 4, 6)] {
                 let w = word(&c.outputs[0], at);
-                assert!(w == 0 || is_nan_bits(w), "case {}: the fourth lane +0x{at:X} {w:08X}", c.index);
+                assert!(w == 0 || (is_nan_bits(w) && (unordered(axis) || unordered(perp))), "case {}: the fourth lane +0x{at:X} {w:08X}", c.index);
                 port[at..at + 4].copy_from_slice(&w.to_le_bytes());
             }
             assert_float_words(&port[0x20..0xA0], &c.outputs[0][0x20..0xA0], &inputs, c.index, "frames");
@@ -1982,7 +2021,9 @@ mod fn_vectors_prismatic_data {
             let old_handle = motor(&mut entities, half(old, 6));
             let new_handle = (!new.is_empty()).then(|| motor(&mut entities, half(new, 6)));
             let JointData::Prismatic(p) = &mut entities.joints[joint].data else { unreachable!() };
-            p.motor = Some(old_handle);
+            // The data may hold no motor yet; the old block is then one nothing names, and stays as it was.
+            let named = word(&c.inputs[0], 0xAC) != 0;
+            p.motor = named.then_some(old_handle);
             entities.set_joint_motor(joint, 0, new_handle);
             let JointData::Prismatic(p) = entities.joints[joint].data else { unreachable!() };
             assert_eq!(p.motor, new_handle, "case {}", c.index);
@@ -1993,7 +2034,7 @@ mod fn_vectors_prismatic_data {
             // The exe destroys the old motor (one call, flag 1) exactly when its count reaches 0.
             let calls = v.calls(c.index as usize, 3).expect("calls");
             assert_eq!(entities.motors.get(old_handle).map(|m| m.references), Some(half(&c.outputs[2], 6)).filter(|&r| r != 0), "case {}: the old one's", c.index);
-            assert_eq!(calls.len(), usize::from(half(&c.outputs[2], 6) == 0), "case {}", c.index);
+            assert_eq!(calls.len(), usize::from(named && half(&c.outputs[2], 6) == 0), "case {}", c.index);
             assert!(calls.iter().all(|k| k.args[1].word & 0xFF == 1), "case {}", c.index);
         }
     }
@@ -2068,7 +2109,9 @@ mod fn_vectors_prismatic_data {
     /// shared by the two `ocoutpost_wallgate` instances, from its `PHY2` record `0x2201A2C0` and the first gate's body A
     /// (`0x1E427A00`, transform `+0xE0`). B was built where A is (the node translations are 0); since then both doors have
     /// moved. The port's constructor, builder and setters give the captured bytes wherever the exe writes, but the
-    /// reference count (5 live) and the motor's address.
+    /// reference count (5 live), which is left out. The test itself supplies the motor's address, the motor-on call and
+    /// the target -7; what it checks of the port is the constructor, the frames with pivot B's rounding residue and the
+    /// limits.
     #[test]
     fn the_captured_slider_is_reproduced() {
         #[rustfmt::skip]
@@ -2104,6 +2147,8 @@ mod fn_vectors_prismatic_data {
         for k in (0..0xD0).filter(|&k| written[k] == filled[k] && !(6..8).contains(&k)) {
             assert_eq!(port[k], live[k], "+0x{k:X}");
         }
+        // The block's size at +4, which the builder writes (as `fn_00419da0_from_record` has it).
+        assert_eq!(live[4..6], 0x00D0u16.to_le_bytes());
     }
 
     /// 0x008E0480: the stream's sizes, with each count of locked angular axes (the exe's `+0` is 0, `+0x14` the
