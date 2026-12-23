@@ -149,19 +149,19 @@ fn fn_00407d60_fit_probe_all_strike() {
 
 /// `0x00407D60`, four of the eight spokes striking.
 #[test]
-fn fn_00407d60_fit_probe_some_spokes() {
+fn fn_00407d60_mixed_fit_probe_some_spokes() {
     check_cast(include_str!("fn_vectors/00407d60_mixed.vec"), &[true, false, true, false, false, true, true, false, true]);
 }
 
 /// `0x00407D60`, no spoke striking: eight casts and no more.
 #[test]
-fn fn_00407d60_fit_probe_no_spoke() {
+fn fn_00407d60_nohit_fit_probe_no_spoke() {
     check_cast(include_str!("fn_vectors/00407d60_nohit.vec"), &[false; 8]);
 }
 
 /// `0x00407D60`, the centre cast missing.
 #[test]
-fn fn_00407d60_fit_probe_no_centre() {
+fn fn_00407d60_centre_fit_probe_no_centre() {
     check_cast(include_str!("fn_vectors/00407d60_centre.vec"), &[true, true, true, true, true, true, true, true, false]);
 }
 
