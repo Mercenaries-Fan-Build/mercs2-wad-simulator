@@ -1,0 +1,30 @@
+# 0x008332B0: hold a region node under tag 1 and append it to a list's tail (RegionReads::append_pending).
+#
+# Registers: EAX = the node, EDX = the list {+0 next, +4 prev, +8 node = 0, +0xC count}. Plain `ret`.
+# Reads: node +0x50 (history count, signed compare with 8), list +4 (the old tail link).
+# Writes: history entry +0x54+4*count = 1 and count +1 when count < 8; u16 +0x98 += 1; list +0xC += 1; the node's link at
+# +0x14 = {list, old tail, node}; old tail's next = the link; list +4 = the link.
+# Branches: count >= 8 (JGE at 0x8332BC) = the cases with held 8 and 9; below = held 0 and 7.
+function: 0x008332b0
+name: stream region node appended to the pending list
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: inout, reg: eax, size: 0xA0, fill: 0xA5, fields: [
+      {name: held, offset: 0x50, kind: int, min: 0, max: 12, edges: bounded},
+      {name: refs, offset: 0x98, kind: u16}]}
+  - {name: list, kind: inout, reg: edx, size: 0x10, fields: [
+      {name: next, offset: 0, kind: ptr, to: tail, at: 0x14},
+      {name: prev, offset: 4, kind: ptr, to: tail, at: 0x14},
+      {name: count, offset: 0xC, kind: int}]}
+  - {name: tail, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: lnext, offset: 0x14, kind: ptr, to: list},
+      {name: lprev, offset: 0x18, kind: ptr, to: list},
+      {name: lnode, offset: 0x1C, kind: ptr, to: tail}]}
+capture: ["out:node", "out:list", "out:tail"]
+cases:
+  - {node: {held: 0, refs: 1}}
+  - {node: {held: 7, refs: 65535}}
+  - {node: {held: 8, refs: 0}}
+  - {node: {held: 9}}
+generate: {seed: 8332, count: 40}
