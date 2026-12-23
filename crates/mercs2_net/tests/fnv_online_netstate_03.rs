@@ -150,6 +150,7 @@ fn check_post(text: &str, post: PostRun<'_>) -> Vec<u32> {
         assert_eq!(exe.len(), ENTRY_BYTES, "case {}: one entry captured", c.index);
         assert_eq!(entry.payload[..], exe[4..4 + PAYLOAD_BYTES], "case {}: the record", c.index);
         assert_eq!(entry.flags_84, exe[0x84], "case {}: +0x84", c.index);
+        assert_eq!(entry.incoming()[..], exe[4 + PAYLOAD_BYTES..0x84], "case {}: the incoming half", c.index);
         stored.push(word(&entry.payload, 0x30));
     }
     stored
