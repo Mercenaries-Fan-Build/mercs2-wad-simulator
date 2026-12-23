@@ -1,0 +1,84 @@
+name: the missiles in flight that seek, 0x52DAA0 (FUN_0052DAA0, homing::collect_seekers)
+function: 0x0052daa0
+convention: cdecl
+fpu_cw: 0x027F
+# Stack: (pool iterator, pairs, out count, least heat, least radar). Runs as the exe's own bytes (0x407610; the rows'
+# handle +0x10 is current, so each takes its cached HomingWeapon record). Three missile rows of stride 0x60, the pool's
+# slot 1 empty. A pair is (key, row address).
+# Cases: 1 all three seek; 2 no target; 3 no weapon key; 4 no record; 5 kinds 1, 2 and 3; 6 minima above and below;
+# 7 NaN minima. The cap of 50 pairs is read (0x0052DAC1), not run.
+args:
+  - {name: iter, kind: inout, size: 0x0C, fields: [{name: pool, offset: 0, kind: ptr, to: pool}, {name: step, offset: 8, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: pairs, kind: out, size: 0x20, fill: 0x00}
+  - {name: count, kind: out, size: 4}
+  - {name: heat, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 1, default: 1000.0}]}
+  - {name: radar, kind: inout, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 1, default: 1000.0}]}
+  - name: pool
+    kind: heap
+    size: 0x24
+    fields:
+      - {name: n, offset: 0x08, kind: int, min: 4, max: 4, edges: none}
+      - {name: stride, offset: 0x0C, kind: u16, min: 0x60, max: 0x60, edges: none}
+      - {name: shift, offset: 0x0E, kind: u8, min: 4, max: 4, edges: none}
+      - {name: page, offset: 0x10, kind: int, min: 16, max: 16, edges: none}
+      - {name: index, offset: 0x1C, kind: ptr, to: index}
+      - {name: pages, offset: 0x20, kind: ptr, to: pages}
+  - name: index
+    kind: heap
+    size: 0x14
+    fields:
+      - {name: k0, offset: 0x0, kind: int, min: 0x11, max: 0x11, edges: none}
+      - {name: hole, offset: 0x4, kind: int, min: -1, max: -1, edges: none}
+      - {name: k2, offset: 0x8, kind: int, min: 0x33, max: 0x33, edges: none}
+      - {name: k3, offset: 0xC, kind: int, min: 0x44, max: 0x44, edges: none}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: rows}]}
+  - name: rows
+    kind: heap
+    size: 0x180
+    fields:
+      - {name: c0, offset: 0x10, kind: ptr, to: cont}
+      - {name: w0, offset: 0x14, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: g0, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: r0, offset: 0x1C, kind: ptr, to: rec1}
+      - {name: t0, offset: 0x30, kind: int, min: 0, max: 9, default: 2, edges: none}
+      - {name: c2, offset: 0xD0, kind: ptr, to: cont}
+      - {name: w2, offset: 0xD4, kind: int, min: 2, max: 3, default: 3, edges: none}
+      - {name: g2, offset: 0xD8, kind: int, min: 5, max: 5, edges: none}
+      - {name: r2, offset: 0xDC, kind: ptr, to: rec2}
+      - {name: t2, offset: 0xF0, kind: int, min: -5, max: 9, default: 4, edges: bounded}
+      - {name: c3, offset: 0x130, kind: ptr, to: cont}
+      - {name: w3, offset: 0x134, kind: int, min: 4, max: 5, default: 5, edges: none}
+      - {name: g3, offset: 0x138, kind: int, min: 5, max: 5, edges: none}
+      - {name: r3, offset: 0x13C, kind: ptr, to: rec3}
+      - {name: t3, offset: 0x150, kind: int, min: 0, max: 9, default: 6, edges: none}
+  - {name: cont, kind: heap, size: 0x4C, fields: [{name: g48, offset: 0x48, kind: int, min: 5, max: 5, edges: none}]}
+  - name: rec1
+    kind: heap
+    size: 8
+    fields:
+      - {name: kind, offset: 0, kind: int, min: 1, max: 3, default: 1, edges: bounded}
+      - {name: min, offset: 4, kind: f32, min: 0, max: 1, default: 0.3}
+  - name: rec2
+    kind: heap
+    size: 8
+    fields:
+      - {name: kind, offset: 0, kind: int, min: 1, max: 3, default: 2, edges: bounded}
+      - {name: min, offset: 4, kind: f32, min: 0, max: 1, default: 0.4}
+  - name: rec3
+    kind: heap
+    size: 8
+    fields:
+      - {name: kind, offset: 0, kind: int, min: 1, max: 3, default: 1, edges: bounded}
+      - {name: min, offset: 4, kind: f32, min: 0, max: 1, default: 0.1}
+capture: ["out:pairs", "out:count", "out:heat", "out:radar"]
+cases:
+  - {}
+  - {rows: {t0: 0}}
+  - {rows: {w2: 0}}
+  - {rec3: null}
+  - {rec1: {kind: 3}}
+  - {heat: {v: 0.05}, radar: {v: 0.9}}
+  - {rec1: {min: "nan"}}
+  - {rec2: {min: "nan"}, radar: {v: 0.2}}
+  - {heat: {v: "nan"}}
+generate: {seed: 17, count: 60, edges: true}
