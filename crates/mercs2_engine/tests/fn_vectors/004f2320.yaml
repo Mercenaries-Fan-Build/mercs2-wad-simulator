@@ -1,0 +1,38 @@
+name: the cue report queue's pop, asked for one slot, 0x4F2320
+function: 0x004F2320
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_array: {0: block}
+# eax = the reader's handle (0 when it never subscribed), ecx = the most slots (1: the source music's 0x600A80), [esp+4] = the
+# buffer. As the command queue's pop, on 0x0122DDC0 (count, mask byte at +4, counts from +8), flags 0x0122E7E8, 0x14-byte
+# slots 0x0122DDE8, compactor 0x4F26A0; with handle 0 it zeroes the mask word 0x0122DDC4.
+args:
+  - {name: handle, kind: int, reg: eax, min: -8, max: 0, default: -1, edges: bounded}
+  - {name: most, kind: int, reg: ecx, min: 1, max: 1, default: 1, edges: none}
+  - {name: buffer, kind: out, size: 20, fill: 0xCD}
+  - {name: gate, kind: global, address: 0x0122E868, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: queue, kind: global, address: 0x0122DDC0, size: 40, fields: [
+      {name: count, offset: 0, kind: int, min: -2, max: 4, edges: bounded}, {name: mask, offset: 4, kind: u8},
+      {name: p0, offset: 8, kind: int, min: -2, max: 4, edges: bounded}, {name: p1, offset: 12, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p2, offset: 16, kind: int, min: -2, max: 4, edges: bounded}, {name: p3, offset: 20, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p4, offset: 24, kind: int, min: -2, max: 4, edges: bounded}, {name: p5, offset: 28, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p6, offset: 32, kind: int, min: -2, max: 4, edges: bounded}, {name: p7, offset: 36, kind: int, min: -2, max: 4, edges: bounded}]}
+  - {name: flags, kind: global, address: 0x0122E7E8, size: 4}
+  - {name: slots, kind: global, address: 0x0122DDE8, size: 80}
+capture: [eax, "out:buffer", "mem:0x0122DDC0:40", "mem:0x0122E7E8:4", "mem:0x0122DDE8:80"]
+cases:
+  - {handle: -1, gate: {v: 1}, queue: {count: 2, p0: 2}, flags: "01010000"}
+  - {handle: -2, queue: {count: 2, p1: 0}, flags: "02020000"}
+  - {handle: -1, queue: {count: 0, p0: 2}}
+  - {handle: -1, queue: {count: 3, p0: 2}, flags: "02040800"}
+  - {handle: -1, queue: {count: 3, p0: 2}, flags: "02030200"}
+  - {handle: -1, queue: {count: 3, p0: 2}, flags: "02010200"}
+  - {handle: -3, queue: {count: 4, p2: 4}, flags: "04040404"}
+  - {handle: 0, queue: {count: 2, mask: 3, p0: 1}, flags: "03030000"}
+  - {handle: 0, queue: {count: 2, mask: 0}, flags: "03030000"}
+  - {handle: 0, queue: {count: 0, mask: 3}}
+  - {handle: 0, gate: {v: 1}, queue: {count: 2, mask: 3}}
+generate: {seed: 5186336, count: 300, edges: true}
