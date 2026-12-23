@@ -1,0 +1,110 @@
+# FUN_008B74A0, the instance process of agent2 #38 `hkpCapsuleCapsuleAgent` (vtable 0xB57724 slot +0x18), thiscall, `ret 0x10`,
+# ECX = this (+8 owner = the contact manager, +0xC/+0xE/+0x10 u16 contact point ids, 0xFFFF = none), stack (cdBodyA, cdBodyB,
+# input, output). The port's item is `Agent2Instance::process` (agent2.rs) over `capsule_capsule_manifold`.
+# Reads: cdBody +0 (shape: radius +0x10, vertexA +0x20, vertexB +0x30) and +8 (transform); input +4 (tolerance); output +0 (the
+# cursor) and +4 (the second argument of the manager's remove). Calls 0x922CC0 (00922cc0.yaml: its splice is poked there and here).
+# The owner's slots +0xC (add, thiscall, six words, the fifth 0, the sixth the point) and +0x14 (remove, two words) are recording
+# stubs; the add stub answers 7, then 0xFFFF (a refused point), then 9.
+function: 0x008B74A0
+name: fn_008b74a0
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x00DFE754, bytes: "16000000"}
+  - {address: 0x00922CC6, bytes: "81ECD4000000"}
+imports: auto
+thread:
+  tls_slots: {22: 0x0E000100, 15: fls_get_value}
+  fls: {6: block}
+stubs:
+  - name: add
+    convention: thiscall
+    args: [{name: this}, {name: cda}, {name: cdb}, {name: input}, {name: output}, {name: zero}, {name: point, bytes: 32}]
+    returns: [7, 0xFFFF, 9]
+  - name: remove
+    convention: thiscall
+    args: [{name: this}, {name: id}, {name: owner}]
+    returns: 0
+args:
+  - {name: trace, kind: heap, size: 0x20, fields: [
+      {name: cursor, offset: 4, kind: int, edges: none, min: 0, max: 0, default: 0},
+      {name: end, offset: 0xC, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: shape_a, kind: heap, size: 0x40, fields: [
+      {name: ra, offset: 0x10, kind: f32, min: 0, max: 1.5, default: 0.5},
+      {name: a0x, offset: 0x20, kind: f32, min: -2, max: 2, default: -1.0},
+      {name: a0y, offset: 0x24, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: a0z, offset: 0x28, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: a1x, offset: 0x30, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: a1y, offset: 0x34, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: a1z, offset: 0x38, kind: f32, min: -2, max: 2, default: 0.0}]}
+  - {name: shape_b, kind: heap, size: 0x40, fields: [
+      {name: rb, offset: 0x10, kind: f32, min: 0, max: 1.5, default: 0.5},
+      {name: b0x, offset: 0x20, kind: f32, min: -2, max: 2, default: -1.0},
+      {name: b0y, offset: 0x24, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: b0z, offset: 0x28, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: b1x, offset: 0x30, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: b1y, offset: 0x34, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: b1z, offset: 0x38, kind: f32, min: -2, max: 2, default: 0.0}]}
+  - {name: tf_a, kind: heap, size: 0x40, fields: [
+      {name: m0, offset: 0x00, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m5, offset: 0x14, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m10, offset: 0x28, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: ax, offset: 0x30, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: ay, offset: 0x34, kind: f32, min: -2, max: 2, default: 0.8},
+      {name: az, offset: 0x38, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: aw, offset: 0x3C, kind: f32, min: -2, max: 2, default: 1.0}]}
+  - {name: tf_b, kind: heap, size: 0x40, fields: [
+      {name: m0, offset: 0x00, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m1, offset: 0x04, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m2, offset: 0x08, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m4, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m5, offset: 0x14, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m6, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m8, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m9, offset: 0x24, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m10, offset: 0x28, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: bx, offset: 0x30, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: by, offset: 0x34, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: bz, offset: 0x38, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: bw, offset: 0x3C, kind: f32, min: -2, max: 2, default: 1.0}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [
+      {name: add, offset: 0xC, kind: stub, to: add},
+      {name: remove, offset: 0x14, kind: stub, to: remove}]}
+  - {name: owner, kind: heap, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt}]}
+  - {name: pts, kind: heap, size: 0x90}
+  - {name: self, kind: this, size: 0x14, fields: [
+      {name: owner, offset: 8, kind: ptr, to: owner},
+      {name: id0, offset: 0xC, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF},
+      {name: id1, offset: 0xE, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF},
+      {name: id2, offset: 0x10, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF}]}
+  - {name: cd_a, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_a},
+      {name: tf, offset: 8, kind: ptr, to: tf_a}]}
+  - {name: cd_b, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_b},
+      {name: tf, offset: 8, kind: ptr, to: tf_b}]}
+  - {name: input, kind: in, size: 0x10, fields: [
+      {name: tol, offset: 4, kind: f32, min: -1, max: 1, default: 0.1}]}
+  - {name: output, kind: inout, size: 0x10, fields: [
+      {name: cursor, offset: 0, kind: ptr, to: pts},
+      {name: remove_arg, offset: 4, kind: int, min: 0, max: 0x7FFF, default: 0x1234}]}
+capture: [calls, "out:pts", "out:self", "out:output"]
+cases:
+  - {}
+  - {self: {id0: 3, id1: 4, id2: 5}}
+  - {self: {id0: 3, id1: 4, id2: 5}, tf_a: {ay: 5.0}}
+  - {tf_a: {ay: 5.0}}
+  - {shape_a: {a0x: -1.5, a1x: 0.25}}
+  - {shape_a: {a0x: -0.25, a1x: 1.5}}
+  - {shape_a: {a0x: 0.25, a1x: -1.5}}
+  - {shape_a: {a0x: -2.0, a1x: 2.0}, self: {id1: 4}}
+  - {shape_a: {a0x: -0.25, a1x: 0.25}, self: {id2: 5}}
+  - {shape_a: {a0x: 0.0, a1x: 0.0, a0z: -1.0, a1z: 1.0}, self: {id1: 4, id2: 5}}
+  - {tf_a: {ay: "nan"}, self: {id0: 3}}
+  - {self: {id0: 3}, input: {tol: -1.0}}
+  - {shape_a: {a0x: -1.5, a1x: 0.25}, tf_a: {ay: 0.0}}
+  - {tf_a: {ay: 1.1}}
+generate: {seed: 38, count: 90, edges: true}
