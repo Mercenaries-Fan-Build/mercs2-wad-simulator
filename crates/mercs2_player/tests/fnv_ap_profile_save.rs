@@ -4,7 +4,8 @@
 
 use mercs2_formats::fn_vectors::{End, Vectors};
 use mercs2_player::profile::{
-    PlayerProfile, SaveBuffer, SaveRecord, SaveSelect, RECORD_COUNT, SAVE_BUFFER_LEN,
+    save_date_text, LocalTime, OptionGlobals, PlayerProfile, SaveBuffer, SaveList, SaveRecord, SaveSelect, RECORD_COUNT,
+    SAVE_BUFFER_LEN,
 };
 
 /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -70,6 +71,7 @@ fn put_record(b: &mut [u8], off: usize, r: &SaveRecord) {
 
 /// The port's profile with every field it holds read from the exe's profile bytes `b`.
 fn profile_from(b: &[u8]) -> PlayerProfile {
+    // A block that ends before the manager's words leaves them at the default.
     let mut p = PlayerProfile {
         server_online: b[0x10],
         dirty: b[0x11] != 0,
@@ -101,11 +103,6 @@ fn profile_from(b: &[u8]) -> PlayerProfile {
         fuel_capacity: word_at(b, 0x30C) as i32,
         ..PlayerProfile::default()
     };
-    if b.len() >= LIST_END {
-        for (i, r) in p.records.iter_mut().enumerate() {
-            *r = record_at(b, 0x37D8 + 0x90 * i);
-        }
-    }
     if b.len() >= 0xA86A {
         p.load_newest = b[0xA866];
         p.flag_a867 = b[0xA867];
@@ -118,8 +115,19 @@ fn profile_from(b: &[u8]) -> PlayerProfile {
     p
 }
 
-/// `b` with every field the port's profile holds written back at its offset.
-fn profile_into(p: &PlayerProfile, b: &mut [u8]) {
+/// The save-game list read from the exe's profile bytes `b`; a block that ends before it leaves it at the default.
+fn saves_from(b: &[u8]) -> SaveList {
+    let mut s = SaveList::default();
+    if b.len() >= LIST_END {
+        for (i, r) in s.records.iter_mut().enumerate() {
+            *r = record_at(b, 0x37D8 + 0x90 * i);
+        }
+    }
+    s
+}
+
+/// `b` with every field the port's profile and list hold written back at its offset.
+fn profile_into(p: &PlayerProfile, s: &SaveList, b: &mut [u8]) {
     b[0x10] = p.server_online;
     b[0x11] = u8::from(p.dirty);
     put(b, 0x12, &p.flags_12_16);
@@ -154,7 +162,7 @@ fn profile_into(p: &PlayerProfile, b: &mut [u8]) {
         put(b, 0x30C, &p.fuel_capacity.to_le_bytes());
     }
     if b.len() >= LIST_END {
-        for (i, r) in p.records.iter().enumerate() {
+        for (i, r) in s.records.iter().enumerate() {
             put_record(b, 0x37D8 + 0x90 * i, r);
         }
     }
@@ -170,10 +178,10 @@ fn profile_into(p: &PlayerProfile, b: &mut [u8]) {
 }
 
 /// Which bytes of `len` profile bytes the port holds: those `profile_into` gives the same value over two fills.
-fn held(p: &PlayerProfile, len: usize) -> Vec<bool> {
+fn held(p: &PlayerProfile, s: &SaveList, len: usize) -> Vec<bool> {
     let (mut a, mut b) = (vec![0u8; len], vec![0xFFu8; len]);
-    profile_into(p, &mut a);
-    profile_into(p, &mut b);
+    profile_into(p, s, &mut a);
+    profile_into(p, s, &mut b);
     a.iter().zip(&b).map(|(x, y)| x == y).collect()
 }
 
@@ -237,11 +245,11 @@ fn fn_00634645_clear_records() {
     let mut cleared = 0;
     for c in &v.cases {
         let before = &c.inputs[1];
-        let mut p = profile_from_records(before);
-        cleared += usize::from(p.flagged_record_count() > 0);
-        p.clear_records();
+        let mut s = saves_from_records(before);
+        cleared += usize::from(s.flagged_record_count() > 0);
+        s.clear_records();
         let mut expected = before.clone();
-        for (i, r) in p.records.iter().enumerate() {
+        for (i, r) in s.records.iter().enumerate() {
             put_record(&mut expected, 0x37D8 + 0x90 * i, r);
         }
         assert_eq!(c.outputs[0], expected, "the whole profile block, case {}", c.index);
@@ -250,12 +258,12 @@ fn fn_00634645_clear_records() {
 }
 
 /// The records of a profile block shorter than [`PROFILE_LEN`].
-fn profile_from_records(b: &[u8]) -> PlayerProfile {
-    let mut p = PlayerProfile::default();
-    for (i, r) in p.records.iter_mut().enumerate() {
+fn saves_from_records(b: &[u8]) -> SaveList {
+    let mut s = SaveList::default();
+    for (i, r) in s.records.iter_mut().enumerate() {
         *r = record_at(b, 0x37D8 + 0x90 * i);
     }
-    p
+    s
 }
 
 /// `0x00634990`: the block's defaults, byte for byte on a save buffer with a bad header
@@ -270,7 +278,7 @@ fn fn_00634990_block_defaults() {
         buffer[8..].copy_from_slice(block);
         assert!(word_at(block, 0) != 4 || word_at(block, 4) != 0x3458, "case {}: a bad header", c.index);
         let mut p = PlayerProfile::default();
-        p.read_save_games(&mut [Some(&mut *buffer)], version, TIME);
+        p.read_save_games(&mut SaveList::default(), Some(&mut [Some(&mut *buffer)]), version, TIME);
         assert_eq!(&buffer[8..], &after[..], "case {}", c.index);
 
         let mut full = vec![0u8; 0x3470];
@@ -279,9 +287,10 @@ fn fn_00634990_block_defaults() {
         p.clear_block();
         let mut expected = full.clone();
         expected[0x18..].copy_from_slice(after);
-        let mask = held(&p, full.len());
+        let s = SaveList::default();
+        let mask = held(&p, &s, full.len());
         let mut port = full.clone();
-        profile_into(&p, &mut port);
+        profile_into(&p, &s, &mut port);
         for i in 0x18..full.len() {
             if mask[i] {
                 assert_eq!(port[i], expected[i], "held byte {i:#x}, case {}", c.index);
@@ -299,9 +308,10 @@ fn fn_006345b0_reset_flags() {
         let after = &c.outputs[0];
         let mut p = profile_from(before);
         p.reset_flags();
+        let s = saves_from(before);
         let mut port = before.clone();
-        profile_into(&p, &mut port);
-        let mask = held(&p, before.len());
+        profile_into(&p, &s, &mut port);
+        let mask = held(&p, &s, before.len());
         for i in 0..before.len() {
             // The records are not written; the other held bytes are the port's, and nothing outside the block moves
             // but the flag bytes.
@@ -322,10 +332,10 @@ fn fn_00633f20_constructed() {
     let c = &v.cases[0];
     assert_eq!(word_at(&c.outputs[0], 0), 0x0157_8A88, "the captured bytes are those of the object the exe returns");
     let after = &c.outputs[1];
-    let p = PlayerProfile::constructed();
+    let (p, s) = PlayerProfile::constructed();
     let mut port = vec![0u8; after.len()];
-    profile_into(&p, &mut port);
-    let mask = held(&p, after.len());
+    profile_into(&p, &s, &mut port);
+    let mask = held(&p, &s, after.len());
     let mut compared = 0;
     for i in 0..after.len() {
         let in_list = (0x37D8..0x37D8 + 0x90 * RECORD_COUNT).contains(&i);
@@ -362,13 +372,14 @@ fn fn_00635720_profile_reset_part() {
         let before = &c.inputs[0];
         // Every held field starts from the exe's bytes, so a field the port leaves alone differs.
         let mut p = profile_from(before);
-        p.reset(TIME);
+        let s = saves_from(before);
+        p.reset(&s, TIME);
         let mut port = before.clone();
-        profile_into(&p, &mut port);
+        profile_into(&p, &s, &mut port);
         assert_eq!(c.outputs[0], port, "the whole profile block, case {}", c.index);
         assert_eq!(call_order(&c.outputs[1], &[0, 1]), [1, 0], "_time64 then 0x006366C0, case {}", c.index);
         if before[0xA867] != 0 {
-            if p.flagged_record_count() > 0 {
+            if s.flagged_record_count() > 0 {
                 cleared += 1;
             } else {
                 kept += 1;
@@ -399,8 +410,9 @@ fn fn_006363b0_read_save_games() {
             .collect();
         let mut slots: Vec<Option<&mut SaveBuffer>> = buffers.iter_mut().map(|b| b.as_deref_mut()).collect();
         let mut p = profile_from(before);
+        let mut s = saves_from(before);
         let version = word_at(&c.inputs[7], 0);
-        damaged_seen += usize::from(p.read_save_games(&mut slots, version, TIME));
+        damaged_seen += usize::from(p.read_save_games(&mut s, Some(&mut slots), version, TIME));
         empty += usize::from(p.current_save == -1);
         // The bytes the exe rewrote in the file buffers (the state bytes and, for a bad header, the block).
         for (&slot, out) in [0usize, 3, 100, 101, 102].iter().zip(&c.outputs[2..7]) {
@@ -408,7 +420,7 @@ fn fn_006363b0_read_save_games() {
             assert_eq!(&port[..out.len()], &out[..], "buffer of slot {slot}, case {}", c.index);
         }
         let mut expected = before.clone();
-        profile_into(&p, &mut expected);
+        profile_into(&p, &s, &mut expected);
         let calls = call_order(&c.outputs[1], &[1, 0]);
         if calls == [0, 1] {
             named += 1;
@@ -423,14 +435,47 @@ fn fn_006363b0_read_save_games() {
         // A copied save buffer also brings the block's bytes the port does not hold; the block header shows the copy.
         let copy = after[0x18..0x1C] != before[0x18..0x1C];
         copied += usize::from(copy);
-        let mask = held(&p, after.len());
-        let first = (0..after.len()).find(|&i| expected[i] != after[i] && !(copy && (0x10..0x3470).contains(&i) && !mask[i]));
+        let mask = held(&p, &s, after.len());
+        let first =(0..after.len()).find(|&i| expected[i] != after[i] && !(copy && (0x10..0x3470).contains(&i) && !mask[i]));
         assert_eq!(first, None, "first differing profile byte, case {}", c.index);
     }
     assert!(
         named >= 1 && copied >= 1 && damaged_seen >= 1 && empty >= 1,
         "named {named}, copied {copied}, damaged {damaged_seen}, empty lists {empty}"
     );
+}
+
+/// `0x006363B0` with no buffer table: nothing is written and nothing is called.
+#[test]
+fn fn_006363b0_no_buffer_table() {
+    let v = load(include_str!("fn_vectors/006363b0_null.vec"), "0x006363b0");
+    for c in &v.cases {
+        let before = &c.inputs[0];
+        let (mut p, mut s) = (profile_from(before), saves_from(before));
+        assert!(!p.read_save_games(&mut s, None, 3, TIME), "case {}", c.index);
+        let mut expected = before.clone();
+        profile_into(&p, &s, &mut expected);
+        assert_eq!(c.outputs[0], expected, "case {}", c.index);
+        assert_eq!(call_order(&c.outputs[1], &[1, 0]), [0u32; 0], "case {}", c.index);
+    }
+}
+
+/// `0x00636B60`: the save date as text, over the local time the `_localtime64` stub answered.
+#[test]
+fn fn_00636b60_save_date_text() {
+    let v = load(include_str!("fn_vectors/00636b60.vec"), "0x00636b60");
+    let mut languages = std::collections::BTreeSet::new();
+    for c in &v.cases {
+        let tm = &c.inputs[3];
+        let field = |i: usize| word_at(tm, 4 * i) as i32;
+        let time = LocalTime { second: field(0), minute: field(1), hour: field(2), day: field(3), month: field(4), year: field(5) };
+        let language = word_at(&c.inputs[5], 0);
+        let mut out: [u8; 0x80] = c.inputs[2][..].try_into().expect("0x80 bytes");
+        save_date_text(&time, language, &mut out);
+        assert_eq!(c.outputs[0], out, "case {}", c.index);
+        languages.insert(language as i32);
+    }
+    assert!((-1..=9).all(|n| languages.contains(&n)), "{languages:?}");
 }
 
 /// `0x00634280`: picking a save-game entry. Stubs: 0 `0x00634170`, 1 `0x00634FA0`, 2 `0x006366C0`.
@@ -449,9 +494,10 @@ fn fn_00634280_select_save_part() {
                 .map(|i| (has_table && word_at(table, 4 * i) != 0).then_some(&*buffer))
                 .collect();
             let mut p = profile_from(&pad_profile(before));
-            let port = p.select_save(slot, &slots, may);
+            let s = saves_from(&pad_profile(before));
+            let port = p.select_save(&s, slot, &slots, may);
             let mut expected = pad_profile(before);
-            profile_into(&p, &mut expected);
+            profile_into(&p, &s, &mut expected);
             assert_eq!(&expected[..before.len()], &c.outputs[0][..], "case {}", c.index);
             let calls: &[u32] = match port {
                 SaveSelect::Nothing => &[],
@@ -481,16 +527,17 @@ fn fn_006358d0_save_file_name_part() {
     let (mut unnamed, mut named) = (0, 0);
     for c in &v.cases {
         let (name_in, names, pick, pname) = (&c.inputs[1], &c.inputs[3], word_at(&c.inputs[4], 0) as i32, &c.inputs[6]);
-        let mut p = PlayerProfile { pending_save: pick, ..PlayerProfile::default() };
-        p.records[0].name = wide(names, 0);
-        p.records[1].name = wide(names, 0x90);
+        let p = PlayerProfile { pending_save: pick, ..PlayerProfile::default() };
+        let mut s = SaveList::default();
+        s.records[0].name = wide(names, 0);
+        s.records[1].name = wide(names, 0x90);
         let profile_name: [u16; 33] = wide(pname, 0);
         let mut out: [u16; 32] = wide(name_in, 0);
-        assert!(p.save_file_name(&mut out, &profile_name, TIME), "case {}", c.index);
+        assert!(p.save_file_name(&s, &mut out, &profile_name, TIME), "case {}", c.index);
         let mut expected = name_in.clone();
         put_wide(&mut expected, 0, &out);
         assert_eq!(c.outputs[0], expected, "case {}", c.index);
-        if p.records[pick as usize].name[0] == 0 {
+        if s.records[pick as usize].name[0] == 0 {
             unnamed += 1;
         } else {
             named += 1;
@@ -499,8 +546,36 @@ fn fn_006358d0_save_file_name_part() {
     assert!(unnamed >= 2 && named >= 3, "unnamed {unnamed}, named {named}");
 }
 
-// OPEN 0x00634A30: the item setter (`PlayerProfile::set_item`) takes the value's number with the exe's `atoi`
-// (import `[0x00B05368]`), which in msvcr80 is `strtol` and saturates; the port's `c_atoi` wraps. Spec and vectors:
-// `fn_vectors/00634a30.yaml`, `.vec`. Failing case 29: value "4294967297", key 0x331FE044: the exe writes 0xFF to the
-// costume (`+0x63`), the port writes 0x01. Case 30 ("-4294967297") is past the low end of the same range. Rows 0..28
-// agree on the record, `+0xA869`, the three option globals and the calls.
+/// `0x00634A30`: the item setter. Stubs: 0 `0x004BDE40`, 1 `0x006366C0`, 2 `0x00634810`.
+#[test]
+fn fn_00634a30_set_item_part() {
+    let v = load(include_str!("fn_vectors/00634a30.vec"), "0x00634a30");
+    let (mut ignored, mut dirtied, mut events) = (0, 0, 0);
+    for c in &v.cases {
+        let (value, key, record, pname) = (&c.inputs[0], word_at(&c.inputs[2], 0), &c.inputs[3], &c.inputs[8]);
+        let mut before = vec![0u8; 0x240];
+        before[0x10..].copy_from_slice(record);
+        let mut p = profile_from(&pad_profile(&before));
+        let s = SaveList::default();
+        let mut globals = OptionGlobals {
+            dfc340: word_at(&c.inputs[5], 0),
+            dfc34d: c.inputs[6][0],
+            dfc365: c.inputs[7][0],
+        };
+        let was_dirty = p.dirty;
+        let profile_name: [u16; 33] = wide(pname, 0);
+        p.set_item(key, value, &profile_name, &mut globals);
+        dirtied += usize::from(!was_dirty && p.dirty);
+        let mut expected = before.clone();
+        profile_into(&p, &s, &mut expected);
+        assert_eq!(&expected[0x10..], &c.outputs[0][..], "the record, case {}", c.index);
+        assert_eq!(c.outputs[1][0], p.flag_a869, "+0xA869, case {}", c.index);
+        assert_eq!(word_at(&c.outputs[2], 0), globals.dfc340, "case {}", c.index);
+        assert_eq!((c.outputs[3][0], c.outputs[4][0]), (globals.dfc34d, globals.dfc365), "case {}", c.index);
+        // The event's record is 8 bytes behind one pointer word, plus `0x00634810`'s none.
+        let calls = call_order(&c.outputs[5], &[3, 0, 0]);
+        ignored += usize::from(calls.is_empty());
+        events += usize::from(calls.first() == Some(&0));
+    }
+    assert!(ignored >= 1 && dirtied >= 10 && events >= 1, "ignored {ignored}, dirtied {dirtied}, events {events}");
+}
