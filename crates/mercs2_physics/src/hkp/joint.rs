@@ -2194,3 +2194,181 @@ mod fn_vectors_prismatic_data {
         }
     }
 }
+
+/// The whole island step of one limited hinge against the exe over many steps: the exe runs its accumulator build,
+/// walk, solver, export and integrator on its own state from one start, the port its own from the same start.
+#[cfg(test)]
+mod fn_vectors_joint_diverge {
+    use super::*;
+    use crate::hkp::integrate::{build_accumulator, integrate_from_solver};
+    use crate::hkp::joint_gate::{parse, Object};
+    use crate::hkp::solver::{export, solve, AccumulatorKind, ExportTargets};
+    use crate::hkp::world::{Step, StepInfo, World};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    const STEPS: usize = 45;
+    /// The motion block's size, and the part of it the steps compare: `+0x08`..`+0x117`.
+    const MOTION: usize = 0x118;
+
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
+    }
+
+    fn motion_of(w: &[u32]) -> Motion {
+        let at = |o: usize| w[(o - 8) / 4];
+        let f = |o: usize| f32::from_bits(w[(o - 8) / 4]);
+        let v4 = |o: usize| [f(o), f(o + 4), f(o + 8), f(o + 12)];
+        let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        [m.motion_type, m.deactivation_integrate_counter] = [at(8) as u8, (at(8) >> 8) as u8];
+        m.deactivation_num_inactive_frames = [(at(8) >> 16) as u16, at(0xC) as u16];
+        m.rotation = [v4(0x10), v4(0x20), v4(0x30)];
+        [m.translation, m.com0, m.com1, m.rot0, m.rot1, m.com_local, m.delta_angle] = [v4(0x40), v4(0x50), v4(0x60), v4(0x70), v4(0x80), v4(0x90), v4(0xA0)];
+        [m.object_radius, m.linear_damping, m.angular_damping] = [f(0xB0), f(0xB4), f(0xB8)];
+        [m.max_linear_velocity, m.max_angular_velocity, m.deactivation_class] = [at(0xBC) as u8, (at(0xBC) >> 8) as u8, (at(0xBC) >> 16) as u8];
+        [m.inertia_and_mass_inv, m.linear_velocity, m.angular_velocity] = [v4(0xC0), v4(0xD0), v4(0xE0)];
+        m.deactivation_ref_position = [v4(0xF0), v4(0x100)];
+        m.deactivation_ref_orientation = [at(0x110), at(0x114)];
+        m
+    }
+
+    fn motion_words(m: &Motion) -> Vec<u32> {
+        let mut w = vec![u32::from(m.motion_type) | u32::from(m.deactivation_integrate_counter) << 8 | u32::from(m.deactivation_num_inactive_frames[0]) << 16, u32::from(m.deactivation_num_inactive_frames[1])];
+        let lanes = m.rotation.iter().chain([&m.translation, &m.com0, &m.com1, &m.rot0, &m.rot1, &m.com_local, &m.delta_angle]);
+        w.extend(lanes.flatten().map(|x| x.to_bits()));
+        w.extend([m.object_radius, m.linear_damping, m.angular_damping].map(f32::to_bits));
+        w.push(u32::from(m.max_linear_velocity) | u32::from(m.max_angular_velocity) << 8 | u32::from(m.deactivation_class) << 16);
+        let lanes = [&m.inertia_and_mass_inv, &m.linear_velocity, &m.angular_velocity].into_iter().chain(&m.deactivation_ref_position);
+        w.extend(lanes.flatten().map(|x| x.to_bits()));
+        w.extend(m.deactivation_ref_orientation);
+        w
+    }
+
+    /// What one case's run showed: the largest pivot gap and vertical speed after a step, and at the last step.
+    struct Run {
+        gap: f32,
+        speed: f32,
+    }
+
+    fn run(c: &mercs2_formats::fn_vectors::Case) -> Run {
+        let input = |i: usize| words(&c.inputs[i]);
+        let (stepinfo, s, q, atoms, start, fixed, mw, rt) = (input(0), input(2), input(3), input(4), input(9), input(12), input(13), input(14));
+        let motion_bytes = &start[2..];
+        assert_eq!(motion_bytes.len(), MOTION / 4 - 2, "case {}: the motion block", c.index);
+        let mut motion = motion_of(motion_bytes);
+        let f = |b: &[u32], o: usize| f32::from_bits(b[o / 4]);
+        let v4 = |b: &[u32], o: usize| [f(b, o), f(b, o + 4), f(b, o + 8), f(b, o + 12)];
+        let mut motors = Slab::default();
+        let held = motors.insert(PositionMotor::new(f(&mw, 0x0C), f(&mw, 0x10), f(&mw, 0x14), f(&mw, 0x18), f(&mw, 0x1C), f(&mw, 0x20)));
+        let data = parse("H", &Object::new(atoms[..0x32].to_vec()), &[Some(held)]);
+        let query = QueryIn { sub_delta_time: f(&q, 0), micro_sub_delta_time: f(&q, 4), sub_inv_delta_time: f(&q, 8), frame_delta_time: f(&q, 0xC), frame_inv_delta_time: f(&q, 0x10), inv_num_steps: f(&q, 0x14), friction_max_factor: f(&q, 0x18), rhs_factor: f(&q, 0x1C), virt_mass_factor: f(&q, 0x20), friction_rhs_factor: f(&q, 0x24), tau: f(&q, 0x40), damping: f(&q, 0x44) };
+        let mut si = World::default().solver_info;
+        si.set_tau_and_damping(f(&s, 4), f(&s, 8));
+        assert_eq!((si.one.to_bits(), si.damp_div_tau.to_bits(), si.integrate_velocity_factor[0].to_bits(), si.num_steps as u32), (s[0], s[0x50 / 4], s[0x30 / 4], s[0x114 / 4]), "case {}: the solver info is the world's", c.index);
+        for (k, class) in si.deactivation_classes.iter().enumerate() {
+            assert_eq!(class.slow_velocity.map(f32::to_bits), v4(&s, 0x64 + 0x1C * k).map(f32::to_bits), "case {}: class {k}", c.index);
+        }
+        let pivot = |m: &Motion, p: V3| {
+            let r = rotate(&m.rotation.map(xyz), p);
+            [0, 1, 2].map(|k| m.translation[k] + r[k])
+        };
+        let holder_axes: Axes = [0, 1, 2].map(|j| xyz(v4(&fixed, 0x10 * j)));
+        let holder_at = xyz(v4(&fixed, 0x30));
+        let frames = *data.frames();
+        let anchor: V3 = std::array::from_fn(|k| holder_at[k] + rotate(&holder_axes, frames.pivot_a)[k]);
+        let mut joint = Joint::new(0, 1, data, 1);
+        joint.runtime = Runtime(std::array::from_fn(|k| rt[k]));
+        let mut joints: Slab<Joint> = Slab::default();
+        let handle = joints.insert(joint);
+        let dt = f32::from_bits(stepinfo[2]);
+        let mut info = StepInfo { start_time: f32::from_bits(stepinfo[0]), end_time: f32::from_bits(stepinfo[1]), delta_time: dt, inv_delta_time: f32::from_bits(stepinfo[3]) };
+        let exe = words(&c.outputs[0]);
+        assert_eq!(exe.len(), STEPS * MOTION / 4, "case {}: the steps' motions", c.index);
+        let mut run = Run { gap: 0.0, speed: 0.0 };
+        for step_index in 0..STEPS {
+            let step = Step { info: StepInfo { ..info }, global_accel_per_step: [0.0; 4], global_accel_per_substep: v4(&s, 0x10), substep_delta_time: f(&s, 0x10C), substep_inv_delta_time: 0.0, time_reset: None };
+            let mut acc = vec![Accumulator::fixed(), build_accumulator(&step.info, &mut motion)];
+            let mut schema = Vec::new();
+            {
+                let joint = &mut joints[handle];
+                let a = JointBody { accumulator: &acc[0], axes: holder_axes, translation: holder_at };
+                build_joint(&joint.data, &mut joint.runtime, &motors, &query, a, JointBody::new(&acc[1], &motion), (0, 1), handle, &mut schema);
+            }
+            let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
+            solve(&si, &step, &schema, &mut acc, &mut elem);
+            export(&si, &step, &elem, &schema, &acc, ExportTargets { managers: &mut Slab::default(), joints: &mut joints, chains: &mut Slab::default() });
+            integrate_from_solver(&si, &step.info, &acc[1..], &mut [&mut motion]);
+            let block = &exe[step_index * MOTION / 4..(step_index + 1) * MOTION / 4];
+            for (k, (&p, &e)) in motion_words(&motion).iter().zip(&block[2..]).enumerate() {
+                assert_eq!(p, e, "case {} step {}: motion +0x{:X}: port {p:08X} exe {e:08X}", c.index, step_index + 1, 8 + 4 * k);
+            }
+            let at = pivot(&motion, frames.pivot_b);
+            let gap = (0..3).map(|k| (anchor[k] - at[k]).powi(2)).sum::<f32>().sqrt();
+            run.gap = run.gap.max(gap);
+            run.speed = run.speed.max(motion.linear_velocity[1].abs());
+            info.start_time = st(ld(info.start_time) + ld(dt));
+            info.end_time = st(ld(info.start_time) + ld(dt));
+        }
+        assert_eq!(joints[handle].runtime.0.to_vec(), words(&c.outputs[1]), "case {}: the joint's runtime after the last step", c.index);
+        run
+    }
+
+    /// 0x8EDCF0, 0x00A1C940, 0x00A2F840, 0x00A3CE20 and 0x008EE2D0 in turn, 45 steps: the gate leaf of model
+    /// 0x6307D65B on its fixed holder. The motion block and the runtime agree word for word, and the exe's own leaf
+    /// leaves its pivot at yaw 0 and 90 (cases 0, 1, 2, 5) as far as it keeps it at yaw 135 and -45 (cases 3, 4).
+    #[test]
+    fn fn_00a1c940_hinge_island_over_45_steps() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00a1c940_hinge_loop.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00404000"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 6);
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every case returns");
+        let runs: Vec<Run> = v.cases.iter().map(run).collect();
+        for (k, r) in runs.iter().enumerate() {
+            println!("case {k}: largest gap {} m, largest vertical speed {} m/s", r.gap, r.speed);
+        }
+        for k in [0, 1, 2, 5] {
+            assert!(runs[k].gap > 0.1 && runs[k].speed > 30.0, "case {k} diverges");
+        }
+        for k in [3, 4] {
+            assert!(runs[k].gap < 0.01 && runs[k].speed < 1.0, "case {k} holds");
+        }
+    }
+
+    /// 0x00A19490 ([`Walk::ball_socket`]): the three rows, every word, over both values of each body's identity byte.
+    #[test]
+    fn fn_00a19490_ball_socket_rows() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00a19490.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00a19490"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty() && v.cases.iter().all(|c| c.end == End::Returned), "every case returns");
+        let mut identity = std::collections::BTreeSet::new();
+        for c in &v.cases {
+            // The arguments' buffers: q, frame A, frame B, cursor, rows, accumulator A, accumulator B.
+            let [q, fa, fb, a, b] = [0, 1, 2, 5, 6].map(|i| words(&c.inputs[i]));
+            let f = |b: &[u32], o: usize| f32::from_bits(b[o / 4]);
+            let v4 = |b: &[u32], o: usize| [f(b, o), f(b, o + 4), f(b, o + 8), f(b, o + 12)];
+            let accumulator = |w: &[u32]| Accumulator { kind: AccumulatorKind::Dynamic { deactivation_class: 0 }, matrix_is_identity: w[0] & 0xFF00 != 0, linear_velocity: v4(w, 0x10), angular_velocity: v4(w, 0x20), inv_inertia_and_mass: v4(w, 0x30), sum_linear_velocity: v4(w, 0x40), rotation: [v4(w, 0x50), v4(w, 0x60), v4(w, 0x70)] };
+            let (acc_a, acc_b) = (accumulator(&a), accumulator(&b));
+            identity.insert((acc_a.matrix_is_identity, acc_b.matrix_is_identity));
+            let query = QueryIn { rhs_factor: f(&q, 0x1C), virt_mass_factor: f(&q, 0x20), sub_delta_time: 0.0, micro_sub_delta_time: 0.0, sub_inv_delta_time: 0.0, frame_delta_time: 0.0, frame_inv_delta_time: 0.0, inv_num_steps: 0.0, friction_max_factor: 0.0, friction_rhs_factor: 0.0, tau: 0.0, damping: 0.0 };
+            let body = |accumulator| JointBody { accumulator, axes: IDENTITY, translation: [0.0; 3] };
+            let mut walk = Walk { q: &query, a: body(&acc_a), b: body(&acc_b), fa: IDENTITY, fb: IDENTITY, pa: xyz(v4(&fa, 0x30)), pb: xyz(v4(&fb, 0x30)), result: 0 };
+            let mut schema = Vec::new();
+            walk.ball_socket(&mut schema);
+            let port: Vec<u32> = schema.iter().flat_map(|r| match r { SchemaRecord::Ball(r) => r.map(f32::to_bits), other => panic!("not a ball row: {other:?}") }).collect();
+            let exe = words(&c.outputs[0]);
+            assert_eq!((port.len(), exe.len(), walk.result), (36, 36, 24), "case {}: three rows", c.index);
+            let snan = c.inputs.iter().any(|b| words(b).iter().any(|w| w & 0x7FC0_0000 == 0x7F80_0000 && w & 0x003F_FFFF != 0));
+            for (k, (&p, &e)) in port.iter().zip(&exe).enumerate() {
+                // The harness keeps a signalling NaN's bits through `fld` where an x87 quiets it, and an invalid
+                // operation is `0xFFC00000` on the exe's x86 and `0x7FC00000` on arm64.
+                let both_nan = f32::from_bits(p).is_nan() && f32::from_bits(e).is_nan();
+                let (p, e) = if snan && both_nan { (p | 0x0040_0000, e | 0x0040_0000) } else { (p, e) };
+                assert!(p == e || (e == 0xFFC0_0000 && p == 0x7FC0_0000), "case {}: word {k}: exe {e:08X} port {p:08X}", c.index);
+            }
+        }
+        assert_eq!(identity.len(), 4, "both values of both identity bytes");
+    }
+}
