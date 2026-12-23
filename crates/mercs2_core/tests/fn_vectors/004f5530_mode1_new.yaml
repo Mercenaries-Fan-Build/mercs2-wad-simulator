@@ -1,12 +1,12 @@
-name: timer step 0x4F5530 (Time::step_timer), mode 1 with no controller at timer +0x28, so the controller is built (0x4F4B30) and takes its first frame (0x4F4BC0)
+name: timer step 0x4F5530 (Time::step_timer_controlled), mode 1 with no controller at timer +0x28, so the controller is built (0x4F4B30) and takes its first frame (0x4F4BC0)
 function: 0x004f5530
 convention: stdcall
 pops: 16
 fpu_cw: 0x027F
 # The same as 004f5530_mode1.yaml, with timer +0x28 = 0 in every case (no field there): 0x4F559D `test eax,eax; jz 0x4F55BB`,
 # the allocation (`0x84AC20(0x8D8, 1)`, a bump allocator here), `0x4F4B30` with the settings' arguments (0x4F55D1..0x4F563A),
-# timer +0x10 / +0x14 = the fewest steps, then the arm 0x4F5780 on the new controller. The object is not captured (its address
-# is the allocator's); the timer's words and the globals are. The first row of every run through the slot 0x4F5DD0 ends
+# timer +0x10 / +0x14 = the fewest steps, then the arm 0x4F5780 on the new controller. The object is captured at the
+# allocator's first block (`mem:0x0C000000:0x218`), with the timer's words and the globals. The first row of every run through the slot 0x4F5DD0 ends
 # `fault` at 0x024F02DA (the handover).
 imports: auto
 libraries: [msvcr80.dll]
