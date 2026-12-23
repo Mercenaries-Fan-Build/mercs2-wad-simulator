@@ -9,7 +9,7 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("ObjectFilter")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{LightUserData, Lua, MultiValue, Result as LuaResult, Value};
+use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
@@ -70,7 +70,26 @@ pub fn compare_float(op: u8, a: f32, b: f32) -> bool {
 
 pub use mercs2_core::object_filter::trim_end;
 
-/// Argument `i` read as a handle the way `0x0059FF50` accepts one here: a light userdata. Anything else is `None`.
+/// The Lua value of the host filter `handle`, as `Create` (`0x005F6CF0` -> `0x005F7970`, body `0x02476530`) makes
+/// one: a full userdata (`0x0085E100`) with the metatable the global `_OFMETATABLE` holds at that moment, so that
+/// `type` answers `userdata`, two filters are equal only when they are one, and `f:Eval(g)` finds `ObjectFilter.Eval`.
+/// Zero, no filter, is nil. The VM holds the userdata for its whole life ([`Lua::create_handle_userdata`]), so
+/// `_OFMETATABLE.__gc` is never run: an event registration keeps only the handle.
+fn filter_value(lua: &Lua, handle: u64) -> LuaResult<Value> {
+    if handle == 0 {
+        return Ok(Value::Nil);
+    }
+    let handle = u32::try_from(handle)
+        .map_err(|_| mercs2_luac::rt::Error::RuntimeError(format!("ObjectFilter handle {handle:#x} is above 32 bits")))?;
+    let metatable = match lua.globals().get::<Value>("_OFMETATABLE")? {
+        Value::Table(t) => Some(t),
+        _ => None,
+    };
+    lua.create_handle_userdata(handle, metatable.as_ref())
+}
+
+/// Argument `i` read as a handle the way `0x0059FF50` accepts one here: a userdata, light or full. Anything else is
+/// `None`.
 fn handle(args: &MultiValue, i: usize) -> Option<u64> {
     let value = args.get(i);
     matches!(value, Value::LightUserData(_)).then(|| Guid::from_value(&value).raw())
@@ -105,16 +124,18 @@ fn unlisted_entries() {
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
-    // A filter handle is an engine handle like any other, so it leaves as lightuserdata (`crate::guid`). Every cfunc
-    // reads its handles with `0x0059FF50`: an argument that is not a userdata answers one nil ([`handle`]), and a
-    // mutator that ran answers `true`.
+    // A filter leaves as a full userdata ([`filter_value`]). Every cfunc reads its handles with `0x0059FF50`: an
+    // argument that is not a userdata answers one nil ([`handle`]), and a mutator that ran answers `true`.
     let h = host.clone();
-    b.real("Create", lua.create_function(move |_, _: MultiValue| Ok(Guid(h.borrow_mut().object_filter_create())))?)?;
+    b.real("Create", lua.create_function(move |lua, _: MultiValue| {
+        let filter = h.borrow_mut().object_filter_create();
+        filter_value(lua, filter)
+    })?)?;
     let h = host.clone();
-    b.real("Copy", lua.create_function(move |_, args: MultiValue| {
+    b.real("Copy", lua.create_function(move |lua, args: MultiValue| {
         let Some(src) = handle(&args, 0) else { return Ok(Value::Nil) };
         let copy = h.borrow_mut().object_filter_copy(src);
-        Ok(if copy == 0 { Value::Nil } else { Value::LightUserData(LightUserData(Guid(copy).as_ptr()?)) })
+        filter_value(lua, copy)
     })?)?;
 
     // Configuration mutators → the registry filter.
