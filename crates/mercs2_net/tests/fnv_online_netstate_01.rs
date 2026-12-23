@@ -74,7 +74,7 @@ mod support {
 
 use mercs2_net::net_state::{
     ChannelHost, ChannelSlot, NetStateTable, CHANNELS,
-    sort_by_priority, IndexPool, PoolRecord, TransformCache, TransformHost, INDEX_SLOTS, POOL_RECORDS,
+    sort_by_priority, IndexPool, PoolRecord, InventoryCache, InventoryHost, INDEX_SLOTS, POOL_RECORDS,
     send_priority, send_update, DrainHost, PriorityHost, ReceiveHost, UpdateHost, PlayerWords, SlotMessage,
 };
 use mercs2_net::event_queue::{
@@ -91,14 +91,14 @@ struct Host {
     answers: Vec<bool>,
 }
 
-impl TransformHost for Host {
+impl InventoryHost for Host {
     fn slot_6c6fb0(&mut self) {
         self.slot_calls += 1;
     }
     fn index_insert(&mut self, container: u32, record: u32) {
         self.inserts.push((container, record));
     }
-    fn entry_expired(&mut self, entry: &[u32; 7]) -> bool {
+    fn apply_update(&mut self, entry: &[u32; 7]) -> bool {
         let n = self.expired.len();
         self.expired.push(*entry);
         self.answers.get(n).copied().unwrap_or(false)
@@ -109,8 +109,8 @@ impl TransformHost for Host {
 }
 
 /// The cache of `bytes` (the static object, `0x3C` bytes): the words as the exe holds them, counts as lengths of at most 7.
-fn cache_from(b: &[u8]) -> TransformCache {
-    TransformCache {
+fn cache_from(b: &[u8]) -> InventoryCache {
+    InventoryCache {
         flags: b[4],
         flag_10: b[0x10],
         index_pool: word(b, 0x14),
@@ -204,7 +204,7 @@ fn pool_from(b: &[u8]) -> Vec<PoolRecord> {
             let r = &b[i * 0x28..(i + 1) * 0x28];
             PoolRecord {
                 key: word(r, 0),
-                body: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
+                inventory: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                 flag_18: r[0x18],
                 priority_bits: word(r, 0x1C),
                 field_20: word(r, 0x20),
@@ -226,16 +226,16 @@ fn fn_006c7000_link_free_list() {
         let pool_out = &c.outputs[1];
         let base = word(self_out, 0x1C);
         assert_eq!(base, word(self_in, 0x18), "case {} the exe's first record is the pool", c.index);
-        let mut cache = TransformCache { pool: pool_from(pool_in), ..TransformCache::default() };
+        let mut cache = InventoryCache { pool: pool_from(pool_in), ..InventoryCache::default() };
         cache.link_free_list();
         assert_eq!(cache.free_head, link_of(base, base), "case {} +0x1C", c.index);
         for (i, rec) in cache.pool.iter().enumerate() {
             let at = i * 0x28;
             let out = &pool_out[at..at + 0x28];
             assert_eq!(rec.key, word(out, 0), "case {} record {i} key", c.index);
-            assert_eq!(rec.body[0], link_of(word(out, 4), base), "case {} record {i} link", c.index);
+            assert_eq!(rec.inventory[0], link_of(word(out, 4), base), "case {} record {i} link", c.index);
             for k in 1..5 {
-                assert_eq!(rec.body[k], word(out, 4 + 4 * k), "case {} record {i} body {k}", c.index);
+                assert_eq!(rec.inventory[k], word(out, 4 + 4 * k), "case {} record {i} body {k}", c.index);
             }
             assert_eq!(rec.flag_18, out[0x18], "case {} record {i} +0x18", c.index);
             assert_eq!(rec.field_20, word(out, 0x20), "case {} record {i} +0x20", c.index);
@@ -270,7 +270,7 @@ fn fn_006c66f0_take_record() {
                 let r = &pool_in[i * 0x28..(i + 1) * 0x28];
                 PoolRecord {
                     key: word(r, 0),
-                    body: [link_of(word(r, 4), base), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
+                    inventory: [link_of(word(r, 4), base), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                     flag_18: r[0x18],
                     priority_bits: word(r, 0x1C),
                     field_20: word(r, 0x20),
@@ -300,7 +300,7 @@ fn fn_006c66f0_take_record() {
                 let out = &pool_out[0..0x28];
                 assert_eq!(cache.pool[0].key, word(out, 0), "case {} key", c.index);
                 for k in 0..5 {
-                    assert_eq!(cache.pool[0].body[k], word(out, 4 + 4 * k), "case {} body {k}", c.index);
+                    assert_eq!(cache.pool[0].inventory[k], word(out, 4 + 4 * k), "case {} body {k}", c.index);
                 }
                 assert_eq!(cache.pool[0].flag_18, out[0x18], "case {} +0x18", c.index);
                 assert_eq!(cache.pool[0].field_20, word(out, 0x20), "case {} +0x20", c.index);
@@ -405,8 +405,8 @@ fn fn_006c6eb0_reset() {
         for (i, rec) in cache.pool.iter().enumerate() {
             let out = &pool_out[i * 0x28..(i + 1) * 0x28];
             assert_eq!(rec.key, word(out, 0), "case {} record {i} key", c.index);
-            assert_eq!(rec.body[0], link_of(word(out, 4), base), "case {} record {i} link", c.index);
-            assert_eq!(rec.body[1], word(out, 8), "case {} record {i} body", c.index);
+            assert_eq!(rec.inventory[0], link_of(word(out, 4), base), "case {} record {i} link", c.index);
+            assert_eq!(rec.inventory[1], word(out, 8), "case {} record {i} body", c.index);
         }
     }
 }
@@ -433,7 +433,7 @@ fn drop_expired_case(text: &str, answers: &[bool]) {
             })
             .collect();
         let mut host = Host { answers: answers.to_vec(), ..Host::default() };
-        cache.drop_expired(&mut host);
+        cache.apply_updates(&mut host);
         let seen = calls(&c.outputs[2], &[&[28]]);
         assert_eq!(seen.len(), host.expired.len(), "case {} call count", c.index);
         for (k, (call, entry)) in seen.iter().zip(host.expired.iter()).enumerate() {
@@ -487,10 +487,10 @@ struct ObjectHost {
     asked: Vec<u32>,
 }
 
-impl TransformHost for ObjectHost {
+impl InventoryHost for ObjectHost {
     fn slot_6c6fb0(&mut self) {}
     fn index_insert(&mut self, _container: u32, _record: u32) {}
-    fn entry_expired(&mut self, _entry: &[u32; 7]) -> bool {
+    fn apply_update(&mut self, _entry: &[u32; 7]) -> bool {
         false
     }
     fn object_key(&mut self, id: u32) -> Option<u32> {
@@ -1532,7 +1532,7 @@ fn two_records(b: &[u8], base: u32) -> Vec<PoolRecord> {
     (0..b.len() / 0x28)
         .map(|i| {
             let r = &b[i * 0x28..(i + 1) * 0x28];
-            PoolRecord { key: word(r, 0), body: [link_of(word(r, 4), base), 0, 0, 0, 0], ..PoolRecord::default() }
+            PoolRecord { key: word(r, 0), inventory: [link_of(word(r, 4), base), 0, 0, 0, 0], ..PoolRecord::default() }
         })
         .collect()
 }
@@ -1547,7 +1547,7 @@ fn fn_006c6760_release_record() {
         let (rec_in, idx_in, cache_in) = (&c.inputs[1], &c.inputs[2], &c.inputs[3]);
         let (rec_out, idx_out, cache_out) = (&c.outputs[0], &c.outputs[1], &c.outputs[2]);
         let base = 0x014A_3000;
-        let mut cache = TransformCache { pool: two_records(rec_in, base), free_head: link_of(word(cache_in, 0x1C), base), ..TransformCache::default() };
+        let mut cache = InventoryCache { pool: two_records(rec_in, base), free_head: link_of(word(cache_in, 0x1C), base), ..InventoryCache::default() };
         let mut host = DrainRec::default();
         cache.release_record(key, &index_handles(idx_in, base), &mut host);
         assert_eq!(cache.free_head, link_of(word(cache_out, 0x1C), base), "case {} +0x1C", c.index);
@@ -1617,7 +1617,7 @@ fn drain_case(text: &str, players: i32) -> (usize, usize, usize) {
             let r = &b[i * 0x28..(i + 1) * 0x28];
             PoolRecord {
                 key: word(r, 0),
-                body: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
+                inventory: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                 flag_18: r[0x18],
                 priority_bits: word(r, 0x1C),
                 field_20: word(r, 0x20),
@@ -1625,12 +1625,12 @@ fn drain_case(text: &str, players: i32) -> (usize, usize, usize) {
                 tag_25: r[0x25],
             }
         };
-        let mut cache = TransformCache {
+        let mut cache = InventoryCache {
             pool: (0..8).map(|i| record(pool_in, i)).collect(),
             free_head: link_of(word(cache_in, 0x1C), base),
             pend: (0..count as usize).map(|i| handle(word(pend_in, i * 4))).collect(),
             pend_cap: word(cache_in, 0x28) as i32,
-            ..TransformCache::default()
+            ..InventoryCache::default()
         };
         let index = index_handles(idx_in, base);
         let mut host = DrainRec { built: true, players, peer: Some(word(&c.inputs[7], 0x94)), ..DrainRec::default() };
@@ -1648,7 +1648,7 @@ fn drain_case(text: &str, players: i32) -> (usize, usize, usize) {
             let mut want = record(pool_out, i);
             // a released record's +4 is the free link: an address in the exe, a handle here
             if want.key == 0 && record(pool_in, i).key != 0 {
-                want.body[0] = link_of(want.body[0], base);
+                want.inventory[0] = link_of(want.inventory[0], base);
                 freed += 1;
             }
             assert_eq!(cache.pool[i], want, "case {} record {i}", c.index);
@@ -1683,14 +1683,14 @@ struct ReceiveRec {
     events: Vec<(u32, Vec<u32>)>,
 }
 
-impl TransformHost for ReceiveRec {
+impl InventoryHost for ReceiveRec {
     fn slot_6c6fb0(&mut self) {}
     fn index_insert(&mut self, _container: u32, _record: u32) {}
     fn object_key(&mut self, id: u32) -> Option<u32> {
         self.events.push((0, vec![id]));
         Some(0x77)
     }
-    fn entry_expired(&mut self, entry: &[u32; 7]) -> bool {
+    fn apply_update(&mut self, entry: &[u32; 7]) -> bool {
         self.events.push((1, entry.to_vec()));
         self.refuse
     }
@@ -1721,16 +1721,16 @@ fn fn_006c6910_receive_update() {
         let (cache_in, entries_in, rec_in, idx_in) = (&c.inputs[2], &c.inputs[3], &c.inputs[4], &c.inputs[5]);
         let count = word(cache_in, 0x30) as usize;
         assert!(count <= 3, "case {} count {count}: the entry array holds three", c.index);
-        let mut cache = TransformCache {
+        let mut cache = InventoryCache {
             entries: (0..count).map(|i| words(entries_in, i * 28)).collect(),
             entries_cap: word(cache_in, 0x34) as i32,
             pool: vec![PoolRecord {
                 key: word(rec_in, 0),
-                body: std::array::from_fn(|k| word(rec_in, 4 + 4 * k)),
+                inventory: std::array::from_fn(|k| word(rec_in, 4 + 4 * k)),
                 flag_24: rec_in[0x24],
                 ..PoolRecord::default()
             }],
-            ..TransformCache::default()
+            ..InventoryCache::default()
         };
         // the spec's row table: one row, under 0x1234 in bucket 0
         let has_row = word(&c.inputs[11], 0x0C) != 0 && word(&c.inputs[13], 0) != u32::MAX && update[0] == 0x1234;
@@ -1779,10 +1779,10 @@ fn fn_006c6910_receive_update_refused() {
         let (cache_in, entries_in) = (&c.inputs[2], &c.inputs[3]);
         let count = word(cache_in, 0x30) as usize;
         assert!(count <= 3, "case {} count {count}: the entry array holds three", c.index);
-        let mut cache = TransformCache {
+        let mut cache = InventoryCache {
             entries: (0..count).map(|i| words(entries_in, i * 28)).collect(),
             entries_cap: word(cache_in, 0x34) as i32,
-            ..TransformCache::default()
+            ..InventoryCache::default()
         };
         let mut host = ReceiveRec { row: 0, expected: [0; 5], refuse: true, events: Vec::new() };
         cache.receive_update(&update, None, &IndexPool::default(), &mut host);
@@ -1868,13 +1868,13 @@ struct RealWords {
     from: [u32; 4],
 }
 
-impl TransformHost for RealWords {
+impl InventoryHost for RealWords {
     fn slot_6c6fb0(&mut self) {}
     fn index_insert(&mut self, _container: u32, _record: u32) {}
     fn object_key(&mut self, _id: u32) -> Option<u32> {
         None
     }
-    fn entry_expired(&mut self, _entry: &[u32; 7]) -> bool {
+    fn apply_update(&mut self, _entry: &[u32; 7]) -> bool {
         false
     }
 }
@@ -1903,14 +1903,14 @@ fn fn_006c6910_receive_update_words() {
     for c in returned(&v) {
         let update: [u32; 7] = std::array::from_fn(|k| word(&c.inputs[1], 4 * k));
         let rec_in = &c.inputs[3];
-        let mut cache = TransformCache {
+        let mut cache = InventoryCache {
             pool: vec![PoolRecord {
                 key: word(rec_in, 0),
-                body: std::array::from_fn(|k| word(rec_in, 4 + 4 * k)),
+                inventory: std::array::from_fn(|k| word(rec_in, 4 + 4 * k)),
                 flag_24: rec_in[0x24],
                 ..PoolRecord::default()
             }],
-            ..TransformCache::default()
+            ..InventoryCache::default()
         };
         let mut host = RealWords {
             expected: std::array::from_fn(|k| word(&c.inputs[5], 4 * k)),
