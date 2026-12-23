@@ -1,0 +1,29 @@
+# 0x427610 (esi = the entity; xmm0): the body's mass for the character (character_mass_of). [0xD2D8B4] >= 0 wins (comiss; jnc),
+# else property 0x2009 (0x407660, 0x407BC0, both through slots) as a float's bits, else [0xB97744] = 4.0.
+function: 0x00427610
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+args:
+  - {name: body, kind: in, size: 0x80, reg: esi, fields: [
+      {name: props, offset: 0x74, kind: ptr, to: props},
+      {name: count, offset: 0x78, kind: int, min: 0, max: 2, edges: bounded}]}
+  - {name: props, kind: heap, size: 0x20, fields: [
+      {name: k0, offset: 0x00, kind: int, min: 0x2008, max: 0x2009, edges: none},
+      {name: v0, offset: 0x08, kind: int},
+      {name: k1, offset: 0x10, kind: int, min: 0x2009, max: 0x200A, edges: none},
+      {name: v1, offset: 0x18, kind: int}]}
+  - {name: forced, kind: global, address: 0x00D2D8B4, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 2, default: -1.0}]}
+capture: [xmm0_lo32]
+cases:
+  - {body: {count: 0}}
+  - {body: {count: 1}, props: {k0: 0x2009, v0: 0x41200000}}
+  - {body: {count: 1}, props: {k0: 0x2008, v0: 0x41200000}}
+  - {body: {count: 2}, props: {k0: 0x2008, k1: 0x2009, v1: 0x7FC00001}}
+  - {body: {count: 1}, props: {k0: 0x2009, v0: 0x41200000}, forced: {v: 0.0}}
+  - {body: {count: 1}, props: {k0: 0x2009, v0: 0x41200000}, forced: {v: "-0"}}
+  - {body: {count: 1}, props: {k0: 0x2009, v0: 0x41200000}, forced: {v: 7.5}}
+  - {body: {count: 1}, props: {k0: 0x2009, v0: 0x41200000}, forced: {v: "nan"}}
+  - {body: {count: 1}, props: {k0: 0x2009, v0: 0x41200000}, forced: {v: "-inf"}}
+generate: {seed: 7, count: 30, edges: true}
