@@ -1,0 +1,102 @@
+# 0x4F10D0 Chatter::post (post.rs). One stack argument, the message (ret 4). Reads bit 0 of +0x2D; when clear, the kind's
+# cooldown (0x4F0E90: [0xCFDD19], tables at 0x14C8660 as in 004f0e90.yaml) against [0xB9B690] = 0.0; the sender's place
+# (0x665AF0: edi = guid, esi = out); the player count [0x1175D8C] clamped to 2; then 0x4F0FE0 for each player's queue.
+# The entry jumps through [0x244FBFC] to 0x51F501, which computes edi = [[0x245AE58]+[0x7600DF]+1] = [0x1175D24] (the
+# manager): the three words are poked with the dump's values. 0x665AF0 (a jump through a slot) is replaced by a few bytes
+# of our own at its address: they keep edi at 0x17C9040, and when byte [0x17C9000] is not 0 copy the eight words at
+# 0x17C9004 to [esi] and set al = 1, else al = 0.
+# Branches: urgent skips the cooldown; cooldown above 0 refuses; 0, negative and NaN pass; no place; 0, 1, 2 and 3 players
+# and a negative count; each queue full or not, in or out of the radius.
+name: fn_004f10d0
+function: 0x004f10d0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0244FBFC, bytes: "01F55100"}
+  - {address: 0x0245AE58, bytes: "FEBC1ABC"}
+  - {address: 0x007600DF, bytes: "25A0FC44"}
+  - {address: 0x01175D24, bytes: "08AF4B01"}
+  - {address: 0x00665AF0, bytes: "893D40907C01803D00907C0100744A8B0D04907C01890E8B0D08907C01894E048B0D0C907C01894E088B0D10907C01894E0C8B0D14907C01894E108B0D18907C01894E148B0D1C907C01894E188B0D20907C01894E1CB001C330C0C3"}
+args:
+  - name: msg
+    kind: in
+    size: 0x30
+    fields:
+      - {name: w0, offset: 0x00, kind: int, default: 0x1001, edges: none}
+      - {name: w1, offset: 0x04, kind: int, min: 4, max: 6, default: 5, edges: none}
+      - {name: w2, offset: 0x08, kind: int, edges: none}
+      - {name: w3, offset: 0x0C, kind: int, edges: none}
+      - {name: w4, offset: 0x10, kind: int, edges: none}
+      - {name: w5, offset: 0x14, kind: int, edges: none}
+      - {name: w6, offset: 0x18, kind: int, edges: none}
+      - {name: w7, offset: 0x1C, kind: int, edges: none}
+      - {name: radius, offset: 0x20, kind: f32, min: 0, max: 60, default: 50.0, edges: none}
+      - {name: w9, offset: 0x24, kind: int, edges: none}
+      - {name: w10, offset: 0x28, kind: int, edges: none}
+      - {name: w11, offset: 0x2C, kind: int, edges: none}
+  - {name: on, kind: global, address: 0x00CFDD19, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - name: keys
+    kind: global
+    address: 0x014C9684
+    size: 0x800
+    fields:
+      - {name: k5, offset: 0x014, kind: int, min: 5, max: 5, default: 5, edges: none}
+  - name: rows
+    kind: global
+    address: 0x014C9280
+    size: 0x402
+    fields:
+      - {name: miss, offset: 0x000, kind: u16, min: 0, max: 0, default: 0xFFFF, edges: none}
+      - {name: r5, offset: 0x00C, kind: u16, min: 0, max: 0, default: 0, edges: none}
+  - {name: seconds, kind: global, address: 0x014C8664, size: 4, fields: [{name: s0, offset: 0, kind: f32, min: -1, max: 1, default: 0.0, edges: none}]}
+  - {name: players, kind: global, address: 0x01175D8C, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, default: 2, edges: none}]}
+  - name: tr
+    kind: global
+    address: 0x017C9000
+    size: 0x24
+    fields:
+      - {name: ok, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}
+      - {name: px, offset: 4, kind: f32, min: -30, max: 30, default: 3.0, edges: none}
+      - {name: py, offset: 8, kind: f32, min: -30, max: 30, default: 4.0, edges: none}
+      - {name: pz, offset: 12, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+  - {name: seen, kind: global, address: 0x017C9040, size: 4, fill: 0xEE}
+  - {name: p0, kind: global, address: 0x014BAF18, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: q0, kind: global, address: 0x014BAF1C, size: 0x60, fill: 0xCD}
+  - {name: c0, kind: global, address: 0x014C0CDC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}]}
+  - {name: p1, kind: global, address: 0x014C0CE0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: q1, kind: global, address: 0x014C0CE4, size: 0x60, fill: 0xCD}
+  - {name: c1, kind: global, address: 0x014C6AA4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}]}
+  - name: ears
+    kind: global
+    address: 0x01796554
+    size: 24
+    fields:
+      - {name: x0, offset: 0, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: y0, offset: 4, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: z0, offset: 8, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: x1, offset: 12, kind: f32, min: -30, max: 30, default: 10.0, edges: none}
+      - {name: y1, offset: 16, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: z1, offset: 20, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+capture: [eax, "mem:0x017C9040:4", "mem:0x014BAF1C:0x60", "mem:0x014C0CDC:4", "mem:0x014C0CE4:0x60", "mem:0x014C6AA4:4"]
+cases:
+  - {}
+  - {seconds: {s0: 0.5}}
+  - {seconds: {s0: 0.5}, msg: {w11: 0x0100}}
+  - {seconds: {s0: 0.5}, on: {v: 0}}
+  - {seconds: {s0: -0.5}}
+  - {seconds: {s0: "nan"}}
+  - {seconds: {s0: 0.5}, msg: {w1: 6}}
+  - {tr: {ok: 0}}
+  - {players: {v: 0}}
+  - {players: {v: 1}}
+  - {players: {v: 3}}
+  - {players: {v: -1}}
+  - {players: {v: 0x7FFFFFFF}}
+  - {c0: {v: 500}}
+  - {c0: {v: 500}, c1: {v: 500}}
+  - {c1: {v: 1}}
+  - {msg: {radius: 6.0}}
+  - {msg: {radius: 8.5}}
+  - {msg: {radius: 1.0}}
+generate: {seed: 61, count: 100, edges: false}
