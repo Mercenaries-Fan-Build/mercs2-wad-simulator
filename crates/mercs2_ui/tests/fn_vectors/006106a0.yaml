@@ -1,0 +1,31 @@
+# 0x6106A0: the view positions, views 1.. of the views object ([0xDFC2F8]; position at +0xB20 + i*0xE80, count the
+# u16 at +0x2B90) copied to 0x17BBB08 + (i-1)*12. The views object is placed at 0x01900000 by the poke.
+# Branches: count 0/1 copies nothing; count 2..4 takes the tail loop only; count 5..8 takes the unrolled loop too.
+function: 0x006106a0
+convention: cdecl
+fpu_cw: 0x027F
+# The destination is zeroed first, so a byte the function does not write reads 0.
+poke:
+  - {address: 0x00DFC2F8, bytes: "00009001"}
+  - {address: 0x017BBB08, bytes: "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+args:
+  - {name: n, kind: global, address: 0x01902B90, size: 2, fields: [{name: count, offset: 0, kind: u16, min: 0, max: 8}]}
+  - {name: v1, kind: global, address: 0x019019A0, size: 12}
+  - {name: v2, kind: global, address: 0x01902820, size: 12}
+  - {name: v3, kind: global, address: 0x019036A0, size: 12}
+  - {name: v4, kind: global, address: 0x01904520, size: 12}
+  - {name: v5, kind: global, address: 0x019053A0, size: 12}
+  - {name: v6, kind: global, address: 0x01906220, size: 12}
+  - {name: v7, kind: global, address: 0x019070A0, size: 12}
+capture: ["mem:0x017BBB08:84"]
+cases:
+  - {n: {count: 0}}
+  - {n: {count: 1}}
+  - {n: {count: 2}}
+  - {n: {count: 3}}
+  - {n: {count: 4}}
+  - {n: {count: 5}}
+  - {n: {count: 6}}
+  - {n: {count: 7}}
+  - {n: {count: 8}}
+generate: {seed: 61, count: 30, edges: false}
