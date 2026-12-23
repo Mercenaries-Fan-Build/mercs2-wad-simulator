@@ -1,0 +1,157 @@
+# The ground collector's filtering add 0x424F50 (slot +4 of vtable 0xBA8FA0; GroundCollector::add_filtered).
+# Register convention: ecx = the collector, [esp+4] = the 0x28-byte record (position, normal, two collidables), `ret 4`.
+# Main thread (the collector is fed inside the character step 0x424600): fpu_cw 0x027F.
+#
+# The second collidable is the one embedded in the rigid body `body` at +0x10: its owner offset byte +0x10 (body+0x20)
+# is 0xF0 (-0x10), its broadphase type byte +0x18 (body+0x28) is 1 (entity; `shape` rows use 2), its filter info +0x1C is body+0x2C.
+# The owner is the body; [body+0xC] the game object; [body+0x74]/[body+0x78] the property array; [body+0xD8] the motion's type;
+# +0x130 centre of mass, +0x1A0 / +0x1B0 velocities (0x412710).
+# Callees run as the exe's code: 0x4077D0, 0x407BC0, 0x407660, 0x406130, 0x4027F0, 0x427610, 0x40E1E0 (slots; the leaf has no
+# parent, so it answers {0xFFFF, 0xEEEE, 0}), 0x41BA70 (the layer-19 test through the root's filter info only), 0x412710, 0x8CDBE0.
+# Callees that record instead of running: 0x427670 (returns 1 here; 00424f50_nopush.yaml returns 0), 0x42C3B0, 0x4271C0, 0x42BEF0
+# and the virtuals of the actor and the object (+0x30, +0xB4, +0xF4, +0xE0), one vtable per answer.
+# The stubs write no out-parameter: the impulse and position buffers of 0x427670 stay stack bytes, so the test does not compare
+# them (the normal the function itself stores over the impulse buffer before 0x4271C0 is compared).
+function: 0x00424f50
+name: fn_00424f50
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+stubs:
+  - {name: push, at: 0x00427670, convention: stdcall, args: [{name: record, reg: ecx, bytes: 40}, {name: body, reg: eax}, {name: actor}, {name: impulse}, {name: position}], returns: 0}
+  - {name: impulse, at: 0x0042C3B0, convention: cdecl, args: [{name: impulse, reg: eax}, {name: body, reg: edx}, {name: position}, {name: flag}], returns: 0}
+  - {name: strike, at: 0x004271C0, convention: stdcall, args: [{name: body, reg: eax}, {name: actor, reg: ecx}, {name: normal, bytes: 12}, {name: position, bytes: 12}], returns: 0}
+  - {name: message, at: 0x0042BEF0, convention: cdecl, args: [{name: message, reg: esi, bytes: 16}], returns: 0}
+  - {name: player_yes, convention: thiscall, args: [{name: actor}], returns: 1}
+  - {name: player_no, convention: thiscall, args: [{name: actor}], returns: 0}
+  - {name: actor_b4, convention: thiscall, args: [{name: actor}, {name: dt}, {name: value}, {name: a0}, {name: a1}, {name: ground}, {name: m0}, {name: m1}], returns: 0}
+  - {name: actor_f4, convention: thiscall, args: [{name: actor}], returns: 0x5A5A1234}
+  - {name: object_b4, convention: thiscall, args: [{name: object}, {name: dt}, {name: ground}, {name: a0}, {name: a1}, {name: value}, {name: b0}, {name: b1}], returns: 0}
+  - {name: kind_one, convention: thiscall, args: [{name: object}], returns: 1}
+  - {name: kind_two, convention: thiscall, args: [{name: object}], returns: 2}
+args:
+  - {name: col, kind: inout, size: 0x1E0, reg: ecx, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: col, at: 0x20},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 6, edges: bounded},
+      {name: cap, offset: 0x18, kind: int, min: 0x80000008, max: 0x80000008},
+      {name: owner, offset: 0x1A0, kind: ptr, to: actor},
+      {name: added, offset: 0x1A4, kind: int, min: 0, max: 40, edges: none},
+      {name: ax, offset: 0x1D4, kind: f32, min: -5, max: 5},
+      {name: ay, offset: 0x1D8, kind: f32, min: -5, max: 5},
+      {name: az, offset: 0x1DC, kind: f32, min: -5, max: 5}]}
+  - {name: rec, kind: in, size: 0x28, fields: [
+      {name: px, offset: 0x00, kind: f32, min: -10, max: 10},
+      {name: py, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: pz, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: pw, offset: 0x0C, kind: f32, min: -1, max: 1},
+      {name: nx, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: ny, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: nz, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: nw, offset: 0x1C, kind: f32, min: -8, max: 8},
+      {name: a, offset: 0x20, kind: ptr, to: a},
+      {name: b, offset: 0x24, kind: ptr, to: body, at: 0x10}]}
+  - {name: a, kind: heap, size: 0x20, fields: [
+      {name: key, offset: 0x04, kind: int},
+      {name: parent, offset: 0x0C, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: body, kind: heap, size: 0x200, fields: [
+      {name: object, offset: 0x0C, kind: ptr, to: object},
+      {name: key, offset: 0x14, kind: int},
+      {name: parent, offset: 0x1C, kind: int, min: 0, max: 0, edges: none},
+      {name: back, offset: 0x20, kind: int, min: 0xF0, max: 0xF0, edges: none},
+      {name: type, offset: 0x28, kind: int, min: 1, max: 2, default: 1, edges: none},
+      {name: filter, offset: 0x2C, kind: int, min: 0, max: 0x3F, default: 3, edges: none},
+      {name: props, offset: 0x74, kind: ptr, to: props},
+      {name: nprops, offset: 0x78, kind: int, min: 0, max: 5, default: 5, edges: none},
+      {name: motion, offset: 0xD8, kind: int, min: 0, max: 8, default: 1, edges: none},
+      {name: cx, offset: 0x130, kind: f32, min: -3, max: 3},
+      {name: cy, offset: 0x134, kind: f32, min: -3, max: 3},
+      {name: cz, offset: 0x138, kind: f32, min: -3, max: 3},
+      {name: vx, offset: 0x1A0, kind: f32, min: -3, max: 3},
+      {name: vy, offset: 0x1A4, kind: f32, min: -3, max: 3},
+      {name: vz, offset: 0x1A8, kind: f32, min: -3, max: 3},
+      {name: vw, offset: 0x1AC, kind: f32, min: -3, max: 3},
+      {name: wx, offset: 0x1B0, kind: f32, min: -1, max: 1},
+      {name: wy, offset: 0x1B4, kind: f32, min: -1, max: 1},
+      {name: wz, offset: 0x1B8, kind: f32, min: -1, max: 1}]}
+  - {name: props, kind: heap, size: 0x50, fields: [
+      {name: k0, offset: 0x00, kind: int, min: 0x2001, max: 0x2001, edges: none},
+      {name: v0, offset: 0x08, kind: ptr, to: value},
+      {name: k1, offset: 0x10, kind: int, min: 0x2009, max: 0x200A, default: 0x2009, edges: none},
+      {name: v1, offset: 0x18, kind: int, min: 0, max: 0x41200000, default: 0, edges: none},
+      {name: k2, offset: 0x20, kind: int, min: 0x2009, max: 0x200B, default: 0x200A, edges: none},
+      {name: k3, offset: 0x30, kind: int, min: 0x2005, max: 0x2006, default: 0x2006, edges: none},
+      {name: v3, offset: 0x38, kind: int, min: 0, max: 2, edges: none},
+      {name: k4, offset: 0x40, kind: int, min: 0x2000, max: 0x2000, edges: none}]}
+  - {name: value, kind: heap, size: 0x80, fields: [{name: w60, offset: 0x60, kind: int}]}
+  - {name: object, kind: heap, size: 0x240, fields: [
+      {name: vt, offset: 0x00, kind: ptr, to: ovt},
+      {name: w10, offset: 0x10, kind: int},
+      {name: b15, offset: 0x15, kind: u8, min: 0, max: 1, default: 0, edges: none},
+      {name: b131, offset: 0x131, kind: u8, min: 0, max: 1, default: 0, edges: none},
+      {name: b224, offset: 0x224, kind: u8, min: 0, max: 2, default: 0, edges: none},
+      {name: b225, offset: 0x225, kind: u8, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: actor, kind: heap, size: 0x40, fields: [{name: vt, offset: 0x00, kind: ptr, to: avt}]}
+  # the virtual +0xE0 and +0x30 hold a stub's address as a word, so a case can pick the answer: stub i stands at 0x0D200000 + 0x10*i
+  - {name: ovt, kind: heap, size: 0x100, fields: [
+      {name: b4, offset: 0xB4, kind: stub, to: object_b4},
+      {name: e0, offset: 0xE0, kind: int, min: 0x0D2000A0, max: 0x0D2000A0, edges: none}]}
+  - {name: avt, kind: heap, size: 0x100, fields: [
+      {name: f30, offset: 0x30, kind: int, min: 0x0D200050, max: 0x0D200050, edges: none},
+      {name: b4, offset: 0xB4, kind: stub, to: actor_b4}, {name: f4, offset: 0xF4, kind: stub, to: actor_f4}]}
+  - {name: dt, kind: global, address: 0x01175A90, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 0.05, default: 0.016, edges: none}]}
+  - {name: forced, kind: global, address: 0x00D2D8B4, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -1, max: -1, default: -1.0, edges: none}]}
+capture: ["out:col", calls]
+cases:
+  # the early exits: no object property, no value, no object, byte +0x131
+  - {body: {nprops: 0}}
+  - {props: {v0: 0}}
+  - {body: {object: 0}}
+  - {object: {b131: 1}}
+  # no rigid body (collidable type 2): the final test only, kind 2 (+ property 0x2005) and kind 1 (+0x224 / +0x225)
+  - {body: {type: 2}}
+  - {body: {type: 2}, props: {k3: 0x2005, v3: 1}}
+  - {body: {type: 2}, props: {k3: 0x2005, v3: 0}}
+  - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 0}}
+  - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 1, b225: 1}}
+  - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 1, b225: 2}}
+  - {body: {type: 2}, ovt: {e0: 0x0D200090}, object: {b224: 1, b225: 0}, col: {owner: 0}}
+  # a character mass of 0: push, counter limit, fixed and keyframed, no owner
+  - {props: {v1: 0}, body: {motion: 1}}
+  - {props: {v1: 0}, col: {added: 32}}
+  - {props: {v1: 0}, col: {added: 33}}
+  - {props: {v1: 0}, col: {added: 0xFFFFFFFF}}
+  - {props: {v1: 0}, col: {owner: 0}}
+  - {props: {v1: 0}, body: {motion: 6}}
+  - {props: {v1: 0}, body: {motion: 7}}
+  - {props: {v1: 0x80000000}}
+  - {props: {v1: 0x7FC00000}}
+  - {props: {v1: 0x40000000}}
+  - {props: {v1: 0}, forced: {v: 0.0}}
+  - {props: {v1: 0}, forced: {v: 2.0}}
+  - {props: {v1: 0x40000000}, forced: {v: -0.0}}
+  - {props: {k1: 0x200A, k2: 0x200B, v1: 0}}
+  # layer 19: below and above the depth of 3, no owner, NaN and infinite depth
+  - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {nx: 0.5, ny: 1.0, nz: -0.25, nw: -1.0}}
+  - {body: {filter: 0x33}, props: {k1: 0x200A}, rec: {ny: 1.0, nw: -3.0}}
+  - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {nx: 0.5, ny: 1.0, nz: -0.25, nw: -5.5}, col: {count: 2}}
+  - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {ny: 1.0, nw: -5.5}, col: {owner: 0}}
+  - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {ny: 1.0, nw: "nan"}}
+  - {body: {filter: 0x13}, props: {k1: 0x200A}, rec: {nx: "nan", ny: "inf", nw: "-inf"}, col: {ax: 1.0, ay: "nan"}}
+  # layer 10: moving up along the normal or not
+  - {body: {filter: 10, vy: 2.0}, props: {k1: 0x200A}, rec: {ny: 1.0}}
+  - {body: {filter: 10, vy: 0.25, vx: 0, vz: 0, wx: 0, wz: 0}, props: {k1: 0x200A}, rec: {nx: 0, ny: 1.0, nz: 0}}
+  - {body: {filter: 10, vy: 2.0}, props: {k1: 0x200A}, rec: {ny: 1.0}, col: {owner: 0}}
+  - {body: {filter: 10, vy: "nan"}, props: {k1: 0x200A}, rec: {ny: 1.0}}
+  - {body: {filter: 10, vy: -2.0, wx: 0, wy: 0, wz: 0, vx: 0, vz: 0}, props: {k1: 0x200A}, rec: {ny: 1.0}}
+  # the 0x200A message: a player, byte +0x15, no property
+  - {avt: {f30: 0x0D200040}, props: {k1: 0x200A}, object: {w10: 0x11223344}, value: {w60: 0x55667788}}
+  - {avt: {f30: 0x0D200040}, props: {k1: 0x200A}, object: {b15: 1}}
+  - {avt: {f30: 0x0D200040}, props: {k2: 0x200B}}
+  - {props: {k1: 0x200A}}
+  - {avt: {f30: 0x0D200040}, body: {filter: 10, vy: -2.0}, props: {k1: 0x200A}, rec: {ny: 1.0}}
+  - {avt: {f30: 0x0D200040}, props: {v1: 0x40000000}}
+  - {avt: {f30: 0x0D200040}, body: {type: 2}, props: {k1: 0x200A}}
+generate: {seed: 17, count: 60, edges: false}
