@@ -1,0 +1,26 @@
+name: front end message 0x11, 0x6CC4D0 (Session::post_front_end_message_11)
+function: 0x006cc4d0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Reads [[0x1175CDC]+0x61]: set, and the count [0x1175FEC] < 8 (signed), writes 0x11 and 0 at 0xEDB118 + count*8 and count + 1;
+# set and count >= 8 nothing; clear: byte [0xCFB58B] = 0 and byte [0x1175FBF] = 1. The count stays in -1..=10 so the writes
+# stay in the captured range (0xEDB110..0xEDB160).
+args:
+  - {name: a0, kind: int, edges: none}
+  - {name: a1, kind: int, edges: none}
+  - {name: flags, kind: heap, size: 0x80, fields: [{name: f61, offset: 0x61, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_flags, kind: global, address: 0x01175CDC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: flags}]}
+  - {name: g_count, kind: global, address: 0x01175FEC, size: 4, fields: [{name: v, offset: 0, kind: int, min: -1, max: 10, edges: bounded, default: 0}]}
+  - {name: g_queue, kind: global, address: 0x00EDB110, size: 0x50, fill: 0xAA}
+  - {name: g_b58b, kind: global, address: 0x00CFB58B, size: 1, fill: 0xAA}
+  - {name: g_fbf, kind: global, address: 0x01175FBF, size: 1, fill: 0xAA}
+capture: ["mem:0x01175FEC:4", "mem:0x00EDB110:0x50", "mem:0x00CFB58B:1", "mem:0x01175FBF:1"]
+cases:
+  - {}
+  - {g_count: {v: 7}}
+  - {g_count: {v: 8}}
+  - {g_count: {v: 3}}
+  - {flags: {f61: 0}}
+  - {flags: {f61: 2}, g_count: {v: -1}}
+generate: {seed: 609, count: 12, edges: true}
