@@ -143,6 +143,118 @@ mod support {
     }
 }
 
+mod leaves {
+    use super::support::*;
+    use mercs2_physics::hkp::entity::{Material, RigidBody};
+    use mercs2_physics::hkp::ground_collector::{character_mass_of, rigid_body_of, surface_on_layer_19, PROPERTY_CHARACTER_MASS};
+    use mercs2_physics::hkp::motion::Motion;
+
+    /// `0x4077D0`, `rigid_body_of`: the collidable's address is the exe's own, so the answer is compared as the signed offset
+    /// from it, taken from a call with a type that answers (the same address for every row of one layout).
+    #[test]
+    fn fn_004077d0_rigid_body_of() {
+        let v = load(include_str!("fn_vectors/004077d0.vec"), "0x004077d0");
+        let mut base = None;
+        let (mut entities, mut others) = (0, 0);
+        for c in &v.cases {
+            let (ty, off) = (c.inputs[0][0x18], c.inputs[0][0x10]);
+            let exe = c.output_u32(0);
+            if ty == 1 {
+                let at = exe.wrapping_sub(off as i8 as u32);
+                assert_eq!(*base.get_or_insert(at), at, "case {}", c.index);
+                entities += 1;
+            } else {
+                others += 1;
+            }
+            let at = base.expect("the first row is an entity's");
+            assert_eq!(rigid_body_of(at, ty, off), exe, "case {}", c.index);
+        }
+        assert!(entities > 3 && others > 3);
+    }
+
+    /// `0x406130`, `RigidBody::has_property(0x2009)`.
+    #[test]
+    fn fn_00406130_has_character_mass() {
+        let v = load(include_str!("fn_vectors/00406130.vec"), "0x00406130");
+        let (mut yes, mut no) = (0, 0);
+        for c in &v.cases {
+            let (body, props) = (&c.inputs[0], &c.inputs[1]);
+            // the count is signed in the exe (`jle`)
+            let n = (word(body, 0x78) as i32).max(0) as usize;
+            assert!(n <= 3, "case {}: {n} properties", c.index);
+            let motion = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+            let mut rigid = RigidBody::new(motion, Material { response_type: 1, friction: 0.5, restitution: 0.0 }, 0, 0);
+            for k in 0..n {
+                rigid.add_property(word(props, 16 * k), 0);
+            }
+            let port = rigid.has_property(PROPERTY_CHARACTER_MASS);
+            assert_eq!(c.output_u32(0) & 0xFF, u32::from(port), "case {}", c.index);
+            if port {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        assert!(yes > 3 && no > 3);
+    }
+
+    /// `0x427610`, `character_mass_of`: the result in `xmm0`, bit for bit.
+    #[test]
+    fn fn_00427610_character_mass_of() {
+        let v = load(include_str!("fn_vectors/00427610.vec"), "0x00427610");
+        let (mut forced_rows, mut own, mut default) = (0, 0, 0);
+        for c in &v.cases {
+            let (body, props, forced) = (&c.inputs[0], &c.inputs[1], float(&c.inputs[2], 0));
+            let n = word(body, 0x78) as usize;
+            assert!(n <= 2, "case {}: {n} properties", c.index);
+            let property = (0..n).find(|&k| word(props, 16 * k) == PROPERTY_CHARACTER_MASS).map(|k| word(props, 16 * k + 8));
+            let port = character_mass_of(forced, property);
+            assert_eq!(c.output_u32(0), port.to_bits(), "case {}", c.index);
+            if forced >= 0.0 {
+                forced_rows += 1;
+            } else if property.is_some() {
+                own += 1;
+            } else {
+                default += 1;
+            }
+        }
+        assert!(forced_rows > 3 && own > 3 && default > 3);
+    }
+
+    /// `0x41BA70`, `surface_on_layer_19`: `al`, and the container's call made or not, with its key.
+    #[test]
+    fn fn_0041ba70_surface_on_layer_19() {
+        let v = load(include_str!("fn_vectors/0041ba70.vec"), "0x0041ba70");
+        let (mut own, mut by_key, mut no) = (0, 0, 0);
+        for c in &v.cases {
+            let [coll, parent, shape, vt, _world, _w, _t, m] = &c.inputs[..] else { panic!("case {}: {} inputs", c.index, c.inputs.len()) };
+            let chained = word(coll, 0xC) != 0;
+            let root_filter = if chained { word(parent, 0x1C) } else { word(coll, 0x1C) };
+            let index = word(shape, 0xC) as usize;
+            assert!(index < 4, "case {}: material {index}", c.index);
+            let material = (chained && word(parent, 0) != 0).then(|| word(m, 0x110 + 4 * index));
+            let answer = if word(vt, 0x10) == 0x0D20_0000 { 0x33 } else { 0x12 };
+            let mut asked = false;
+            let port = surface_on_layer_19(root_filter, material, || {
+                asked = true;
+                answer
+            });
+            let calls = v.calls(row(c), 1).expect("calls decode");
+            assert_eq!(calls.len(), usize::from(asked), "case {} the container's call", c.index);
+            if let Some(call) = calls.first() {
+                assert_eq!(call.args[1].word, word(coll, 4), "case {} the key", c.index);
+            }
+            assert_eq!(c.output_u32(0) & 0xFF, u32::from(port), "case {}", c.index);
+            match (port, asked) {
+                (true, false) => own += 1,
+                (true, true) => by_key += 1,
+                _ => no += 1,
+            }
+        }
+        assert!(own > 0 && by_key > 0 && no > 0, "{own} {by_key} {no}");
+    }
+}
+
 mod filter {
     use super::support::*;
     use mercs2_formats::fn_vectors::RecordedCall;
