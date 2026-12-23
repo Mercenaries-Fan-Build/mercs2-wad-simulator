@@ -1,0 +1,21 @@
+name: "0x846850: a good request with an entry: slot 0x58 of [lobby+0x120] gets the word, the float and the record"
+function: 0x00846850
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# The code at 0x973560 writes "ABCD" at record+0, 1.5 at +0x40 and 0x1234 at +0x144, then jumps to its recording stub at 0x973700.
+poke: [{address: 0x00973560, bytes: "8B442408C70041424344C740400000C03FC7804401000034120000E980010000"}]
+stubs:
+  - {name: x96f8a0, convention: thiscall, args: [{name: this}], returns: 0x100, at: 0x0096F8A0}
+  - {name: x9735c0, convention: thiscall, args: [{name: this}, {name: req}], returns: 0, at: 0x009735C0}
+  - {name: t973560, convention: thiscall, args: [{name: this}, {name: index}, {name: out}], returns: 1, at: 0x00973700}
+  - {name: s58_0124, convention: thiscall, args: [{name: this}, {name: word}, {name: value}, {name: record, bytes: 4}], returns: 0}
+args:
+  - {name: self, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: req, kind: int}
+  - {name: unused, kind: int, edges: none}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: p, offset: 0x120, kind: int, min: 0x017D0124, max: 0x017D0124, edges: bounded, default: 0x017D0124}, {name: vt, offset: 0x124, kind: int, min: 0x017D2400, max: 0x017D2400, edges: bounded, default: 0x017D2400}]}
+  - {name: vt_s, kind: global, address: 0x017D2400, size: 0x80, fields: [{name: f, offset: 0x58, kind: stub, to: s58_0124}]}
+capture: [calls]
+cases:
+  - {req: 0x1234}
