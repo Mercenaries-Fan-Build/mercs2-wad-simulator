@@ -36,7 +36,7 @@ args:
   - {name: acount, kind: global, address: 0x00DCC6E4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded}]}
   - {name: acap, kind: global, address: 0x00DCC6E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded}]}
   - {name: pool, kind: global, address: 0x00DCC5E0, size: 24}
-capture: [calls, "out:spawner", "out:count", "out:items", "out:slots"]
+capture: [calls, "out:spawner", "out:count", "out:items", "out:slots", "out:acount", "out:pool"]
 cases:
   - {spawner: {unit: 0, array: 0}}
   - {spawner: {timer: "20", array: 0}}
