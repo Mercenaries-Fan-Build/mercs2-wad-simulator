@@ -11,14 +11,19 @@ const IMAGE: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30e
 
 #[derive(Debug, PartialEq)]
 enum Event {
-    /// A mask raised for the child at a depth; `None` for a mask that draws nothing.
-    Mask(Option<u32>),
+    /// The renderer starts writing a mask.
+    Begin,
+    /// The renderer goes back to writing colour, masked.
+    End,
+    /// The last mask in force is off.
+    Off,
+    /// The child at a depth draws, as content or into the mask being written.
     Draw(u32),
 }
 
-/// The exe's calls of one case, in order: `0x7DC580` (a mask begins) and a child's Display. A stub's record is its
-/// number, its return address, then each argument word with the bytes behind it where the spec asked for them; a
-/// child's depth is the word at `+0x18`.
+/// The exe's calls of one case, in order: the renderer's mask calls (`+0x68`, `+0x6C`, `+0x70`) and each child's
+/// Display. A stub's record is its number, its return address, then each argument word with the bytes behind it where
+/// the spec asked for them; a child's depth is the word at `+0x18`.
 fn exe_events(mut calls: &[u8]) -> Vec<Event> {
     let mut take = |n: usize| {
         let (head, tail) = calls.split_at(n);
@@ -33,20 +38,32 @@ fn exe_events(mut calls: &[u8]) -> Vec<Event> {
         let stub = word(take(4));
         take(4);
         match stub {
-            // begin_mask(child)
-            0 => events.push(Event::Mask(Some(word(&take(4 + 0x28)[4 + 0x18..])))),
             // display(self, context)
-            1 => {
+            0 => {
                 events.push(Event::Draw(word(&take(4 + 0x28)[4 + 0x18..])));
                 take(4);
             }
             // get_matrix(self), after(renderer)
-            2 | 4 => {
+            1 | 3 => {
                 take(4);
             }
             // set_matrix(renderer, matrix)
-            3 => {
+            2 => {
                 take(8);
+            }
+            // mask_begin(renderer, nested)
+            4 => {
+                take(8);
+                events.push(Event::Begin);
+            }
+            // mask_end(renderer), mask_off(renderer)
+            5 => {
+                take(4);
+                events.push(Event::End);
+            }
+            6 => {
+                take(4);
+                events.push(Event::Off);
             }
             other => panic!("no stub {other}"),
         }
@@ -55,22 +72,16 @@ fn exe_events(mut calls: &[u8]) -> Vec<Event> {
 }
 
 /// The port's draw list in the same words: a child is named by its depth, which its matrix carries in `tx`.
-fn port_events(items: &[Item]) -> (Vec<Event>, usize) {
-    let mut events = Vec::new();
-    let mut mask: Option<Option<u32>> = None;
-    let mut ends = 0;
-    for item in items {
-        match item {
-            Item::MaskBegin => mask = Some(None),
-            Item::MaskEnd => events.push(Event::Mask(mask.take().expect("a mask ends after it begins"))),
-            Item::MaskPop(_) => ends += 1,
-            Item::Draw(draw) => match &mut mask {
-                Some(child) => *child = Some(draw.matrix.tx as u32),
-                None => events.push(Event::Draw(draw.matrix.tx as u32)),
-            },
-        }
-    }
-    (events, ends)
+fn port_events(items: &[Item]) -> Vec<Event> {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::MaskBegin => Event::Begin,
+            Item::MaskEnd => Event::End,
+            Item::MaskPop(_) => Event::Off,
+            Item::Draw(draw) => Event::Draw(draw.matrix.tx as u32),
+        })
+        .collect()
 }
 
 /// Three squares at depths 1, 2 and 3; the first masks up to `clip` when it is not 0.
@@ -113,21 +124,18 @@ fn fn_007e0420_which_children_are_masked_drawn_or_skipped() {
     assert!(!vectors.cases.is_empty());
     for case in &vectors.cases {
         assert_eq!(case.end, End::Returned, "case {}: {}", case.index, case.detail);
-        // The third capture is every call in order.
-        let exe = exe_events(&case.outputs[2]);
+        // The one capture is every call in order.
+        let exe = exe_events(&case.outputs[0]);
         let first = &case.inputs[children[0]];
         let clip = u16::from_le_bytes([first[0x24], first[0x25]]);
-        assert!(clip == 0 || clip == 2, "case {}: clip depth {clip}", case.index);
+        assert!(clip <= 3, "case {}: clip depth {clip}", case.index);
         let mut movie = movie(clip);
         let root = movie.root;
         for (k, &input) in children.iter().enumerate() {
             let child = movie.clip_mut(root).expect("root").children.get_mut(&(k as i32 + 1 - TIMELINE_DEPTH)).expect("placed");
             child.visible = case.inputs[input][0x78] != 0;
         }
-        let (port, ends) = port_events(&movie.draw_of(root).expect("draw"));
+        let port = port_events(&movie.draw_of(root).expect("draw"));
         assert_eq!(port, exe, "case {}", case.index);
-        // Every mask raised is taken down again; the exe counts them down in its context.
-        let raised = exe.iter().filter(|e| matches!(e, Event::Mask(_))).count();
-        assert_eq!(ends, raised, "case {}: masks taken down", case.index);
     }
 }
