@@ -1,26 +1,26 @@
 //! Does `mercs2_luac` emit the bytecode the game ships?
 //!
-//! Every Lua chunk of the eight WADs the game ships is compared with `mercs2_luac::compile` of the
-//! decompiled file it came from (`common::corpus_root`): for each function and each function nested in
-//! it, the instructions, the constants in order (numbers by their float bits), the upvalue and
-//! parameter counts, the vararg flags and the stack size.
+//! Every Lua chunk of the eight WADs the game ships is compared with `mercs2_luac::compile_as_shipped`
+//! of the decompiled file it came from (`common::corpus_root`): for each function and each function
+//! nested in it, the instructions, the constants in order (numbers by their float bits), the upvalue
+//! and parameter counts, the vararg flags and the stack size.
 //!
 //! Debug information is compared apart from that: the source name, the local variables (names and
 //! instruction ranges) and the upvalue names. **Line numbers are excluded** (`linedefined`,
 //! `lastlinedefined`, `lineinfo`): the corpus is decompiled, so its lines are the decompiler's. The
 //! number of chunks whose line numbers are equal too is printed, not asserted.
 //!
-//! A chunk that differs is listed below with what differs and why. The test fails when a chunk that
-//! is not listed differs, when a listed one differs in any other way, and when a listed one matches.
+//! The test fails on any chunk whose code or debug names differ.
 //!
-//! What a pass shows: apart from the listed chunks, the parser and code generator vendored here emit
+//! What a pass shows: the parser and code generator vendored here, asked to compile as shipped, emit
 //! what the Lua compiler that built the shipped chunks emitted, on the sources the decompiler recovers
-//! from those chunks. The two are not the same code generator: the shipped chunks come from Lua 5.1.2,
-//! which compiles a constant condition (`if false`, `false and x`, `true or x`) to a bare jump, and the
-//! vendored 5.1.5 loads the constant and tests it (`resident/mrxguihudfactiongauge` below). The test
-//! runs no code of the game's exe, which links a parser of its own (also 5.1.2) for `loadstring`. Anything that
-//! compiler folded or dropped is not in the decompiled text and so is not exercised, and neither are
-//! syntax errors, limits, or constructs no shipped script uses.
+//! from those chunks. It says this of `compile_as_shipped` only. The shipped chunks come from Lua
+//! 5.1.2, which compiles a constant condition (`if false`, `false and x`, `true or x`) to a bare jump;
+//! `mercs2_luac::compile`, which builds what runs, is 5.1.5 and loads the constant and tests it
+//! (`resident/mrxguihudfactiongauge` holds one). The test runs no code of the game's exe, which links a
+//! parser of its own (also 5.1.2) for `loadstring`. Anything that compiler folded or dropped is not in
+//! the decompiled text and so is not exercised, and neither are syntax errors, limits, or constructs no
+//! shipped script uses.
 //!
 //! Game-gated, built by the `retail` feature: reads the `vz.wad` named by the repo-root
 //! `.mercs2-local.toml` and the WADs beside it, and fails if one is absent.
@@ -55,46 +55,6 @@ const RENAMED: [(&str, &str); 3] = [("resident/c4", "Init"), ("resident/fx", "Mu
 /// The chunks the corpus has no file for. Each is its language's voice-over asset table; the corpus
 /// holds the English one.
 const NO_SOURCE: [&str; 4] = ["french/french", "german/german", "italian/italian", "spanish/spanish"];
-
-/// One chunk that differs: its name, each difference, and the reason.
-struct Listed {
-    chunk: &'static str,
-    differences: &'static [&'static str],
-    why: &'static str,
-}
-
-/// The chunks whose code differs.
-const CODE_DIFFERS: [Listed; 3] = [
-    Listed {
-        chunk: "resident/fx",
-        differences: &["[0] constant 2, e3ff25c6c7167f0e/113ccc107cfe0491"],
-        why: "Decompiled source: a line break at the start of a long string is one more than retail's \
-              string holds, and Lua drops only the first.",
-    },
-    Listed {
-        chunk: "resident/mrxguihudfactiongauge",
-        differences: &["[4] code 169/169, first at 78, 6e0cda42ed70e725/84fe2d6bd304dcd7"],
-        why: "Compiler and source. Retail's instruction 78 is the bare jump Lua 5.1.2 emits for `if false \
-              then` (its luaK_goiftrue has a VFALSE case that 5.1.5 dropped), over to the `else` at 156. \
-              The corpus text writes it as `repeat ... do break end ... until true`, whose jump lands at 168. \
-              The exe's own parser has the 5.1.2 case (0x008720F0, the table at 0x00872168). Instruction 78 \
-              follows a `return` and nothing jumps to it: the script does the same either way.",
-    },
-    Listed {
-        chunk: "vz/oilcon001",
-        differences: &["[94] code 26/29, first at 5, 9faf4a324b88bd0e/a3d78374da06a669"],
-        why: "Decompiled source: `_RabbitStart`'s `if` is written as the boolean expression `local res = \
-              not uDriver or Object.IsPlayerControlled(uDriver) or Ai.Goal(...)`, which stores a result in \
-              `res` on three paths (instructions 25 to 27) that retail does not have.",
-    },
-];
-
-/// The chunks whose debug names differ.
-const DEBUG_DIFFERS: [Listed; 1] = [Listed {
-    chunk: "vz/oilcon001",
-    differences: &["[94] locals, c7284a4242509d3a/f33590b4c0b10e5e"],
-    why: "The three extra instructions of the code difference lengthen the ranges of `_RabbitStart`'s locals.",
-}];
 
 /// One shipped chunk.
 struct Shipped {
@@ -160,8 +120,8 @@ fn shipped(vz: &Path, wad: &str) -> Result<Vec<Shipped>, String> {
     Ok(out)
 }
 
-/// The FNV-1a 64 of a value's `Debug` text, for both sides of a difference: a listed chunk whose differing list
-/// changes anywhere, not only at the first place, is then a different finding.
+/// The FNV-1a 64 of a value's `Debug` text, for both sides of a difference: a finding then changes with a
+/// change anywhere in the differing list, not only at the first place.
 fn digests<T: std::fmt::Debug + ?Sized>(retail: &T, ours: &T) -> String {
     let fnv = |v: &T| {
         format!("{v:?}").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
@@ -220,22 +180,6 @@ fn same_lines(retail: &Proto, ours: &Proto) -> bool {
         && retail.protos.iter().zip(&ours.protos).all(|(r, o)| same_lines(r, o))
 }
 
-/// What is wrong with a list against what was found: unlisted, changed, and listed but matching.
-fn check(what: &str, listed: &[Listed], found: &BTreeMap<String, Vec<String>>, wrong: &mut Vec<String>) {
-    for (chunk, differences) in found {
-        match listed.iter().find(|l| l.chunk == chunk) {
-            None => wrong.push(format!("{what}: {chunk} differs and is not listed: {differences:?}")),
-            Some(l) if l.differences != differences.as_slice() => {
-                wrong.push(format!("{what}: {chunk} differs as {differences:?}, listed as {:?}", l.differences));
-            }
-            Some(_) => {}
-        }
-    }
-    for l in listed.iter().filter(|l| !found.contains_key(l.chunk)) {
-        wrong.push(format!("{what}: {} is listed ({}) and matches: take it off the list", l.chunk, l.why));
-    }
-}
-
 /// The corpus files, as `folder/stem`.
 fn sources(corpus: &Path) -> BTreeMap<String, PathBuf> {
     let read = |d: &Path| -> Vec<PathBuf> {
@@ -292,7 +236,7 @@ fn every_shipped_chunk_is_what_our_compiler_emits_for_its_source() {
             sourced += 1;
             let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             // The header keeps the chunk name verbatim, and retail used the bare script name.
-            let ours = match mercs2_luac::compile(&source, &s.name) {
+            let ours = match mercs2_luac::compile_as_shipped(&source, &s.name) {
                 Ok(bytes) => decode(&bytes).unwrap_or_else(|e| panic!("{}: our chunk: {e}", s.chunk)).main,
                 Err(e) => {
                     wrong.push(format!("{}: does not compile: {e}", s.chunk));
@@ -328,9 +272,6 @@ fn every_shipped_chunk_is_what_our_compiler_emits_for_its_source() {
         files.len(),
         unused.len()
     );
-    for l in &CODE_DIFFERS {
-        eprintln!("   differs {}: {}", l.chunk, l.why);
-    }
     for chunk in &no_source {
         eprintln!("   no source: {chunk}");
     }
@@ -342,8 +283,8 @@ fn every_shipped_chunk_is_what_our_compiler_emits_for_its_source() {
     if !unused.is_empty() {
         wrong.push(format!("corpus files no chunk comes from: {unused:?}"));
     }
-    check("code", &CODE_DIFFERS, &code, &mut wrong);
-    check("debug names", &DEBUG_DIFFERS, &debug, &mut wrong);
+    wrong.extend(code.iter().map(|(chunk, differences)| format!("code: {chunk} differs: {differences:?}")));
+    wrong.extend(debug.iter().map(|(chunk, differences)| format!("debug names: {chunk} differs: {differences:?}")));
     assert!(wrong.is_empty(), "{} finding(s):\n{}", wrong.len(), wrong.join("\n"));
 }
 
