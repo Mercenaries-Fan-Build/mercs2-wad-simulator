@@ -7,11 +7,10 @@
 # ECX = the table, plain `ret`.
 # Reads: +0x50 (returns if set), the pending list +0x30 and count +0x3C, each node's +0x4C / +0x4D.
 # A node with either set is unlinked (when the count is not 0) and released under tag 1; the first other one goes to
-# +0x50, gets history tag 7 and a reference, is passed to slot +0x04 (the stub `read`), and, +0x50 read again and not 0,
-# is unlinked and released under tag 1. Both lists hold `first` then `second`.
+# +0x50, gets history tag 7 and a reference and is passed to slot +0x04. +0x50 then reads 0, so the node stays on the
+# pending list with that reference. Both lists hold `first` then `second`.
 # Branches: in flight (0x82D3C7) = flight 1; list end (0x82D3DC, 0x82D427) = both flagged; dropped by +0x4C and by +0x4D;
-# count 0 (0x82D3F9, 0x82D471); history full (0x82D442) = held 8. The branch at 0x82D46A (the read cleared +0x50) is in
-# 0082d3b0_cleared.yaml.
+# count 0 (0x82D3F9); history full (0x82D442) = held 8; the read cleared +0x50 (0x82D46A) = every row that reads.
 function: 0x0082d3b0
 name: stream table pump
 convention: thiscall
