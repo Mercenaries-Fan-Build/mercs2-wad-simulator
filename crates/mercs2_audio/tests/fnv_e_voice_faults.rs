@@ -8,6 +8,7 @@ use mercs2_audio::decks::MusicCues;
 use mercs2_audio::encode::{build_general, CueBodySpec, CueDef, GroupFormSpec, GroupHeadParams, GroupSpec, MultiGroupParams, Pcm16, TablesSpec, WaveSpec};
 use mercs2_audio::multitrack::{MultiTrackCue, Sound, SoundEntry, Track};
 use mercs2_audio::sounddb::SoundDb;
+use mercs2_audio::wave::{DecodedClip, StreamRange, Wavebank};
 use mercs2_audio::{AudioEngine, CueHandle, MixerConfig, VoiceId};
 use mercs2_core::glam::Vec3;
 use mercs2_formats::hash::pandemic_hash_m2 as m2;
@@ -127,6 +128,58 @@ fn assert_nothing_left(eng: &AudioEngine, handles: &[CueHandle]) {
     assert_eq!(eng.pool.active_count(), 0, "a voice is still in use");
     assert_eq!(eng.pool.waves_in_use(), 0, "a wave is still held");
     assert_eq!(eng.mixer.active_sources(), 0, "a source is still attached");
+}
+
+/// An empty game folder of this test's own with one silent stream file, `speech`, about 4 s long.
+fn game_dir(test: &str) -> std::path::PathBuf {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("fnv_e_voice_faults").join(test);
+    std::fs::create_dir_all(dir.join("Data")).expect("a game folder");
+    std::fs::write(dir.join("Data").join("speech"), vec![0u8; BLOCKS * 36]).expect("a stream file");
+    for k in 0..6 {
+        std::fs::write(dir.join("Data").join(format!("s{k}")), [0u8; 72]).expect("a stream file");
+    }
+    dir
+}
+
+/// The 64-sample blocks of the streamed wave.
+const BLOCKS: usize = 1400;
+
+/// Replace the bank's wave by one streamed from `speech`, for every wave made from now on.
+fn stream_the_wave(eng: &mut AudioEngine) {
+    let range = StreamRange { offset: 0, size: (BLOCKS * 36) as u32, length: (BLOCKS * 128) as u32 };
+    let clip = DecodedClip { clip_hash: 1, channels: 1, sample_rate: 22050, samples: Vec::new(), stream: Some(range) };
+    eng.register_wavebank(Wavebank { self_hash: m2(BANK), stream_name: Some("speech".into()), clips: vec![clip] });
+}
+
+// ---- when a wave's source is made ------------------------------------------------------------------
+
+/// `0x00837830` opens the stream only once the wave is won, so a sound refused a wave reads nothing and does not hold
+/// up the streams behind it.
+#[test]
+fn a_refused_streamed_sound_does_not_delay_the_streams_behind_it() {
+    let first_moves = |refused: usize| {
+        let mut eng = engine();
+        for _ in 0..64 {
+            cue(&mut eng, "filler_loop", None);
+        }
+        frames(&mut eng, 5);
+        assert_eq!(eng.pool.waves_in_use(), 64);
+        eng.set_game_dir(game_dir("refused"));
+        stream_the_wave(&mut eng);
+        for _ in 0..refused {
+            cue(&mut eng, "quiet", None);
+        }
+        let line = cue(&mut eng, "speech", None);
+        (1..=60).find(|_| {
+            frames(&mut eng, 1);
+            voice(&eng, line).and_then(|v| eng.mixer.position(v)).is_some_and(|p| p > 0.0)
+        })
+    };
+    let alone = first_moves(0);
+    assert!(alone.is_some(), "the voice line is never heard");
+    for refused in [1, 4, 12, 24] {
+        assert_eq!(first_moves(refused), alone, "{refused} refused sounds started with it");
+    }
 }
 
 // ---- a stop and then a pause -----------------------------------------------------------------------
