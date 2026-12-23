@@ -577,7 +577,8 @@ pub struct HomingSeek {
 }
 
 /// The `RuntimeHomingWeapon` row (container `0x017BF6A8`, stride `0x54`, pool `0x017BF6C0`): the lock-on state of one
-/// weapon, keyed by the weapon's guid. The lock pass `FUN_0052E730` reads and writes it.
+/// weapon, keyed by the weapon's guid. The lock pass `FUN_0052E730` reads and writes it. `Default` is the row
+/// `FUN_0052CAB0` builds: every word 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RuntimeHomingWeapon {
     /// `+0x04`: the key of the handle at `+0x00`, the weapon's `HomingWeapon` record.
