@@ -1,0 +1,79 @@
+name: "0x67B5A0 (AnimationController: step its clips)"
+function: 0x0067b5a0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# ECX = the controller (+0x14 = the animated skeleton, 0x67B5A0 does nothing when 0), [esp+4] = dt, [esp+8] unread.
+# The skeleton's vtable is the image's 0xB11FB0, whose slot +0xC is 0x8836F0; the controls' vtable is 0xBCD3A0, whose
+# slot +0xC is 0x67B1E0. Two controls of two objects, each with one event, so the queue shows the order. The profiler
+# records of 0x8836F0 are skipped (the stream's +4 is not below its +0xC).
+imports: auto
+thread: {tls_slots: {2: stream}, tls_array: {0: block}}
+poke:
+  - {address: 0x019F9000, bytes: "01000000"}
+  - {address: 0x00DFE754, bytes: "02000000"}
+args:
+  - {name: self, kind: this, size: 0x18, fields: [{name: skel, offset: 0x14, kind: ptr, to: skel}]}
+  - {name: dt, kind: f32, min: -1, max: 3, default: 0.25}
+  - {name: unread, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: skel, kind: heap, size: 0x24, fields: [
+      {name: vt, offset: 0, kind: int, min: 11607984, max: 11607984, default: "0x00B11FB0", edges: none},
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 2, default: 2, edges: none}]}
+  - {name: arr, kind: heap, size: 8, fields: [
+      {name: e0, offset: 0, kind: ptr, to: c0},
+      {name: e1, offset: 4, kind: ptr, to: c1}]}
+  - {name: c0, kind: heap, size: 0xB0, fields: [
+      {name: vt, offset: 0, kind: int, min: 12374944, max: 12374944, default: "0x00BCD3A0", edges: none},
+      {name: time, offset: 0x08, kind: f32, min: 0, max: 2, default: 0.4},
+      {name: binding, offset: 0x28, kind: ptr, to: bind},
+      {name: master, offset: 0x3C, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: speed, offset: 0x40, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: max, offset: 0x4C, kind: int, min: -1, max: -1, default: "0xFFFFFFFF", edges: none},
+      {name: in2, offset: 0x58, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: in3, offset: 0x5C, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: t, offset: 0x74, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: status, offset: 0x78, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: gbinding, offset: 0x90, kind: ptr, to: bind},
+      {name: asset, offset: 0x94, kind: ptr, to: entry},
+      {name: object, offset: 0x98, kind: int, min: 100, max: 100, default: 100, edges: none},
+      {name: hold, offset: 0x9C, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: c1, kind: heap, size: 0xB0, fields: [
+      {name: vt, offset: 0, kind: int, min: 12374944, max: 12374944, default: "0x00BCD3A0", edges: none},
+      {name: time, offset: 0x08, kind: f32, min: 0, max: 2, default: 1.9},
+      {name: binding, offset: 0x28, kind: ptr, to: bind},
+      {name: master, offset: 0x3C, kind: f32, min: 0.5, max: 0.5, default: 0.5},
+      {name: speed, offset: 0x40, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: max, offset: 0x4C, kind: int, min: -1, max: -1, default: "0xFFFFFFFF", edges: none},
+      {name: in2, offset: 0x58, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: in3, offset: 0x5C, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: t, offset: 0x74, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: status, offset: 0x78, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: gbinding, offset: 0x90, kind: ptr, to: bind},
+      {name: asset, offset: 0x94, kind: ptr, to: entry},
+      {name: object, offset: 0x98, kind: int, min: 200, max: 200, default: 200, edges: none},
+      {name: hold, offset: 0x9C, kind: u8, min: 0, max: 1, default: 1}]}
+  - {name: bind, kind: heap, size: 0x18, fields: [{name: anim, offset: 0, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [{name: duration, offset: 0x0C, kind: f32, min: 2, max: 2, default: 2.0}]}
+  - {name: entry, kind: heap, size: 0x30, fields: [
+      {name: anim, offset: 0x1C, kind: ptr, to: anim},
+      {name: count, offset: 0x24, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: events, offset: 0x28, kind: ptr, to: events}]}
+  - {name: events, kind: heap, size: 12, fields: [
+      {name: t0, offset: 0, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none},
+      {name: a0, offset: 4, kind: int, min: 11, max: 11, default: 11, edges: none},
+      {name: b0, offset: 8, kind: int, min: 12, max: 12, default: 12, edges: none}]}
+  - {name: stream, kind: heap, size: 0x10, fields: [{name: at, offset: 4, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: count, kind: global, address: 0x01211B48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: mask, kind: global, address: 0x01211B4C, size: 4, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, default: 1, edges: none}]}
+capture: ["out:c0", "out:c1", "out:count", "mem:0x01211B70:48"]
+cases:
+  - {}
+  - {self: {skel: 0}}
+  - {skel: {count: 0}}
+  - {skel: {count: 1}}
+  - {c0: {time: 0.4}, c1: {time: 0.4}, dt: 0.25}
+  - {dt: 2.0}
+  - {dt: -0.5}
+  - {dt: 0.0}
+generate: {seed: 9, count: 40, edges: false}
