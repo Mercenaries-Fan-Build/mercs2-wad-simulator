@@ -75,6 +75,7 @@ mod support {
 use mercs2_net::net_state::{
     ChannelHost, ChannelSlot, NetStateTable, CHANNELS,
     sort_by_priority, IndexPool, PoolRecord, TransformCache, TransformHost, INDEX_SLOTS, POOL_RECORDS,
+    send_priority, send_update, DrainHost, PriorityHost, UpdateHost,
 };
 use mercs2_net::event_queue::{
     EventEntry, EventQueue, Post0, Post1, QueueHost, ENTRIES, ENTRIES_AT, ENTRY_BYTES, PAYLOAD_BYTES,
@@ -207,6 +208,7 @@ fn pool_from(b: &[u8]) -> Vec<PoolRecord> {
                 flag_18: r[0x18],
                 field_20: word(r, 0x20),
                 flag_24: r[0x24],
+                tag_25: r[0x25],
             }
         })
         .collect()
@@ -271,6 +273,7 @@ fn fn_006c66f0_take_record() {
                     flag_18: r[0x18],
                     field_20: word(r, 0x20),
                     flag_24: r[0x24],
+                    tag_25: r[0x25],
                 }
             })
             .collect();
@@ -371,7 +374,7 @@ fn fn_006c6eb0_reset() {
         cache.pool = pool_from(pool_in);
         cache.pend = vec![1];
         cache.entries = vec![[1; 7]];
-        let mut index = IndexPool { head: word(idx_in, 0), slots: (0..INDEX_SLOTS).map(|i| word(idx_in, 0x808 + 4 * i)).collect() };
+        let mut index = index_from(idx_in);
         cache.reset(&mut index);
         assert_eq!(index.head, word(idx_out, 0), "case {} index +0", c.index);
         assert_eq!(index.slots.len(), INDEX_SLOTS, "case {}", c.index);
@@ -1086,6 +1089,341 @@ fn post_case(
     }
     assert!(counts.built > 0 && counts.skipped > 0, "built {}, skipped {}", counts.built, counts.skipped);
     counts
+}
+
+/// The index pool of `b` (`0x1008` bytes) with the record addresses turned into handles (`index + 1` from `base`).
+fn index_from(b: &[u8]) -> IndexPool {
+    IndexPool {
+        head: word(b, 0),
+        absent: word(b, 4),
+        values: (0..INDEX_SLOTS).map(|i| word(b, 8 + 4 * i)).collect(),
+        slots: (0..INDEX_SLOTS).map(|i| word(b, 0x808 + 4 * i)).collect(),
+    }
+}
+
+/// `index_from` with every value that is a record address turned into the record's handle.
+fn index_handles(b: &[u8], base: u32) -> IndexPool {
+    let mut index = index_from(b);
+    index.absent = link_of(index.absent, base);
+    for v in index.values.iter_mut() {
+        *v = link_of(*v, base);
+    }
+    index
+}
+
+/// What the priority lookup's callees answer in one case, taken from the case's tables; the calls are recorded.
+struct PriorityRec {
+    object: Option<u32>,
+    owner: Option<u32>,
+    position: Option<[f32; 3]>,
+    owner_calls: Vec<u32>,
+    scored: Vec<(u32, [u32; 3], u32)>,
+}
+
+/// What the stand-in for `0x424770` answers in the tests; the exe's stub leaves `xmm0` alone, so no vector holds a score.
+const SCORE: f32 = 7.5;
+
+impl PriorityHost for PriorityRec {
+    fn row_object(&mut self, _guid: u32) -> Option<u32> {
+        self.object
+    }
+    fn object_guid(&mut self, object: u32) -> Option<u32> {
+        self.owner_calls.push(object);
+        self.owner
+    }
+    fn position(&mut self, _guid: u32) -> Option<[f32; 3]> {
+        self.position
+    }
+    fn score(&mut self, viewers: u32, position: [f32; 3], radius: f32) -> f32 {
+        self.scored.push((viewers, position.map(f32::to_bits), radius.to_bits()));
+        SCORE
+    }
+}
+
+/// `0x6C6640` against one vectors file; `null` when the spec's `0x6CDBF0` answers 0.
+fn priority_case(text: &str, null: bool) -> (usize, usize, usize) {
+    let v = load(text, "0x006c6640");
+    let (mut own, mut scored, mut zero) = (0, 0, 0);
+    for c in returned(&v) {
+        let guid = c.input_u32(1);
+        let (rows, rslots, objarr, xf, xslots, chunk) =
+            (&c.inputs[2], &c.inputs[4], &c.inputs[5], &c.inputs[6], &c.inputs[8], &c.inputs[10]);
+        // the case's tables: one object row and one transform row, both under guid 0x11 in bucket 1
+        let has_row = word(rows, 0x0C) != 0 && word(rslots, 4) != u32::MAX && guid == 0x11;
+        let object = Some(word(objarr, 8)).filter(|o| has_row && *o != 0);
+        let has_xf = word(xf, 0x34) != 0 && word(xslots, 4) != u32::MAX && guid == 0x11;
+        let position = has_xf.then(|| [0x40, 0x44, 0x48].map(|o| f32::from_bits(word(chunk, o))));
+        let owner = if null { None } else { Some(word(&c.inputs[11], 0x20)) };
+        let mut host = PriorityRec { object, owner, position, owner_calls: Vec::new(), scored: Vec::new() };
+        let got = send_priority(guid, c.input_u32(0), &mut host);
+        let seen = calls(&c.outputs[1], &[&[0], &[0, 20]]);
+        let owner_calls: Vec<u32> = seen.iter().filter(|s| s.stub == 0).map(|s| s.words[0]).collect();
+        assert_eq!(host.owner_calls, owner_calls, "case {} the 0x6CDBF0 calls", c.index);
+        let exe_scored: Vec<_> = seen.iter().filter(|s| s.stub == 1).collect();
+        assert_eq!(host.scored.len(), exe_scored.len(), "case {} the 0x424770 calls", c.index);
+        match exe_scored.first() {
+            Some(call) => {
+                let p = &call.bytes[1];
+                assert_eq!(word(p, 0), 0x00BA_8FE4, "case {} the point's vtable word", c.index);
+                assert_eq!(host.scored[0], (call.words[0], [word(p, 4), word(p, 8), word(p, 12)], word(p, 16)), "case {}", c.index);
+                assert_eq!(got.to_bits(), SCORE.to_bits(), "case {} the score is the answer", c.index);
+                scored += 1;
+            }
+            None => {
+                assert_eq!(got.to_bits(), c.output_u32(0), "case {} xmm0", c.index);
+                if got == 0.0 {
+                    zero += 1;
+                } else {
+                    own += 1;
+                }
+            }
+        }
+    }
+    (own, scored, zero)
+}
+
+/// `0x6C6640`: the object's own guid gives 1.0 with no score, a missing position 0.0, the rest the score call.
+#[test]
+fn fn_006c6640_send_priority() {
+    let (own, scored, zero) = priority_case(include_str!("fn_vectors/006c6640.vec"), false);
+    assert!(own > 0 && scored > 0 && zero > 0, "own {own}, scored {scored}, zero {zero}");
+}
+
+/// `0x6C6640` when `0x6CDBF0` answers 0.
+#[test]
+fn fn_006c6640_send_priority_no_owner() {
+    assert_eq!(priority_case(include_str!("fn_vectors/006c6640_null.vec"), true), (0, 1, 0));
+}
+
+/// What `0x6C6760`'s, `0x6C6D90`'s and `0x6C67F0`'s callees answer, and the calls made to them, in the exe's stub order.
+#[derive(Default)]
+struct DrainRec {
+    built: bool,
+    players: i32,
+    peer: Option<u32>,
+    resolved: u32,
+    events: Vec<(&'static str, Vec<u32>)>,
+}
+
+impl UpdateHost for DrainRec {
+    fn build_update(&mut self, guid: u32) -> Option<[u32; 7]> {
+        self.events.push(("build", vec![guid]));
+        self.built.then_some([0; 7])
+    }
+    fn fill_update(&mut self, s: &[u32; 5], _update: &mut [u32; 7]) {
+        self.events.push(("fill", vec![s[1], s[2], s[0], s[3], s[4]]));
+    }
+    fn player_count(&mut self) -> i32 {
+        self.events.push(("players", Vec::new()));
+        self.players
+    }
+    fn session_peer(&mut self) -> Option<u32> {
+        self.peer
+    }
+    fn queue_update(&mut self, server: bool, peer: u32, update: &[u32; 7]) {
+        // the two bytes of the local the function itself writes; the fill stub of the exe writes neither
+        self.events.push(("queue", vec![u32::from(server), peer, update[1] & 0xFF00]));
+    }
+}
+
+impl DrainHost for DrainRec {
+    fn resolve_id(&mut self, id: u32) -> u32 {
+        self.events.push(("resolve", vec![id]));
+        self.resolved
+    }
+    fn index_remove(&mut self, key: u32) {
+        self.events.push(("forget", vec![key]));
+    }
+}
+
+/// The exe's recorded calls in the port's form. `names[stub]` is the stub's name; a queue call keeps `+5` of the local, and
+/// `+4` is checked apart (it is the function's only when no source was given).
+fn exe_events(out: &[u8], names: &[&'static str], source: &mut Vec<bool>) -> Vec<(&'static str, Vec<u32>)> {
+    let layout: Vec<&[usize]> = names
+        .iter()
+        .map(|n| -> &[usize] {
+            match *n {
+                "build" | "forget" => &[0, 0],
+                "fill" => &[0, 0, 0, 0, 0],
+                "players" => &[],
+                "queue" => &[0, 0, 28],
+                _ => &[0],
+            }
+        })
+        .collect();
+    let mut filled = false;
+    calls(out, &layout)
+        .iter()
+        .map(|s| {
+            let name = names[s.stub as usize];
+            let words = match name {
+                "build" | "forget" => vec![s.words[0]],
+                "queue" => {
+                    if !filled {
+                        assert_eq!(s.bytes[2][4], 1, "+4 of an update with no source");
+                    }
+                    vec![s.words[0], s.words[1], u32::from(s.bytes[2][5]) << 8]
+                }
+                _ => s.words.clone(),
+            };
+            if name == "build" {
+                filled = false;
+            }
+            if name == "fill" {
+                filled = true;
+                source.push(true);
+            }
+            (name, words)
+        })
+        .collect()
+}
+
+/// The cache and its two records for `0x6C6760`: records at `0x14A3000`, links and values as handles.
+fn two_records(b: &[u8], base: u32) -> Vec<PoolRecord> {
+    (0..2)
+        .map(|i| {
+            let r = &b[i * 0x28..(i + 1) * 0x28];
+            PoolRecord { key: word(r, 0), body: [link_of(word(r, 4), base), 0, 0, 0, 0], ..PoolRecord::default() }
+        })
+        .collect()
+}
+
+/// `0x6C6760`: the record the key maps to goes to the head of the free list, its key cleared, and the key leaves the map.
+#[test]
+fn fn_006c6760_release_record() {
+    let v = load(include_str!("fn_vectors/006c6760.vec"), "0x006c6760");
+    let (mut released, mut left) = (0, 0);
+    for c in returned(&v) {
+        let key = c.input_u32(0);
+        let (rec_in, idx_in, cache_in) = (&c.inputs[1], &c.inputs[2], &c.inputs[3]);
+        let (rec_out, idx_out, cache_out) = (&c.outputs[0], &c.outputs[1], &c.outputs[2]);
+        let base = 0x014A_3000;
+        let mut cache = TransformCache { pool: two_records(rec_in, base), free_head: link_of(word(cache_in, 0x1C), base), ..TransformCache::default() };
+        let mut host = DrainRec::default();
+        cache.release_record(key, &index_handles(idx_in, base), &mut host);
+        assert_eq!(cache.free_head, link_of(word(cache_out, 0x1C), base), "case {} +0x1C", c.index);
+        assert_eq!(cache.pool, two_records(rec_out, base), "case {} records", c.index);
+        for i in 0..2 {
+            assert_eq!(rec_out[i * 0x28 + 8..(i + 1) * 0x28], rec_in[i * 0x28 + 8..(i + 1) * 0x28], "case {} rest of {i}", c.index);
+        }
+        assert_eq!(idx_out, idx_in, "case {} the pool is the removal's to write", c.index);
+        let mut unused = Vec::new();
+        assert_eq!(host.events, exe_events(&c.outputs[3], &["forget"], &mut unused), "case {} calls", c.index);
+        if host.events.is_empty() {
+            left += 1;
+        } else {
+            released += 1;
+        }
+    }
+    assert!(released > 0 && left > 0, "released {released}, left {left}");
+}
+
+/// `0x6C6D90`: build, fill or mark, and queue with two players and a session object.
+#[test]
+fn fn_006c6d90_send_update() {
+    let v = load(include_str!("fn_vectors/006c6d90.vec"), "0x006c6d90");
+    let (mut with_source, mut without, mut queued, mut no_peer) = (0, 0, 0, 0);
+    for c in returned(&v) {
+        let words = &c.inputs[3];
+        let source = (word(&c.inputs[2], 0) != 0).then(|| [0, 4, 8, 12, 16].map(|o| word(words, o)));
+        let peer = (word(&c.inputs[5], 0x24) != 0).then(|| word(&c.inputs[7], 0x94));
+        let mut host = DrainRec { built: true, players: 2, peer, ..DrainRec::default() };
+        send_update(c.input_u32(0), c.input_u32(1) as u8, source.as_ref(), c.inputs[8][0] != 0, &mut host);
+        let mut fills = Vec::new();
+        assert_eq!(host.events, exe_events(&c.outputs[0], &["build", "fill", "players", "queue"], &mut fills), "case {}", c.index);
+        with_source += usize::from(source.is_some());
+        without += usize::from(source.is_none());
+        queued += usize::from(host.events.iter().any(|e| e.0 == "queue"));
+        no_peer += usize::from(peer.is_none());
+    }
+    assert!(with_source > 0 && without > 0 && queued > 0 && no_peer > 0, "{with_source} {without} {queued} {no_peer}");
+}
+
+/// `0x6C6D90` when `0x6C61C0` answers false.
+#[test]
+fn fn_006c6d90_send_update_refused() {
+    let v = load(include_str!("fn_vectors/006c6d90_refused.vec"), "0x006c6d90");
+    for c in returned(&v) {
+        let mut host = DrainRec { built: false, players: 2, peer: Some(1), ..DrainRec::default() };
+        send_update(c.input_u32(0), c.input_u32(1) as u8, None, true, &mut host);
+        let mut fills = Vec::new();
+        assert_eq!(host.events, exe_events(&c.outputs[0], &["build", "fill", "players"], &mut fills), "case {}", c.index);
+        assert_eq!(host.events.len(), 1, "case {}", c.index);
+    }
+}
+
+/// `0x6C67F0` against one vectors file; `players` is what the spec's `0x6CDAC0` answers.
+fn drain_case(text: &str, players: i32) -> (usize, usize, usize) {
+    let v = load(text, "0x006c67f0");
+    let (mut sent, mut freed, mut queued) = (0, 0, 0);
+    for c in returned(&v) {
+        let (pool_in, pend_in, idx_in, cache_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
+        let (pool_out, pend_out, idx_out, cache_out) = (&c.outputs[0], &c.outputs[1], &c.outputs[2], &c.outputs[3]);
+        let count = word(cache_in, 0x24);
+        assert!(count <= 8, "case {} count {count}: the pool has eight records", c.index);
+        // the first pending word is the address of record 0
+        let base = word(pend_in, 0);
+        let handle = |w: u32| link_of(w, base) - 1;
+        let record = |b: &[u8], i: usize| {
+            let r = &b[i * 0x28..(i + 1) * 0x28];
+            PoolRecord {
+                key: word(r, 0),
+                body: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
+                flag_18: r[0x18],
+                field_20: word(r, 0x20),
+                flag_24: r[0x24],
+                tag_25: r[0x25],
+            }
+        };
+        let mut cache = TransformCache {
+            pool: (0..8).map(|i| record(pool_in, i)).collect(),
+            free_head: link_of(word(cache_in, 0x1C), base),
+            pend: (0..count as usize).map(|i| handle(word(pend_in, i * 4))).collect(),
+            pend_cap: word(cache_in, 0x28) as i32,
+            ..TransformCache::default()
+        };
+        let index = index_handles(idx_in, base);
+        let priority = |h: u32| f32::from_bits(word(pool_in, h as usize * 0x28 + 0x1C));
+        let mut host = DrainRec { built: true, players, peer: Some(word(&c.inputs[7], 0x94)), resolved: 0x0BAD_F00D, events: Vec::new() };
+        cache.drain_pending(&priority, &index, c.inputs[8][0] != 0, &mut host);
+        let mut fills = Vec::new();
+        let names = ["resolve", "build", "fill", "players", "queue", "forget"];
+        assert_eq!(host.events, exe_events(&c.outputs[4], &names, &mut fills), "case {} calls", c.index);
+        assert_eq!(cache.pend.len() as u32, word(cache_out, 0x24), "case {} count", c.index);
+        for (i, h) in cache.pend.iter().enumerate() {
+            assert_eq!(*h, handle(word(pend_out, i * 4)), "case {} pending {i}", c.index);
+        }
+        assert_eq!(cache.free_head, link_of(word(cache_out, 0x1C), base), "case {} +0x1C", c.index);
+        for i in 0..8 {
+            let at = i * 0x28;
+            let mut want = record(pool_out, i);
+            // a released record's +4 is the free link: an address in the exe, a handle here
+            if want.key == 0 && record(pool_in, i).key != 0 {
+                want.body[0] = link_of(want.body[0], base);
+                freed += 1;
+            }
+            assert_eq!(cache.pool[i], want, "case {} record {i}", c.index);
+            assert_eq!(pool_out[at + 0x19..at + 0x20], pool_in[at + 0x19..at + 0x20], "case {} record {i} rest", c.index);
+        }
+        assert_eq!(idx_out, idx_in, "case {} the pool is the removal's to write", c.index);
+        sent += host.events.iter().filter(|e| e.0 == "build").count();
+        queued += host.events.iter().filter(|e| e.0 == "queue").count();
+    }
+    (sent, freed, queued)
+}
+
+/// `0x6C67F0` with two players: the five highest priorities are sent and queued, the flagged ones released.
+#[test]
+fn fn_006c67f0_drain_pending() {
+    let (sent, freed, queued) = drain_case(include_str!("fn_vectors/006c67f0.vec"), 2);
+    assert!(sent > 5 && freed > 0 && queued == sent, "sent {sent}, freed {freed}, queued {queued}");
+}
+
+/// `0x6C67F0` with one player: nothing is queued.
+#[test]
+fn fn_006c67f0_drain_pending_one_player() {
+    let (sent, freed, queued) = drain_case(include_str!("fn_vectors/006c67f0_one.vec"), 1);
+    assert!(sent > 0 && freed > 0 && queued == 0, "sent {sent}, freed {freed}, queued {queued}");
 }
 
 /// The queue's input slot and `0x6D3A10` argument of each post, and the port's item behind the vectors' words.
