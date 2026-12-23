@@ -1,0 +1,33 @@
+name: drain the queued category changes, 0x6079C0 (FUN_006079c0, categories::PendingQueue::drain)
+function: 0x006079C0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: edi = the queue's owner (+0x134 / +0x138 the entry arrays, +0x13C / +0x140 their counts, +0x144 the drained index). Globals:
+#   [0x011763FC] = M, the Pal machine. Caller: 0x6073C0 (0x60744F). Everything it calls is the exe's own code.
+# The switch ends `jmp [0x0244FEF0]`. All five memory dumps hold 0x0051DCC1 there (`mov eax,[edi+0x144]; jmp 0x607ACC`, the loop's tail:
+#   next entry, `jl` against [edi+eax*4+0x13C]), which is code of the image; the slot is poked with it, so the whole loop runs.
+# The record count is at least 3 so that no slot links a record at or past it: the exe writes through a link without reading the count,
+#   and the port's record list ends there. The exe lowers the count only in 0x835DA0, to 0, after which 0x82F770 frees every slot.
+# Branches (cases that reach each): count 0: case 0; negative count: case 1; every kind 0..7 and one above: cases 2-4; the second buffer:
+#   case 5.
+# Control word 0x027F (INFERRED main thread).
+poke: [{address: 0x0244FEF0, bytes: "c1dc5100"}]
+args:
+  - {name: owner, kind: inout, size: 0x150, reg: edi, fields: [{name: a0, offset: 0x134, kind: ptr, to: buf0}, {name: a1, offset: 0x138, kind: ptr, to: buf1}, {name: c0, offset: 0x13C, kind: int, min: -1, max: 4, edges: bounded, default: 4}, {name: c1, offset: 0x140, kind: int, min: -1, max: 4, edges: bounded, default: 4}, {name: ix, offset: 0x144, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: palm, kind: global, address: 0x011763FC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: mach}]}
+  - {name: mach, kind: heap, size: 0x20, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 3, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
+  - {name: slots, kind: heap, size: 0x584, fields: [{name: l0, offset: 0x004, kind: ptr, to: recs, at: 0x10}, {name: v0, offset: 0x008, kind: f32, min: -1, max: 1, default: 0.8, edges: none}, {name: s0, offset: 0x010, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: r0, offset: 0x018, kind: int, min: 0, max: 2, default: 1, edges: none}, {name: l15, offset: 0x298, kind: ptr, to: recs, at: 0x20}, {name: s15, offset: 0x2A4, kind: int, min: 0, max: 3, default: 1, edges: none}, {name: l16, offset: 0x2C4, kind: ptr, to: recs, at: 0x10}, {name: w16, offset: 0x2CC, kind: f32, min: -1, max: 1, default: 0.9, edges: none}, {name: s16, offset: 0x2D0, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: k16, offset: 0x2D4, kind: int, min: 1, max: 1, edges: none}, {name: r16, offset: 0x2D8, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: recs, kind: heap, size: 0x60, fields: [{name: v0, offset: 0x04, kind: f32, min: -1, max: 1, default: 1.0}, {name: v1, offset: 0x14, kind: f32, min: -1, max: 1, default: 1.0}, {name: w1, offset: 0x18, kind: f32, min: -1, max: 1, default: 1.0}, {name: v2, offset: 0x24, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: db, kind: heap, size: 0x40, fields: [{name: n, offset: 0xA, kind: u16, min: 4, max: 4, edges: none}, {name: off, offset: 0x14, kind: int, min: 0x20, max: 0x20, edges: none}, {name: k0, offset: 0x20, kind: int, min: 1, max: 1, edges: none}, {name: k1, offset: 0x28, kind: int, min: 3, max: 3, edges: none}, {name: k2, offset: 0x30, kind: int, min: 5, max: 5, edges: none}, {name: k3, offset: 0x38, kind: int, min: 7, max: 7, edges: none}]}
+  - {name: buf0, kind: heap, size: 0x40, fields: [{name: e0, offset: 0x00, kind: int, min: 0, max: 8, edges: none}, {name: g0, offset: 0x04, kind: int, min: 0, max: 8, edges: none}, {name: x0, offset: 0x08, kind: f32, min: -2, max: 3, edges: none}, {name: y0, offset: 0x0C, kind: f32, min: 0, max: 4, edges: none}, {name: e1, offset: 0x10, kind: int, min: 0, max: 8, edges: none}, {name: g1, offset: 0x14, kind: int, min: 0, max: 8, edges: none}, {name: x1, offset: 0x18, kind: f32, min: -2, max: 3, edges: none}, {name: y1, offset: 0x1C, kind: f32, min: 0, max: 4, edges: none}, {name: e2, offset: 0x20, kind: int, min: 0, max: 8, edges: none}, {name: g2, offset: 0x24, kind: int, min: 0, max: 8, edges: none}, {name: x2, offset: 0x28, kind: f32, min: -2, max: 3, edges: none}, {name: y2, offset: 0x2C, kind: f32, min: 0, max: 4, edges: none}, {name: e3, offset: 0x30, kind: int, min: 0, max: 8, edges: none}, {name: g3, offset: 0x34, kind: int, min: 0, max: 8, edges: none}, {name: x3, offset: 0x38, kind: f32, min: -2, max: 3, edges: none}, {name: y3, offset: 0x3C, kind: f32, min: 0, max: 4, edges: none}]}
+  - {name: buf1, kind: heap, size: 0x40, fields: [{name: e0, offset: 0x00, kind: int, min: 0, max: 8, edges: none}, {name: g0, offset: 0x04, kind: int, min: 0, max: 8, edges: none}, {name: x0, offset: 0x08, kind: f32, min: -2, max: 3, edges: none}, {name: y0, offset: 0x0C, kind: f32, min: 0, max: 4, edges: none}]}
+capture: ["out:owner", "out:slots", "out:recs"]
+cases:
+  - {owner: {c0: 0}, buf0: {e0: 1, g0: 3, x0: 0.5}}
+  - {owner: {c0: -1}, buf0: {e0: 1, g0: 3, x0: 0.5}}
+  - {buf0: {e0: 3, g0: 3, x0: 0.25, y0: 1.0, e1: 2, g1: 3, y1: 2.0, e2: 5, g2: 3, x2: 0.5, y2: 1.0, e3: 6, g3: 3, y3: 2.0}}
+  - {buf0: {e0: 1, g0: 3, x0: 0.25, e1: 7, g1: 3, x1: 0.5, e2: 1, g2: 7, x2: 0.5, e3: 0, g3: 0}}
+  - {buf0: {e0: 4, g0: 3, x0: 0.25, e1: 8, g1: 3, x1: 0.5, e2: 3, g2: 1, x2: 0.5, y2: 1.0, e3: 1, g3: 5, x3: 0.1}}
+  - {owner: {ix: 1, c1: 1}, buf1: {e0: 7, g0: 5, x0: 0.25}}
+generate: {seed: 6079, count: 40, edges: true}
