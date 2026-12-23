@@ -1,0 +1,19 @@
+# D3DXMatrixRotationX through the exe's jmp thunk 0x96BC88 (d3dx9_36's code from the dump): stdcall (out, angle), no
+# branch. It runs `fsincos`, which the emulator computes with the host's maths library: the sine and cosine words of
+# these rows are not the exe's. The cases at +0 and -0 are exact on any x87.
+function: 0x0096BC88
+name: fn_0096bc88
+convention: stdcall
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+args:
+  - {name: out, kind: out, size: 64}
+  - {name: angle, kind: f32, min: -7, max: 7}
+capture: ["out:out"]
+cases:
+  - {angle: 0.0}
+  - {angle: "-0"}
+  - {angle: 1.0}
+  - {angle: -1.0}
+  - {angle: 2.5}
+generate: {seed: 31, count: 24, edges: false}
