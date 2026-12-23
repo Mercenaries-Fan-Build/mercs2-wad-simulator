@@ -1,0 +1,41 @@
+# 0x00938810 (PC v1.0): the box of an hkArray of vertices, cdecl (&array, out), pops 0 (0x9389A3). array = {data +0, count +4}
+# of 16-byte vertices; out = {min +0, max +0x10}. Writes nothing for a count not above 0 (0x938819); else both from the first
+# vertex and then, for every vertex, x, y and z of min and max (w of both stays the first's).
+# Branches: count 0 (case 0); each lane's p above / below / equal / unordered against min and max (the edge values of the
+# vertex fields, one at a time and all together, and the seeded draws).
+function: 0x00938810
+name: fn_00938810
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: arr
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: pts}
+      - {name: count, offset: 4, kind: int, min: 0, max: 4, default: 3, edges: bounded}
+  - {name: box, kind: out, size: 0x20, fill: 0xCD}
+  - name: pts
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -4, max: 4}
+      - {name: p0y, offset: 0x04, kind: f32, min: -4, max: 4}
+      - {name: p0z, offset: 0x08, kind: f32, min: -4, max: 4}
+      - {name: p0w, offset: 0x0C, kind: f32, min: -4, max: 4}
+      - {name: p1x, offset: 0x10, kind: f32, min: -4, max: 4}
+      - {name: p1y, offset: 0x14, kind: f32, min: -4, max: 4}
+      - {name: p1z, offset: 0x18, kind: f32, min: -4, max: 4}
+      - {name: p1w, offset: 0x1C, kind: f32, min: -4, max: 4}
+      - {name: p2x, offset: 0x20, kind: f32, min: -4, max: 4}
+      - {name: p2y, offset: 0x24, kind: f32, min: -4, max: 4}
+      - {name: p2z, offset: 0x28, kind: f32, min: -4, max: 4}
+      - {name: p2w, offset: 0x2C, kind: f32, min: -4, max: 4}
+      - {name: p3x, offset: 0x30, kind: f32, min: -4, max: 4}
+      - {name: p3y, offset: 0x34, kind: f32, min: -4, max: 4}
+      - {name: p3z, offset: 0x38, kind: f32, min: -4, max: 4}
+      - {name: p3w, offset: 0x3C, kind: f32, min: -4, max: 4}
+capture: ["out:box"]
+cases:
+  - {arr: {count: 0}}
+generate: {seed: 61, count: 150, edges: true}
