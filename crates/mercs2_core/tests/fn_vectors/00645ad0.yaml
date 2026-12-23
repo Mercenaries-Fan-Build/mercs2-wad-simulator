@@ -1,0 +1,26 @@
+# 0x645AD0, thiscall with no stack argument: eax = (i16)[ecx+0x24] * [ecx+0x20] + 4 * ([ecx+0x20] + ([ecx+0x20] sar
+# (u8)[ecx+0x26])), in 32 bits. No branch. The cases hold a negative record size, a negative count, shift bytes of 32
+# and more (sar takes five bits) and a shift word whose high byte is set (only the low byte is read).
+function: 0x00645ad0
+name: fn_00645ad0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x4C, fields: [
+      {name: count, offset: 0x20, kind: int},
+      {name: size, offset: 0x24, kind: u16},
+      {name: shift, offset: 0x26, kind: u16}]}
+capture: [eax, this]
+cases:
+  - {obj: {count: 0, size: 4, shift: 8}}
+  - {obj: {count: 256, size: 4, shift: 8}}
+  - {obj: {count: 1000, size: 52, shift: 8}}
+  - {obj: {count: 1000, size: 65535, shift: 8}}
+  - {obj: {count: -1000, size: 108, shift: 8}}
+  - {obj: {count: 1000, size: 4, shift: 0}}
+  - {obj: {count: 1000, size: 4, shift: 31}}
+  - {obj: {count: 1000, size: 4, shift: 32}}
+  - {obj: {count: 1000, size: 4, shift: 40}}
+  - {obj: {count: 1000, size: 4, shift: 0x0108}}
+  - {obj: {count: 2147483647, size: 32767, shift: 1}}
+generate: {seed: 23, count: 80, edges: true}
