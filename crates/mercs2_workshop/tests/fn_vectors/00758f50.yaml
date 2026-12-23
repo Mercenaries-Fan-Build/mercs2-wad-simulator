@@ -1,0 +1,38 @@
+# 0x00758F50: appends the resource in edx to the list of the manager in esi: +8 = &manager+0x18, at the tail, next 0,
+# count + 1. The empty list's path jumps through the SecuROM slot [0x0244FAB0] to 0x004DC962 (dump): next = 0, back to
+# 0x00758F66. The branch at 0x00758F6F (the head's address zero) cannot be taken with a manager.
+# Cases: empty (0), one (1), two (2).
+function: 0x00758f50
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0244FAB0, bytes: "62C94D00"}
+  - {address: 0x004DC962, bytes: "C7420400000000E9F8C52700"}
+args:
+  - {name: m, kind: int, reg: esi, default: 0x019F8000}
+  - {name: r, kind: int, reg: edx, default: 0x019F8300}
+  - name: mgr
+    kind: global
+    address: 0x019F8000
+    size: 0x1c
+    fields: [{name: count, offset: 0x10, kind: int}, {name: head, offset: 0x18, kind: int}]
+  - name: a
+    kind: global
+    address: 0x019F8100
+    size: 0xc
+    fields: [{name: next, offset: 4, kind: int}]
+  - name: b
+    kind: global
+    address: 0x019F8200
+    size: 0xc
+    fields: [{name: next, offset: 4, kind: int}]
+  - name: c
+    kind: global
+    address: 0x019F8300
+    size: 0xc
+    fields: [{name: next, offset: 4, kind: int, default: 0x55555555}]
+capture: ["mem:0x019F8000:0x1c", "mem:0x019F8100:0xc", "mem:0x019F8200:0xc", "mem:0x019F8300:0xc"]
+cases:
+  - {mgr: {count: 0, head: 0}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {next: 0}}
+  - {mgr: {count: 2, head: 0x019F8100}, a: {next: 0x019F8200}, b: {next: 0}}
