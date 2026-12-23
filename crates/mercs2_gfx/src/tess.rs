@@ -91,7 +91,7 @@ impl Layer {
         self.line_edges.entry(style).or_default().push(edge);
     }
 
-    fn finish(mut self, parts: &mut Vec<Part>) -> Result<(), String> {
+    fn finish(mut self, faded: bool, parts: &mut Vec<Part>) -> Result<(), String> {
         self.fill_order.sort_unstable();
         for style in &self.fill_order {
             let fill = self.fills.get(*style as usize - 1).ok_or_else(|| format!("fill style {style} is out of range"))?;
@@ -101,7 +101,7 @@ impl Layer {
         for style in &self.line_order {
             let line = self.lines.get(*style as usize - 1).ok_or_else(|| format!("line style {style} is out of range"))?;
             let runs = chain(&self.line_edges[style]);
-            parts.push(stroke_part(line, &runs)?);
+            parts.push(stroke_part(line, &runs, faded)?);
         }
         Ok(())
     }
@@ -782,17 +782,17 @@ fn triangles(sides: &[Side], trapezoids: &[((usize, usize), f64, f64)]) -> (Vec<
     (vertices, indices)
 }
 
-fn stroke_part(line: &Line, runs: &[Vec<Edge>]) -> Result<Part, String> {
+fn stroke_part(line: &Line, runs: &[Vec<Edge>], faded: bool) -> Result<Part, String> {
     let pen = Pen::of(line);
     let mut polygons = Vec::new();
     for run in runs {
         let (points, closed) = merged(polyline(run).into_iter());
         stroke_outline(&pen, points, closed, &mut polygons);
     }
-    // The exe draws its stroker's triangles as they overlap, except a translucent line more than 1.2 pixels wide on
-    // screen, whose outline it tessellates whole (`0x807A83`, `0x808565`). The width on screen is not known here, so
-    // the outline is taken for every paint that would show an overlap.
-    let (vertices, indices) = if shows_overlaps(line) { union(&polygons) } else { fans(&polygons) };
+    // The exe draws its stroker's triangles as they overlap, except a translucent or faded line more than 1.2 pixels
+    // wide on screen, whose outline it tessellates whole (`0x807A83`, `0x808565`). The width on screen is not known
+    // here, so the outline is taken for every draw that would show an overlap.
+    let (vertices, indices) = if faded || shows_overlaps(line) { union(&polygons) } else { fans(&polygons) };
     let paint = match &line.fill {
         Some(fill) => paint_of(fill)?,
         None => Paint::Solid(line.color),
@@ -837,7 +837,7 @@ fn paint_of(fill: &Fill) -> Result<Paint, String> {
 }
 
 /// A record walker: current point and styles, feeding the layer it builds.
-fn walk(records: &[Record], fills: Vec<Fill>, lines: Vec<Line>) -> Result<Vec<Part>, String> {
+fn walk(records: &[Record], fills: Vec<Fill>, lines: Vec<Line>, faded: bool) -> Result<Vec<Part>, String> {
     let mut parts = Vec::new();
     let mut layer = Layer::new(fills, lines);
     let (mut at, mut fill0, mut fill1, mut line) = (Point(0, 0), 0, 0, 0);
@@ -846,7 +846,7 @@ fn walk(records: &[Record], fills: Vec<Fill>, lines: Vec<Line>) -> Result<Vec<Pa
             Record::Style { move_to, fill0: f0, fill1: f1, line: l, styles } => {
                 if let Some((fills, lines)) = styles {
                     let done = std::mem::replace(&mut layer, Layer::new(fills.clone(), lines.clone()));
-                    done.finish(&mut parts)?;
+                    done.finish(faded, &mut parts)?;
                     (fill0, fill1, line) = (0, 0, 0);
                 }
                 if let Some((x, y)) = move_to {
@@ -881,12 +881,18 @@ fn walk(records: &[Record], fills: Vec<Fill>, lines: Vec<Line>) -> Result<Vec<Pa
             }
         }
     }
-    layer.finish(&mut parts)?;
+    layer.finish(faded, &mut parts)?;
     Ok(parts)
 }
 
+/// A shape's triangles for a draw that leaves its colours opaque.
 pub fn tessellate(shape: &Shape) -> Result<Vec<Part>, String> {
-    walk(&shape.records, shape.fills.clone(), shape.lines.clone())
+    walk(&shape.records, shape.fills.clone(), shape.lines.clone(), false)
+}
+
+/// A shape's triangles for a draw that fades it: no line paints a place twice.
+pub fn tessellate_faded(shape: &Shape) -> Result<Vec<Part>, String> {
+    walk(&shape.records, shape.fills.clone(), shape.lines.clone(), true)
 }
 
 fn lerp_i(a: i32, b: i32, t: f32) -> i32 {
@@ -1005,8 +1011,17 @@ fn morph_between(start: &[MorphPath], end: &[MorphPath], t: f32) -> Vec<MorphPat
     out
 }
 
-/// A morph's shape at `ratio` of 65535.
+/// A morph's shape at `ratio` of 65535, for a draw that leaves its colours opaque.
 pub fn tessellate_morph(morph: &Morph, ratio: u16) -> Result<Vec<Part>, String> {
+    morph_at(morph, ratio, false)
+}
+
+/// A morph's shape at `ratio` of 65535, for a draw that fades it: no line paints a place twice.
+pub fn tessellate_morph_faded(morph: &Morph, ratio: u16) -> Result<Vec<Part>, String> {
+    morph_at(morph, ratio, true)
+}
+
+fn morph_at(morph: &Morph, ratio: u16, faded: bool) -> Result<Vec<Part>, String> {
     let t = ratio as f32 / 65535.0;
     let fills = morph.fills.iter().map(|(a, b)| lerp_fill(a, b, t)).collect::<Result<Vec<_>, _>>()?;
     let lines = morph
@@ -1047,7 +1062,7 @@ pub fn tessellate_morph(morph: &Morph, ratio: u16) -> Result<Vec<Part>, String> 
             at = to;
         }
     }
-    walk(&records, fills, lines)
+    walk(&records, fills, lines, faded)
 }
 
 /// The exe's `0x815C60` (all of a line style's paths through GStroker) against [`merged`] and [`stroke_outline`].
