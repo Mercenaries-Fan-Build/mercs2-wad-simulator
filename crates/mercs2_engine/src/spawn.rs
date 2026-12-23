@@ -358,7 +358,7 @@ pub struct HumanAnimationControllerNEW {
 }
 
 /// `RuntimeAnimationParams` (`0x017BF428`, `0x28` bytes), the fields the port's writers set. `+0x04` (the normalised time of the
-/// action `0xC915BF18`, `0x535590`), `+0x24` (the one-shot driven flag) and the rest have no ported writer.
+/// action `0xC915BF18`, `0x535590`) and the rest have no ported writer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnimationParams {
     /// `+0x00`: ActionDirection; 0 = unset.
@@ -367,24 +367,32 @@ pub struct AnimationParams {
     pub fade: f32,
     /// `+0x10`: DamageDirection; 0 = unset.
     pub damage_direction: u32,
+    /// `+0x1C`: the name hash of the clip or asset a composite of handle `EMOTE_HANDLE` plays ([`crate::emote`]).
+    pub handle: u32,
+    /// `+0x20`: that node loops.
+    pub looping: bool,
+    /// `+0x22`: `handle` is drawn from the AnimationLookup; else the asset of that name is bound.
+    pub by_lookup: bool,
     /// `+0x23`: switch even to the same row, once.
     pub restart: bool,
+    /// `+0x24`: the action of the next switch is driven whatever its row says, once: the switch sets the controller's
+    /// `+0xC1`, which `0x417660` answers true for, and clears this (`0x68ABB1..0x68ABBE`).
+    pub driven: bool,
 }
 
 impl Default for AnimationParams {
     fn default() -> Self {
-        AnimationParams { action_direction: 0, fade: -1.0, damage_direction: 0, restart: false }
+        AnimationParams { action_direction: 0, fade: -1.0, damage_direction: 0, handle: 0, looping: false, by_lookup: false, restart: false, driven: false }
     }
 }
 
-/// One action's clip on the controller's top Blend: the `0x50`-byte sampler `0x743F20` builds (`+0xA0`), the GlobalSRT Fixup over it
-/// (`+0xA8`), and the clip's decoded animation.
+/// One action on the controller's top Blend: its source (`+0xA0`: the one-clip sampler or the composite, with the clip's
+/// decoded animation) and the GlobalSRT Fixup over it (`+0xA8`).
 #[derive(Clone, Debug)]
 pub struct ActionNode {
     source: u32,
-    pub sampler: mercs2_anim::graph::Sampler,
+    pub clip: crate::emote::ActionSource,
     srt: mercs2_anim::graph::GlobalSrt,
-    anim: std::sync::Arc<mercs2_formats::anim::AnimClip>,
     /// `+0xC0`: the action's HumanStateTable record asks for the ragdoll near the clip's end (`ON_END`, `0x68AF0B`).
     ragdoll_at_end: bool,
     /// The two-track split of a row that plays on a part of the body (`0x68AF63`), `None` for a full-body row.
@@ -428,8 +436,11 @@ pub struct ActionInput {
     restart: bool,
     /// The HumanStateTable record's ragdoll word (`[HSM+0x1C]+0x24`).
     ragdoll: u32,
-    /// The clip of the row's handle, bound for this human; `None` when the row has none to play ([`ActionInput::held`]).
-    clip: Option<ActionClip>,
+    /// The action's source for the row's handle, built for this human, with the bone table of its model; `None` when the row
+    /// has none to play ([`ActionInput::held`]).
+    clip: Option<(crate::emote::ActionSource, std::sync::Arc<mercs2_anim::graph::BoneTable>)>,
+    /// `AnimationParams` `+0x24`, taken at a switch.
+    driven: bool,
     /// Code the row needs that the port does not run: the controller then keeps what it plays.
     held: Option<u32>,
     /// The physics actor's transform (vtable `+0x134`), the start of a driven action's root motion.
@@ -553,8 +564,11 @@ impl HumanAnimationControllerNEW {
     /// 4. the clip advances (looping when the row loops), and once it has ended `Complete` is posted every frame
     ///    (`0x68B121..0x68B236`).
     ///
-    /// Not run, each logged once by address: the composite handles and the partial body masks (`0x68AF63`), for which the
-    /// controller keeps what it plays. A `FULL` action's ragdoll starts at its transition ([`crate::ragdoll::transition`],
+    /// The composite of handle `EMOTE_HANDLE` ([`crate::emote::emote_source`]) takes the sampler's place; it advances in
+    /// the graph's Update ([`Self::update`]), not here.
+    ///
+    /// Not run, each logged once by address: the other composite handles and the partial body masks over a civilian node
+    /// (`0x68AF63`), for which the controller keeps what it plays. A `FULL` action's ragdoll starts at its transition ([`crate::ragdoll::transition`],
     /// `0x691CE0`), and the action plays nothing; an `ON_END` one starts here when two frames of its clip are left
     /// ([`crate::ragdoll::Start`]). The snapshot's capture
     /// flag of `0x68B7C7` and the stance node's event `0x238009A9` (`0x68ACA7`) are not modelled.
@@ -626,15 +640,15 @@ impl HumanAnimationControllerNEW {
                     self.top.slots_mut()[slot].fade_in(fade);
                 }
             } else {
-                let (sampler, anim, bones) = input.clip.ok_or_else(|| format!("0x743F20: human 0x{:08X}'s switch to action 0x{:08X} brought no clip", self.guid, input.action))?;
+                let (clip, bones) = input.clip.ok_or_else(|| format!("0x743F20: human 0x{:08X}'s switch to action 0x{:08X} brought no clip", self.guid, input.action))?;
                 println!(
                     "[anim] human 0x{:08X}: action 0x{:08X} direction 0x{:08X} plays clip 0x{:08X} ({:.2} s, fade {fade:.3} s, driven {})",
                     self.guid,
                     input.action,
                     input.row.damage_direction,
-                    sampler.clip.as_ref().map_or(0, |c| c.hash),
-                    sampler.clip.as_ref().map_or(0.0, |c| c.duration),
-                    input.row.is_driven()
+                    clip.clip().map_or(0, |c| c.hash),
+                    clip.clip().map_or(0.0, |c| c.duration),
+                    input.row.is_driven() || input.driven
                 );
                 let mut srt = GlobalSrt::new(0);
                 srt.init(&bones);
@@ -655,26 +669,26 @@ impl HumanAnimationControllerNEW {
                     self.top.slots_mut()[slot].fade_out(0.0);
                 }
                 out.captures += self.snapshot_track(fade, snap_mask.map(|s| &**s))?;
-                if input.row.is_driven() {
+                // `0x417660` (`0x68B0A7`): the row's driven word, or `+0xC1`
+                if input.row.is_driven() || input.driven {
                     self.root_motion = Some(RootMotion { start: input.start, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] });
                 }
                 let split = if input.row.action_mask == mercs2_anim::action_masks::FULL_BODY { None } else { Some(self.split_blend(&input.row, &input.skeleton)?) };
-                self.action = Some((ActionNode { source, sampler, srt, anim, ragdoll_at_end: input.ragdoll == RAGDOLL_ON_END, split }, slot));
+                self.action = Some((ActionNode { source, clip, srt, ragdoll_at_end: input.ragdoll == RAGDOLL_ON_END, split }, slot));
             }
         }
         let Some((node, _)) = &mut self.action else { return Ok(()) };
-        use mercs2_anim::graph::{ADVANCE_EVENTS, ADVANCE_LOOP, SAMPLER_WRAPPED};
+        use mercs2_anim::graph::{ADVANCE_EVENTS, ADVANCE_LOOP};
         let flags = ADVANCE_EVENTS | if self.action_row.is_some_and(|r| r.loops()) { ADVANCE_LOOP } else { 0 };
         let mut queue = mercs2_anim::graph::ClipEventQueue::new();
-        node.sampler.advance(dt, flags, self.guid, &mut queue)?;
+        node.clip.advance(dt, flags, self.guid, &mut queue)?;
         out.clip_events.extend_from_slice(queue.entries());
-        let duration = node.sampler.clip.as_ref().map_or(0.0, |c| c.duration);
-        // 0x68B8D0 -> 0x745790
-        if node.ragdoll_at_end && node.sampler.rate * (dt * 2.0) + node.sampler.time >= duration {
+        // 0x68B8D0 -> vtable +0x2C
+        if node.ragdoll_at_end && node.clip.ends_within(dt * 2.0)? {
             node.ragdoll_at_end = false;
             out.ragdoll = Some(crate::ragdoll::Start::AtEnd);
         }
-        if node.sampler.flags & SAMPLER_WRAPPED != 0 {
+        if node.clip.finished() {
             out.posts.push([self.guid, EVENT_COMPLETE, 0]);
         }
         Ok(())
@@ -956,7 +970,7 @@ pub struct ControllerUpdate {
 pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 21] = [
     (0x0074_3CE5, "an action whose handle has no AnimationLookup row (retail samples the \"no clip\" pose): the controller keeps what it plays", "anim"),
     (0x0068_AF63, "an ActionTable row that plays on a part of the body (its ActionMask and LocomotionMask, 0x7381D0) over a civilian stance node: not run, the controller keeps what it plays (a soldier node runs the split)", "anim"),
-    (0x0068_ACF2, "an ActionTable row with one of the five composite handles (0x7437B0, 0x741250, 0x741950, 0x742D10): not run, the controller keeps what it plays", "anim"),
+    (0x0068_ACF2, "an ActionTable row with one of the composite handles of 0x741250, 0x741950 or 0x742D10: not run, the controller keeps what it plays", "anim"),
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
     (
@@ -1329,8 +1343,14 @@ impl HumanAnimationControllerNEW {
         }
         let civ_node = matches!(self.node, Some(StanceNode::Civ(_)));
         for source in sources {
-            // the action's sampler and its fixup have a no-op Update (0x848E30)
-            if source == SNAPSHOT_SOURCE || self.action.as_ref().is_some_and(|(a, _)| a.source == source) || self.old_actions.iter().any(|a| a.source == source) {
+            if source == SNAPSHOT_SOURCE {
+                continue;
+            }
+            // the action's fixup and a sampler have a no-op Update (0x848E30); a composite's advances it, a faded one's too
+            if let Some(a) = self.action.as_mut().map(|(a, _)| a).into_iter().chain(self.old_actions.iter_mut()).find(|a| a.source == source) {
+                let mut queue = mercs2_anim::graph::ClipEventQueue::new();
+                a.clip.update(dt, &mut queue)?;
+                out.clip_events.extend_from_slice(queue.entries());
                 continue;
             }
             if civ_node && source == self.node_source {
@@ -2044,6 +2064,9 @@ pub trait ControllerWorld {
     /// `0x743F20` for the human `entity` keyed `guid`: the AnimationLookup's clip for `handle` under what he holds, drawn from
     /// `rng`, bound to a sampler, with the bone table of his model; `None` when the lookup gives him none.
     fn action_clip(&mut self, ecs: &World, entity: Entity, guid: u32, handle: u32, rng: &mut mercs2_core::random::Lcg) -> Result<Option<ActionClip>, String>;
+    /// `0x43D200(clip)` for the human keyed `guid`: the animation asset of that name hash bound to a sampler at rate 1.0,
+    /// with the bone table of its model; `None` when there is no such asset.
+    fn asset_clip(&mut self, guid: u32, clip: u32) -> Result<Option<ActionClip>, String>;
     /// The `_HumanPhysics` record of `guid`'s template.
     fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String>;
     /// `guid` is a joined player's character (the Players relation `0xDF9BE0`).
@@ -2109,13 +2132,18 @@ fn action_input(
     let ragdoll_now = ragdoll == RAGDOLL_FULL && matches!(hsm.action, crate::gameplay::HUMAN_DIE | ACTION_DEAD | ACTION_KNOCKDOWN);
     let (mut clip, mut held, mut fade) = (None, None, None);
     let (mut placeholder, mut failed) = (false, None);
+    let mut driven = false;
+    let one_clip = |k: ActionClip| {
+        let (sampler, anim, bones) = k;
+        (crate::emote::ActionSource::Clip { sampler, anim }, bones)
+    };
     if transit && row.handle != HANDLE_NONE && !COMPOSITE_HANDLES.contains(&row.handle) {
         // A vehicle's action plays a clip of the vehicle's lookup, keyed by its `VehicleAnimationSet` and the rider's seat.
         if c.failed_action == Some(hsm.action) {
             failed = Some(String::new());
         } else if c.switches(&row, restart) {
             match world.rider_action_clip(ecs, entity, guid, row.handle, rng) {
-                Ok(Some(RiderClip::Clip(k))) => clip = Some(k),
+                Ok(Some(RiderClip::Clip(k))) => clip = Some(one_clip(k)),
                 Ok(Some(RiderClip::Placeholder)) => placeholder = true,
                 Ok(None) => failed = Some(format!("the clip of handle 0x{:08X} is not in the archive", row.handle)),
                 Err(e) => failed = Some(e),
@@ -2130,12 +2158,18 @@ fn action_input(
         failed = Some(format!("the row of action 0x{:08X} has no one-clip handle", hsm.action));
     } else if !ragdoll_now && c.switches(&row, restart) {
         if row.handle != HANDLE_NONE {
-            if COMPOSITE_HANDLES.contains(&row.handle) {
+            let emote = row.handle == mercs2_anim::graph::EMOTE_HANDLE;
+            if !emote && COMPOSITE_HANDLES.contains(&row.handle) {
                 held = Some(0x0068_ACF2);
             } else if row.action_mask != FULL_BODY && !matches!(c.node, Some(StanceNode::Soldier(_))) {
                 held = Some(0x0068_AF63);
             } else {
-                clip = world.action_clip(ecs, entity, guid, row.handle, rng)?;
+                clip = if emote {
+                    let skeleton = world.skeleton(guid)?;
+                    crate::emote::emote_source(world, ecs, entity, guid, params.as_deref().copied(), &skeleton, rng)?
+                } else {
+                    world.action_clip(ecs, entity, guid, row.handle, rng)?.map(one_clip)
+                };
                 if clip.is_none() {
                     held = Some(0x0074_3CE5);
                 }
@@ -2144,9 +2178,12 @@ fn action_input(
         if let Some(p) = params.as_mut().filter(|p| p.fade >= 0.0 && held.is_none()) {
             fade = Some(std::mem::replace(&mut p.fade, -1.0));
         }
+        if let Some(p) = params.as_mut().filter(|_| held.is_none()) {
+            driven = std::mem::take(&mut p.driven);
+        }
     }
     let skeleton = world.skeleton(guid)?;
-    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, ragdoll_now, skeleton, placeholder, failed }))
+    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, driven, held, start, ragdoll_now, skeleton, placeholder, failed }))
 }
 
 /// The player's physics-actor fields the move `0x428C70` writes and the soldier node reads (`0x73CC40`), as the port's
@@ -2265,6 +2302,13 @@ pub fn update_human_controllers(
         };
         let ControllerUpdate { dispatched, released, captures: _, mut unported, civ_update, posts, clip_events: action_events, ragdoll } = update;
         clip_events.extend(action_events);
+        // `0x736E60`, the graph's walk before this frame's pose pass: each composite samples once in it.
+        {
+            let c = &mut *c;
+            for a in c.action.as_mut().map(|(a, _)| a).into_iter().chain(c.old_actions.iter_mut()) {
+                a.clip.reset_evaluated();
+            }
+        }
         let mut stance_unported = Vec::new();
         // A stance on foot without a node (behind cover, lying): his action alone poses and moves him.
         let action_alone = c.node.is_none() && c.action.is_some() && hsm.stance != mercs2_formats::anim_select::STANCE_IN_VEHICLE;
@@ -2481,8 +2525,7 @@ fn controller_pose(
             };
         }
         if let Some(a) = action.as_mut().map(|(a, _)| a).into_iter().chain(old_actions.iter_mut()).find(|a| a.source == source) {
-            let anim = std::sync::Arc::clone(&a.anim);
-            let pose = a.sampler.evaluate(&reference, |t| Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect()))?;
+            let pose = a.clip.evaluate(&reference, |anim, t| anim.sample_local(t).iter().map(bone_pose_of_qs).collect())?;
             let fixed = a.srt.apply(&pose)?;
             if let Some(r) = root_motion {
                 (r.translation, r.rotation) = (a.srt.saved_translation, a.srt.saved_rotation); // 0x68A632 -> 0x427B20
@@ -2565,8 +2608,10 @@ pub const ATTACH_ROOT_BONE: u32 = 0x31DB_4F50;
 /// behind the body at the clip's end, and the body ends the clip on the seat). `None` for every other action, and for a skeleton
 /// without the bone.
 pub fn transit_pin(node: &ActionNode, sk: &CivSkeleton, action: u32) -> Result<Option<([f32; 3], [f32; 4])>, String> {
+    // a vehicle's action is always a one-clip source
+    let crate::emote::ActionSource::Clip { sampler: playing, anim } = &node.clip else { return Ok(None) };
     let at = if action == crate::riding::EVENT_ENTER_VEHICLE {
-        node.sampler.clip.as_ref().map_or(0.0, |c| c.duration)
+        playing.clip.as_ref().map_or(0.0, |c| c.duration)
     } else if action == crate::riding::EVENT_EXIT_VEHICLE {
         0.0
     } else {
@@ -2574,9 +2619,9 @@ pub fn transit_pin(node: &ActionNode, sk: &CivSkeleton, action: u32) -> Result<O
     };
     let Some(bone) = sk.bone_hashes.iter().position(|&h| h == ATTACH_ROOT_BONE) else { return Ok(None) };
     let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
-    let mut sampler = node.sampler.clone();
+    let mut sampler = playing.clone();
     sampler.time = at;
-    let pose = sampler.evaluate(&reference, |t| Ok(node.anim.sample_local(t).iter().map(bone_pose_of_qs).collect()))?;
+    let pose = sampler.evaluate(&reference, |t| Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect()))?;
     let fixed = node.srt.clone().apply(&pose)?;
     let mut skel = mercs2_anim::pose::HkaPose::from_local(sk.parents.clone(), &fixed)?;
     let b = skel.sync_model_space().get(bone).copied().ok_or_else(|| format!("Bone_Attach_Root is bone {bone} of a skeleton the pose does not cover"))?;
