@@ -1,0 +1,36 @@
+name: end layer event group, 0x6F9C90 (end_layer_event_group)
+function: 0x006f9c90
+convention: cdecl
+fpu_cw: 0x027F
+# Reads [0xDFBD77] client, [0xDFBD78] server, [0x1176164] the table, [0x17C0DD0] players, of each player object
+# +0x30 and +0x58. Stubbed: 0x6CDAF0 (answers the list in call order), 0x6BA2B0 (al = 0, ecx = the player).
+# Uninitialised stack words (entry esp 0x0F0F0000, `sub esp,0xC`): [esp] = 0x0F0EFFF4 the key, [esp+6] = 0x0F0EFFFA
+# the flags. Writes 0x117618B, 0x1176190, slot 901 (table + 0x5498) and +0x461 of a marked player.
+# The list: A, -, A, A, none, B, D, then A, A for the fifth and sixth players.
+stubs:
+  - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A3000, 0, 0x014A3000, 0x014A3000, 0, 0x014A3500, 0x014A3A00, 0x014A3000, 0x014A3000], at: 0x006CDAF0}
+  - {name: owe, convention: cdecl, args: [{name: i, reg: ecx}, {name: flag, reg: eax}], returns: 0, at: 0x006BA2B0}
+args:
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: count, kind: global, address: 0x017C0DD0, size: 4, fields: [{name: n, offset: 0, kind: int, default: 0, edges: none}]}
+  - {name: tbl, kind: global, address: 0x01176164, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014F9F48, edges: none}]}
+  - {name: key, kind: global, address: 0x0F0EFFF4, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, edges: none}]}
+  - {name: flags, kind: global, address: 0x0F0EFFFA, size: 2, fields: [{name: v, offset: 0, kind: u16, default: 0, edges: none}]}
+  - {name: group, kind: global, address: 0x0117618B, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 7, edges: none}]}
+  - {name: group_client, kind: global, address: 0x01176190, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 7, edges: none}]}
+  - {name: slot, kind: global, address: 0x014FF3E0, size: 0x18, fill: 0x21}
+  - {name: pa, kind: global, address: 0x014A3000, size: 0x464, fields: [{name: w30, offset: 0x30, kind: int, default: 0}, {name: b58, offset: 0x58, kind: u8, default: 1}, {name: mark, offset: 0x461, kind: u8, default: 0}]}
+  - {name: pb, kind: global, address: 0x014A3500, size: 0x464, fields: [{name: w30, offset: 0x30, kind: int, default: -1}, {name: b58, offset: 0x58, kind: u8, default: 1}, {name: mark, offset: 0x461, kind: u8, default: 0}]}
+  - {name: pd, kind: global, address: 0x014A3A00, size: 0x464, fields: [{name: w30, offset: 0x30, kind: int, default: 2}, {name: b58, offset: 0x58, kind: u8, default: 0}, {name: mark, offset: 0x461, kind: u8, default: 0}]}
+capture: ["mem:0x0117618B:1", "mem:0x01176190:1", "mem:0x014FF3E0:0x18", "mem:0x014A3461:1", "mem:0x014A3961:1", "mem:0x014A3E61:1", calls]
+cases:
+  - {}
+  - {key: {v: 0x12345678}, flags: {v: 0xFFFF}}
+  - {key: {v: -1}, flags: {v: 0xA5A4}}
+  - {server: {v: 0}, count: {n: 1}}
+  - {client: {v: 1}, count: {n: 6}}
+  - {count: {n: -1}}
+  - {count: {n: 1}}
+  - {count: {n: 6}, key: {v: 5}, flags: {v: 0x0004}}
+  - {count: {n: 6}, server: {v: 0}}
