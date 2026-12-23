@@ -251,12 +251,25 @@ fn in_seat_words_filters_and_arguments() {
         "register",
     )
     .expect("registers");
+    // A nil is no value: the later ones move down and the action is missing, so nothing is registered. A table vehicle
+    // is a filter of its guids.
+    sh.exec(
+        r#"
+        assert(Event.Create(Event.ObjectInSeat, { 0, nil, "d", "e" }, function() end) == nil, "nil vehicle")
+        assert(Event.Create(Event.ObjectInSeat, { nil, A, "d", "e" }, function() end) == nil, "nil occupant")
+        Event.CreatePersistent(Event.ObjectInSeat, { 0, { A, nil }, "c", "e" }, function() hits[#hits + 1] = { "list" } end)
+        "#,
+        "holes",
+    )
+    .expect("holes");
     let take = |who: u64, vehicle: u64, seat: &str, action: &str| {
         sh.exec("hits = {}", "clear").expect("clear");
         sh.fire_object_in_seat(who, vehicle, seat, action).expect("fires");
         sh.eval::<String>("local n = {} for _, h in ipairs(hits) do n[#n + 1] = h[1] end return table.concat(n, ' ')")
             .expect("names")
     };
+    assert_eq!(take(0x4000_000C, 0x4000_000A, "c", "e"), "list");
+    assert_eq!(take(0x4000_000C, 0x4000_000C, "c", "e"), "", "not in the list");
     assert_eq!(take(0x4000_000C, 0x4000_000B, "d", "e"), "filter");
     assert_eq!(take(0x4000_000C, 0x4000_000A, "d", "e"), "", "the vehicle is not in the filter; no prisoner label");
     assert_eq!(take(0x4000_000A, 0x4000_000C, "g", "e"), "exit", "\"exit\" holds `e`");
