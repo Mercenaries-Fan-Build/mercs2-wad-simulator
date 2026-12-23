@@ -1,12 +1,12 @@
 //! Built-ins of the exe's ActionScript library that sit beside [`crate::builtins`]: `Math.sqrt`,
-//! `Math.pow`, `Array.sort` with its option constants, and `updateAfterEvent`.
+//! `Math.pow`, `Array.sort` and `Array.sortOn` with their option constants, and `updateAfterEvent`.
 //!
 //! [`install`] adds them to the `Math` object, the `Array` constructor, the array prototype and the
 //! global object that [`crate::builtins::install`] made, so it runs after that.
 
 use std::sync::Once;
 
-use crate::avm::{to_number, Kind, Native, Player, Value};
+use crate::avm::{to_number, Kind, Native, Player, Text, Value};
 
 /// `Array.CASEINSENSITIVE` (the exe's table of option constants at `0xB93A18`).
 pub const CASE_INSENSITIVE: i32 = 1;
@@ -248,41 +248,39 @@ pub fn quick_sort<T>(items: &mut [T], mut less: impl FnMut(&T, &T) -> Result<boo
     }
 }
 
-/// `Array.sort` (`0x78CAA0`). The options are the first argument, a number. A copy of the array is
-/// sorted with [`compare`] and [`quick_sort`]; then
+/// The elements of `v`, when it is an array.
+fn elements(v: &Value) -> Option<Vec<Value>> {
+    match v {
+        Value::Object(o) => match &o.0.borrow().kind {
+            Kind::Array(items) => Some(items.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// How `sort` and `sortOn` end (`0x78CAA0` and `0x78CDE0` alike). A copy of the array is sorted by
+/// `order` with [`quick_sort`]; then
 ///
 /// * with [`UNIQUE_SORT`], two equal neighbours answer 0 and the array stays as it was;
 /// * with [`RETURN_INDEXED_ARRAY`], the sorted copy is the answer (values, not indices) and the
 ///   array stays as it was;
 /// * otherwise the array takes the sorted order and is the answer.
-///
-/// The form whose first argument is a compare function is not built: it logs, leaves the array and
-/// answers undefined.
-pub fn array_sort(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
-    let items = match this {
-        Value::Object(o) => match &o.0.borrow().kind {
-            Kind::Array(items) => items.clone(),
-            _ => return Err("an Array method on something else".into()),
-        },
-        _ => return Err("an Array method on something else".into()),
-    };
-    let options = match args.first() {
-        None => 0,
-        Some(Value::Object(o)) if matches!(o.0.borrow().kind, Kind::Script(_) | Kind::Native(_)) => {
-            static FUNCTION: Once = Once::new();
-            FUNCTION.call_once(|| println!("[unported] 0x0078b760 Array.sort with a compare function"));
-            return Ok(Value::Undefined);
-        }
-        Some(v) => truncate(to_number(v)),
-    };
-    let mut sorted = items;
-    if !quick_sort(&mut sorted, |a, b| Ok(compare(p, a, b, options)? < 0))? {
-        println!("[unported] 0x0078ee90 Array.sort left the array as it was: the comparison contradicts itself, and the exe's sort would leave the array");
+fn sort_and_answer(
+    p: &mut Player,
+    this: &Value,
+    mut sorted: Vec<Value>,
+    options: i32,
+    mut order: impl FnMut(&mut Player, &Value, &Value) -> Result<i32, String>,
+) -> Result<Value, String> {
+    if !quick_sort(&mut sorted, |a, b| Ok(order(p, a, b)? < 0))? {
+        static CONTRADICTION: Once = Once::new();
+        CONTRADICTION.call_once(|| println!("[unported] 0x0078ee90/0x0078f130 a sort left the array as it was: the comparison contradicts itself, and the exe's sort would leave the array"));
         return Ok(Value::Undefined);
     }
     if options & UNIQUE_SORT != 0 {
         for pair in sorted.windows(2) {
-            if compare(p, &pair[0], &pair[1], options)? == 0 {
+            if order(p, &pair[0], &pair[1])? == 0 {
                 return Ok(Value::Number(0.0));
             }
         }
@@ -296,13 +294,144 @@ pub fn array_sort(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value,
     Ok(this.clone())
 }
 
+/// `Array.sort` (`0x78CAA0`). The options are the first argument, a number. The elements are sorted
+/// with [`compare`]; [`UNIQUE_SORT`] and [`RETURN_INDEXED_ARRAY`] act as in [`array_sort_on`].
+///
+/// The form whose first argument is a compare function is not built: it logs, leaves the array and
+/// answers undefined.
+pub fn array_sort(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    let Some(items) = elements(this) else { return Err("an Array method on something else".into()) };
+    let options = match args.first() {
+        None => 0,
+        Some(Value::Object(o)) if matches!(o.0.borrow().kind, Kind::Script(_) | Kind::Native(_)) => {
+            static FUNCTION: Once = Once::new();
+            FUNCTION.call_once(|| println!("[unported] 0x0078b760 Array.sort with a compare function"));
+            return Ok(Value::Undefined);
+        }
+        Some(v) => truncate(to_number(v)),
+    };
+    sort_and_answer(p, this, items, options, |p, a, b| compare(p, a, b, options))
+}
+
+/// The member `name` of an array element, as `sortOn`'s comparison asks an object for it: `None`
+/// when the element has no such member, and when it is not an object at all.
+///
+/// An array answers every name made of digits (`0x78DB90`, `atoi` through `0x78DA40`), past its end
+/// with undefined, and `length` with its size. Any other object answers what it or its prototype
+/// chain holds (`0x7862C0`).
+fn member(element: &Value, name: &str) -> Option<Value> {
+    let Value::Object(o) = element else { return None };
+    if let Kind::Array(items) = &o.0.borrow().kind {
+        if name.bytes().all(|c| c.is_ascii_digit()) {
+            // `atoi` of no characters is 0; more digits than fit are past any end.
+            let index = if name.is_empty() { Some(0) } else { name.parse::<usize>().ok() };
+            return Some(index.and_then(|i| items.get(i).cloned()).unwrap_or(Value::Undefined));
+        }
+        if name == "length" {
+            return Some(Value::Number(items.len() as f64));
+        }
+    }
+    if name == "__proto__" {
+        return Some(o.0.borrow().proto.clone().map_or(Value::Undefined, Value::Object));
+    }
+    o.get(name)
+}
+
+/// The loop of `sortOn`'s comparison (`0x78BBA0`): the fields in the order given, until one tells
+/// the two elements apart. `ask(0, name)` asks the first element for a member and `ask(1, name)`
+/// the second; a field the first lacks is not asked of the second, and a field either lacks is
+/// passed over, so elements that differ in no field both have are equal. `order` compares the two
+/// members under the field's options.
+#[doc(hidden)]
+pub fn first_difference<T>(
+    fields: &[(Text, i32)],
+    mut ask: impl FnMut(usize, &str) -> Option<T>,
+    mut order: impl FnMut(&T, &T, i32) -> Result<i32, String>,
+) -> Result<i32, String> {
+    for (name, options) in fields {
+        let Some(a) = ask(0, name) else { continue };
+        let Some(b) = ask(1, name) else { continue };
+        let answer = order(&a, &b, *options)?;
+        if answer != 0 {
+            return Ok(answer);
+        }
+    }
+    Ok(0)
+}
+
+/// The comparison of `sortOn` (`0x78BBA0`): [`first_difference`] of the two elements' members, each
+/// compared by [`compare`]. An element that is not an object has no member, so every field is passed
+/// over.
+#[doc(hidden)]
+pub fn compare_on(p: &mut Player, x: &Value, y: &Value, fields: &[(Text, i32)]) -> Result<i32, String> {
+    first_difference(fields, |side, name| member([x, y][side], name), |a, b, options| compare(p, a, b, options))
+}
+
+/// What `sortOn`'s arguments ask for: each field name with its options, and the one options number
+/// for the whole call (0 when the second argument is an array or absent).
+///
+/// The first argument is one field name, or an array of names. The second is one options number for
+/// every field, or an array that gives the options of the field at the same place: a field past its
+/// end has none, and what it holds past the last name is not read.
+#[doc(hidden)]
+pub fn sort_on_arguments(p: &mut Player, first: &Value, second: Option<&Value>) -> Result<(Vec<(Text, i32)>, i32), String> {
+    let names = elements(first).unwrap_or_else(|| vec![first.clone()]);
+    let mut fields = Vec::with_capacity(names.len());
+    for name in &names {
+        fields.push((p.to_text(name)?, 0));
+    }
+    let mut whole = 0;
+    if let Some(second) = second {
+        match elements(second) {
+            Some(each) => {
+                for (field, options) in fields.iter_mut().zip(&each) {
+                    field.1 = truncate(to_number(options));
+                }
+            }
+            None => {
+                whole = truncate(to_number(second));
+                for field in &mut fields {
+                    field.1 = whole;
+                }
+            }
+        }
+    }
+    Ok((fields, whole))
+}
+
+/// `Array.prototype.sortOn` (`0x78CDE0`), its arguments read by [`sort_on_arguments`].
+///
+/// [`UNIQUE_SORT`] and [`RETURN_INDEXED_ARRAY`] count only in the one number for the whole call
+/// (`0x78D0E1` is the only write of the word `0x78D1E4` and `0x78D218` test), never inside an array
+/// of options. With no argument the answer is undefined and the array stays as it was.
+///
+/// The elements are sorted with [`compare_on`]. The exe's sort (`0x78F130`) is the algorithm of
+/// [`quick_sort`].
+///
+/// An element that is a movie clip or a text field is not built: it logs, leaves the array and
+/// answers undefined.
+pub fn array_sort_on(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    let Some(items) = elements(this) else { return Err("an Array method on something else".into()) };
+    let Some(first) = args.first() else { return Ok(Value::Undefined) };
+    let (fields, whole) = sort_on_arguments(p, first, args.get(1))?;
+    if items.iter().any(|v| matches!(v, Value::Clip(_) | Value::Field(..))) {
+        static CHARACTER: Once = Once::new();
+        CHARACTER.call_once(|| println!("[unported] 0x0078bba0 Array.sortOn of movie clips or text fields"));
+        return Ok(Value::Undefined);
+    }
+    sort_and_answer(p, this, items, whole, |p, a, b| compare_on(p, a, b, &fields))
+}
+
 /// Add this module's built-ins to what [`crate::builtins::install`] made: `Math.sqrt` and
-/// `Math.pow` (the table `0x7649F0` installs), `Array.prototype.sort` (`0x78E310`) with the option
-/// constants on `Array` (`0x78E260`), and `updateAfterEvent` (`0x7677F0`).
+/// `Math.pow` (the table `0x7649F0` installs), `Array.prototype.sort` and `sortOn` (`0x78E310`) with
+/// the option constants on `Array` (`0x78E260`), and `updateAfterEvent` (`0x7677F0`). `sortOn`
+/// takes the place of the one [`crate::builtins::install`] put on the array prototype.
 pub fn install(p: &mut Player) {
     let array_proto = p.protos()[2].clone();
     let sort = p.native(array_sort);
     array_proto.set("sort", sort);
+    let sort_on = p.native(array_sort_on);
+    array_proto.set("sortOn", sort_on);
     let after = p.native(update_after_event);
     p.global.set("updateAfterEvent", after);
     let (Some(Value::Object(math)), Some(Value::Object(array))) = (p.global.get("Math"), p.global.get("Array")) else {
