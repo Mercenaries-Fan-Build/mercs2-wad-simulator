@@ -1,0 +1,20 @@
+# 0x005F8390 with the label predicate 0x005F8C90 saying no (see 005f8390.yaml).
+function: 0x005f8390
+name: fn_005f8390_no
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: player_slot, at: 0x00648d80, convention: stdcall, args: [{name: guid}], returns: -1}
+  - {name: labels, at: 0x005f8c90, convention: stdcall, args: [{name: filter}], returns: 0}
+args:
+  - {name: obj, kind: this, reg: eax, size: 36, fields: [{name: arr, offset: 0, kind: ptr, to: arr}, {name: mask, offset: 4, kind: int, default: 0}, {name: expr, offset: 8, kind: int, default: 0}, {name: count, offset: 0x1E, kind: u8, default: 0}, {name: tokens, offset: 0x1F, kind: u8, default: 0}, {name: flag, offset: 0x22, kind: u8, default: 0}]}
+  - {name: guid, kind: int, reg: esi, default: 10}
+  - {name: arr, kind: heap, size: 16, fields: [{name: a0, offset: 0, kind: int, default: 10}, {name: a1, offset: 4, kind: int, default: 11}]}
+capture: [eax, calls]
+cases:
+  - {obj: {count: 2, mask: 3}, guid: 10}
+  - {obj: {count: 2, mask: 3, tokens: 0x21, expr: 0x1000}, guid: 10}
+  - {obj: {count: 2, mask: 3, tokens: 0x21, expr: 0x1000}, guid: 12}
+  - {obj: {count: 0, tokens: 0x21, expr: 0x1000}, guid: 10}
+  - {obj: {count: 0, flag: 1, expr: 0x1000}, guid: 10}
+  - {obj: {count: 0}, guid: 10}
