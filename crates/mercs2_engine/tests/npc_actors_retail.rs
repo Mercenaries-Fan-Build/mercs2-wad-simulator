@@ -1886,6 +1886,9 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
     fn action_clip(&mut self, ecs: &mercs2_core::World, entity: mercs2_core::Entity, guid: u32, handle: u32, rng: &mut mercs2_core::random::Lcg) -> Result<Option<mercs2_engine::spawn::ActionClip>, String> {
         self.sw.action_clip(ecs, entity, guid, handle, rng)
     }
+    fn asset_clip(&mut self, guid: u32, clip: u32) -> Result<Option<mercs2_engine::spawn::ActionClip>, String> {
+        self.sw.asset_clip(guid, clip)
+    }
     fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String> {
         self.sw.human_physics(guid)
     }
@@ -2799,4 +2802,273 @@ fn a_face_anim_moves_the_drawn_jaw_through_the_per_frame_pass_until_its_set_is_u
     assert_eq!(faces.current(u64::from(hero)), "", "the unbind stops the player");
     let after = frame();
     assert!(off(&after, &rest) < STILL, "back on the head: off by {}", off(&after, &rest));
+}
+
+/// Someone who asks for no emote is posed bit for bit as before the composite action sources: the hero through idle, a
+/// `StaggerShort` (a one-clip action over the stance node, faded in with the pose snapshot under it) and back to idle, every
+/// frame's skin palette hashed. The number is the one the same run gave without the composite wiring.
+#[test]
+fn a_person_without_an_emote_is_posed_as_before() {
+    use std::{cell::RefCell, rc::Rc};
+    const MATTIAS: u32 = 0x8000_0003;
+    const DT: f32 = 1.0 / 30.0;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let ops = sw.take_human_ops();
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+    let e = guids.borrow().entity_of(hero).expect("bound");
+    give_palette(&ecs, e);
+
+    // the headless spawn makes no Transform, which the ActionTable driver reads
+    ecs.borrow_mut().insert_one(e, mercs2_core::Transform::IDENTITY).expect("the hero");
+    let mut rng = mercs2_core::random::Lcg::game();
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    let mut frames = |n: usize, action: u32| {
+        ecs.borrow().get::<&mut mercs2_core::HumanState>(e).expect("idx42's HumanStateMachine").action = action;
+        for _ in 0..n {
+            mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, DT, &mut rng, &mut PassReads { sw: &mut sw, guids: &guids, player: None })
+                .unwrap_or_else(|e| panic!("{e}"));
+            let w = ecs.borrow();
+            let skin = w.get::<&mercs2_core::SkinPalette>(e).expect("the palette");
+            assert!(!skin.mats.is_empty(), "the pass writes the palette");
+            for v in skin.mats.iter().flatten().flatten() {
+                hash = (hash ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01B3);
+            }
+        }
+    };
+    frames(10, mercs2_formats::anim_select::ACTION_IDLE);
+    // the DamageDirection of a hit from the front (`stagger_direction`)
+    let front = mercs2_engine::spawn::AnimationParams { damage_direction: mercs2_engine::spawn::stagger_direction(0.0, [0.0, 0.0, -1.0]).0, ..Default::default() };
+    ecs.borrow_mut().insert_one(e, front).expect("the hero's RuntimeAnimationParams");
+    frames(30, mercs2_engine::spawn::STAGGER_SHORT);
+    let clip_played = ecs.borrow().get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap().action.is_some();
+    assert!(clip_played, "the stagger's clip is on the top blend");
+    frames(10, mercs2_formats::anim_select::ACTION_IDLE);
+    assert_eq!(hash, 0xBAF6_7337_C3F3_C506, "the palette of every frame");
+}
+
+/// The shipped `Human.PlayRawAnimation` calls through the real path on the hero: `0x5BD450` ([`mercs2_engine::emote`]) writes
+/// his `RuntimeAnimationParams` and posts `EmoteFullBody`, the HumanStateMachine takes it from the ring (`0x4F90C0`), and the
+/// controller pass builds the composite of handle `0x7EB27FFB` over the named clip. `mrxbriefing`'s looping idle keeps
+/// moving and never completes; a second call restarts it on another clip; `oilcon021`'s laugh posts `Complete` at its end
+/// and the machine leaves the action. A message with the animation's name as the action does not move the machine.
+#[test]
+fn a_shipped_raw_animation_plays_on_a_person() {
+    use mercs2_engine::emote::{human_emote, ActionSource, EmoteCall, ACTION_EMOTE, ACTION_EMOTE_FULL_BODY};
+    use mercs2_formats::hash::pandemic_hash_m2;
+    use std::{cell::RefCell, rc::Rc};
+    const MATTIAS: u32 = 0x8000_0003;
+    const DT: f32 = 1.0 / 30.0;
+    const UPRIGHT: u32 = 0x12C0_7B18;
+    let idle_clip = pandemic_hash_m2("player_mattias_job_briefing_idle_fb");
+    let laugh = pandemic_hash_m2("all_aisoldiermale_bare_upright_laugh_fb");
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let ops = sw.take_human_ops();
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+    let e = guids.borrow().entity_of(hero).expect("bound");
+    give_palette(&ecs, e);
+    ecs.borrow_mut().insert_one(e, mercs2_core::Transform::IDENTITY).expect("the hero");
+
+    let row = |action: u32| sw.action_row(&mercs2_formats::anim_select::ActionKey { stance: UPRIGHT, action, ..Default::default() });
+    for action in [ACTION_EMOTE, ACTION_EMOTE_FULL_BODY] {
+        assert_eq!(row(action).expect("the Upright row").handle, mercs2_anim::graph::EMOTE_HANDLE, "action 0x{action:08X}");
+    }
+    // a name of the AnimationLookup: the handle of the StaggerShort row for a hit from the front
+    let lookup_name = {
+        let damage_direction = mercs2_engine::spawn::stagger_direction(0.0, [0.0, 0.0, -1.0]).0;
+        let key = mercs2_formats::anim_select::ActionKey { stance: UPRIGHT, action: mercs2_engine::spawn::STAGGER_SHORT, damage_direction, ..Default::default() };
+        sw.action_row(&key).expect("the StaggerShort row").handle
+    };
+
+    struct Frame {
+        palette: Vec<u32>,
+        complete: bool,
+        /// The composite's clip and sampler time, when it is the action's source.
+        emote: Option<(u32, f32)>,
+    }
+    let mut rng = mercs2_core::random::Lcg::game();
+    // One frame: the machine's reader over the ring, the controller pass, and its posts into the ring.
+    let mut frame = |game: &mut mercs2_engine::havok::HavokGame| {
+        {
+            let g = guids.borrow();
+            let mercs2_engine::havok::HavokGame { ai_ring, transition_queue, .. } = game;
+            mercs2_engine::spawn::hsm_ring_reader(&mut ecs.borrow_mut(), ai_ring, transition_queue, &|k| g.entity_of(k)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, DT, &mut rng, &mut PassReads { sw: &mut sw, guids: &guids, player: None })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut complete = false;
+        for m in passes.iter().flat_map(|p| &p.posts) {
+            complete |= m[1] == mercs2_engine::spawn::EVENT_COMPLETE;
+            assert!(game.ai_ring.post(*m), "the ring takes {m:08X?}");
+        }
+        let w = ecs.borrow();
+        let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
+        let emote = c.action.as_ref().and_then(|(a, _)| match &a.clip {
+            ActionSource::Emote { node, .. } => node.child.as_ref().map(|k| (k.sampler.clip.as_ref().map_or(0, |c| c.hash), k.sampler.time)),
+            ActionSource::Clip { .. } => None,
+        });
+        let palette = w.get::<&mercs2_core::SkinPalette>(e).expect("the palette").mats.iter().flatten().flatten().map(|v| v.to_bits()).collect();
+        Frame { palette, complete, emote }
+    };
+    let action_of = || ecs.borrow().get::<&mercs2_core::HumanState>(e).unwrap().action;
+    let call = |game: &mut mercs2_engine::havok::HavokGame, call: EmoteCall| {
+        let m = human_emote(&mut ecs.borrow_mut(), hero, &call).expect("the hero has a HumanStateMachine");
+        assert_eq!(m, [hero, ACTION_EMOTE_FULL_BODY, 0]);
+        assert!(game.ai_ring.post(m), "the ring");
+    };
+
+    for _ in 0..10 {
+        assert!(frame(&mut game).emote.is_none(), "idle has no composite");
+    }
+    // the message `Human.DoAction` of the animation's name would post: the machine has no such action
+    let before = action_of();
+    assert!(game.ai_ring.post([hero, idle_clip, 0]), "the ring");
+    let f = frame(&mut game);
+    assert!(f.emote.is_none() && action_of() == before, "an animation's name is no action: 0x{:08X}", action_of());
+
+    // `mrxbriefing` `_PlayIdleBodyAnim`: (guid, name, true, true, 0.5, false, true)
+    call(&mut game, EmoteCall { looping: true, blend: 0.5, ..EmoteCall::raw_animation(idle_clip) });
+    let first = frame(&mut game);
+    assert_eq!(action_of(), ACTION_EMOTE_FULL_BODY, "the machine takes the action");
+    assert_eq!(first.emote.map(|(clip, _)| clip), Some(idle_clip), "the named clip plays");
+    let playing: Vec<Frame> = (0..400).map(|_| frame(&mut game)).collect();
+    assert!(playing.iter().all(|f| !f.complete && f.emote.is_some_and(|(clip, _)| clip == idle_clip)), "a looping node never completes");
+    let times: Vec<f32> = playing.iter().filter_map(|f| f.emote.map(|(_, t)| t)).collect();
+    assert!(times.windows(2).any(|w| w[1] < w[0]), "the clip has looped");
+    assert!(playing[30..90].windows(2).all(|w| w[0].palette != w[1].palette), "the pose is sampled again every frame");
+
+    // `oilcon021`: (guid, name, false, false, 0, false), over the idle that is playing: the restart flag switches the row
+    call(&mut game, EmoteCall { keep_blend: false, blend: 0.0, ..EmoteCall::raw_animation(laugh) });
+    let first = frame(&mut game);
+    assert_eq!(first.emote.map(|(clip, _)| clip), Some(laugh), "the second call's clip");
+    let mut completed = None;
+    for i in 1..600 {
+        let f = frame(&mut game);
+        if f.complete {
+            completed = Some(i);
+            break;
+        }
+        assert!(f.palette != first.palette, "frame {i}: the pose has left the first one");
+    }
+    let completed = completed.expect("a clip that does not loop completes");
+    frame(&mut game);
+    assert_ne!(action_of(), ACTION_EMOTE_FULL_BODY, "`Complete` takes the machine out of the action");
+    let after = frame(&mut game);
+    assert!(after.emote.is_none(), "the composite is off the action's track");
+    println!("[emote] idle looped over {} frames; the laugh completed after {completed} frames; then action 0x{:08X}", times.len(), action_of());
+
+    // `Human.Emote(guid, name)`: the upper-body action, the name drawn from the AnimationLookup, over the split with the
+    // stance node
+    let m = human_emote(&mut ecs.borrow_mut(), hero, &EmoteCall::emote(lookup_name)).expect("the hero");
+    assert_eq!(m, [hero, ACTION_EMOTE, 0]);
+    assert!(game.ai_ring.post(m), "the ring");
+    let first = frame(&mut game);
+    assert_eq!(action_of(), ACTION_EMOTE, "the machine takes the action");
+    assert!(first.emote.is_some_and(|(clip, _)| clip != lookup_name), "a clip the lookup drew: {:?}", first.emote);
+    let next = frame(&mut game);
+    assert!(next.palette != first.palette, "and it moves");
+
+    // `mrxbriefing` `_PlayOneShotBodyAnim`: (guid, name, false, false, -1, true, true): the gesture is driven (`+0x24`),
+    // so the clip's root moves the body though the `EmoteFullBody` row does not say driven; the idle call does not
+    let root = || ecs.borrow().get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap().root_motion;
+    let gesture = pandemic_hash_m2("player_mattias_job_briefing_yes_fb");
+    for _ in 0..40 {
+        frame(&mut game);
+    }
+    call(&mut game, EmoteCall { looping: true, ..EmoteCall::raw_animation(idle_clip) });
+    let idle = frame(&mut game);
+    assert_eq!(idle.emote.map(|(clip, _)| clip), Some(idle_clip));
+    assert!(root().is_none(), "the idle is not driven");
+    call(&mut game, EmoteCall { keep_blend: false, driven: true, ..EmoteCall::raw_animation(gesture) });
+    let first = frame(&mut game);
+    assert_eq!(first.emote.map(|(clip, _)| clip), Some(gesture));
+    assert!(root().is_some(), "the gesture is driven");
+
+    // no HumanStateMachine, no row and no message
+    assert!(human_emote(&mut ecs.borrow_mut(), hero + 1, &EmoteCall::raw_animation(laugh)).is_none());
+}
+
+/// `oilcon021`'s laugh, `(guid, name, false, false, 0, false)`, on the kind of person its scene plays it on: a soldier
+/// who is not a player takes the action and the named clip moves him.
+#[test]
+fn a_shipped_raw_animation_plays_on_a_soldier() {
+    use mercs2_engine::emote::{human_emote, EmoteCall};
+    use std::{cell::RefCell, rc::Rc};
+    const DT: f32 = 1.0 / 30.0;
+    let laugh = mercs2_formats::hash::pandemic_hash_m2("all_aisoldiermale_bare_upright_laugh_fb");
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let soldier = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let ops = sw.take_human_ops();
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    drain(&ecs, &mut game, ops, &mut wired(&mut sw));
+    let e = guids.borrow().entity_of(soldier).expect("bound");
+    give_palette(&ecs, e);
+    // the headless spawn makes no Transform, which the ActionTable driver reads
+    if ecs.borrow().get::<&mercs2_core::Transform>(e).is_err() {
+        ecs.borrow_mut().insert_one(e, mercs2_core::Transform::IDENTITY).expect("the soldier");
+    }
+    let mut rng = mercs2_core::random::Lcg::game();
+    let mut pass = |game: &mut mercs2_engine::havok::HavokGame| {
+        {
+            let g = guids.borrow();
+            let mercs2_engine::havok::HavokGame { ai_ring, transition_queue, .. } = game;
+            mercs2_engine::spawn::hsm_ring_reader(&mut ecs.borrow_mut(), ai_ring, transition_queue, &|k| g.entity_of(k)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, DT, &mut rng, &mut PassReads { sw: &mut sw, guids: &guids, player: None })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let w = ecs.borrow();
+        let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
+        let clip = c.action.as_ref().and_then(|(a, _)| a.clip.clip().map(|k| k.hash));
+        let palette: Vec<u32> = w.get::<&mercs2_core::SkinPalette>(e).expect("the palette").mats.iter().flatten().flatten().map(|v| v.to_bits()).collect();
+        (clip, palette)
+    };
+    for _ in 0..10 {
+        pass(&mut game);
+    }
+    let m = human_emote(&mut ecs.borrow_mut(), soldier, &EmoteCall { keep_blend: false, blend: 0.0, ..EmoteCall::raw_animation(laugh) }).expect("the soldier has a HumanStateMachine");
+    assert!(game.ai_ring.post(m), "the ring");
+    let first = pass(&mut game);
+    assert_eq!(first.0, Some(laugh), "the soldier plays the laugh");
+    let later: Vec<_> = (0..10).map(|_| pass(&mut game)).collect();
+    assert!(later.iter().all(|f| f.0 == Some(laugh) && f.1 != first.1), "and moves");
 }
