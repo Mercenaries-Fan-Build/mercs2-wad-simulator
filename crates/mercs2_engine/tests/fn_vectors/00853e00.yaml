@@ -21,8 +21,8 @@ poke:
 args:
   - {name: head, kind: global, address: 0x00ff46d8, size: 2, fields: [{name: h, offset: 0, kind: u16, default: 7}]}
   - {name: buffer, kind: global, address: 0x00ff464c, size: 4, fields: [{name: b, offset: 0, kind: int, default: 0, min: 0, max: 1}]}
-  - {name: guard, kind: global, address: 0x0198dc4c, size: 4, fields: [{name: g, offset: 0, kind: int, default: 0, min: 0, max: 0}]}
-  - {name: block, kind: global, address: 0x0198dc50, size: 0x2f0, fields: [{name: pack, offset: 0x38, kind: int, default: 0, min: 0, max: 0, edges: bounded}]}
+  - {name: guard, kind: global, address: 0x0198dc4c, size: 4, fields: [{name: g, offset: 0, kind: int, default: 0, min: 0, max: 1, edges: bounded}]}
+  - {name: block, kind: global, address: 0x0198dc50, size: 0x2f0, fields: [{name: pack, offset: 0x38, kind: int, default: 0, min: 0, max: 0, edges: bounded}, {name: w40, offset: 0x40, kind: int, default: 0}, {name: w1c0, offset: 0x1c0, kind: int, default: 0}, {name: w2c0, offset: 0x2c0, kind: int, default: 0}, {name: cls, offset: 0x2e0, kind: int, default: 0}]}
   - {name: empty_point, kind: global, address: 0x0144ca50, size: 0x30}
   - {name: empty_spot, kind: global, address: 0x0144cca0, size: 0x40}
   - {name: ring0, kind: global, address: 0x01815fe0, size: 0x560}
@@ -34,6 +34,6 @@ cases:
   - {buffer: {b: 2}}
   - {buffer: {b: -1}}
   # a later frame: the block stands (guard bit set, byte +0x38 clear) and its stored packet is copied
-  - {buffer: {b: 0}, guard: {g: 1}}
-  - {buffer: {b: 1}, guard: {g: 1}}
+  - {buffer: {b: 0}, guard: {g: 1}, block: {w40: 0x3f800000, w1c0: 0x40000000, w2c0: 1, cls: 3}}
+  - {buffer: {b: 1}, guard: {g: 1}, block: {w40: 0x40400000, w1c0: 0x40800000, w2c0: 1, cls: 2}}
 generate: {seed: 18, count: 8, edges: false}
