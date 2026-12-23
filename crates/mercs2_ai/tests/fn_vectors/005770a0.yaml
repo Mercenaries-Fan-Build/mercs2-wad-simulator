@@ -1,0 +1,170 @@
+# 0x5770A0 mind::weigh_deed: stack: outer, by, whom, kind, weight; ret 0x14; al.
+# 0x56E830, 0x412850 (on the table outer+0x17F0 names: the port's bands), 0x577060, 0x575B40, 0x5441A0, 0x588B90, 0x56E260,
+#   0x591950 (manager [0x1175E54]) and 0x56B1E0 run as the exe has them.
+# Poked over: 0x8242B0 (-1: the entry of by is the pointer at outer+0x824), 0x5857E0 (answers [0x17CB100]), 0x56EDE0
+#   ([0x17CB104]: the entry of whom), 0x58C5D0 ([0x17CB108]), 0x5880D0 (xmm0 = [0x17CB10C], ret 8), 0x588350 ([0x17CB110]),
+#   0x56A540 (keeps esi, xmm0, the code at [0x17CB000..], counts at [0x17CB00C]; ret 8). Stubbed: 0x56DDF0.
+# Cases: nobody; by unknown; kind 2 liked or not; weight under 0.1, NaN; a factor; against own and second, same side and
+#   other; bit 7 of +0x17DC; whom known or not, with a record or not; one side; a thing held or empty, kind 1 or not; the
+#   bands; a person or not; each kind 0 to 6; a side with a rate; counted above 0.01.
+name: fn_005770a0_weigh_deed
+function: 0x005770a0
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+max_steps: 20000
+poke:
+  - {address: 0x008242B0, bytes: "83c8ffc3"}
+  - {address: 0x005857E0, bytes: "a100b17c01c3"}
+  - {address: 0x0056EDE0, bytes: "a104b17c01c3"}
+  - {address: 0x0058C5D0, bytes: "a108b17c01c3"}
+  - {address: 0x005880D0, bytes: "f30f10050cb17c01c20800"}
+  - {address: 0x00588350, bytes: "a110b17c01c3"}
+  - {address: 0x0056A540, bytes: "893500b07c01f30f110504b07c018b442408a308b07c01ff050cb07c01c20800"}
+  - {address: 0x02460450, bytes: "01000000"}
+  - {address: 0x02460724, bytes: "1e000000"}
+stubs:
+  - {name: told, convention: stdcall, args: [{name: who, bytes: 4}], returns: 0, at: 0x0056DDF0}
+args:
+  - name: agent
+    kind: in
+    size: 0x1800
+    fields:
+      - {name: own, offset: 0x008, kind: int, default: 0x900, edges: none}
+      - {name: entry, offset: 0x824, kind: ptr, to: doer}
+      - {name: c6c, offset: 0xC6C, kind: u8, default: 0}
+      - {name: second, offset: 0xFF4, kind: int, default: 0x901, edges: none}
+      - {name: b17dc, offset: 0x17DC, kind: int, default: 0}
+      - {name: side, offset: 0x17E0, kind: int, default: 7}
+      - {name: bands, offset: 0x17F0, kind: ptr, to: table}
+  - {name: by, kind: int, default: 0x202, edges: none}
+  - {name: whom, kind: int, default: 0x201, edges: none}
+  - {name: kind, kind: int, default: 1, min: 0, max: 7, edges: bounded}
+  - {name: weight, kind: f32, min: -2, max: 2, default: 1}
+  - name: doer
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: flags2, offset: 0x04, kind: int, default: 0x40}
+      - {name: id, offset: 0x40, kind: int, default: 0x202, edges: none}
+      - {name: a8, offset: 0xA8, kind: int, default: 9, edges: none}
+      - {name: e4, offset: 0xE4, kind: f32, default: -10}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: victim
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 2}
+      - {name: source, offset: 0x48, kind: int, default: 0}
+      - {name: a8, offset: 0xA8, kind: int, default: 7, edges: none}
+      - {name: b0, offset: 0xB0, kind: int, default: 0x77}
+      - {name: e4, offset: 0xE4, kind: f32, default: 50}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: rec
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 2}
+      - {name: source, offset: 0x48, kind: int, default: 0}
+  - {name: row, kind: heap, size: 4, fields: [{name: f, offset: 0, kind: f32, default: 0.5}]}
+  - name: table
+    kind: heap
+    size: 0x3B0
+    fields:
+      - {name: l0, offset: 0x320, kind: f32, default: -100, edges: none}
+      - {name: l1, offset: 0x324, kind: f32, default: -33, edges: none}
+      - {name: l2, offset: 0x328, kind: f32, default: 0, edges: none}
+      - {name: l3, offset: 0x32C, kind: f32, default: 33, edges: none}
+      - {name: l4, offset: 0x330, kind: f32, default: 100.1, edges: none}
+      - {name: f0, offset: 0x360, kind: int, default: 7, edges: none}
+      - {name: f1, offset: 0x364, kind: int, default: 4, edges: none}
+      - {name: f2, offset: 0x368, kind: int, default: 0x28, edges: none}
+      - {name: f3, offset: 0x36C, kind: int, default: 0x38, edges: none}
+      - {name: n, offset: 0x3A0, kind: int, default: 5, edges: none}
+  - name: answers
+    kind: global
+    address: 0x017CB100
+    size: 0x14
+    fields:
+      - {name: row, offset: 0, kind: ptr, to: row}
+      - {name: victim, offset: 4, kind: ptr, to: victim}
+      - {name: rec, offset: 8, kind: ptr, to: rec}
+      - {name: feels, offset: 12, kind: f32, default: 50}
+      - {name: side, offset: 16, kind: int, default: 7, edges: none}
+  - {name: log, kind: global, address: 0x017CB000, size: 0x10, fields: [{name: n, offset: 0xC, kind: int, default: 0, edges: none, min: 0, max: 0}]}
+  - name: rates
+    kind: global
+    address: 0x017A4898
+    size: 0x40
+    fields:
+      - {name: s0, offset: 0x00, kind: int, default: 0, edges: none}
+      - {name: r0, offset: 0x04, kind: f32, default: 3}
+      - {name: s1, offset: 0x08, kind: int, default: 7, edges: none}
+      - {name: r1, offset: 0x0C, kind: f32, default: 0.25}
+      - {name: s2, offset: 0x10, kind: int, default: 7, edges: none}
+      - {name: r2, offset: 0x14, kind: f32, default: 2}
+  - name: mgr
+    kind: heap
+    size: 0x4C0
+    fields:
+      - {name: a0, offset: 0x414, kind: int, default: 0x202, edges: none}
+      - {name: af, offset: 0x464, kind: int, default: 0, edges: none, min: 0, max: 1}
+      - {name: n, offset: 0x4BC, kind: int, default: 1, edges: none, min: 0, max: 1}
+  - {name: slot, kind: global, address: 0x01175E54, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+  - {name: quiet, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0, edges: none}]}
+capture: [calls, eax, "out:doer", "out:victim", "mem:0x017CB000:0x10"]
+cases:
+  - {}
+  - {by: 0}
+  - {whom: 0}
+  - {agent: {entry: 0}}
+  - {kind: 2, doer: {e4: 10}}
+  - {kind: 2, doer: {e4: -10}}
+  - {kind: 2, doer: {e4: 50}}
+  - {weight: 0.05}
+  - {weight: -1}
+  - {weight: "nan"}
+  - {answers: {row: 0}}
+  - {answers: {row: 0}, weight: "nan"}
+  - {row: {f: 0}}
+  - {row: {f: -1}}
+  - {whom: 0x900}
+  - {whom: 0x901}
+  - {whom: 0x900, doer: {a8: 7}}
+  - {whom: 0x900, agent: {c6c: 1}}
+  - {whom: 0x900, agent: {b17dc: 0x80}}
+  - {whom: 0x900, kind: 0}
+  - {whom: 0x900, kind: 2}
+  - {whom: 0x900, kind: 4}
+  - {whom: 0x900, kind: 5}
+  - {whom: 0x900, kind: -1}
+  - {whom: 0x900, mgr: {af: 1}}
+  - {whom: 0x900, doer: {flags2: 0}}
+  - {doer: {a8: 7}}
+  - {answers: {victim: 0}}
+  - {answers: {victim: 0, rec: 0}}
+  - {answers: {victim: 0}, rec: {flags: 3}}
+  - {answers: {victim: 0, feels: -50, row: 0}, rec: {flags: 4}}
+  - {answers: {row: 0}, victim: {flags: 4}}
+  - {answers: {row: 0}, victim: {flags: 0xC}, kind: 0}
+  - {answers: {row: 0}, victim: {flags: 0xC, source: 0x33}, kind: 0}
+  - {answers: {row: 0}, victim: {flags: 5}, kind: 0}
+  - {victim: {flags: 4}, kind: 0}
+  - {victim: {e4: -10}}
+  - {victim: {e4: -50}}
+  - {victim: {e4: 10}}
+  - {victim: {e4: "nan"}}
+  - {victim: {e4: 50}, row: {f: "nan"}}
+  - {victim: {e4: 50}, rates: {r1: "nan"}}
+  - {agent: {b17dc: 0x80}}
+  - {victim: {a8: 3}}
+  - {weight: 0.005, row: {f: 0.05}}
+  - {kind: 0}
+  - {kind: 0, victim: {flags: 8}}
+  - {kind: 2, doer: {e4: -50}}
+  - {kind: 3}
+  - {kind: 3, victim: {flags: 8}}
+  - {kind: 4}
+  - {kind: 6}
+  - {agent: {side: 3}, victim: {a8: 3}}
+  - {agent: {side: 0}, victim: {a8: 0}}
