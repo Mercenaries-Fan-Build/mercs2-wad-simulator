@@ -2295,6 +2295,10 @@ impl AudioEngine {
     pub fn vo_set_cinematic_mode(&mut self, enable: bool) {
         self.vo.set_cinematic_mode(enable);
     }
+    /// The active line.
+    pub fn vo_line(&self) -> Option<&VoLine> {
+        self.vo.active()
+    }
     /// Whether a VO line is currently active (test/introspection seam).
     pub fn vo_is_active(&self) -> bool {
         self.vo.is_active()
