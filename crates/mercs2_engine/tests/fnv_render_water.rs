@@ -83,8 +83,8 @@ fn fn_00482870_wake_quads_cap() {
         let mut quads: Vec<WakeQuad> = (0..bytes.len() / 0x70).map(|i| bytemuck::pod_read_unaligned(&bytes[i * 0x70..(i + 1) * 0x70])).collect();
         let n = build_wake_quads(&sources, now, &mut quads);
         assert_eq!(n, WAKE_QUAD_MAX);
-        let written = WAKE_QUAD_MAX * 0x70;
-        bytes[..written].copy_from_slice(&bytemuck::cast_slice(&quads)[..written]);
+        // Every quad the slice holds goes back, so a write past the cap shows in the comparison.
+        bytes[..quads.len() * 0x70].copy_from_slice(bytemuck::cast_slice(&quads));
         assert_eq!(bytes, c.outputs[0], "case {} vertex buffer", c.index);
     }
 }
