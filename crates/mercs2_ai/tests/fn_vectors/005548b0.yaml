@@ -1,0 +1,63 @@
+# 0x5548B0 mind::direction_known: thiscall (ecx = list; source, kind), edi = way, ret 8, eax = index or -1. 0x5548BB jumps
+#   through [0x244F444] to 0x4B75D0 (the count at +0x180 is read). Entries of 0x18 bytes: +0 source, +4 way, +0x10 kind.
+#   [0xDFDCB4] = 0.98, [0xBEACB0] = 0.9962 are the image's.
+# Cases: count 0, negative and up to 3; each kind asked against each kind held; the source equal and not; dot products at,
+#   under and over both thresholds; a NaN way; the second and third entry found.
+name: fn_005548b0_direction_known
+function: 0x005548b0
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x0244F444, bytes: "D0754B00"}
+args:
+  - name: list
+    kind: this
+    size: 0x184
+    fields:
+      - {name: s0, offset: 0x00, kind: int, default: 0x301}
+      - {name: x0, offset: 0x04, kind: f32, default: 1}
+      - {name: y0, offset: 0x08, kind: f32, default: 0}
+      - {name: z0, offset: 0x0C, kind: f32, default: 0}
+      - {name: k0, offset: 0x10, kind: int, default: 1}
+      - {name: s1, offset: 0x18, kind: int, default: 0x302}
+      - {name: x1, offset: 0x1C, kind: f32, default: 0}
+      - {name: y1, offset: 0x20, kind: f32, default: 1}
+      - {name: z1, offset: 0x24, kind: f32, default: 0}
+      - {name: k1, offset: 0x28, kind: int, default: 2}
+      - {name: s2, offset: 0x30, kind: int, default: 0x303}
+      - {name: z2, offset: 0x3C, kind: f32, default: 1}
+      - {name: k2, offset: 0x40, kind: int, default: 1}
+      - {name: n, offset: 0x180, kind: int, default: 3}
+  - {name: source, kind: int, default: 0x999}
+  - {name: kind, kind: int, default: 1}
+  - name: way
+    kind: in
+    size: 12
+    reg: edi
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 1}
+      - {name: y, offset: 4, kind: f32, default: 0}
+      - {name: z, offset: 8, kind: f32, default: 0}
+capture: [eax]
+cases:
+  - {}
+  - {list: {n: 0}}
+  - {list: {n: -1}}
+  - {way: {x: 0, z: 1}}
+  - {way: {x: 0, z: 1}, list: {n: 2}}
+  - {way: {x: 0.98}}
+  - {way: {x: 0.98000002}}
+  - {way: {x: 0.9800001}}
+  - {way: {x: 0.99}}
+  - {way: {x: 0.99}, source: 0x301}
+  - {way: {x: 0.9962}, source: 0x301}
+  - {way: {x: 0.99620003}, source: 0x301}
+  - {way: {x: 0.997}, source: 0x301}
+  - {way: {x: "nan"}}
+  - {kind: 2}
+  - {kind: 2, source: 0x302}
+  - {kind: 2, source: 0x301}
+  - {kind: 3, list: {k0: 3}, source: 0x301}
+  - {kind: 0, list: {k0: 0}, source: 0x301}
+  - {way: {x: 0, y: 1}, list: {k1: 1}}
