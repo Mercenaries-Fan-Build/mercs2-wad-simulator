@@ -49,9 +49,197 @@ mod support {
     }
 }
 
-use mercs2_ai::reactor::{run_actor, Actor, Behaviour, BehaviourCalls, Behaviours};
+use mercs2_ai::reactor::{forward, position_or_zero, run_actor, Actor, Behaviour, BehaviourCalls, Behaviours, Reactor};
 use mercs2_core::random::Lcg;
+use mercs2_formats::hash::pandemic_hash_m2;
 use support::{all_returned, float, load, pool, word, HEAP};
+
+/// The three floats at `off` of a buffer.
+fn vec3(b: &[u8], off: usize) -> [f32; 3] {
+    [float(b, off), float(b, off + 4), float(b, off + 8)]
+}
+
+fn bits(v: [f32; 3]) -> [u32; 3] {
+    v.map(f32::to_bits)
+}
+
+/// The positions of the guids 1..=4 in the position world of `0059b3f0.yaml`: the 0x20-byte records of `recs` (x, y, z at
+/// `+0`, `+4`, `+8` of record `guid`); any other guid is not in the exe's map, so `0x665AF0` answers false.
+fn world_positions(recs: &[u8]) -> impl Fn(u32) -> Option<[f32; 3]> + '_ {
+    move |guid| (1..=4).contains(&guid).then(|| vec3(recs, 0x20 * guid as usize))
+}
+
+/// `0x593CA0`: `position_or_zero` answers what the exe writes to its out vector.
+#[test]
+fn fn_00593ca0_position_or_zero() {
+    let v = load(include_str!("fn_vectors/00593ca0.vec"), "0x00593ca0");
+    let (mut found, mut not) = (0, 0);
+    for c in all_returned(&v) {
+        let guid = word(&c.inputs[1], 0);
+        let positions = world_positions(&c.inputs[9]);
+        assert_eq!(bits(position_or_zero(guid, &positions)), bits(vec3(&c.outputs[0], 0)), "case {}", c.index);
+        if (1..=4).contains(&guid) {
+            found += 1;
+        } else {
+            not += 1;
+        }
+    }
+    assert!(found > 0 && not > 0);
+}
+
+/// `0x593CF0`: `forward` of the rotation the transform holds, or `(1, 0, 0)` without one.
+#[test]
+fn fn_00593cf0_forward() {
+    let v = load(include_str!("fn_vectors/00593cf0.vec"), "0x00593cf0");
+    let (mut found, mut not) = (0, 0);
+    for c in all_returned(&v) {
+        let guid = word(&c.inputs[1], 0);
+        let recs = &c.inputs[9];
+        let rotation = (1..=4).contains(&guid).then(|| {
+            let o = 0x20 * guid as usize + 0x10;
+            [float(recs, o), float(recs, o + 4), float(recs, o + 8), float(recs, o + 12)]
+        });
+        let port = forward(rotation);
+        let exe = vec3(&c.outputs[0], 0);
+        for i in 0..3 {
+            assert!(same_nan(exe[i], port[i]), "axis {i} of case {}: exe {:08X} port {:08X}", c.index, exe[i].to_bits(), port[i].to_bits());
+        }
+        if rotation.is_some() {
+            found += 1;
+        } else {
+            not += 1;
+        }
+    }
+    assert!(found > 0 && not > 0);
+}
+
+/// Equal bits, or the pair an invalid operation gives: `0xFFC00000` from the x86 exe, `0x7FC00000` from the same Rust on
+/// arm64, which is what the tests run on.
+fn same_nan(exe: f32, port: f32) -> bool {
+    exe.to_bits() == port.to_bits() || (exe.to_bits() == 0xFFC0_0000 && port.to_bits() == 0x7FC0_0000)
+}
+
+/// The "Flee" node and its three children of the specs `00597c00.yaml` and `00597ba0.yaml`, from the four node buffers.
+fn flee_tree(nodes: [&[u8]; 4], guid: u32) -> Actor {
+    let names = ["Flee", "Cower", "RunInPanic", "RunInDir"];
+    let all = names
+        .iter()
+        .zip(nodes)
+        .enumerate()
+        .map(|(i, (name, b))| Behaviour {
+            name: pandemic_hash_m2(name),
+            parent: (i > 0).then_some(0),
+            at_70: word(b, 0x70),
+            at_74: word(b, 0x74),
+            at_78: word(b, 0x78),
+            at_7c: word(b, 0x7C),
+            at_84: word(b, 0x84),
+            ..Behaviour::default()
+        })
+        .collect();
+    Actor { guid, behaviours: Behaviours { all, ..Behaviours::default() }, ..Actor::default() }
+}
+
+/// Every word the port holds of the four nodes against the exe's captured ones.
+fn assert_tree(actor: &Actor, exe: &[Vec<u8>], case: u32) {
+    for (i, (x, b)) in actor.behaviours.all.iter().zip(exe).enumerate() {
+        for (off, port) in [(0x70, x.at_70), (0x74, x.at_74), (0x78, x.at_78), (0x7C, x.at_7c), (0x84, x.at_84)] {
+            let want = word(b, off);
+            assert!(same_nan(f32::from_bits(want), f32::from_bits(port)), "word +0x{off:X} of node {i}, case {case}: exe {want:08X} port {port:08X}");
+        }
+    }
+}
+
+/// `0x597C00`: `Actor::flee_from` writes the same words into the four nodes.
+#[test]
+fn fn_00597c00_flee_from() {
+    let v = load(include_str!("fn_vectors/00597c00.vec"), "0x00597c00");
+    let (mut moved, mut still, mut turned) = (0, 0, 0);
+    for c in all_returned(&v) {
+        let mut actor = flee_tree([&c.inputs[3], &c.inputs[4], &c.inputs[5], &c.inputs[6]], 1);
+        let velocity = vec3(&c.inputs[0], 0);
+        let positions = world_positions(&c.inputs[16]);
+        actor.flee_from(0, velocity, vec3(&c.inputs[2], 0), float(&c.inputs[7], 0), &positions);
+        assert_tree(&actor, &c.outputs, c.index);
+        let x = f32::from_bits(actor.behaviours.all[3].at_74);
+        let z = f32::from_bits(actor.behaviours.all[3].at_7c);
+        if x == 0.0 && z == 0.0 {
+            still += 1;
+        } else {
+            moved += 1;
+            // The direction is turned over when it would point at the threat.
+            turned += (x * velocity[2] > 0.0) as usize;
+        }
+    }
+    assert!(moved > 0 && still > 0 && turned > 0 && turned < moved, "moved {moved} still {still} turned {turned}");
+}
+
+/// `0x597BA0`: `Actor::flee_start` writes the same words into the four nodes.
+#[test]
+fn fn_00597ba0_flee_start() {
+    let v = load(include_str!("fn_vectors/00597ba0.vec"), "0x00597ba0");
+    for c in all_returned(&v) {
+        let mut actor = flee_tree([&c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[4]], 0);
+        actor.flee_start(0, float(&c.inputs[5], 0));
+        assert_tree(&actor, &c.outputs, c.index);
+    }
+}
+
+/// `0x59B580`: `Reactor::dodge_targets` moves the same people, with the same node, threat and velocity, in the same order,
+/// and sets the same timer. The velocity lookups are answered in the order the exe made them (`va`, then `vb`).
+#[test]
+fn fn_0059b580_dodge_targets() {
+    let v = load(include_str!("fn_vectors/0059b580.vec"), "0x0059b580");
+    // row, obj, vt, va, vb, f0, f1
+    let at = pool(&[0x10, 0x10, 0x60, 0x10, 0x10, 0x80, 0x80]);
+    let nodes = [at[5], at[6]];
+    let (mut moved, mut stayed, mut slow) = (0, 0, 0);
+    for c in all_returned(&v) {
+        let calls = v.calls(c.index as usize, 1).expect("calls decode");
+        let players = [word(&c.inputs[8], 0), word(&c.inputs[8], 4)];
+        let linked = word(&c.inputs[10], 0) != 0;
+        let owners = [word(&c.inputs[13], 0), word(&c.inputs[13], 4)];
+        let link_owner = |guid: u32| (linked && (1..=2).contains(&guid)).then(|| owners[guid as usize - 1]);
+        let looked_up: Vec<u32> = calls.iter().filter(|c| c.stub == "lookup").map(|c| c.args[0].word).collect();
+        let velocities = |guid: u32| {
+            let n = looked_up.iter().position(|&g| g == guid)?;
+            assert!(n < 2, "case {}: more lookups than players", c.index);
+            Some(vec3(&c.inputs[3 + n], 0))
+        };
+        let count = word(&c.inputs[15], 0);
+        assert!(count <= 2, "case {}: {count} actors", c.index);
+        let actors = (0..count as usize)
+            .map(|i| {
+                let miss = word(&c.inputs[17 + 2 * i], 0x8C);
+                let missing = (miss != 0).then_some(0);
+                let behaviours = Behaviours { keys: vec![0; 8], values: vec![None; 8], missing, all: vec![Behaviour::default()] };
+                Actor { guid: word(&c.inputs[18 + 2 * i], 0x70), behaviours, ..Actor::default() }
+            })
+            .collect();
+        let mut r = Reactor { actors, dodge_timer: float(&c.inputs[7], 0), ..Reactor::default() };
+        let positions = world_positions(&c.inputs[28]);
+        let port: Vec<_> = r
+            .dodge_targets(players, &link_owner, &velocities, &positions)
+            .iter()
+            .map(|d| (nodes[d.actor], bits(d.threat), bits(d.velocity)))
+            .collect();
+        let exe: Vec<_> = calls
+            .iter()
+            .filter(|c| c.stub == "flee")
+            .map(|c| (c.args[0].word, bits(vec3(&c.args[1].bytes, 0)), bits(vec3(&c.args[2].bytes, 0))))
+            .collect();
+        assert_eq!(port, exe, "calls of case {}", c.index);
+        assert_eq!(r.dodge_timer.to_bits(), word(&c.outputs[0], 0), "timer of case {}", c.index);
+        if !exe.is_empty() {
+            moved += 1;
+        } else if looked_up.is_empty() {
+            stayed += 1;
+        } else {
+            slow += 1;
+        }
+    }
+    assert!(moved > 0 && stayed > 0 && slow > 0, "moved {moved} stayed {stayed} slow {slow}");
+}
 
 /// The bytes each node of an actor is allocated with, in the order of `reactor::CLASSES` (the pushes of `0x59AA10` and
 /// the constructors under it).
