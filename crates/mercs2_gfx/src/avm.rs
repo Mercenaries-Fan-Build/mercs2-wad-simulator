@@ -388,6 +388,7 @@ impl Player {
             level_now: 0,
         };
         crate::builtins::install(&mut player);
+        crate::natives::install(&mut player);
         player.run_queued()?;
         // The load event of the clips the first frame placed, after that frame's scripts have run: a
         // handler the scripts assigned (the round map's `onLoad` hides its tether ring) is sent.
