@@ -1,0 +1,39 @@
+# 0x4F1670 Chatter::release (post.rs). eax = the manager 0x14BAF08, ecx = an index. For ecx >= 0 jumps through [0x244F410]
+# to 0x56F126 (cmp ecx,[eax+0xBC00]; jmp 0x4F167A), poked with the dump's value. Reads and writes: the list of lines being
+# said (pointers +0xBBAC, sentinel +0xBBFC, count +0xBC00), the free list (+0xBC08, sentinel +0xBC58, count +0xBC5C,
+# capacity +0xBC60), the record's +0, +4, +0x10. Branches: negative, past the count, the last, a middle one, free list full.
+name: fn_004f1670
+function: 0x004f1670
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0244F410, bytes: "26F15600"}
+args:
+  - {name: mgr, kind: int, reg: eax, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - {name: index, kind: int, reg: ecx, min: -2, max: 5, default: 0, edges: none}
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB8
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x014C6B6C, max: 0x014C6B6C, default: 0x014C6B6C, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x014C6B90, max: 0x014C6B90, default: 0x014C6B90, edges: none}
+      - {name: a2, offset: 0x08, kind: int, min: 0x014C6BB4, max: 0x014C6BB4, default: 0x014C6BB4, edges: none}
+      - {name: a3, offset: 0x0C, kind: int, min: 0x014C6BD8, max: 0x014C6BD8, default: 0x014C6BD8, edges: none}
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 20, default: 0, edges: none}
+      - {name: fcap, offset: 0xB4, kind: int, min: 20, max: 20, default: 20, edges: none}
+  - {name: records, kind: global, address: 0x014C6B6C, size: 0x90}
+capture: ["mem:0x014C6AB4:0xB8", "mem:0x014C6B6C:0x90"]
+cases:
+  - {}
+  - {index: 3}
+  - {index: 1}
+  - {index: -1}
+  - {index: 4}
+  - {index: 5}
+  - {index: 0, lists: {count: 1}}
+  - {index: 0, lists: {fcount: 20}}
+  - {index: 0, lists: {count: 0}}
+generate: {seed: 107, count: 60, edges: false}
