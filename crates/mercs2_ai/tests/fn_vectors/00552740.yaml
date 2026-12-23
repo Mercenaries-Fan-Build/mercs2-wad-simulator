@@ -1,0 +1,51 @@
+# 0x552740: the speed behind a vehicle ahead (road driver).
+# eax = the other's position (3 f32), esi = record, edi = speed out (f32), xmm0 = closing speed; stack: distance,
+# cruise; `ret 8`; al answers.
+# Reads: record +0xA0..+0xA8 (position), +0xAC..+0xB4 (forward). Constants [0xB92874] 2, [0xBAAFA4] 8, [0xB977D0] 30,
+# [0xDFDDD8] 0.7, [0xBBB99C] 0.5, [0xBEACBC] -101, [0xBEACB8] -102, [0xBEACB4], [0xBEAA5C] -2, [0xBA8990] 3.
+# Branches: other coincides (case 1), not ahead (2), closing limit below and above 30 (3, 4), nearer than 8 (5),
+# between 8 and 30 (6), beyond 30, out left alone (7); NaN in the edges.
+function: 0x00552740
+name: follow
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: distance, kind: f32, min: 0, max: 45, default: 12}
+  - {name: cruise, kind: f32, min: 0, max: 40, default: 15}
+  - name: other
+    kind: in
+    reg: eax
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -5, max: 5, default: 0}
+      - {name: y, offset: 4, kind: f32, min: -5, max: 5, default: 0}
+      - {name: z, offset: 8, kind: f32, min: -5, max: 25, default: 10}
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x100
+    fields:
+      - {name: px, offset: 0xA0, kind: f32, min: -2, max: 2, default: 0}
+      - {name: py, offset: 0xA4, kind: f32, min: -2, max: 2, default: 0}
+      - {name: pz, offset: 0xA8, kind: f32, min: -2, max: 2, default: 0}
+      - {name: fx, offset: 0xAC, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fy, offset: 0xB0, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fz, offset: 0xB4, kind: f32, min: -1, max: 1, default: 1}
+  - name: speed
+    kind: inout
+    reg: edi
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 40, default: 77}]
+  - {name: closing, kind: f32, reg: xmm0, min: -10, max: 20, default: 2}
+capture: [eax, "out:speed", "out:rec"]
+cases:
+  - {other: {x: 0, y: 0, z: 0}}
+  - {other: {z: -10}}
+  - {closing: 2, distance: 11}
+  - {closing: 20, distance: 29}
+  - {closing: -5, distance: 7}
+  - {closing: 0, distance: 19}
+  - {closing: 0, distance: 30}
+  - {closing: 0, distance: 8}
+  - {closing: 11, distance: 30}
+generate: {seed: 7, count: 300, edges: true}
