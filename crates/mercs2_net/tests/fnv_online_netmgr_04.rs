@@ -455,7 +455,7 @@ fn fn_006cb3c0_no_server_created() {
 
 /// `0x6C8A20`: the reset zeroes `+0xF140` and `+0xF144`.
 #[test]
-fn fn_006c8a20_reset_words_f140() {
+fn fn_006c8a20_f140_reset_words() {
     let v = load(include_str!("fn_vectors/006c8a20_f140.vec"), "0x006c8a20");
     for c in all_returned(&v, 2) {
         let before = input(&v, c, "g_f140");
