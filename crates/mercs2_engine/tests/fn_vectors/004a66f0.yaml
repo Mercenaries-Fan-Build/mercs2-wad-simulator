@@ -1,25 +1,28 @@
-# 0x004A66F0: the per-view light selection and packet build. stdcall, three stack arguments (ret 0xC): [ebp+8] = the manager,
-# [ebp+0xC] and [ebp+0x10] = the two words 0x4A5DC0 takes (the second as eax). Returns AX (a ring slot, or 1).
+# 0x004A66F0: one draw's light selection and packet build (the list it walks is the view's; 0x472A50 calls it once per mesh
+# group of a model whose +0x90 is above 10.0). stdcall, three stack arguments (ret 0xC): [ebp+8] = the manager, [ebp+0xC] =
+# the drawn group's world matrix, [ebp+0x10] = its box (0x4A5DC0 takes the second as eax). Returns AX (a ring row, or 1).
 # Reads: manager +0x2004 (count of the visible list), the list at +0x1000 (node pointers). Per node: u16 [+0x1C0] = a query
 # index qi; dword [+0x1C4 + qi*4] = the query's id (0xFFFF = none); dword [+0x1D0] = the frame the node last counted as visible
 # (written); dword [+0x1E0] = the node's type (2 point, 3 spot; any other type counts as a light for the packet flag but joins
 # neither list). Globals: [0xDFC2F8] -> the view table, frame number at +0x2BE4; [0x1176288] -> a block whose dword +0x5E4 bit 4
 # enables occlusion queries; [0x1164768] -> the array of query objects, each with a vtable whose slot +0x1C is
 # IDirect3DQuery9::GetData(this, &pixels, 4, 1); the ring head u16 at 0xFF46D8 (read, written +1) and the ring row u32 at 0xFF464C.
-# Callees: 0x4A5DC0 (the view-frustum test: eax = [ebp+0x10], edi = node+0x94, stack node+0x40 and [ebp+0xC]; AL = inside), stubbed
-# with a fixed answer list; 0x4A6B60 (packs the packet, tested in 004a6b60.yaml), stubbed so the packet words are not compared
+# Callees: 0x4A5DC0 (a separating-axis test of two oriented boxes, 15 axes: the light's box node+0x94 (edi) under node+0x40
+# against the drawn group's box [ebp+0x10] (eax) under [ebp+0xC]; AL = they meet), stubbed with a fixed answer list; 0x4A6B60 (packs the packet, tested in 004a6b60.yaml), stubbed so the packet words are not compared
 # here; the packet is then copied (0xAC dwords) to ring row ([0xFF464C]*0x200 + head) * 0x2B0 + 0x1815FE0.
-# fpu_cw 0x027F: the function has no float work; 0x472D08 calls it on the main thread (INFERRED from the call site in 0x472A50).
+# fpu_cw 0x007F, the worker's: draw packets are built by RenderFrameJob, which the worker runs (measured on v1.1,
+# docs/reverse_engineer/world_frame_cost_audit.md; INFERRED for this call: the caller 0x472A50 is reached through a vtable).
+# The function has no x87 instruction, so its own results do not depend on the word.
 # Not covered (blocker, named in the handover): GetData that returns S_OK, where the exe tests the pixel count it left at [esp+0x20]
 # (the GetData stub cannot write a count); the node-ring slot when the ring row is not 0 (the copy is not captured).
 # Branches: count <= 0 (return 1); queries disabled / query id 0xFFFF / GetData not ready (frame refresh); age <= 3 / > 3;
-# frustum pass / fail; type 2 below / at the cap of 8; type 3 below / at the cap of 4; other type; no light picked (return 1);
+# box test pass / fail; type 2 below / at the cap of 8; type 3 below / at the cap of 4; other type; no light picked (return 1);
 # ring head >= 0x200 (return 1, head still +1); flag set -> 4A6B60 called.
 function: 0x004a66f0
 name: fn_004a66f0
 convention: stdcall
 pops: 12
-fpu_cw: 0x027F
+fpu_cw: 0x007F
 imports: auto
 # The first call (0x4A6756, thunk 0x96BC70) is D3DXVec3TransformCoord(out = a local vec3, v = 0x1176668, m = [ebp+0xC]); nothing in
 # the function reads the local afterwards (every [esp+..] read in 0x4A66F0..0x4A68E2 is listed in the disassembly), so it is run as
@@ -30,7 +33,7 @@ poke:
   - {address: 0x00dfc2f8, bytes: "f0fa7c01"}
   - {address: 0x0144c840, bytes: "00000000"}
 stubs:
-  - name: frustum
+  - name: boxes
     convention: cdecl
     args: [{name: box}, {name: a1}, {name: a2, reg: eax}, {name: node94, reg: edi}]
     returns: [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
