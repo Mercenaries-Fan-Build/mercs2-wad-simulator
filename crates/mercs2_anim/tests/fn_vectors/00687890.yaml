@@ -108,6 +108,8 @@ cases:
   - {msg: {id: 0}}
   - {msg: {id: "0xA4581D26"}}
   - {msg: {id: "0xD0AAAE60"}, actor: {acount: 0, lcount: 0}}
+  # "gamma" with no array: found in the added list's second node only.
+  - {msg: {id: "0xD0AAAE60"}, actor: {acount: 0}}
   - {msg: {id: "0x7E564551"}, actor: {acount: 0}}
   - {msg: {id: "0x7E564551"}, actor: {lcount: 0}}
   - {msg: {id: "0xE37AE079"}, actor: {acount: 1}}
