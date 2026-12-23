@@ -4243,6 +4243,57 @@ impl Mercs2Game {
         }
     }
 
+    /// The reactor's frame ([`crate::ambient::Ambient::react`]) over the game's answers, and its orders to the bodies, in
+    /// their own call after the minds' ones. The velocity of an object is that of its vehicle body: the boat's, the Havok
+    /// car's chassis link, else its `ChassisBody`.
+    fn react_bystanders(&mut self, ecs: &std::cell::RefCell<mercs2_core::World>, dt: f32) {
+        let Some(stream) = self.stream.clone() else { return };
+        let damage = self.runtime.havok_game.damage_queue.take_reactor();
+        let orders = {
+            let world = ecs.borrow();
+            let host = self.script_host.borrow();
+            let links = host.physical_links();
+            let sw = stream.borrow();
+            let delete_queue = host.delete_queue();
+            let rng = host.game_rng();
+            self.ambient.reactor.client = host.net().borrow().mode == mercs2_engine::script_host::NetMode::Client;
+            let (havok, game) = (&self.runtime.havok, &self.runtime.havok_game);
+            let velocities = |key: u32| -> Option<[f32; 3]> {
+                let e = sw.entity_of_key(key)?;
+                if let Ok(boat) = world.get::<&mercs2_engine::vehicle::boat_havok::BoatHavok>(e) {
+                    return Some(havok.motion(boat.body).linear_velocity().to_array());
+                }
+                if let Some(car) = game.car(key) {
+                    return Some(havok.motion(car.bodies[0]).linear_velocity().to_array());
+                }
+                world.get::<&mercs2_engine::vehicle::ChassisBody>(e).ok().map(|c| c.linvel.to_array())
+            };
+            let healths = |key: u32| -> Option<f32> {
+                let e = self.guids.borrow().entity_of(key)?;
+                world.get::<&mercs2_core::Health>(e).ok().map(|h| h.cur)
+            };
+            let damage_handle = game.damage_queue.handles[mercs2_engine::subscriber_queue::DAMAGE_REACTOR];
+            let mut street = crate::ambient::Street {
+                guids: &self.guids,
+                links: &links,
+                players: host.player().roster.all_characters().iter().map(|&c| u32::try_from(c).expect("a character's key is 32 bits")).collect(),
+                sw: &sw,
+                velocities: &velocities,
+                healths: &healths,
+                damage_handle,
+                damage,
+                delete_queue: &delete_queue,
+                reports: &self.population_reports,
+                orders: Vec::new(),
+            };
+            self.ambient.react(dt, &mut rng.borrow_mut(), &mut street);
+            street.orders
+        };
+        if let Err(e) = mercs2_engine::minds::order_bodies(&mut ecs.borrow_mut(), &self.guids, &orders) {
+            println!("[reactor] {e}");
+        }
+    }
+
     /// The population tick's block after the region select ([`crate::ambient::Ambient::tick`]): the driver `0x503020`,
     /// `0x502280`, the density `0x5051A0` through the placer, the spawn and the creator, `0x50AC20`. Its seams are the
     /// streaming world (roads, regions, the spawn worker), the population lists' draw, the RuntimePhysicalLink relation,
@@ -5261,6 +5312,8 @@ impl Mercs2Game {
         let projection = self.population_record.map(|r| mercs2_engine::projection::build(&viewport, Some(&r)));
         // 0x502542..0x50256F: the 10 Hz counter and the cell grid's step, before the client branch (0x502599)
         self.ambient.tick_head(ctx.time.dt, &self.population_reports).unwrap_or_else(|e| panic!("[population] {e}"));
+        // 0x502591: the reactor's frame, every frame, before the client branch.
+        self.react_bystanders(ctx.world, ctx.time.dt);
         let anchors = self.population_lists_and_anchors(ctx.time.dt, projection);
         // The tick's gated block (`0x5025F6..0x50263D`) runs when `dt` > 0 (`comiss; jae`: a NaN runs it too) and
         // `[0x1175D41]` is 0 (no `waitforstreaming`, `GameScriptHost::streaming_wait`); a client returned at `0x5025A2`.
