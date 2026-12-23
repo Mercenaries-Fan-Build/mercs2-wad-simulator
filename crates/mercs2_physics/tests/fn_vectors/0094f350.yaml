@@ -1,0 +1,71 @@
+name: "The character proxy's destructor, 0x94F350: its listeners leave every body and phantom it lists"
+function: 0x0094f350
+convention: stdcall
+pops: 0
+# fpu_cw 0x027F: integer code only.
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+# Reads (PROVEN, disassembly 0x94F350..0x94F4CB): ecx = the proxy. For each body of +0x8C (count +0x90) 0x8DDEB0(body,
+# proxy+8); +0x90 = 0; for each phantom of +0x98 (count +0x9C) 0x8F9D40(phantom, proxy+0xC); +0x9C = 0; then 0x8DC800 and
+# 0x8DC750 on the phantom of +0x30 (no property, +4 = 0: nothing changes), and the five arrays are freed when their
+# capacity words +0x7C, +0x88, +0x94, +0xA0 are not negative: all negative here, so the frees are not covered. 0x8DDEB0
+# runs as the code its slot names. Branches: no body / one / two, no phantom / one / two, the listener at either slot.
+args:
+  - {name: proxy, kind: ptr, to: prox, reg: ecx}
+  - {name: prox, kind: heap, size: 0xF0, fields: [
+      {name: own, offset: 0x30, kind: ptr, to: ownph},
+      {name: c7c, offset: 0x7C, kind: int, min: -2147483648, max: -2147483648, edges: none},
+      {name: c88, offset: 0x88, kind: int, min: -2147483648, max: -2147483648, edges: none},
+      {name: bdata, offset: 0x8C, kind: ptr, to: blist},
+      {name: bcount, offset: 0x90, kind: int, min: 0, max: 2, edges: none},
+      {name: c94, offset: 0x94, kind: int, min: -2147483648, max: -2147483648, edges: none},
+      {name: pdata, offset: 0x98, kind: ptr, to: plist},
+      {name: pcount, offset: 0x9C, kind: int, min: 0, max: 2, edges: none},
+      {name: ca0, offset: 0xA0, kind: int, min: -2147483648, max: -2147483648, edges: none}]}
+  - {name: ownph, kind: heap, size: 0x100, fields: [
+      {name: size, offset: 4, kind: u16, min: 0, max: 0, edges: none},
+      {name: nprop, offset: 0x78, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: blist, kind: heap, size: 8, fields: [{name: b1, offset: 0, kind: ptr, to: e1}, {name: b2, offset: 4, kind: ptr, to: e2}]}
+  - {name: plist, kind: heap, size: 8, fields: [{name: p1, offset: 0, kind: ptr, to: q1}, {name: p2, offset: 4, kind: ptr, to: q2}]}
+  - {name: e1, kind: heap, size: 0xD0, fields: [{name: blk, offset: 0xCC, kind: ptr, to: blk1}]}
+  - {name: e2, kind: heap, size: 0xD0, fields: [{name: blk, offset: 0xCC, kind: ptr, to: blk2}]}
+  - {name: blk1, kind: heap, size: 0x10, fields: [
+      {name: data, offset: 8, kind: ptr, to: arr1, at: 4},
+      {name: count, offset: 0xC, kind: u16, min: 1, max: 3, edges: none}]}
+  - {name: blk2, kind: heap, size: 0x10, fields: [
+      {name: data, offset: 8, kind: ptr, to: arr2, at: 4},
+      {name: count, offset: 0xC, kind: u16, min: 1, max: 3, edges: none}]}
+  - {name: arr1, kind: heap, size: 0x10, fields: [
+      {name: before, offset: 0, kind: int, min: 0, max: 0, edges: none},
+      {name: a0, offset: 4, kind: ptr, to: prox, at: 8},
+      {name: a1, offset: 8, kind: int, min: 0x55, max: 0x55, edges: none},
+      {name: a2, offset: 12, kind: ptr, to: prox, at: 0xC}]}
+  - {name: arr2, kind: heap, size: 0x10, fields: [
+      {name: before, offset: 0, kind: int, min: 0, max: 0, edges: none},
+      {name: a0, offset: 4, kind: int, min: 0x66, max: 0x66, edges: none},
+      {name: a1, offset: 8, kind: ptr, to: prox, at: 8},
+      {name: a2, offset: 12, kind: int, min: 0x77, max: 0x77, edges: none}]}
+  - {name: q1, kind: heap, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: parr1},
+      {name: count, offset: 0x90, kind: int, min: 1, max: 3, edges: none}]}
+  - {name: q2, kind: heap, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: parr2},
+      {name: count, offset: 0x90, kind: int, min: 1, max: 3, edges: none}]}
+  - {name: parr1, kind: heap, size: 0x10, fields: [
+      {name: a0, offset: 0, kind: int, min: 0x55, max: 0x55, edges: none},
+      {name: a1, offset: 4, kind: ptr, to: prox, at: 0xC},
+      {name: a2, offset: 8, kind: int, min: 0x66, max: 0x66, edges: none}]}
+  - {name: parr2, kind: heap, size: 0x10, fields: [
+      {name: a0, offset: 0, kind: ptr, to: prox, at: 0xC},
+      {name: a1, offset: 4, kind: int, min: 0, max: 0, edges: none},
+      {name: a2, offset: 8, kind: ptr, to: prox, at: 8}]}
+capture: ["out:blk1", "out:arr1", "out:blk2", "out:arr2", "out:q1", "out:parr1", "out:q2", "out:parr2"]
+cases:
+  - {prox: {bcount: 0, pcount: 0}}
+  - {prox: {bcount: 1, pcount: 0}, blk1: {count: 3}}
+  - {prox: {bcount: 2, pcount: 0}, blk1: {count: 3}, blk2: {count: 3}}
+  - {prox: {bcount: 0, pcount: 1}, q1: {count: 3}}
+  - {prox: {bcount: 0, pcount: 2}, q1: {count: 3}, q2: {count: 3}}
+  - {prox: {bcount: 2, pcount: 2}, blk1: {count: 3}, blk2: {count: 2}, q1: {count: 2}, q2: {count: 1}}
+  - {prox: {bcount: 2, pcount: 2}, blk1: {count: 1}, blk2: {count: 3}, q1: {count: 3}, q2: {count: 3}}
