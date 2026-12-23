@@ -163,6 +163,10 @@ pub struct TransportFields {
     pub field_140: u32,
     /// `[transport+0x3C]+0x1C`: the code `0x6CAF20` picks its message by.
     pub field_1c: u32,
+    /// transport `+0x24`: the address of the first endpoint, whose virtual `+0x20` `0x6CB1B0` calls.
+    pub endpoint_24: u32,
+    /// `[transport+0x28]+0x7C`, 0 when `+0x28` is null: the word `0x6CB1B0` hands to `0x841450`.
+    pub peer_7c: u32,
 }
 
 /// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
