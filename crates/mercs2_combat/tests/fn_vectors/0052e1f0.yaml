@@ -1,0 +1,145 @@
+name: the missiles in flight look for their targets again, 0x52E1F0 (FUN_0052E1F0, homing::seek_targets)
+function: 0x0052e1f0
+convention: cdecl
+# The main thread's x87 control word, INFERRED: the lock pass's thread has not been read.
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# ECX = the (key, row) pairs of 0x52DAA0, EAX = their count; stack: (dt, target records, their count). Runs as the
+# exe's own bytes: 0x52EFC0 with 0x4097B0 on the job system [0x01175034] (here 0x01200000), 0x52D350 with 0x401740,
+# 0x824D90 and D3DX. Every handle is current, so no lookup is made for them.
+# Replaced: 0x434F10 (ecx = record, esi = out) copies 32 bytes: the fake scene record is a frame. 0x5857E0 (0x17BE6B8,
+# eax = the target; recorded) answers [0x1100070], its HomingTarget record. 0x409640 (stack tag, request, word;
+# recorded) answers 0x00050001.
+# Cases: 1 no ray yet; 2 a clear ray to another target: new candidate; 3 the candidate seen again, time left;
+# 4 its time runs out: the new target; 5 the held target seen; 6 a blocked ray; 7 a seen guid not in the list;
+# 8 kinds 2 and 3; 9 the quality floor; 10 quality 0 (lock time undivided); 11 dt 0 with and without a ray;
+# 12 no HomingWeapon record; 13 no signature; 14 NaN dt and timer.
+poke:
+  - {address: 0x00434F10, bytes: "5657518BFE8BF1B908000000F3A5595F5EC3"}
+  - {address: 0x005857E0, bytes: "E81BA8C70CA170001001C3"}
+  - {address: 0x01175034, bytes: "00002001"}
+  - {address: 0x01176018, bytes: "00002101"}
+  - {address: 0x01220004, bytes: "00003001"}
+stubs:
+  - {name: signature, convention: cdecl, args: [{name: container, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: submit, at: 0x00409640, convention: stdcall, args: [{name: tag}, {name: request, bytes: 48}, {name: word}], returns: 0x00050001}
+args:
+  - {name: pairs, kind: in, reg: ecx, size: 0x10, fields: [{name: k0, offset: 0, kind: int, min: 0x4001, max: 0x4001, edges: none}, {name: r0, offset: 4, kind: ptr, to: row0}, {name: k1, offset: 8, kind: int, min: 0x4002, max: 0x4002, edges: none}, {name: r1, offset: 0x0C, kind: ptr, to: row1}]}
+  - {name: n, kind: int, reg: eax, min: 2, max: 2, edges: none}
+  - {name: dt, kind: f32, min: 0.001, max: 0.5, default: 0.1}
+  - name: targets
+    kind: in
+    size: 0x98
+    fields:
+      - {name: g0, offset: 0x00, kind: int, min: 1, max: 1, edges: none}
+      - {name: q0w, offset: 0x20, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: h0x, offset: 0x24, kind: f32, min: 2, max: 2, edges: none, default: 2.0}
+      - {name: h0y, offset: 0x28, kind: f32, min: 2, max: 2, edges: none, default: 2.0}
+      - {name: h0z, offset: 0x2C, kind: f32, min: 2, max: 2, edges: none, default: 2.0}
+      - {name: p0x, offset: 0x04, kind: f32, min: -10, max: 10, default: -3.0}
+      - {name: p0z, offset: 0x0C, kind: f32, min: -200, max: 0, default: -100.0}
+      - {name: c0x, offset: 0x3C, kind: f32, min: -10, max: 10, default: 3.0}
+      - {name: c0z, offset: 0x44, kind: f32, min: 1, max: 300, default: 100.0}
+      - {name: row0, offset: 0x48, kind: ptr, to: trows}
+      - {name: g1, offset: 0x4C, kind: int, min: 2, max: 2, edges: none}
+      - {name: q1w, offset: 0x6C, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: h1x, offset: 0x70, kind: f32, min: 3, max: 3, edges: none, default: 3.0}
+      - {name: h1y, offset: 0x74, kind: f32, min: 3, max: 3, edges: none, default: 3.0}
+      - {name: h1z, offset: 0x78, kind: f32, min: 3, max: 3, edges: none, default: 3.0}
+      - {name: p1x, offset: 0x50, kind: f32, min: -10, max: 10, default: 2.0}
+      - {name: p1z, offset: 0x58, kind: f32, min: -200, max: 0, default: -120.0}
+      - {name: c1x, offset: 0x88, kind: f32, min: -10, max: 10, default: -2.0}
+      - {name: c1z, offset: 0x90, kind: f32, min: 1, max: 300, default: 120.0}
+      - {name: row1, offset: 0x94, kind: ptr, to: trows, at: 0x30}
+  - {name: count, kind: int, min: 2, max: 2, edges: none}
+  - name: trows
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: h0, offset: 0x24, kind: f32, min: 0, max: 1, default: 0.9}
+      - {name: r0, offset: 0x28, kind: f32, min: 0, max: 1, default: 0.6}
+      - {name: h1, offset: 0x54, kind: f32, min: 0, max: 1, default: 0.3}
+      - {name: r1, offset: 0x58, kind: f32, min: 0, max: 1, default: 0.8}
+  - name: row0
+    kind: inout
+    size: 0x58
+    fields:
+      - {name: a, offset: 0x00, kind: ptr, to: cont}
+      - {name: round, offset: 0x04, kind: int, min: 0x4001, max: 0x4001, edges: none}
+      - {name: ag, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar, offset: 0x0C, kind: ptr, to: round0}
+      - {name: b, offset: 0x10, kind: ptr, to: cont}
+      - {name: weapon, offset: 0x14, kind: int, min: 0x21, max: 0x21, edges: none}
+      - {name: bg, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: br, offset: 0x1C, kind: ptr, to: w0}
+      - {name: lose, offset: 0x28, kind: f32, min: 0.01, max: 1.5, default: 0.3}
+      - {name: target, offset: 0x30, kind: int, min: 1, max: 9, default: 9, edges: none}
+      - {name: cand, offset: 0x44, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: timer, offset: 0x48, kind: f32, min: 0, max: 1, default: 0.5}
+      - {name: ray, offset: 0x50, kind: int, min: 0, max: 0, edges: none}
+  - name: row1
+    kind: inout
+    size: 0x58
+    fields:
+      - {name: a, offset: 0x00, kind: ptr, to: cont}
+      - {name: round, offset: 0x04, kind: int, min: 0x4002, max: 0x4002, edges: none}
+      - {name: ag, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar, offset: 0x0C, kind: ptr, to: round1}
+      - {name: b, offset: 0x10, kind: ptr, to: cont}
+      - {name: weapon, offset: 0x14, kind: int, min: 0x22, max: 0x22, edges: none}
+      - {name: bg, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: br, offset: 0x1C, kind: ptr, to: w1}
+      - {name: lose, offset: 0x28, kind: f32, min: 0.01, max: 1.5, default: 0.3}
+      - {name: target, offset: 0x30, kind: int, min: 1, max: 9, default: 2, edges: none}
+      - {name: cand, offset: 0x44, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: timer, offset: 0x48, kind: f32, min: 0, max: 1, default: 0.5}
+      - {name: ray, offset: 0x50, kind: int, min: 0, max: 0, edges: none}
+  - {name: cont, kind: heap, size: 0x4C, fields: [{name: g48, offset: 0x48, kind: int, min: 5, max: 5, edges: none}]}
+  - {name: round0, kind: heap, size: 0x40, fields: [{name: c, offset: 0x30, kind: ptr, to: cont}, {name: g, offset: 0x38, kind: int, min: 5, max: 5, edges: none}, {name: s, offset: 0x3C, kind: ptr, to: scene0}]}
+  - {name: round1, kind: heap, size: 0x40, fields: [{name: c, offset: 0x30, kind: ptr, to: cont}, {name: g, offset: 0x38, kind: int, min: 5, max: 5, edges: none}, {name: s, offset: 0x3C, kind: ptr, to: scene1}]}
+  - name: scene0
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -5, max: 5, default: 0.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -5, max: 5, default: 0.0}
+      - {name: qy, offset: 0x14, kind: f32, min: -0.2, max: 0.2, default: 0.0}
+      - {name: qw, offset: 0x1C, kind: f32, min: 0.8, max: 1, default: 1.0}
+  - name: scene1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -5, max: 5, default: 1.0}
+      - {name: qx, offset: 0x10, kind: f32, min: -0.2, max: 0.2, default: 0.0}
+      - {name: qw, offset: 0x1C, kind: f32, min: 0.8, max: 1, default: 1.0}
+  - {name: w0, kind: heap, size: 0x14, fields: [{name: kind, offset: 0, kind: int, min: 1, max: 3, default: 1, edges: bounded}, {name: min, offset: 4, kind: f32, min: 0, max: 0.6, default: 0.1}, {name: range, offset: 0x0C, kind: f32, min: 50, max: 500, default: 300.0}, {name: time, offset: 0x10, kind: f32, min: 0, max: 3, default: 1.0}]}
+  - {name: w1, kind: heap, size: 0x14, fields: [{name: kind, offset: 0, kind: int, min: 1, max: 3, default: 2, edges: bounded}, {name: min, offset: 4, kind: f32, min: 0, max: 0.6, default: 0.1}, {name: range, offset: 0x0C, kind: f32, min: 50, max: 500, default: 300.0}, {name: time, offset: 0x10, kind: f32, min: 0, max: 3, default: 2.0}]}
+  - {name: sig, kind: heap, size: 8, fields: [{name: heat, offset: 0, kind: f32, min: 0, max: 1, default: 0.25}, {name: radar, offset: 4, kind: f32, min: 0, max: 1, default: 0.2}]}
+  - {name: sigg, kind: global, address: 0x01100070, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: sig}]}
+  - {name: gen, kind: global, address: 0x0125C860, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 1, max: 1, edges: none}]}
+  - {name: closed, kind: global, address: 0x0125C89C, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - {name: world, kind: global, address: 0x012100CD, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+  - {name: slot, kind: global, address: 0x01300000, size: 0x80, fields: [{name: fraction, offset: 0x60, kind: f32, min: 0, max: 2, default: 1.0}, {name: word, offset: 0x78, kind: int, min: 0, max: 3, default: 1, edges: none}]}
+capture: [calls, "out:row0", "out:row1"]
+cases:
+  - {}
+  - {row0: {ray: 1}}
+  - {row0: {ray: 1, cand: 1, timer: 0.5}}
+  - {row0: {ray: 1, cand: 1, timer: 0.05}}
+  - {row0: {ray: 1, target: 1}}
+  - {row0: {ray: 1}, slot: {fraction: 0.5}}
+  - {row0: {ray: 1}, slot: {word: 3}}
+  - {w0: {kind: 2}, w1: {kind: 3}, row0: {ray: 1}}
+  - {w0: {min: 0.5}, row0: {ray: 1}}
+  - {w0: {min: 0.0}, sig: {heat: 0.0}, row0: {ray: 1}}
+  - {dt: 0.0, row0: {ray: 1}}
+  - {dt: -1.0}
+  - {w0: null}
+  - {sigg: {p: 0}}
+  - {dt: "nan", row0: {ray: 1, cand: 1}}
+  - {row0: {ray: 1, cand: 1, timer: "nan"}}
+  - {row0: {ray: 0x00050001}}
+  - {row1: {ray: 1, target: 9}, slot: {word: 2}}
+generate: {seed: 43, count: 80, edges: false}
