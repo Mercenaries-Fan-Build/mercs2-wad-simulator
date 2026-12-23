@@ -2876,11 +2876,6 @@ mod fn_vectors_listeners_g1 {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
     }
 
-    /// Inputs: [0] = the object (0x100), [1] = the proxy, [2] = the add flag, [3] = the entity's block, [4] = its array
-    /// buffer, [5] = the phantom array buffer (both arrays 4 bytes into their buffers); outputs: the object, the block
-    /// and the two buffers. For a phantom listener that is not there the exe writes the word before the array, which the
-    /// port does not hold. An object that is neither an entity nor a phantom has no handle in the port: its rows check
-    /// that the exe wrote nothing.
     /// A removal made while the world is locked tells the proxy when it runs, at the unlock.
     #[test]
     fn a_queued_removal_tells_the_proxy_when_it_runs() {
@@ -2901,6 +2896,11 @@ mod fn_vectors_listeners_g1 {
         assert_eq!(w.entities.bodies[e].entity_listeners, Some(vec![0]));
     }
 
+    /// Inputs: [0] = the object (0x100), [1] = the proxy, [2] = the add flag, [3] = the entity's block, [4] = its array
+    /// buffer, [5] = the phantom array buffer (both arrays 4 bytes into their buffers); outputs: the object, the block
+    /// and the two buffers. For a phantom listener that is not there the exe writes the word before the array, which the
+    /// port does not hold. An object that is neither an entity nor a phantom has no handle in the port: its rows check
+    /// that the exe wrote nothing.
     #[test]
     fn fn_0042cb90_register_proxy() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/0042cb90.vec")).expect("vectors file parses");
