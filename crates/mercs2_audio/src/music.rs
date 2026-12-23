@@ -960,8 +960,10 @@ impl MusicStateMachine {
     /// [`MusicStateMachine::update_source_music`].
     ///
     /// Left out: the player's record in the table of 8 at `[0x01175E54]+0x3CE4` (looked up, or made by `0x00582C40`) and
-    /// the action-level update `0x006000A0` on it, and the message `0x006FC230` the exe sends when `+0xD90C` changes
-    /// with the byte `0x00DFBD78` set.
+    /// the action-level update `0x006000A0` on it; the message `0x006FC230` the exe sends when `+0xD90C` changes with
+    /// the byte `0x00DFBD78` set; and what `0x00600F80` does with the source block it is handed (`0x006011B0`..
+    /// `0x006011DD`): with `+0x540` set, a move about to be made into a state of the entry list (`0x00600760`) stores
+    /// that state in `+0x9C` and is made into the source-music state `+0x88` instead.
     pub fn update_sources_and_region(
         &mut self,
         dt: f32,
@@ -974,6 +976,9 @@ impl MusicStateMachine {
             println!("[unported] 0x006000A0 the action levels are not raised by the fight");
         }
         self.update_source_music(dt, self.current_region, listener, transform, queues, rng);
+        if self.source.in_range {
+            println!("[unported] 0x006011B0 a move into an entry state is not turned to the source music");
+        }
         self.update_region(dt, rng);
     }
 
