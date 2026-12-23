@@ -14,7 +14,7 @@
 //!
 //! Spec: [`ai_runtime/steer_spec.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/ai_runtime/steer_spec.md).
 
-use mercs2_core::d3dx::{matrix_rotation_quaternion, matrix_to_quaternion, quaternion_normalize, vec3_transform_normal};
+use mercs2_core::d3dx::{matrix_rotation_quaternion, matrix_to_quaternion, quaternion_normalize, rotate_by};
 use mercs2_core::glam::Vec3;
 use mercs2_core::sine::{axis_angle, sine};
 use mercs2_core::x86::{cvttsd2si, cvttss2si};
@@ -250,19 +250,6 @@ fn quat_normalize_435030(q: [f32; 4]) -> [f32; 4] {
     let r = 1.0 / sqrt53(s);
     let m = |c: f32| (f64::from(c) * r) as f32;
     [m(x), m(y), m(z), m(w)]
-}
-
-/// A 3×3 rotation as the D3DX 4×4 row-major matrix `D3DXMatrixRotationQuaternion` writes (column 3 and row 3
-/// of the rotation part zero, `_44` = 1).
-fn rotation16(r: [[f32; 3]; 3]) -> [f32; 16] {
-    [r[0][0], r[0][1], r[0][2], 0.0, r[1][0], r[1][1], r[1][2], 0.0, r[2][0], r[2][1], r[2][2], 0.0, 0.0, 0.0, 0.0, 1.0]
-}
-
-/// `0x8234C0` (EAX = q, ESI = out, arg = v): v rotated by q: `D3DXQuaternionNormalize`,
-/// `D3DXMatrixRotationQuaternion`, row 3 set to (0, 0, 0, 1), `D3DXVec3TransformNormal`.
-fn rotate_by(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let m = rotation16(matrix_rotation_quaternion(quaternion_normalize(q)));
-    vec3_transform_normal(v, &m)
 }
 
 /// The side in `+0x40` bits 0..2, sign-extended (`shl 0x1D; sar 0x1D`).
