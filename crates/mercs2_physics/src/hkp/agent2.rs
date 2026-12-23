@@ -801,8 +801,9 @@ mod fn_vectors_agent2 {
             let mut instance = variant(OnePointAgent { owner: 0, id: id_in });
             let mut mgr = Recorder { answer: 0, added: Vec::new(), removed: Vec::new() };
             instance.cleanup(&mut mgr);
-            let want_removed: Vec<u16> = (0..remove_calls).map(|_| word(sink_out, 0x34) as u16).collect();
+            // bounded before anything is built from the count
             assert!(remove_calls <= 1, "case {}: {remove_calls} removes", c.index);
+            let want_removed: Vec<u16> = (0..remove_calls).map(|_| word(sink_out, 0x34) as u16).collect();
             assert_eq!((&sink_out[..8], &c.outputs[1][..8]), (&sink_in[..8], &c.inputs[4][..8]), "case {}: the clean-up writes neither", c.index);
             assert_eq!(mgr.removed, want_removed, "case {}: removes", c.index);
             assert_eq!(instance.contact_point_id(), Some(half(&c.outputs[1], 0xC)), "case {}: id after", c.index);
@@ -1267,6 +1268,35 @@ mod scenes_agent2 {
         assert_eq!(points(&w, d, g).len(), 0);
         assert_eq!(ids(&w), [NO_ID; 3]);
         assert!(!w.entities.managers[w.entry_manager(d, g)].in_island());
+    }
+
+    /// The direction of the response: an overlapping moving body over the fixed one is pushed up, away from it, in both
+    /// body orders. The contact is made in the first step and solved in the second. Without the pair the same body gains
+    /// no upward velocity.
+    #[test]
+    fn overlapping_bodies_of_the_three_pairs_are_pushed_apart() {
+        for (name, upper, lower, height) in [
+            ("sphere over capsule", sphere as fn() -> RootShape, capsule as fn() -> RootShape, 0.7),
+            ("capsule over sphere", capsule, sphere, 0.7),
+            ("sphere over box", sphere, box_shape, 0.7),
+            ("box over sphere", box_shape, sphere, 0.7),
+            ("capsule over capsule", capsule, capsule, 0.5),
+        ] {
+            for paired in [true, false] {
+                let (mut w, d, g) = scene(upper(), height, lower());
+                if paired {
+                    w.pair_added(d, g, &mut NoListener);
+                }
+                w.step_without_broadphase(STEP);
+                w.step_without_broadphase(STEP);
+                let up = w.entities.bodies[d].motion.linear_velocity[1];
+                if paired {
+                    assert!(up > 0.0, "{name}: upward velocity {up}");
+                } else {
+                    assert!(up <= 0.0, "{name} with no pair: upward velocity {up}");
+                }
+            }
+        }
     }
 
     /// An agent2 type the port does not run logs its create's address and the pair makes no contacts.
