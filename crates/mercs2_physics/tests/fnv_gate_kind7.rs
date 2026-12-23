@@ -214,10 +214,9 @@ fn fn_004108e0_noactor_makes_no_motor() {
     let v = load(include_str!("fn_vectors/004108e0_noactor.vec"), "0x004108e0");
     for c in &v.cases {
         assert!(v.calls(c.index as usize, 1).expect("the calls decode").iter().all(|k| k.stub == "physics_row"), "case {}: the exe calls no setter", c.index);
+        // In the port such an entity gets no row at all (`0x4101C0` returns first), so no motor either.
         let (w, gates, ..) = two_sliders(false);
-        assert_eq!(gates.rows().len(), 2, "the rows are made");
-        assert!(gates.rows().iter().all(|r| r.motor.is_none()));
-        assert_eq!(w.entities.motors.iter().count(), 0, "case {}", c.index);
+        assert_eq!((gates.rows().len(), w.entities.motors.iter().count()), (0, 0), "case {}", c.index);
     }
 }
 
@@ -226,11 +225,14 @@ fn fn_00410870_noactor_wakes_no_body() {
     let v = load(include_str!("fn_vectors/00410870_noactor.vec"), "0x00410870");
     for c in &v.cases {
         assert!(v.calls(c.index as usize, 0).expect("the calls decode").iter().all(|k| k.stub == "physics_row"), "case {}: the exe calls nothing else", c.index);
-        let (w, gates, ..) = two_sliders(false);
-        for row in gates.rows() {
-            for e in [row.body_a, row.body_b] {
-                assert_ne!(w.entities.bodies[e].motion.deactivation_integrate_counter, 0xFF, "case {}", c.index);
-            }
+        let (w, .., sets) = two_sliders(false);
+        for body in sets.iter().flatten() {
+            assert_ne!(w.entities.bodies[body.body].motion.deactivation_integrate_counter, 0xFF, "case {}", c.index);
+        }
+        // With an actor the same bodies are set never to sleep.
+        let (w, .., sets) = two_sliders(true);
+        for body in sets.iter().flatten() {
+            assert_eq!(w.entities.bodies[body.body].motion.deactivation_integrate_counter, 0xFF, "case {}", c.index);
         }
     }
 }
