@@ -104,14 +104,14 @@ fn object_filter_handles_and_members_are_userdata() {
         .eval(
             r#"
             local uFilter = ObjectFilter.Create()
-            local uTarget = ObjectFilter.Create()   -- any engine handle will do as a member
+            local uTarget = Sys.StringToGuid("0x000f9a64")
             ObjectFilter.AddObject(uFilter, uTarget, false)
             local tGuids = ObjectFilter.GetObjects(uFilter, false)
             return type(uFilter), type(tGuids[1]), tGuids[1] == uTarget
             "#,
         )
         .unwrap();
-    assert_eq!(filter_ty, "userdata", "a filter handle must be lightuserdata");
+    assert_eq!(filter_ty, "userdata", "a filter is a userdata");
     assert_eq!(member_ty, "userdata", "mrxtaskobjectiveaction.lua:31 gates on this");
     assert!(matches, "a handle must compare equal to itself across the boundary");
 }
