@@ -1,0 +1,34 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00410d50
+# name: 0x410D50: which position reader a row's kind calls
+# spec_sha256: 243dc15154e6b3fc026ce722392621acdaede4b578aa7c2e36cd4efd4b925274
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: row:this48
+# captures: calls
+# cases: 5
+# stub: 0 owner at=0x00432740 args=
+# stub: 1 link at=0x00433690 args=id:word
+# stub: 2 joint at=0x0041e9c0 args=
+# stub: 3 r00401200 at=0x00401200 args=
+# stub: 4 r00401080 at=0x00401080 args=
+# stub_args: 0 owner unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00432740 does not say how many arguments its callers push
+# stub_args: 1 link unchecked the exe's code at 0x00433690 does not settle it: an indirect jump at 0x00433690: where it goes is not in the code
+# stub_args: 2 joint unchecked the exe's code at 0x0041e9c0 does not settle it: an indirect jump at 0x0041e9c0: where it goes is not in the code
+# stub_args: 3 r00401200 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00401200 does not say how many arguments its callers push
+# stub_args: 4 r00401080 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00401080 does not say how many arguments its callers push
+# via: 0-4 | stub jointx1
+# via: 0-4 | stub linkx1
+# via: 0-4 | stub ownerx1
+# via: 3 | stub r00401080x1
+# via: 1 | stub r00401200x1
+0	returned	-	010000000000000000000000000000000000000000000000030000000000000000000000000000000000000000000000	03000000000000005c0d410001000000760d41000000000002000000820d4100
+1	returned	-	010000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000	04000000000000005c0d410001000000760d41000000000002000000820d410003000000a30d4100
+2	returned	-	010000000000000000000000000000000000000000000000050000000000000000000000000000000000000000000000	03000000000000005c0d410001000000760d41000000000002000000820d4100
+3	returned	-	010000000000000000000000000000000000000000000000070000000000000000000000000000000000000000000000	04000000000000005c0d410001000000760d41000000000002000000820d410004000000980d4100
+4	returned	-	010000000000000000000000000000000000000000000000080000000000000000000000000000000000000000000000	03000000000000005c0d410001000000760d41000000000002000000820d4100
