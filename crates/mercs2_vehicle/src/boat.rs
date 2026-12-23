@@ -220,7 +220,7 @@ impl Boat {
         let com = (box_min + box_max) * 0.5 + Vec3::from(physics.center_of_mass_offset);
         built.set_center_of_mass_local(v4(com))?;
         built.body.material.friction = physics.hull_friction;
-        let body = built.into_world_body()?.ok_or("the boat's body has no shape")?;
+        let body = built.into_world_body()?;
         Ok((Boat::with_box(physics, box_min, box_max), body))
     }
 
@@ -1125,7 +1125,7 @@ mod tests {
         let body = hkp::RigidBody::new(captured_motion(), hkp::Material { response_type: hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 0.3, restitution: 0.0 }, 0x55, 0);
         let g = group << 16;
         let shape = ListShape::new(vec![ListChild { shape: ChildShape::Convex(Convex::Vertices(box_hull(CAPTURED_BOX.0, CAPTURED_BOX.1))), collision_filter_info: BOAT_HULL_INFO + g }]);
-        let havok = BoatHavok::new(physics, WorldBody { body, shape: RootShape::List(shape), collision_filter_info: BOAT_BODY_INFO + g, quality_type: 3 });
+        let havok = BoatHavok::new(physics, WorldBody { body, shape: Some(RootShape::List(shape)), collision_filter_info: BOAT_BODY_INFO + g, quality_type: 3 });
         (Boat::with_box(speed_boat(), CAPTURED_BOX.0, CAPTURED_BOX.1), havok)
     }
 
