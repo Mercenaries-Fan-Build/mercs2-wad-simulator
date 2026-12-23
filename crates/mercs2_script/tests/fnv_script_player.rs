@@ -290,7 +290,14 @@ fn map_mode_rows(text: &str, resolves: bool) {
         let engine = exe_calls.iter().find(|(stub, _)| *stub == 1).map(|(_, a)| a[0] as u8 != 0);
         let (sh, world) = host();
         let start = engine == Some(false);
-        world.borrow_mut().roster.by_guid_mut(KEY).expect("the player").pda_map.active = start;
+        {
+            // The mode is on exactly while its object exists (`[player+0x1A8] != 0`), and `0x006A1EC0` tears down only an
+            // object that exists (`0x006A1FB9`): a started mode is given both.
+            let mut w = world.borrow_mut();
+            let p = w.roster.by_guid_mut(KEY).expect("the player");
+            p.pda_map.exists = start;
+            p.pda_map.active = start;
+        }
         // The exe's third argument here is a boolean, which its vector reader does not read (the centre stays the
         // default); the port is given the two arguments it reads.
         let args: Vec<&str> = args.split(',').take(2).collect();
