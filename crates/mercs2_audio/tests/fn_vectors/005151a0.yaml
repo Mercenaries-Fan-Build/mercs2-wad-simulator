@@ -1,0 +1,51 @@
+name: the VO manager's cancel-all (FUN_005151A0, a slot jump to 0x00656CC0, called by VO.CancelAll 0x005EA1C8)
+function: 0x005151a0
+convention: cdecl
+fpu_cw: 0x027F
+# Entry: esi = the manager. While [+0x420] > 0: 0x5158C0 silences line count-1, [+0x420] = count-1, then
+# 0x515B90(its callback +0x18, args +0x1C, "cancel"). al = 1. The sound command, the events, the Lua calls and the
+# callback report are recording stubs.
+slots: auto
+stubs:
+  - {name: command, convention: cdecl, args: [{name: cmd, reg: ecx, bytes: 25}], returns: 0, at: 0x00446340}
+  - {name: post, convention: cdecl, args: [{name: rec, reg: ecx, bytes: 12}], returns: 0, at: 0x00515E90}
+  - {name: talk, convention: cdecl, args: [{name: ev, reg: esi, bytes: 17}], returns: 0, at: 0x004F2280}
+  - {name: lua_nil, convention: cdecl, args: [], returns: 0, at: 0x0059DD70}
+  - {name: lua_get, convention: cdecl, args: [], returns: 0, at: 0x004EFB00}
+  - {name: lua_push, convention: stdcall, args: [{name: index}], returns: 0, at: 0x00514FC0}
+  - {name: lua_is, convention: cdecl, args: [], returns: 0, at: 0x0085D5D0}
+  - {name: lua_call, convention: cdecl, args: [{name: n}], returns: 0, at: 0x0085DF50}
+  - {name: report, convention: stdcall, args: [{name: callback}, {name: args}, {name: state, bytes: 7}], returns: 0, at: 0x00515B90}
+args:
+  - {name: mgr, kind: inout, size: 0x52C, reg: esi, fields: [
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 3, edges: bounded},
+      {name: ns, offset: 0x524, kind: int, min: 0, max: 3, edges: bounded},
+      {name: cin, offset: 0x528, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: q0, offset: 0x424, kind: int},
+      {name: t0, offset: 0x428, kind: int},
+      {name: s0, offset: 0x24, kind: int, min: 0, max: 1},
+      {name: c0, offset: 0x28, kind: int, min: 1, max: 3},
+      {name: sub0, offset: 0x30, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: cb0, offset: 0x38, kind: int},
+      {name: a0, offset: 0x3C, kind: int},
+      {name: s1, offset: 0x44, kind: int, min: 0, max: 1},
+      {name: c1, offset: 0x48, kind: int, min: 1, max: 3},
+      {name: sub1, offset: 0x50, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: cb1, offset: 0x58, kind: int},
+      {name: a1, offset: 0x5C, kind: int},
+      {name: s2, offset: 0x64, kind: int, min: 0, max: 1},
+      {name: c2, offset: 0x68, kind: int, min: 1, max: 3},
+      {name: cb2, offset: 0x78, kind: int},
+      {name: a2, offset: 0x7C, kind: int}]}
+  - {name: lua, kind: heap, size: 0x20, fields: [
+      {name: top, offset: 8, kind: int, min: 0, max: 0, edges: none},
+      {name: base, offset: 0xC, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: holder, kind: heap, size: 0x20, fields: [{name: l, offset: 0x18, kind: ptr, to: lua}]}
+  - {name: luaptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+capture: [eax, calls, "out:mgr"]
+cases:
+  - {mgr: {nl: 0, ns: 1}}
+  - {mgr: {nl: 1, s0: 1, c0: 1, sub0: 1, cb0: 7, a0: 8}}
+  - {mgr: {nl: 3, ns: 2, s0: 1, c0: 1, s1: 0, c1: 2, s2: 1, c2: 3, cb0: 1, cb1: 2, cb2: 3, q0: 4, t0: 5}}
+  - {mgr: {nl: 2, cin: 1, s0: 1, s1: 1, cb0: 1, cb1: 2}}
+generate: {seed: 13, count: 50, edges: false}
