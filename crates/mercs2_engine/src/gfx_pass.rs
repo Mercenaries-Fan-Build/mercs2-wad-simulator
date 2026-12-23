@@ -912,7 +912,7 @@ mod fn_vectors_flash_strokes {
             .collect();
         let bytes = &case.outputs[0];
         let mut at = 0;
-        let mut word = |at: &mut usize| {
+        let word = |at: &mut usize| {
             *at += 4;
             u32::from_le_bytes(bytes[*at - 4..*at].try_into().expect("a word"))
         };
