@@ -1,0 +1,369 @@
+//! The lock-on pass and the launch against the exe's own bytes (`mercs2_probe fn-vectors`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use mercs2_combat::components::WeaponFrame;
+use mercs2_combat::homing::{
+    clear_ray_word, collect_targets, fill_target, AimSourceHost, HomingTargetCache, HomingWeaponRecord, LockEvent, LockHost,
+    LockWeapon, PlacedBox, TargetRecord, TargetRow, WeaponHold,
+};
+use mercs2_combat::projectile::{NoPhysicsActorRows, RayJobs, RayRequest, RaySlotExtra};
+use mercs2_combat::stats::HomingTarget;
+use mercs2_core::glam::Vec3;
+use mercs2_formats::fn_vectors::{Case, RecordedCall, Vectors};
+use mercs2_core::physics_query::{WorldRay, WorldRayHit, WorldRayQuery};
+use mercs2_core::RuntimePhysicalLinks;
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    pub const IMAGE: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert!(v.header("image_sha256").is_some_and(|h| h.starts_with(IMAGE)), "not the pc-v10 image");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        v
+    }
+
+    /// Input `name` of a case, found in the header's `args` list (`out` arguments have no input).
+    pub fn input<'a>(v: &Vectors, c: &'a Case, name: &str) -> &'a [u8] {
+        let args = v.header("args").expect("an args header");
+        let i = args
+            .split(',')
+            .position(|a| a.split_once(':').is_some_and(|(n, _)| n == name))
+            .unwrap_or_else(|| panic!("no argument {name}"));
+        &c.inputs[i]
+    }
+
+    pub fn u32_at(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    pub fn f32_at(b: &[u8], at: usize) -> f32 {
+        f32::from_bits(u32_at(b, at))
+    }
+}
+
+use support::{f32_at, input, load, u32_at};
+
+/// A world whose ray `i` (in submission order) travels `fractions[i]` of its length.
+struct Rays(RefCell<std::vec::IntoIter<Option<WorldRayHit>>>);
+
+impl WorldRayQuery for Rays {
+    fn cast_ray(&self, _: &WorldRay) -> Result<Option<WorldRayHit>, String> {
+        Ok(self.0.borrow_mut().next().expect("a result for every ray"))
+    }
+}
+
+fn hit(fraction: f32, owner_guid: u32, point: [f32; 3]) -> WorldRayHit {
+    WorldRayHit {
+        point: Vec3::from(point),
+        normal: Vec3::Y,
+        fraction,
+        owner_guid,
+        owner_kind: 0,
+        owner_flag_15: false,
+        link_index: 0,
+        surface: [0; 2],
+        surface_flag: 0,
+        shape_keys: [0; 8],
+    }
+}
+
+/// Jobs whose flushed generation is the one before `generation`, holding `rays` with their results.
+fn flushed(generation: u16, rays: Vec<(RayRequest, RaySlotExtra, Option<WorldRayHit>)>) -> RayJobs {
+    let mut jobs = RayJobs::default();
+    let links = RuntimePhysicalLinks::new();
+    for _ in 0..generation.wrapping_sub(1) {
+        jobs.flush(&Rays(RefCell::new(Vec::new().into_iter())), &links, &NoPhysicsActorRows).expect("an empty flush");
+    }
+    let mut results = Vec::new();
+    for (request, extra, result) in rays {
+        jobs.submit_with(request, extra);
+        results.push(result);
+    }
+    jobs.flush(&Rays(RefCell::new(results.into_iter())), &links, &NoPhysicsActorRows).expect("the flush");
+    jobs
+}
+
+fn request() -> RayRequest {
+    RayRequest { from: [0.0; 3], to: [0.0, 0.0, 1.0], mask: 0, ignore: 0, ignore_flag: 0, tag: 0 }
+}
+
+/// The fake world of one case. A lookup the case does not fill answers "none".
+#[derive(Default)]
+struct Fake {
+    weapons: HashMap<u32, HomingWeaponRecord>,
+    holds: HashMap<u32, WeaponHold>,
+    health: HashMap<u32, f32>,
+    answers_520ef0: bool,
+    vehicle: u32,
+    vehicle_locks: bool,
+    foot_locks: bool,
+    blocked: bool,
+    target_rows: HashMap<u32, TargetRow>,
+    frames: Vec<u32>,
+    placed: HashMap<u32, PlacedBox>,
+    compound: Option<[[f32; 3]; 2]>,
+    compound_asked: Vec<u32>,
+    signatures: HashMap<u32, HomingTarget>,
+    round_frames: HashMap<u32, WeaponFrame>,
+    player_links: HashMap<u32, u32>,
+    others: HashMap<u32, u32>,
+    rides: HashMap<u32, u32>,
+    byte_cd: bool,
+    /// Position and direction [`aim_source`] finds, through the view object.
+    aim: ([f32; 3], [f32; 3]),
+    events: Vec<LockEvent>,
+    machine: Vec<(Vec<LockWeapon>, f32, Vec<TargetRecord>)>,
+}
+
+impl AimSourceHost for Fake {
+    fn view(&mut self, _: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
+        Ok(Some(self.aim))
+    }
+    fn weapon_handle(&mut self, weapon: u32) -> Result<(u32, u32), String> {
+        Ok((weapon, 0))
+    }
+    fn node_matrix(&mut self, _: u32, _: u32) -> Result<Option<[f32; 16]>, String> {
+        Ok(None)
+    }
+    fn transform(&mut self, _: u32) -> Result<Option<([f32; 3], [f32; 4])>, String> {
+        Ok(None)
+    }
+}
+
+impl LockHost for Fake {
+    fn weapon_record(&mut self, key: u32) -> Result<Option<HomingWeaponRecord>, String> {
+        Ok(self.weapons.get(&key).copied())
+    }
+    fn weapon_hold(&mut self, key: u32) -> Result<Option<WeaponHold>, String> {
+        Ok(self.holds.get(&key).copied())
+    }
+    fn health(&mut self, owner: u32) -> Result<Option<f32>, String> {
+        Ok(self.health.get(&owner).copied())
+    }
+    fn owner_answers_520ef0(&mut self, _: u32) -> Result<bool, String> {
+        Ok(self.answers_520ef0)
+    }
+    fn vehicle_of(&mut self, _: u32) -> Result<u32, String> {
+        Ok(self.vehicle)
+    }
+    fn vehicle_weapon_locks(&mut self, _: u32, _: u32) -> Result<bool, String> {
+        Ok(self.vehicle_locks)
+    }
+    fn foot_weapon_locks(&mut self, _: u32, _: u32) -> Result<bool, String> {
+        Ok(self.foot_locks)
+    }
+    fn owner_blocked(&mut self, _: u32) -> Result<bool, String> {
+        Ok(self.blocked)
+    }
+    fn target_row(&mut self, guid: u32) -> Result<Option<TargetRow>, String> {
+        Ok(self.target_rows.get(&guid).copied())
+    }
+    fn target_frame_exists(&mut self, key: u32) -> Result<bool, String> {
+        Ok(self.frames.contains(&key))
+    }
+    fn placed_box(&mut self, key: u32) -> Result<Option<PlacedBox>, String> {
+        Ok(self.placed.get(&key).copied())
+    }
+    fn compound_box(&mut self, guid: u32) -> Result<Option<[[f32; 3]; 2]>, String> {
+        self.compound_asked.push(guid);
+        Ok(self.compound)
+    }
+    fn signature(&mut self, guid: u32) -> Result<Option<HomingTarget>, String> {
+        Ok(self.signatures.get(&guid).copied())
+    }
+    fn round_scene_frame(&mut self, round: u32) -> Result<WeaponFrame, String> {
+        self.round_frames.get(&round).copied().ok_or_else(|| format!("no round {round}"))
+    }
+    fn player_link(&mut self, key: u32) -> Result<u32, String> {
+        Ok(self.player_links.get(&key).copied().unwrap_or(0))
+    }
+    fn other_key(&mut self, guid: u32) -> Result<u32, String> {
+        Ok(self.others.get(&guid).copied().unwrap_or(0))
+    }
+    fn ride(&mut self, key: u32) -> Result<u32, String> {
+        Ok(self.rides.get(&key).copied().unwrap_or(0))
+    }
+    fn world_byte_cd(&mut self) -> Result<bool, String> {
+        Ok(self.byte_cd)
+    }
+    fn lock_event(&mut self, event: LockEvent) -> Result<(), String> {
+        self.events.push(event);
+        Ok(())
+    }
+    fn lock_machine(&mut self, weapons: &[LockWeapon], dt: f32, targets: &[TargetRecord]) -> Result<(), String> {
+        self.machine.push((weapons.to_vec(), dt, targets.to_vec()));
+        Ok(())
+    }
+}
+
+/// The calls a case's recording stubs received, from its captured output `output`.
+fn calls(v: &Vectors, c: &Case, output: usize) -> Vec<RecordedCall> {
+    v.calls(c.index as usize, output).expect("recorded calls")
+}
+
+fn floats<const N: usize>(b: &[u8], at: usize) -> [f32; N] {
+    std::array::from_fn(|i| f32_at(b, at + 4 * i))
+}
+
+fn frame_of(b: &[u8], at: usize) -> WeaponFrame {
+    WeaponFrame { pos: floats(b, at), stamp: u32_at(b, at + 12), quat: floats(b, at + 16) }
+}
+
+fn put(b: &mut [u8], at: usize, words: &[f32]) {
+    for (i, w) in words.iter().enumerate() {
+        b[at + 4 * i..at + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+}
+
+/// The record's bytes over `start`: every field but the row pointer `+0x48`.
+fn record_bytes(start: &[u8], r: &TargetRecord) -> Vec<u8> {
+    let mut b = start.to_vec();
+    b[0..4].copy_from_slice(&r.guid.to_le_bytes());
+    put(&mut b, 0x04, &r.into_target.pos);
+    b[0x10..0x14].copy_from_slice(&r.into_target.stamp.to_le_bytes());
+    put(&mut b, 0x14, &r.into_target.quat);
+    put(&mut b, 0x24, &r.half);
+    put(&mut b, 0x30, &r.local_centre);
+    put(&mut b, 0x3C, &r.centre);
+    b
+}
+
+/// Word-for-word equality. The one allowance: an invalid operation gives `0xFFC00000` on x86 and `0x7FC00000` on the
+/// arm64 machine the tests run on, so that pair, that way round, is equal.
+fn assert_words(exe: &[u8], port: &[u8], what: &str) {
+    assert_eq!(exe.len(), port.len(), "{what}");
+    for i in (0..exe.len() / 4 * 4).step_by(4) {
+        let (e, p) = (u32_at(exe, i), u32_at(port, i));
+        if !(e == 0xFFC0_0000 && p == 0x7FC0_0000) {
+            assert_eq!(p, e, "{what} +{i:#x}: port {p:#010x}, exe {e:#010x}");
+        }
+    }
+}
+
+const ROW: TargetRow = TargetRow {
+    cache: HomingTargetCache { frame_key: 0x6001, model_key: 0x6002, flags: 0 },
+    heat: 0.0,
+    radar: 0.0,
+};
+
+#[test]
+fn fn_0052e920_fill_target() {
+    let v = load(include_str!("fn_vectors/0052e920.vec"), "0x0052e920");
+    let (mut filled, mut refused) = (0, 0);
+    for c in &v.cases {
+        let rec = input(&v, c, "rec");
+        let what = format!("case {}", c.index);
+        let mut record = TargetRecord {
+            guid: u32_at(rec, 0),
+            into_target: frame_of(rec, 4),
+            half: floats(rec, 0x24),
+            local_centre: floats(rec, 0x30),
+            centre: floats(rec, 0x3C),
+            row: (u32_at(rec, 0x48) != 0).then_some(ROW),
+        };
+        let mut host = Fake::default();
+        // A buffer a case makes NULL has no bytes: no row, no model record, no box block.
+        let (row, model, bounds) = (input(&v, c, "row"), input(&v, c, "model"), input(&v, c, "box"));
+        if !row.is_empty() && u32_at(row, 0x1C) != 0 {
+            let bounds = (u32_at(model, 0x34) != 0).then(|| [floats(bounds, 0x94), floats(bounds, 0xA0)]);
+            host.placed.insert(0x6002, PlacedBox { frame: frame_of(model, 0), bounds });
+        }
+        if u32_at(input(&v, c, "found"), 0) != 0 {
+            let b = input(&v, c, "compound");
+            host.compound = Some([floats(b, 0), floats(b, 0x0C)]);
+        }
+        let got = fill_target(&mut record, &mut host).expect("the port runs");
+        assert_eq!(u32::from(got), c.output_u32(0) & 0xFF, "{what}: AL");
+        assert_words(&c.outputs[1], &record_bytes(rec, &record), &what);
+        let asked: Vec<u32> = calls(&v, c, 2).iter().map(|k| k.args[0].word).collect();
+        assert_eq!(host.compound_asked, asked, "{what}: the compound lookups");
+        if got {
+            filled += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(filled > 100 && refused >= 3, "{filled} filled, {refused} refused");
+}
+
+/// The box of the block at `+0x34` of a model record buffer; `None` when the case made the record or block NULL.
+fn model_record(model: &[u8], boxes: &[u8]) -> Option<PlacedBox> {
+    if model.is_empty() {
+        return None;
+    }
+    let bounds = (u32_at(model, 0x34) != 0).then(|| [floats(boxes, 0x94), floats(boxes, 0xA0)]);
+    Some(PlacedBox { frame: frame_of(model, 0), bounds })
+}
+
+#[test]
+fn fn_0052dbf0_collect_targets() {
+    let v = load(include_str!("fn_vectors/0052dbf0.vec"), "0x0052dbf0");
+    let mut most = 0;
+    for c in &v.cases {
+        let what = format!("case {}", c.index);
+        let rows_bytes = input(&v, c, "rows");
+        let mut host = Fake::default();
+        let models = [("model", "box"), ("model2", "box2"), ("model", "box")];
+        let mut rows = Vec::new();
+        for ((slot, guid), (model, boxes)) in [(0usize, 0x11u32), (2, 0x33), (3, 0x44)].into_iter().zip(models) {
+            let at = slot * 0x30;
+            let cache = HomingTargetCache {
+                frame_key: u32_at(rows_bytes, at + 4),
+                model_key: u32_at(rows_bytes, at + 0x14),
+                flags: rows_bytes[at + 0x20],
+            };
+            rows.push((guid, TargetRow { cache, heat: f32_at(rows_bytes, at + 0x24), radar: f32_at(rows_bytes, at + 0x28) }));
+            if u32_at(rows_bytes, at + 0x0C) != 0 {
+                host.frames.push(cache.frame_key);
+            }
+            if u32_at(rows_bytes, at + 0x1C) != 0 {
+                if let Some(p) = model_record(input(&v, c, model), input(&v, c, boxes)) {
+                    host.placed.insert(cache.model_key, p);
+                }
+            }
+        }
+        let least = [f32_at(input(&v, c, "heat"), 0), f32_at(input(&v, c, "radar"), 0)];
+        let mut out = [TargetRecord::default(); 4];
+        let count = collect_targets(&rows, least, &mut out, &mut host).expect("the port runs");
+        assert_eq!(count as u32, c.output_u32(1), "{what}: count");
+        let mut port = vec![0u8; 0x130];
+        for (i, r) in out.iter().take(count).enumerate() {
+            let exe_row = c.outputs[0][i * 0x4C + 0x48..i * 0x4C + 0x4C].to_vec();
+            let mut b = record_bytes(&[0; 0x4C], r);
+            b[0x48..0x4C].copy_from_slice(&exe_row);
+            port[i * 0x4C..(i + 1) * 0x4C].copy_from_slice(&b);
+        }
+        assert_words(&c.outputs[0], &port, &what);
+        most = most.max(count);
+    }
+    assert_eq!(most, 3);
+}
+
+#[test]
+fn fn_0052efc0_clear_ray_word() {
+    let v = load(include_str!("fn_vectors/0052efc0.vec"), "0x0052efc0");
+    for c in &v.cases {
+        let gen = input(&v, c, "gen");
+        let generation = u16::from_le_bytes([gen[0], gen[1]]);
+        // A u16: at most 65535 empty flushes reach it.
+        let rays = ["slot1", "slot2"]
+            .map(|name| {
+                let slot = input(&v, c, name);
+                let extra = RaySlotExtra { word: u32_at(slot, 0x78), second_ignore: 0 };
+                (request(), extra, Some(hit(f32_at(slot, 0x60), 1, [0.0; 3])))
+            })
+            .to_vec();
+        let jobs = flushed(generation, rays);
+        let got = clear_ray_word(&jobs, u32_at(input(&v, c, "handle"), 0)).expect("a filled slot");
+        assert_eq!(got, c.output_u32(0), "case {}", c.index);
+    }
+}
