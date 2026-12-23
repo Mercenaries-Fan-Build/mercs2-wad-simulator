@@ -33,21 +33,12 @@ const RECORDED: &[(&str, u32)] = &[
     ("ResetServerList", 0x005C6A40),
     ("SendEvent_AddObjective", super::NO_OP_BODY),
     ("SendEvent_RemoveObjective", super::NO_OP_BODY),
-    ("SendEvent_AddRadarObjective", 0x005C7150),
-    ("SendEvent_RemoveRadarObjective", 0x005C79F0),
-    ("SendEvent_AddMarkerObjective", 0x005C74B0),
-    ("SendEvent_RemoveMarkerObjective", 0x005C7BA0),
-    ("SendEvent_AddPdaObjective", 0x005C77E0),
-    ("SendEvent_RemovePdaObjective", 0x005C7AC0),
     ("SendEvent_TeleportPlayerToHardPoint", 0x005C7E00),
-    ("SendEvent_ObjectiveMessage", 0x005C8530),
-    ("SendEvent_Support", 0x005C8680),
     ("SendEvent_RecruitsUnlocked", 0x005CB560),
     ("SendEvent_RevivePlayer", 0x005C8900),
     ("SendEvent_SetObjectiveTraySlotText", 0x005C8A90),
     ("SendEvent_SetObjectiveTraySlotImage", 0x005C8C20),
     ("SendEvent_ClearObjectiveTraySlot", 0x005C8DF0),
-    ("SendEvent_ShowMovie", 0x005C8F50),
     ("KickPlayer", 0x005C91E0),
     ("SendEvent_TextFanfare", 0x005C9600),
     ("SetPursuitReportingState", 0x005CA020),
@@ -514,6 +505,15 @@ impl<'a> ArgCursor<'a> {
     /// Moves past one argument the cfunc did not read.
     pub fn skip(&mut self) {
         self.idx += 1;
+    }
+
+    /// A read after which the cfunc moves to the next argument whether it succeeds or not.
+    pub fn every<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let r = read(self);
+        if r.is_none() {
+            self.skip();
+        }
+        r
     }
 
     /// `0x5A01F0`: the argument as a table.
@@ -1284,6 +1284,400 @@ pub fn set_last_hero_teleport(g: NetGates, parsed: Option<[f32; 4]>) -> Option<V
     Some(vec![EngineCall { callee: 0x004B_8720, args: at.iter().map(|f| CallArg::Word(f.to_bits())).collect() }])
 }
 
+/// What a cfunc leaves on the Lua stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    /// A boolean.
+    Bool(bool),
+    /// Nil, after a failed read.
+    Nil,
+    /// The port pushes nothing: the exe's answer comes from a callee the port does not have.
+    Nothing,
+}
+
+/// The engine calls a cfunc makes, in order, and what it pushes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The calls, which the port leaves out.
+    pub calls: Vec<EngineCall>,
+    /// The answer.
+    pub pushed: Pushed,
+}
+
+impl Outcome {
+    fn yes(calls: Vec<EngineCall>) -> Outcome {
+        Outcome { calls, pushed: Pushed::Bool(true) }
+    }
+}
+
+/// The characters a cfunc hands on from a Lua string: those before its first NUL.
+fn c_chars(mut s: Vec<u8>) -> Vec<u8> {
+    if let Some(end) = s.iter().position(|b| *b == 0) {
+        s.truncate(end);
+    }
+    s
+}
+
+fn float_word(f: f32) -> CallArg {
+    CallArg::Word(f.to_bits())
+}
+
+/// `[0x117616C]`, the ring of objective records `0x6C8330` hands out slots of.
+const OBJECTIVE_RING: u32 = 0x0117_616C;
+
+/// `0x6B2E80`: asked about a guid whose top nibble is 4 (`0x5C7390`, `0x5C76C0`, `0x5C7918`); `-1` refuses it.
+const FIND_GUID: u32 = 0x006B_2E80;
+
+/// The end of the three cfuncs that add an objective: with the gates set, a guid whose top nibble is 4 is first passed to
+/// `0x6B2E80` (`found` is whether it answers something other than -1; `None` when the port cannot know) and a refused
+/// one pushes false. Otherwise, with a ring at `[0x117616C]`, `post` is made and true is pushed.
+fn post_objective(guid: u32, found: Option<bool>, ring: bool, post: EngineCall) -> Outcome {
+    let mut calls = Vec::new();
+    if guid & 0xF000_0000 == 0x4000_0000 {
+        calls.push(EngineCall { callee: FIND_GUID, args: vec![CallArg::Word(guid)] });
+        match found {
+            Some(true) => {}
+            Some(false) => return Outcome { calls, pushed: Pushed::Bool(false) },
+            None => return Outcome { calls, pushed: Pushed::Nothing },
+        }
+    }
+    if ring {
+        calls.push(post);
+    }
+    Outcome::yes(calls)
+}
+
+/// The fifteen arguments of `0x5C7150`, each with the value the cfunc takes when its read fails.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadarObjective {
+    /// Argument 1, the name (empty).
+    pub name: Vec<u8>,
+    /// Arguments 2..4 (0).
+    pub f2: [f32; 3],
+    /// Arguments 5..7 (0xFF).
+    pub i5: [i32; 3],
+    /// Arguments 8 and 9 (`[0xBA8990]` = 3.0).
+    pub f8: [f32; 2],
+    /// Argument 10 (0).
+    pub i10: i32,
+    /// Argument 11, a guid (0).
+    pub guid: u32,
+    /// Arguments 12..14 (true, false, false).
+    pub flags: [bool; 3],
+    /// Argument 15 (0).
+    pub i15: i32,
+}
+
+/// `0x5C7150`'s reads: a failed one leaves the argument for the next reader.
+pub fn read_radar_objective(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<RadarObjective> {
+    let mut c = ArgCursor::new(lua, args);
+    Ok(RadarObjective {
+        name: c.string()?.map(c_chars).unwrap_or_default(),
+        f2: std::array::from_fn(|_| c.float().unwrap_or(0.0)),
+        i5: std::array::from_fn(|_| c.int().unwrap_or(0xFF)),
+        f8: std::array::from_fn(|_| c.float().unwrap_or(3.0)),
+        i10: c.int().unwrap_or(0),
+        guid: c.userdata().unwrap_or(0),
+        flags: [c.boolean().unwrap_or(true), c.boolean().unwrap_or(false), c.boolean().unwrap_or(false)],
+        i15: c.int().unwrap_or(0),
+    })
+}
+
+/// `0x5C7150` `Net.SendEvent_AddRadarObjective`: with both gates set it hashes the name (`0x5C7040`) and calls
+/// `0x6C83D0` (`ecx` = the hash, `al` = 1; stack: the ring, arguments 2..7, the guid, arguments 8..10 and 12, 13,
+/// argument 14 as a float, argument 15); see `post_objective` for the guid. With a gate zero nothing is read and true
+/// is pushed.
+pub fn add_radar_objective(g: NetGates, p: &RadarObjective, found: Option<bool>, ring: bool) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let mut args = vec![CallArg::Word(name_or_hex_hash(&p.name)), CallArg::LowByte(1), CallArg::Load(OBJECTIVE_RING)];
+    args.extend(p.f2.map(float_word));
+    args.extend(p.i5.map(int_word));
+    args.push(CallArg::Word(p.guid));
+    args.extend(p.f8.map(float_word));
+    args.push(int_word(p.i10));
+    args.push(CallArg::LowByte(u8::from(p.flags[0])));
+    args.push(CallArg::LowByte(u8::from(p.flags[1])));
+    args.push(float_word(f32::from(u8::from(p.flags[2]))));
+    args.push(int_word(p.i15));
+    post_objective(p.guid, found, ring, EngineCall { callee: 0x006C_83D0, args })
+}
+
+/// The thirteen arguments of `0x5C74B0`, each with the value the cfunc takes when its read fails.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkerObjective {
+    /// Arguments 1 and 2, guids (0).
+    pub guids: [u32; 2],
+    /// Arguments 3..5 (0xFF).
+    pub i3: [i32; 3],
+    /// Argument 6 (0).
+    pub f6: f32,
+    /// Argument 7 (0).
+    pub i7: i32,
+    /// Argument 8 (`[0xB9B664]` = 1.0).
+    pub f8: f32,
+    /// Argument 9 (`[0xB9BA6C]` = 16.0).
+    pub f9: f32,
+    /// Argument 10 (false).
+    pub b10: bool,
+    /// Argument 11 (`[0xB984A8]` = 200.0).
+    pub f11: f32,
+    /// Argument 12 (`[0xBAD270]` = 300.0).
+    pub f12: f32,
+    /// Argument 13, a light userdata (0).
+    pub u13: u32,
+}
+
+/// `0x5C74B0`'s reads: each one moves to the next argument whether it succeeds or not.
+pub fn read_marker_objective(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> MarkerObjective {
+    let mut c = ArgCursor::new(lua, args);
+    MarkerObjective {
+        guids: std::array::from_fn(|_| c.every(ArgCursor::userdata).unwrap_or(0)),
+        i3: std::array::from_fn(|_| c.every(ArgCursor::int).unwrap_or(0xFF)),
+        f6: c.every(ArgCursor::float).unwrap_or(0.0),
+        i7: c.every(ArgCursor::int).unwrap_or(0),
+        f8: c.every(ArgCursor::float).unwrap_or(1.0),
+        f9: c.every(ArgCursor::float).unwrap_or(16.0),
+        b10: c.every(ArgCursor::boolean).unwrap_or(false),
+        f11: c.every(ArgCursor::float).unwrap_or(200.0),
+        f12: c.every(ArgCursor::float).unwrap_or(300.0),
+        u13: c.every(ArgCursor::userdata).unwrap_or(0),
+    }
+}
+
+/// `0x5C74B0` `Net.SendEvent_AddMarkerObjective`: with both gates set it calls `0x6C85C0` (`ecx` = argument 2, `al` = 1;
+/// stack: the ring, argument 1, arguments 3..5, argument 6 truncated to an integer, arguments 7 and 8, then argument 6
+/// when argument 10 is true and argument 9 when it is not (`0x5C7700`), argument 10 and arguments 11..13); argument 1 is
+/// the guid `post_objective` checks.
+pub fn add_marker_objective(g: NetGates, p: &MarkerObjective, found: Option<bool>, ring: bool) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let mut args = vec![CallArg::Word(p.guids[1]), CallArg::LowByte(1), CallArg::Load(OBJECTIVE_RING), CallArg::Word(p.guids[0])];
+    args.extend(p.i3.map(int_word));
+    args.push(int_word(cvttss2si(p.f6)));
+    args.push(int_word(p.i7));
+    args.push(float_word(p.f8));
+    args.push(float_word(if p.b10 { p.f6 } else { p.f9 }));
+    args.push(CallArg::LowByte(u8::from(p.b10)));
+    args.push(float_word(p.f11));
+    args.push(float_word(p.f12));
+    args.push(CallArg::Word(p.u13));
+    post_objective(p.guids[0], found, ring, EngineCall { callee: 0x006C_85C0, args })
+}
+
+/// The seven arguments of `0x5C77E0`, each with the value the cfunc takes when its read fails.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PdaObjective {
+    /// Argument 1, the name (empty).
+    pub name: Vec<u8>,
+    /// Argument 2, a guid (0).
+    pub guid: u32,
+    /// Argument 3 (`None` passes the empty string).
+    pub text: Option<Vec<u8>>,
+    /// Arguments 4..6 (0).
+    pub i4: [i32; 3],
+    /// Argument 7 (5).
+    pub i7: i32,
+}
+
+/// `0x5C77E0`'s reads: each one moves to the next argument whether it succeeds or not.
+pub fn read_pda_objective(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<PdaObjective> {
+    let mut c = ArgCursor::new(lua, args);
+    Ok(PdaObjective {
+        name: c.every(|c| c.string().transpose()).transpose()?.map(c_chars).unwrap_or_default(),
+        guid: c.every(ArgCursor::userdata).unwrap_or(0),
+        text: c.every(|c| c.string().transpose()).transpose()?.map(c_chars),
+        i4: std::array::from_fn(|_| c.every(ArgCursor::int).unwrap_or(0)),
+        i7: c.every(ArgCursor::int).unwrap_or(5),
+    })
+}
+
+/// `0x5C77E0` `Net.SendEvent_AddPdaObjective`: with both gates set it hashes the name (`0x5C7040`) and calls `0x6C84E0`
+/// (`ecx` = the hash, `al` = 1; stack: the ring, the guid, argument 3's characters and arguments 4..7).
+pub fn add_pda_objective(g: NetGates, p: &PdaObjective, found: Option<bool>, ring: bool) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let mut args = vec![
+        CallArg::Word(name_or_hex_hash(&p.name)),
+        CallArg::LowByte(1),
+        CallArg::Load(OBJECTIVE_RING),
+        CallArg::Word(p.guid),
+        name_or_empty(p.text.as_deref()),
+    ];
+    args.extend(p.i4.map(int_word));
+    args.push(int_word(p.i7));
+    post_objective(p.guid, found, ring, EngineCall { callee: 0x006C_84E0, args })
+}
+
+/// The queue `0x6C8330` takes a slot from for each removal (its stack argument): radar `0x5C7A52`, marker `0x5C7BFF`,
+/// PDA `0x5C7B2B`.
+pub const RADAR_QUEUE: u8 = 0;
+/// See [`RADAR_QUEUE`].
+pub const MARKER_QUEUE: u8 = 1;
+/// See [`RADAR_QUEUE`].
+pub const PDA_QUEUE: u8 = 2;
+
+/// The id `0x5C79F0` and `0x5C7AC0` remove: the hash (`0x5C7040`) of argument 1, or of the empty string.
+pub fn read_removed_name(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<u32> {
+    let name = ArgCursor::new(lua, args).string()?.map(c_chars).unwrap_or_default();
+    Ok(name_or_hex_hash(&name))
+}
+
+/// The id `0x5C7BA0` removes: argument 1 as a guid (`0x5A0100`), or 0.
+pub fn read_removed_guid(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> u32 {
+    ArgCursor::new(lua, args).userdata().unwrap_or(0)
+}
+
+/// `0x5C79F0`, `0x5C7BA0`, `0x5C7AC0` (`Net.SendEvent_RemoveRadarObjective`, `...MarkerObjective`, `...PdaObjective`):
+/// with both gates set and a ring at `[0x117616C]`, takes a slot with `0x6C8330` (`edi` = the ring, `esi` = the id;
+/// stack: the queue) and writes the record there ([`removal_record`]); true is pushed.
+pub fn remove_objective(g: NetGates, id: u32, queue: u8, ring: bool) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 || !ring {
+        return Outcome::yes(vec![]);
+    }
+    let args = vec![CallArg::Load(OBJECTIVE_RING), CallArg::Word(id), CallArg::Word(u32::from(queue))];
+    Outcome::yes(vec![EngineCall { callee: 0x006C_8330, args }])
+}
+
+/// The bytes of the ring a removal writes into the slot `0x6C8330` answered, as `(offset from the ring, mask, bits)`
+/// over little-endian words: the record at slot `+0x1C` (the id, the slot's index at `+0x34`, the queue in the two low
+/// bits of `+0x38`, the low bit of `+0x3C` clear) and bit 1 of the slot's flag byte at `+0x9C`. The record's other bytes
+/// are a copy of uninitialised stack in the exe.
+pub fn removal_record(id: u32, queue: u8, slot: u16) -> [(usize, u32, u32); 5] {
+    let base = usize::from(slot) * 0x88;
+    [
+        (base + 0x1C, 0xFFFF_FFFF, id),
+        (base + 0x50, 0x0000_FFFF, u32::from(slot)),
+        (base + 0x54, 3, u32::from(queue)),
+        (base + 0x58, 1, 0),
+        (base + 0x9C, 2, 2),
+    ]
+}
+
+impl Outcome {
+    /// A failed read: nil, and no call.
+    fn nil() -> Outcome {
+        Outcome { calls: vec![], pushed: Pushed::Nil }
+    }
+}
+
+/// The arguments of `0x5C8530`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectiveMessage {
+    /// Argument 1.
+    pub number: i32,
+    /// Argument 2.
+    pub text: Vec<u8>,
+    /// Argument 3.
+    pub second: Vec<u8>,
+    /// Argument 4, a guid (0 when it does not read).
+    pub guid: u32,
+}
+
+/// `0x5C8530`'s reads; `None` when one of the first three fails.
+pub fn read_objective_message(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<ObjectiveMessage>> {
+    let mut c = ArgCursor::new(lua, args);
+    let Some(number) = c.int() else { return Ok(None) };
+    let Some(text) = c.string()?.map(c_chars) else { return Ok(None) };
+    let Some(second) = c.string()?.map(c_chars) else { return Ok(None) };
+    Ok(Some(ObjectiveMessage { number, text, second, guid: c.userdata().unwrap_or(0) }))
+}
+
+/// `0x5C8530` `Net.SendEvent_ObjectiveMessage`: with `[0xDFBD74]` set and the arguments read (`None` makes the cfunc push
+/// nil), calls `0x6FC180` (`edx` = argument 2, `edi` = a zeroed 0x3C-byte record; stack: the integer, argument 3 and the
+/// guid) and `0x6B9F90` with the record; true is pushed.
+pub fn objective_message(g: NetGates, parsed: Option<&ObjectiveMessage>) -> Outcome {
+    if g.b74 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let Some(p) = parsed else { return Outcome::nil() };
+    let args = vec![CallArg::Text(p.text.clone()), zero_record(), int_word(p.number), CallArg::Text(p.second.clone()), CallArg::Word(p.guid)];
+    Outcome::yes(vec![EngineCall { callee: 0x006F_C180, args }, post_record()])
+}
+
+/// The arguments of `0x5C8680`. Argument 11, a boolean, is read and not passed on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SupportEvent {
+    /// Argument 1, a guid (`0x59FF50`).
+    pub guid: u32,
+    /// Arguments 2..4.
+    pub floats: [f32; 3],
+    /// Arguments 5 and 6: a guid, or an integer, or 0.
+    pub pair: [u32; 2],
+    /// Arguments 7..10, guids (0).
+    pub guids: [u32; 4],
+}
+
+/// `0x5C8680`'s reads; `None` when the guid or one of the floats fails. From argument 5 the index moves on after every
+/// read.
+pub fn read_support(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> Option<SupportEvent> {
+    let mut c = ArgCursor::new(lua, args);
+    let guid = c.userdata()?;
+    let floats = [c.float()?, c.float()?, c.float()?];
+    let pair = std::array::from_fn(|_| {
+        c.every(|c| c.userdata().or_else(|| c.int().map(|v| u32::from_le_bytes(v.to_le_bytes())))).unwrap_or(0)
+    });
+    let guids = std::array::from_fn(|_| c.every(ArgCursor::userdata).unwrap_or(0));
+    Some(SupportEvent { guid, floats, pair, guids })
+}
+
+/// `0x5C8680` `Net.SendEvent_Support`: with `[0xDFBD74]` set and the arguments read (`None` makes the cfunc push nil),
+/// calls `0x6CE410` (`eax` = argument 5, `ecx` = the guid, `xmm0` = the first float; stack: `[0x1176180]`, the other two
+/// floats, argument 6 and the guids of arguments 9, 7, 8 and 10); true is pushed. The call's third argument here is the
+/// one in `xmm0`.
+pub fn support_event(g: NetGates, parsed: Option<&SupportEvent>) -> Outcome {
+    if g.b74 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let Some(p) = parsed else { return Outcome::nil() };
+    let [a, b, c] = p.floats;
+    let [g7, g8, g9, g10] = p.guids;
+    let mut args = vec![CallArg::Word(p.pair[0]), CallArg::Word(p.guid), float_word(a), CallArg::Load(0x0117_6180)];
+    args.extend([float_word(b), float_word(c)]);
+    args.extend([p.pair[1], g9, g7, g8, g10].map(CallArg::Word));
+    Outcome::yes(vec![EngineCall { callee: 0x006C_E410, args }])
+}
+
+/// The arguments of `0x5C8F50`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShowMovie {
+    /// Argument 1.
+    pub name: Vec<u8>,
+    /// Arguments 2 and 3.
+    pub at: [f32; 2],
+    /// Argument 4.
+    pub flag: bool,
+}
+
+/// `0x5C8F50`'s reads; `None` when one fails.
+pub fn read_show_movie(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<ShowMovie>> {
+    let mut c = ArgCursor::new(lua, args);
+    let Some(name) = c.string()?.map(c_chars) else { return Ok(None) };
+    let (Some(x), Some(y)) = (c.float(), c.float()) else { return Ok(None) };
+    let Some(flag) = c.boolean() else { return Ok(None) };
+    Ok(Some(ShowMovie { name, at: [x, y], flag }))
+}
+
+/// `0x5C8F50` `Net.SendEvent_ShowMovie`: with both gates set and the arguments read (`None` makes the cfunc push nil),
+/// calls `0x700710` (`eax` = the name; stack: `[0x11761A0]`, the two floats and the flag); true is pushed.
+pub fn show_movie(g: NetGates, parsed: Option<&ShowMovie>) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let Some(p) = parsed else { return Outcome::nil() };
+    let args = vec![
+        CallArg::Text(p.name.clone()),
+        CallArg::Load(0x0117_61A0),
+        float_word(p.at[0]),
+        float_word(p.at[1]),
+        CallArg::LowByte(u8::from(p.flag)),
+    ];
+    Outcome::yes(vec![EngineCall { callee: 0x0070_0710, args }])
+}
+
 /// A cfunc of this file that reads its arguments, makes calls that are left out and answers true, or nil after a failed
 /// read (`None`).
 type ReadAndCall = fn(&Lua, &mercs2_luac::rt::MultiValue, NetGates) -> Option<Vec<EngineCall>>;
@@ -1296,6 +1690,22 @@ const READ_AND_CALL: &[(&str, ReadAndCall)] = &[
     // The object's word and `[0x117618C]` are not in the port: only the callee names are used here.
     ("SendEvent_TeleportPlayer", |lua, args, g| teleport_player(g, read_teleport_args(lua, args), 0, true)),
     ("SetLastHeroTeleportLocation", |lua, args, g| set_last_hero_teleport(g, read_last_teleport_args(lua, args))),
+];
+
+/// A cfunc of this file that reads its arguments and answers an [`Outcome`]; its calls are left out.
+type Posting = fn(&Lua, &mercs2_luac::rt::MultiValue, NetGates) -> LuaResult<Outcome>;
+
+/// The ring at `[0x117616C]` is taken as present, and nothing answers for `0x6B2E80`.
+const POSTED: &[(&str, Posting)] = &[
+    ("SendEvent_AddRadarObjective", |lua, args, g| Ok(add_radar_objective(g, &read_radar_objective(lua, args)?, None, true))),
+    ("SendEvent_AddMarkerObjective", |lua, args, g| Ok(add_marker_objective(g, &read_marker_objective(lua, args), None, true))),
+    ("SendEvent_AddPdaObjective", |lua, args, g| Ok(add_pda_objective(g, &read_pda_objective(lua, args)?, None, true))),
+    ("SendEvent_RemoveRadarObjective", |lua, args, g| Ok(remove_objective(g, read_removed_name(lua, args)?, RADAR_QUEUE, true))),
+    ("SendEvent_RemoveMarkerObjective", |lua, args, g| Ok(remove_objective(g, read_removed_guid(lua, args), MARKER_QUEUE, true))),
+    ("SendEvent_RemovePdaObjective", |lua, args, g| Ok(remove_objective(g, read_removed_name(lua, args)?, PDA_QUEUE, true))),
+    ("SendEvent_ObjectiveMessage", |lua, args, g| Ok(objective_message(g, read_objective_message(lua, args)?.as_ref()))),
+    ("SendEvent_Support", |lua, args, g| Ok(support_event(g, read_support(lua, args).as_ref()))),
+    ("SendEvent_ShowMovie", |lua, args, g| Ok(show_movie(g, read_show_movie(lua, args)?.as_ref()))),
 ];
 
 /// The cfuncs of this file that call engine code and answer true: `(verb, original cfunc, the calls it makes)`.
@@ -1604,6 +2014,22 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
             h.borrow_mut().net_event(name, sa);
             Ok(answer)
+        })?)?;
+    }
+
+    for &(name, verb) in POSTED {
+        let (h, said_p, g) = (host.clone(), said.clone(), gates.clone());
+        b.real(name, lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+            let outcome = verb(lua, &args, g())?;
+            say_unported(&outcome.calls, &said_p);
+            let answer = match outcome.pushed {
+                Pushed::Bool(v) => vec![mercs2_luac::rt::Value::Boolean(v)],
+                Pushed::Nil => vec![mercs2_luac::rt::Value::Nil],
+                Pushed::Nothing => vec![],
+            };
+            let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+            h.borrow_mut().net_event(name, sa);
+            Ok(mercs2_luac::rt::MultiValue::from_vec(answer))
         })?)?;
     }
 
@@ -2872,6 +3298,260 @@ mod fn_vectors_script_net2 {
             let parsed = read_start_server(sh.lua(), &lua_values(&sh, &c.inputs[6], &objs)).expect("read");
             let loads = [(0x017C_0DD0, word_at(&c.inputs[0], 0)), (0x006B_3560, 0x0BAD_F00D)];
             same_calls(&start_server(&parsed), &calls(&v, c, 3), &loads, c.index);
+        }
+    }
+}
+
+/// The lane script_net3's `Net` bindings against the exe's own bytes (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`).
+#[cfg(test)]
+mod fn_vectors_script_net3 {
+    use super::fn_vectors_i2_script_01::{all_returned, bare_host, binding_pushes_true, calls, load, same_calls, word_at};
+    use super::fn_vectors_script_c025::lua_values;
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, Vectors};
+
+    /// The guid argument the binding tests pass: one whose top nibble is not 4.
+    fn set_guids(sh: &crate::ScriptHost) {
+        use mercs2_luac::rt::{LightUserData, Value};
+        for (name, word) in [("G", 7usize), ("G4", 0x4000_0001)] {
+            sh.lua().globals().set(name, Value::LightUserData(LightUserData(word as *mut std::ffi::c_void))).expect("set a guid");
+        }
+    }
+
+    /// How many values `call` returns.
+    fn count(sh: &crate::ScriptHost, call: &str) -> f64 {
+        sh.eval(&format!("return select('#', {call})")).expect("eval")
+    }
+
+    /// What the exe pushed: it returns 1, the top moved by 8 and the slot at stack offset `at` holds `want`. `l_in` is
+    /// the input index of the lua_State block; outputs are eax, L, stk.
+    fn pushed(c: &Case, l_in: usize, at: usize, want: Pushed) {
+        assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
+        assert_eq!(word_at(&c.outputs[1], 8), word_at(&c.inputs[l_in], 8) + 8, "one value pushed, case {}", c.index);
+        let (value, tag) = (word_at(&c.outputs[2], at), word_at(&c.outputs[2], at + 4));
+        match want {
+            Pushed::Bool(b) => assert_eq!((value, tag), (u32::from(b), 1), "the boolean, case {}", c.index),
+            Pushed::Nil => assert_eq!(tag, 0, "nil, case {}", c.index),
+            Pushed::Nothing => panic!("the vectors give the port every answer, case {}", c.index),
+        }
+    }
+
+    /// The arguments of a case whose stack block is input `stk`: `count` values, with the string objects `objs` as
+    /// `(argument index from 0, input index)`.
+    fn arguments(sh: &crate::ScriptHost, c: &Case, stk: usize, count: usize, objs: &[(usize, usize)]) -> mercs2_luac::rt::MultiValue {
+        let mut list: Vec<Option<&[u8]>> = vec![None; count];
+        for &(arg, input) in objs {
+            list[arg] = Some(&c.inputs[input][..]);
+        }
+        lua_values(sh, &c.inputs[stk], &list)
+    }
+
+    /// The gate bytes of a case whose input 0 is the block at `0xDFBD74`.
+    fn gates_of(c: &Case) -> NetGates {
+        NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] }
+    }
+
+    /// An adding cfunc's vectors against the port: inputs gate, ring, L, ci, stk and then the strings; `found` is what
+    /// the file's `0x6B2E80` stub answers.
+    fn adding(text: &str, function: &str, found: bool, port: impl Fn(&crate::ScriptHost, &Case, NetGates, Option<bool>, bool) -> Outcome) {
+        let v = load(text, function);
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            let ring = word_at(&c.inputs[1], 0);
+            let got = port(&sh, c, gates_of(c), Some(found), ring != 0);
+            pushed(c, 2, 0x80, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[(OBJECTIVE_RING, ring)], c.index);
+        }
+    }
+
+    /// `0x005C7150` `Net.SendEvent_AddRadarObjective`.
+    #[test]
+    fn fn_005c7150_add_radar_objective() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_AddRadarObjective('n', 1, 2, 3)");
+        assert_eq!(count(&sh, "Net.SendEvent_AddRadarObjective('n', 1, 2, 3, 4, 5, 6, 7, 8, 9, G4)"), 0.0, "0x6B2E80 is not in the port");
+        for (text, found) in [(include_str!("../../tests/fn_vectors/005c7150.vec"), true), (include_str!("../../tests/fn_vectors/005c7150_ref.vec"), false)] {
+            adding(text, "0x005c7150", found, |sh, c, g, found, ring| {
+                // The string object is input 5 of the full file; the refusal file's strings are all nil.
+                let objs: &[(usize, usize)] = if c.inputs.len() > 5 { &[(0, 5)] } else { &[] };
+                let parsed = read_radar_objective(sh.lua(), &arguments(sh, c, 4, 16, objs)).expect("read");
+                add_radar_objective(g, &parsed, found, ring)
+            });
+        }
+    }
+
+    /// `0x005C7150` with arguments 12..15 absent: the boolean readers fail and the defaults are passed.
+    #[test]
+    fn fn_005c7150_add_radar_objective_with_eleven_arguments() {
+        let v = load(include_str!("../../tests/fn_vectors/005c7150_short.vec"), "0x005c7150");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, ring, L, ci, stk, s.
+            let parsed = read_radar_objective(sh.lua(), &arguments(&sh, c, 4, 11, &[(0, 5)])).expect("read");
+            let got = add_radar_objective(gates_of(c), &parsed, Some(true), true);
+            pushed(c, 2, 0x58, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[(OBJECTIVE_RING, word_at(&c.inputs[1], 0))], c.index);
+        }
+    }
+
+    /// `0x005C74B0` `Net.SendEvent_AddMarkerObjective`.
+    #[test]
+    fn fn_005c74b0_add_marker_objective() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_AddMarkerObjective(G, G, 1, 2, 3)");
+        assert_eq!(count(&sh, "Net.SendEvent_AddMarkerObjective(G4, G)"), 0.0, "0x6B2E80 is not in the port");
+        for (text, found) in [(include_str!("../../tests/fn_vectors/005c74b0.vec"), true), (include_str!("../../tests/fn_vectors/005c74b0_ref.vec"), false)] {
+            adding(text, "0x005c74b0", found, |sh, c, g, found, ring| {
+                add_marker_objective(g, &read_marker_objective(sh.lua(), &arguments(sh, c, 4, 16, &[])), found, ring)
+            });
+        }
+    }
+
+    /// `0x005C77E0` `Net.SendEvent_AddPdaObjective`.
+    #[test]
+    fn fn_005c77e0_add_pda_objective() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_AddPdaObjective('n', G, 't', 1, 2, 3, 4)");
+        assert_eq!(count(&sh, "Net.SendEvent_AddPdaObjective('n', G4)"), 0.0, "0x6B2E80 is not in the port");
+        for (text, found) in [(include_str!("../../tests/fn_vectors/005c77e0.vec"), true), (include_str!("../../tests/fn_vectors/005c77e0_ref.vec"), false)] {
+            adding(text, "0x005c77e0", found, |sh, c, g, found, ring| {
+                let objs: &[(usize, usize)] = if c.inputs.len() > 6 { &[(0, 5), (2, 6)] } else { &[] };
+                let parsed = read_pda_objective(sh.lua(), &arguments(sh, c, 4, 16, objs)).expect("read");
+                add_pda_objective(g, &parsed, found, ring)
+            });
+        }
+    }
+
+    /// A removing cfunc's vectors against the port: inputs gate, ringp, ring, L, ci, stk and then the string. `slot` is
+    /// what the file's `0x6C8330` stub answers in its low 16 bits.
+    fn removing(text: &str, function: &str, queue: u8, slot: u16, id: impl Fn(&crate::ScriptHost, &Case) -> u32) {
+        let v: Vectors = load(text, function);
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            let ringp = word_at(&c.inputs[1], 0);
+            let id = id(&sh, c);
+            let got = remove_objective(gates_of(c), id, queue, ringp != 0);
+            pushed(c, 3, 0x40, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[(OBJECTIVE_RING, ringp)], c.index);
+            let (before, after) = (&c.inputs[2], &c.outputs[4]);
+            let mut written = vec![false; before.len()];
+            if !got.calls.is_empty() {
+                for (at, mask, bits) in removal_record(id, queue, slot) {
+                    assert_eq!(word_at(after, at) & mask, bits & mask, "the ring word at 0x{at:X}, case {}", c.index);
+                }
+                // The 0x40-byte record and the flag byte are all the exe writes.
+                let base = usize::from(slot) * 0x88;
+                written[base + 0x1C..base + 0x5C].fill(true);
+                assert_eq!(after[base + 0x9C], before[base + 0x9C] | 2, "the flag byte, case {}", c.index);
+                written[base + 0x9C] = true;
+            }
+            for (at, touched) in written.iter().enumerate() {
+                assert!(*touched || after[at] == before[at], "the ring byte 0x{at:X} is not written, case {}", c.index);
+            }
+        }
+    }
+
+    /// A removing cfunc's file with no ring: inputs gate, ringp, L, ci, stk, ...
+    fn removing_without_a_ring(text: &str, function: &str, queue: u8) {
+        let v = load(text, function);
+        for c in all_returned(&v) {
+            let got = remove_objective(gates_of(c), 0, queue, word_at(&c.inputs[1], 0) != 0);
+            pushed(c, 2, 0x40, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    fn removed_name(sh: &crate::ScriptHost, c: &Case) -> u32 {
+        read_removed_name(sh.lua(), &arguments(sh, c, 5, 8, &[(0, 6)])).expect("read")
+    }
+
+    /// `0x005C79F0` `Net.SendEvent_RemoveRadarObjective`.
+    #[test]
+    fn fn_005c79f0_remove_radar_objective() {
+        binding_pushes_true(&bare_host(), "Net.SendEvent_RemoveRadarObjective('n')");
+        removing(include_str!("../../tests/fn_vectors/005c79f0.vec"), "0x005c79f0", RADAR_QUEUE, 3, removed_name);
+        removing_without_a_ring(include_str!("../../tests/fn_vectors/005c79f0_noring.vec"), "0x005c79f0", RADAR_QUEUE);
+    }
+
+    /// `0x005C7AC0` `Net.SendEvent_RemovePdaObjective`.
+    #[test]
+    fn fn_005c7ac0_remove_pda_objective() {
+        binding_pushes_true(&bare_host(), "Net.SendEvent_RemovePdaObjective('n')");
+        removing(include_str!("../../tests/fn_vectors/005c7ac0.vec"), "0x005c7ac0", PDA_QUEUE, 1, removed_name);
+        removing_without_a_ring(include_str!("../../tests/fn_vectors/005c7ac0_noring.vec"), "0x005c7ac0", PDA_QUEUE);
+    }
+
+    /// `0x005C7BA0` `Net.SendEvent_RemoveMarkerObjective`.
+    #[test]
+    fn fn_005c7ba0_remove_marker_objective() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_RemoveMarkerObjective(G)");
+        removing(include_str!("../../tests/fn_vectors/005c7ba0.vec"), "0x005c7ba0", MARKER_QUEUE, 2, |sh, c| {
+            read_removed_guid(sh.lua(), &arguments(sh, c, 5, 8, &[]))
+        });
+        removing_without_a_ring(include_str!("../../tests/fn_vectors/005c7ba0_noring.vec"), "0x005c7ba0", MARKER_QUEUE);
+    }
+
+    /// `0x005C8530` `Net.SendEvent_ObjectiveMessage`.
+    #[test]
+    fn fn_005c8530_objective_message() {
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_ObjectiveMessage(1, 'a', 'b')");
+        assert!(sh.eval::<bool>("return Net.SendEvent_ObjectiveMessage(1) == nil").expect("eval"), "one argument answers nil");
+        let v = load(include_str!("../../tests/fn_vectors/005c8530.vec"), "0x005c8530");
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk, s, u.
+            let parsed = read_objective_message(sh.lua(), &arguments(&sh, c, 3, 8, &[(1, 4), (2, 5)])).expect("read");
+            let got = objective_message(gates_of(c), parsed.as_ref());
+            pushed(c, 1, 0x40, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C8680` `Net.SendEvent_Support`; the float passed in `xmm0` is the fourth capture.
+    #[test]
+    fn fn_005c8680_support_event() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_Support(G, 1, 2, 3, G, 4)");
+        assert!(sh.eval::<bool>("return Net.SendEvent_Support(G, 1, 2) == nil").expect("eval"), "a missing float answers nil");
+        let v = load(include_str!("../../tests/fn_vectors/005c8680.vec"), "0x005c8680");
+        for c in all_returned(&v) {
+            // inputs: gate, obj, L, ci, stk. outputs: eax, L, stk, calls, xmm0.
+            let parsed = read_support(sh.lua(), &arguments(&sh, c, 4, 16, &[]));
+            let mut got = support_event(gates_of(c), parsed.as_ref());
+            pushed(c, 2, 0x80, got.pushed);
+            if let Some(call) = got.calls.first_mut() {
+                assert_eq!(call.args.remove(2), CallArg::Word(word_at(&c.outputs[4], 0)), "the float in xmm0, case {}", c.index);
+            }
+            same_calls(&got.calls, &calls(&v, c, 3), &[(0x0117_6180, word_at(&c.inputs[1], 0))], c.index);
+        }
+        let v = load(include_str!("../../tests/fn_vectors/005c8680_noargs.vec"), "0x005c8680");
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk.
+            let got = support_event(gates_of(c), read_support(sh.lua(), &mercs2_luac::rt::MultiValue::new()).as_ref());
+            pushed(c, 1, 0, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C8F50` `Net.SendEvent_ShowMovie`.
+    #[test]
+    fn fn_005c8f50_show_movie() {
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_ShowMovie('m', 1, 2, true)");
+        assert!(sh.eval::<bool>("return Net.SendEvent_ShowMovie('m', 1, 2) == nil").expect("eval"), "no flag answers nil");
+        let v = load(include_str!("../../tests/fn_vectors/005c8f50.vec"), "0x005c8f50");
+        for c in all_returned(&v) {
+            // inputs: gate, obj, L, ci, stk, s.
+            let parsed = read_show_movie(sh.lua(), &arguments(&sh, c, 4, 8, &[(0, 5)])).expect("read");
+            let got = show_movie(gates_of(c), parsed.as_ref());
+            pushed(c, 2, 0x40, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[(0x0117_61A0, word_at(&c.inputs[1], 0))], c.index);
         }
     }
 }
