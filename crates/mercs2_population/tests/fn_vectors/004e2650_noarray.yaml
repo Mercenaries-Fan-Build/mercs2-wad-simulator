@@ -1,0 +1,24 @@
+name: RuntimeSpawner::release_full, FUN_004E2650, a spawner with no unit array (+0x44 = 0)
+function: 0x004e2650
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Same layout as 004e2650.yaml (read its comments). [+0x44] = 0 skips the array and the free list (0x4E2697 JZ).
+stubs:
+  - {name: erase, convention: thiscall, args: [{name: table}, {name: owner}], returns: 0}
+  - {name: despawn, convention: cdecl, args: [{name: unit}], returns: 0, at: 0x005087E0}
+args:
+  - {name: spawner, kind: inout, size: 0x94, reg: esi, fields: [{name: owner, offset: 0x24, kind: int}, {name: unit, offset: 0x40, kind: int, default: 0x10001}, {name: array, offset: 0x44, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: state, offset: 0x89, kind: u8, min: 0, max: 5, edges: bounded}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 15, edges: bounded}]}
+  - {name: slots, kind: heap, size: 32}
+  - {name: container, kind: global, address: 0x00DF9710, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 0x68, fields: [{name: erase, offset: 0x64, kind: stub, to: erase}]}
+  - {name: count, kind: global, address: 0x00DCC6E4, size: 4}
+  - {name: cap, kind: global, address: 0x00DCC6E8, size: 4}
+  - {name: pool, kind: global, address: 0x00DCC5E0, size: 24}
+capture: [calls, "out:spawner", "out:slots", "out:count", "out:pool"]
+cases:
+  - {spawner: {unit: 0}}
+  - {spawner: {flags: 0}}
+  - {spawner: {flags: 2}}
+  - {spawner: {flags: 8}}
+generate: {seed: 55, count: 40, edges: true}
