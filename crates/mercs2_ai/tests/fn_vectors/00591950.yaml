@@ -1,0 +1,40 @@
+# 0x591950 mind::player_flag: esi = the AI manager ([0x1175E54]), edi = a guid. al = bit 0 of +0x50 of the first of its two
+#   player records (+0x414 + 0x54*i, the count at +0x4BC, compared signed) whose +0x00 or +0x48 is the guid; else 0.
+# Cases: no record, a count below 0, each of the two words of each record, both records matching (the first wins), bit 0 set
+#   and clear with other bits, no match.
+name: fn_00591950_player_flag
+function: 0x00591950
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: guid, kind: int, reg: edi, edges: none}
+  - name: mgr
+    kind: in
+    size: 0x4C0
+    reg: esi
+    fields:
+      - {name: a0, offset: 0x414, kind: int, default: 0x201}
+      - {name: a1, offset: 0x45C, kind: int, default: 0x301}
+      - {name: af, offset: 0x464, kind: int, default: 1}
+      - {name: b0, offset: 0x468, kind: int, default: 0x202}
+      - {name: b1, offset: 0x4B0, kind: int, default: 0x302}
+      - {name: bf, offset: 0x4B8, kind: int, default: 0}
+      - {name: n, offset: 0x4BC, kind: int, default: 2, edges: none}
+capture: [eax]
+cases:
+  - [0x201, {}]
+  - [0x301, {}]
+  - [0x202, {}]
+  - [0x302, {}]
+  - [0x999, {}]
+  - [0x202, {bf: 1}]
+  - [0x302, {bf: 3}]
+  - [0x202, {bf: 0xFFFFFFFE}]
+  - [0x201, {af: 0xFFFFFFFE}]
+  - [0x201, {n: 0}]
+  - [0x201, {n: -1}]
+  - [0x201, {n: 1}]
+  - [0x202, {n: 1, bf: 1}]
+  - [0x201, {b0: 0x201, af: 0, bf: 1}]
+  - [0x301, {b1: 0x301, af: 1, bf: 0}]
+  - [0, {a0: 0}]
