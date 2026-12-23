@@ -1,0 +1,32 @@
+# 0x00843390: PacketRing::push. eax = the ring (layout in 00843440.yaml); stack: the id, the source pointer, the length; ret 0xC.
+# Takes the critical section. When filled == count: memcpy into the head node's block, +8 = length, +0 = id, head = head.next,
+# tail.next = the node, tail = the node, node.next = 0. Otherwise 0x008434B0 (store), then head = the node when filled == 1, else
+# tail.next = the node; tail = the node; node.next = 0. memcpy and the lock are imports (`imports: auto`).
+# Branches: full ring of three; empty ring (filled 0 -> 1); one and two filled. 00843390_one.yaml: a full ring of one;
+# 00843390_null.yaml: a null head and tail. A full ring with a null head faults in the exe.
+function: 0x00843390
+name: fn_00843390
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: eax, kind: inout, reg: eax, size: 0x34, fields: [
+      {name: head, offset: 0, kind: ptr, to: nodes}, {name: tail, offset: 4, kind: ptr, to: nodes, at: 0x28},
+      {name: nodes, offset: 8, kind: ptr, to: nodes}, {name: data, offset: 0xC, kind: ptr, to: slab},
+      {name: filled, offset: 0x10, kind: int, min: 0, max: 3, edges: none, default: 3},
+      {name: size, offset: 0x14, kind: int, default: 8}, {name: count, offset: 0x18, kind: int, default: 3}]}
+  - {name: id, kind: int}
+  - {name: src, kind: in, size: 8}
+  - {name: len, kind: int, min: 0, max: 8, edges: none, default: 4}
+  - {name: nodes, kind: heap, size: 0x3C, fields: [
+      {name: n0id, offset: 0, kind: int, default: 0x11}, {name: n0data, offset: 4, kind: ptr, to: slab}, {name: n0len, offset: 8, kind: int, default: 1}, {name: n0next, offset: 0xC, kind: ptr, to: nodes, at: 0x14}, {name: n0free, offset: 0x10, kind: u8, default: 0},
+      {name: n1id, offset: 0x14, kind: int, default: 0x22}, {name: n1data, offset: 0x18, kind: ptr, to: slab, at: 8}, {name: n1len, offset: 0x1C, kind: int, default: 2}, {name: n1next, offset: 0x20, kind: ptr, to: nodes, at: 0x28}, {name: n1free, offset: 0x24, kind: u8, default: 0},
+      {name: n2id, offset: 0x28, kind: int, default: 0x33}, {name: n2data, offset: 0x2C, kind: ptr, to: slab, at: 16}, {name: n2len, offset: 0x30, kind: int, default: 3}, {name: n2next, offset: 0x34, kind: int, default: 0}, {name: n2free, offset: 0x38, kind: u8, default: 0}]}
+  - {name: slab, kind: heap, size: 24}
+capture: ["out:eax", "out:nodes", "out:slab"]
+cases:
+  - {id: 0x41, src: "0102030405060708", len: 8}
+  - {eax: {filled: 0}, nodes: {n0free: 1, n1free: 1, n2free: 1}, id: 0x43, src: "2122232425262728", len: 4}
+  - {eax: {filled: 1}, nodes: {n1free: 1, n2free: 1}, id: 0x44, src: "3132333435363738", len: 8}
+  - {eax: {filled: 2}, nodes: {n2free: 1}, id: 0x45, src: "4142434445464748", len: 0}
