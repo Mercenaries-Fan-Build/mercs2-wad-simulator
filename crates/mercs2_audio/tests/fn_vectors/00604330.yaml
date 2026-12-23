@@ -1,0 +1,17 @@
+name: helicopter engine model, stalled (slot +0x8)
+function: 0x00604330
+convention: thiscall
+fpu_cw: 0x027F
+# ECX = the model; answers EAX = 1 when the f32 at +0x2C (under water) is above [0xB9B690] (0.0) and the dword at +0x40
+# (the action's state) is 0.
+args:
+  - {name: self, kind: this, size: 0x44, fields: [{name: submerged, offset: 0x2C, kind: f32, min: -1, max: 1}, {name: state, offset: 0x40, kind: int, min: 0, max: 3}]}
+capture: [eax]
+cases:
+  - {self: {submerged: 0.5, state: 0}}
+  - {self: {submerged: 0.5, state: 1}}
+  - {self: {submerged: 0.0, state: 0}}
+  - {self: {submerged: -0.0, state: 0}}
+  - {self: {submerged: "inf", state: 0}}
+  - {self: {submerged: "nan", state: 0}}
+generate: {seed: 604330, count: 40}
