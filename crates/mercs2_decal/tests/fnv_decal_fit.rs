@@ -32,31 +32,15 @@ mod support {
         Vec3::new(f32::from_bits(word(b, o)), f32::from_bits(word(b, o + 4)), f32::from_bits(word(b, o + 8)))
     }
 
-    /// The exe's bytes of a float beside the port's. Two allowances and no other: a row with a signalling NaN input
-    /// compares every NaN quieted (the emulator keeps the bit a processor sets at the load), and an invalid operation's
-    /// NaN is `0xFFC00000` on x86 and `0x7FC00000` on this arm64 machine.
-    pub fn same_floats(exe: &[u8], port: Vec3, signalling: bool, what: &str, c: &Case) {
+    /// The exe's bytes of a float beside the port's, bit for bit, with one allowance: an invalid operation's NaN is
+    /// `0xFFC00000` on x86 and `0x7FC00000` on this arm64 machine.
+    pub fn same_floats(exe: &[u8], port: Vec3, what: &str, c: &Case) {
         assert_eq!(exe.len(), 12, "case {} {what}", c.index);
         for (k, x) in port.to_array().into_iter().enumerate() {
-            let (mut e, mut p) = (word(exe, 4 * k), x.to_bits());
-            if signalling {
-                for v in [&mut e, &mut p] {
-                    if f32::from_bits(*v).is_nan() {
-                        *v |= 0x0040_0000;
-                    }
-                }
-            }
+            let (e, p) = (word(exe, 4 * k), x.to_bits());
             let arm_default = e == 0xFFC0_0000 && p == 0x7FC0_0000;
             assert!(e == p || arm_default, "case {} {what}[{k}]: exe {e:08X} port {p:08X}", c.index);
         }
-    }
-
-    /// Whether a float among the words at `offsets` of `b` is a signalling NaN.
-    pub fn signalling(b: &[u8], offsets: impl IntoIterator<Item = usize>) -> bool {
-        offsets.into_iter().any(|o| {
-            let v = word(b, o);
-            f32::from_bits(v).is_nan() && v & 0x0040_0000 == 0
-        })
     }
 
     const RECORD: usize = 0x2C;
@@ -100,7 +84,7 @@ mod support {
 }
 
 use mercs2_decal::surface::FitCircle;
-use support::{load, point, probe, same_floats, signalling, word, written};
+use support::{load, point, probe, same_floats, word, written};
 
 /// One vectors file of `0x407D60`, `answers` being the `AL` its cast stub gives call by call. Per case: the casts in
 /// order (the object in EDI, from, to, the record handed over, flag 0) and all `0x194` bytes of the probe after.
@@ -113,12 +97,6 @@ fn check_cast(text: &str, answers: &[bool]) {
             (word(&c.inputs[0], 0), &c.inputs[1], &c.inputs[2], &c.inputs[3], c.input_f32(4), &c.inputs[5], c.input_f32(6));
         let circle = FitCircle { point: point(p, 0), spoke: point(spoke, 0), radius, axis: point(axis, 0), depth };
         let calls = v.calls(n, 1).expect("calls");
-        let soft = [(&c.inputs[2], [0, 4, 8]), (&c.inputs[3], [0, 4, 8]), (&c.inputs[5], [0, 4, 8])]
-            .into_iter()
-            .any(|(b, o)| signalling(b, o))
-            || signalling(&c.inputs[4], [0])
-            || signalling(&c.inputs[6], [0])
-            || signalling(before, (0..9).flat_map(|r| (0..6).map(move |k| r * 0x2C + 4 * k)));
         let mut got = probe(before);
         let mut casts = 0;
         got.cast(&circle, |from, to, _| {
@@ -130,8 +108,8 @@ fn check_cast(text: &str, answers: &[bool]) {
             let first = calls[0].args.iter().find(|a| a.name == "record").expect("record").word;
             let at = if casts < 8 { casts as u32 * 0x2C } else { 0x160 };
             assert_eq!(arg("record").word - first, at, "case {} cast {casts} record", c.index);
-            same_floats(&arg("from").bytes, from, soft, "from", c);
-            same_floats(&arg("to").bytes, to, soft, "to", c);
+            same_floats(&arg("from").bytes, from, "from", c);
+            same_floats(&arg("to").bytes, to, "to", c);
             casts += 1;
             answers.get(casts - 1).copied().ok_or_else(|| format!("case {}: no answer for cast {casts}", c.index))
         })
@@ -172,16 +150,13 @@ fn fn_00408590_fit_probe_sample() {
     let (mut hits, mut misses) = (0, 0);
     for c in &v.cases {
         let b = &c.inputs[0];
-        let soft = signalling(b, (0..9).flat_map(|r| (0..6).map(move |k| r * 0x2C + 4 * k)).chain([0x18C]))
-            || signalling(&c.inputs[1], [0])
-            || signalling(&c.inputs[2], [0]);
         let got = probe(b).sample(c.input_f32(1), c.input_f32(2));
         assert_eq!(c.output_u32(0) as u8 != 0, got.is_some(), "case {} the answer", c.index);
         match got {
             Some((p, n)) => {
                 hits += 1;
-                same_floats(&c.outputs[1], p, soft, "point", c);
-                same_floats(&c.outputs[2], n, soft, "normal", c);
+                same_floats(&c.outputs[1], p, "point", c);
+                same_floats(&c.outputs[2], n, "normal", c);
             }
             None => {
                 misses += 1;
