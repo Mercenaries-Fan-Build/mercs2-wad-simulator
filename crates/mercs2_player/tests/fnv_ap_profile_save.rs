@@ -319,6 +319,7 @@ fn fn_006345b0_reset_flags() {
 fn fn_00633f20_constructed() {
     let v = load(include_str!("fn_vectors/00633f20.vec"), "0x00633f20");
     let c = &v.cases[0];
+    assert_eq!(word_at(&c.outputs[0], 0), 0x0157_8A88, "the captured bytes are those of the object the exe returns");
     let after = &c.outputs[1];
     let p = PlayerProfile::constructed();
     let mut port = vec![0u8; after.len()];
