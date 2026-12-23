@@ -1,0 +1,41 @@
+name: owed faction sends, 0x6F8D90 (FactionSync::send_owed), two players, sends accepted
+function: 0x006f8d90
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+# Reads [0xDFBD78], the masks 0xEDAD25/26, the nine bytes 0xF78008; of each player +0x30 and +0x58. The message is
+# 0x48 bytes on the stack, zeroed by memset. 0x6F8410 is replaced by code that stores the byte at 0x14A4700 at
+# message+4 (mov al,[0x14A4700]; mov [ecx+4],al; ret). Stubbed: 0x6CDAC0, 0x6CDAF0 (list, in call order),
+# 0x6F8650, 0x6F86E0 (answers the list), 0x6BA0F0 (the message).
+poke:
+  - {address: 0x006F8410, bytes: "A000474A01884104C3"}
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [2, 2, 2, 2, 2], at: 0x006CDAC0}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A3000, 0x014A3000, 0x014A3500, 0x014A3500], at: 0x006CDAF0}
+  - {name: records, convention: cdecl, args: [{name: message, reg: eax, bytes: 72}], returns: 0, at: 0x006F8650}
+  - {name: done, convention: cdecl, args: [{name: message, reg: eax, bytes: 72}], returns: [1, 0], at: 0x006F86E0}
+  - {name: send, convention: stdcall, args: [{name: message, bytes: 72}], returns: 1, at: 0x006BA0F0}
+args:
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: owed_rel, kind: global, address: 0x00EDAD25, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xFF, edges: none}]}
+  - {name: owed_rec, kind: global, address: 0x00EDAD26, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xFF, edges: none}]}
+  - {name: part, kind: global, address: 0x014A4700, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: parts, kind: global, address: 0x00F78008, size: 12, fields: [{name: a, offset: 0, kind: int, default: 0x01010101, edges: none}, {name: b, offset: 4, kind: int, default: 0x01010101, edges: none}, {name: c, offset: 8, kind: int, default: 0, edges: none}]}
+  - {name: pa, kind: global, address: 0x014A3000, size: 0x60, fields: [{name: w30, offset: 0x30, kind: int, default: 0}, {name: b58, offset: 0x58, kind: u8, default: 1}]}
+  - {name: pb, kind: global, address: 0x014A3500, size: 0x60, fields: [{name: w30, offset: 0x30, kind: int, default: 1}, {name: b58, offset: 0x58, kind: u8, default: 1}]}
+capture: ["mem:0x00EDAD25:2", "mem:0x00F78008:12", calls]
+cases:
+  - {}
+  - {server: {v: 0}}
+  - {part: {v: 8}}
+  - {part: {v: 8}, parts: {b: 0x01010001}}
+  - {part: {v: 5}, parts: {b: 0x01010001}}
+  - {part: {v: 9}, parts: {c: 0}}
+  - {owed_rel: {v: 0}}
+  - {owed_rec: {v: 0}}
+  - {owed_rel: {v: 2}, owed_rec: {v: 1}}
+  - {pa: {w30: -1}}
+  - {pa: {b58: 0}}
+  - {pb: {b58: 0}}
+  - {pb: {w30: -1}}
+  - {pa: {b58: 0}, pb: {b58: 0}}
