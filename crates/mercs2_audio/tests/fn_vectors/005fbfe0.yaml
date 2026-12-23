@@ -1,0 +1,190 @@
+name: helicopter engine model, update (slot +0xC)
+function: 0x005fbfe0
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [msvcr80.dll]
+thread: {tls_array: {0: block}, tls_slots: {15: fls_get_value}, fls: {6: block}}
+# ECX = the model (0x44 bytes); stack: the vehicle's guid, the engine record (only its +0 is read), f32 dt (not read),
+# u8 occupied.
+# It reads: the RuntimeHealth row (pool 0x017BEF78, {f32 max, f32 cur}); the actor (pool 0x017BF888, one pointer a row);
+# its Transform through 0x665AF0 (rotation +0x10..+0x1C); the actor's vtable slots +0xE0 (class), +0x34 (forward speed,
+# st0) and +0x64 (the real 0x439250: the action's +0x3C); the action at +0x140 (+0x38, +0x3C, +0x44, +0x70); its links
+# (+0x4C, +0x50 count, +0x54). It calls 0x401740, the CRT's __libm_sse2_asin and 0x423AC0 as they are.
+# Both pools take the fast path of 0x5857E0 (flag bit 3): 4 keys, rows per block 4, so guid 1 is at row 1.
+# Two slots of the actor are the harness's own accessors, poked at 0x980000 (code no case runs otherwise):
+#   0x980000 mov eax,[ecx+0x10]; ret    (class)        0x980010 fld dword [ecx+0x14]; ret    (forward speed)
+# GetTransform's tables are those of 00600790_pos.yaml with one record: handle 1 is entity row 0 at 0x01194500.
+# Branches: no health row; no actor; another class; no transform; no action; a zero quaternion and axes of no length;
+# the two angles held at 0 and 1; top speed above 0, 0, below 0 and NaN, the share held to -1..1; water in, out and held;
+# the state 0 to non-zero, non-zero to 0, non-zero to another, and held.
+poke:
+  - {address: 0x00980000, bytes: "8B4110C3"}
+  - {address: 0x00980010, bytes: "D94114C3"}
+args:
+  - name: self
+    kind: this
+    size: 0x44
+    fields:
+      - {name: rpm, offset: 4, kind: f32, min: 0, max: 1}
+      - {name: speed, offset: 8, kind: f32, min: 0, max: 1}
+      - {name: health, offset: 0x24, kind: f32, min: 0, max: 1}
+      - {name: submerged, offset: 0x2C, kind: f32, min: 0, max: 1}
+      - {name: pitch, offset: 0x34, kind: f32, min: 0, max: 1}
+      - {name: roll, offset: 0x38, kind: f32, min: 0, max: 1}
+      - {name: climb, offset: 0x3C, kind: f32, min: 0, max: 1}
+      - {name: state, offset: 0x40, kind: int, min: 0, max: 3}
+  - {name: guid, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: record, kind: ptr, to: rec}
+  - {name: dt, kind: f32, min: 0, max: 0.5}
+  - {name: occupied, kind: int, min: 0, max: 1, default: 1, edges: none}
+  - {name: rec, kind: heap, size: 4, fields: [{name: set, offset: 0, kind: int}]}
+  - name: health
+    kind: global
+    address: 0x017BEF78
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: n, offset: 0x20, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, min: 8, max: 8, default: 8, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, min: 2, max: 2, default: 2, edges: none}
+      - {name: rows, offset: 0x28, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x34, kind: ptr, to: hkeys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: hblocks}
+  - {name: hkeys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k1, offset: 4, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: hblocks, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: hrows}]}
+  - name: hrows
+    kind: heap
+    size: 32
+    fields:
+      - {name: max, offset: 8, kind: f32, min: 1, max: 1000}
+      - {name: cur, offset: 12, kind: f32, min: 0, max: 1000}
+  - name: actors
+    kind: global
+    address: 0x017BF888
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: n, offset: 0x20, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, min: 4, max: 4, default: 4, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, min: 2, max: 2, default: 2, edges: none}
+      - {name: rows, offset: 0x28, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x34, kind: ptr, to: akeys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: ablocks}
+  - {name: akeys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k1, offset: 4, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: ablocks, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: arows}]}
+  - {name: arows, kind: heap, size: 16, fields: [{name: r1, offset: 4, kind: ptr, to: actor}]}
+  - name: actor
+    kind: heap
+    size: 0x144
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vtable}
+      - {name: class, offset: 0x10, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: forward, offset: 0x14, kind: f32, min: -60, max: 60}
+      - {name: links, offset: 0x4C, kind: ptr, to: links}
+      - {name: nlinks, offset: 0x50, kind: int, min: 0, max: 1, edges: none}
+      - {name: indirect, offset: 0x54, kind: int, min: 0, max: 1, edges: none}
+      - {name: action, offset: 0x140, kind: ptr, to: action}
+  - name: vtable
+    kind: heap
+    size: 0xE4
+    fields:
+      - {name: s34, offset: 0x34, kind: int, min: 0x00980010, max: 0x00980010, default: 0x00980010, edges: none}
+      - {name: s64, offset: 0x64, kind: int, min: 0x00439250, max: 0x00439250, default: 0x00439250, edges: none}
+      - {name: se0, offset: 0xE0, kind: int, min: 0x00980000, max: 0x00980000, default: 0x00980000, edges: none}
+  - name: links
+    kind: heap
+    size: 0x54
+    fields:
+      - {name: self, offset: 0, kind: ptr, to: links}
+      - {name: submerged, offset: 0x50, kind: f32, min: 0, max: 1}
+  - name: action
+    kind: heap
+    size: 0x74
+    fields:
+      - {name: climb, offset: 0x38, kind: f32, min: -1.5, max: 1.5}
+      - {name: rotor, offset: 0x3C, kind: f32, min: 0, max: 1}
+      - {name: state, offset: 0x44, kind: int, min: 0, max: 3}
+      - {name: top, offset: 0x70, kind: f32, min: -10, max: 60}
+  - {name: queued, kind: global, address: 0x01228CB0, size: 8, fields: [{name: n, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - name: tbl
+    kind: global
+    address: 0x00DF9CC4
+    size: 0x18
+    fields:
+      - {name: n, offset: 0x00, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: size, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: mult, offset: 0x0C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x10, kind: int, min: 0x01194100, max: 0x01194100, default: 0x01194100, edges: none}
+      - {name: bkt, offset: 0x14, kind: int, min: 0x01194200, max: 0x01194200, default: 0x01194200, edges: none}
+  - {name: blkp, kind: global, address: 0x00DF9D00, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01194400, max: 0x01194400, default: 0x01194400, edges: none}]}
+  - {name: ekeys, kind: global, address: 0x01194100, size: 4, fields: [{name: k0, offset: 0, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - name: bkt
+    kind: global
+    address: 0x01194200
+    size: 0x20
+    fields:
+      - {name: b0, offset: 0x00, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: b1, offset: 0x04, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: b2, offset: 0x08, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: b3, offset: 0x0C, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: b4, offset: 0x10, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: b5, offset: 0x14, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: b6, offset: 0x18, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: b7, offset: 0x1C, kind: int, min: -1, max: -1, default: -1, edges: none}
+  - {name: blks, kind: global, address: 0x01194400, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01194500, max: 0x01194500, default: 0x01194500, edges: none}]}
+  - name: recs
+    kind: global
+    address: 0x01194500
+    size: 0x38
+    fields:
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1}
+capture: [this, "mem:0x01228CB0:4", "mem:0x01228CD8:96"]
+cases:
+  - {recs: {qw: 1.0, qx: 0, qy: 0, qz: 0}, action: {climb: 0.0, rotor: 1.0, state: 1, top: 30.0}, actor: {forward: 15.0}, self: {state: 0}}
+  - {hkeys: {k1: 5}}
+  - {akeys: {k1: 5}}
+  - {actor: {class: 3}}
+  - {bkt: {b1: -1}}
+  - {action: null}
+  - {action: null, self: {state: 1}}
+  - {recs: {qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {recs: {qx: 0, qy: 0, qz: 0, qw: -0.0}}
+  - {recs: {qx: 1, qy: 0, qz: 0, qw: 0}}
+  - {recs: {qx: 0, qy: 1, qz: 0, qw: 0}}
+  - {recs: {qx: 0, qy: 0, qz: 1, qw: 0}}
+  - {recs: {qx: 0.7071068, qy: 0, qz: 0, qw: 0.7071068}}
+  - {recs: {qx: -0.7071068, qy: 0, qz: 0, qw: 0.7071068}}
+  - {recs: {qx: 0, qy: 0, qz: 0.7071068, qw: 0.7071068}}
+  - {recs: {qx: 0, qy: 0, qz: -0.7071068, qw: 0.7071068}}
+  - {recs: {qx: 0.3, qy: 0.1, qz: -0.2, qw: 0.9}}
+  - {recs: {qx: 0.1, qy: 0.2, qz: 0.3, qw: 0.4}}
+  - {recs: {qx: "inf", qy: 0, qz: 0, qw: 1}}
+  - {recs: {qx: "nan", qy: 0, qz: 0, qw: 1}}
+  - {recs: {qx: 0, qy: "nan", qz: 0, qw: 1}}
+  - {recs: {qx: 1e30, qy: 1e30, qz: 1e30, qw: 1e30}}
+  - {recs: {qx: 1e-30, qy: 0, qz: 0, qw: 0}}
+  - {action: {top: 0.0}, actor: {forward: 5.0}}
+  - {action: {top: -5.0}, actor: {forward: 5.0}}
+  - {action: {top: "nan"}, actor: {forward: 5.0}}
+  - {action: {top: 10.0}, actor: {forward: 50.0}}
+  - {action: {top: 10.0}, actor: {forward: -50.0}}
+  - {action: {top: 10.0}, actor: {forward: "nan"}}
+  - {action: {climb: "nan"}}
+  - {actor: {nlinks: 1}, links: {submerged: 0.5}, self: {submerged: 0.0, state: 1}, action: {state: 0}}
+  - {actor: {nlinks: 1, indirect: 1}, links: {submerged: 0.5}, self: {submerged: 0.5}}
+  - {actor: {nlinks: 0}, links: {submerged: 0.5}, self: {submerged: 0.5}}
+  - {self: {state: 1}, action: {state: 0}}
+  - {self: {state: 0}, action: {state: 3}}
+  - {self: {state: 1}, action: {state: 2}}
+  - {self: {state: 2}, action: {state: 2}}
+  - {occupied: 0}
+  - {occupied: 0x100}
+generate: {seed: 604, count: 110, edges: false}
