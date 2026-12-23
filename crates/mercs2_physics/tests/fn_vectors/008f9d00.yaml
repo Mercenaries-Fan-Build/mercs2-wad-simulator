@@ -7,7 +7,9 @@ pops: 0
 # eax = [esi+0x8C] + edi*4; if [eax] != 0: ecx = [eax]; call [[ecx] + 0xC] with the phantom pushed; edi -= 1. Then eax = esi + 0x8C and
 # `jmp 0x8F9BC0` (008f9bc0.yaml). Here every listener's slot +0xC is 0x8F9E00 (addPhantomListener).
 fpu_cw: 0x027F
-slots: auto
+# The tail is run as its plain twin 0x8F9C00: the poke puts `jmp 0x8F9C00` at 0x8F9BC0.
+poke:
+  - {address: 0x008F9BC0, bytes: "e93b000000"}
 args:
   - {name: this, kind: this, size: 0xA0, fields: [
       {name: data, offset: 0x8C, kind: ptr, to: ents},
