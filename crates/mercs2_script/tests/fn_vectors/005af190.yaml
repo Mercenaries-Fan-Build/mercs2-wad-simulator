@@ -1,0 +1,31 @@
+# FUN_005AF190 (pc-v10, 0x5AF190..0x5AF22D), `Camera.SetPitch`: as 005aef10.yaml with message hash 0xDD8FBBCF and the
+# same degrees-to-radians factor [0xDF5B54].
+# Branches: posted (cases 1-5), argument 1 no userdata (6), argument 2 no number (7).
+function: 0x005af190
+name: fn_005af190
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - {name: post, convention: cdecl, args: [{name: handle, reg: esi}, {name: id}, {name: value}], returns: 1, at: 0x005aecc0}
+args:
+  - {name: L, kind: inout, size: 0x30, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x50}, {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}, {name: ci, offset: 20, kind: ptr, to: ci}, {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}]}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0x40, kind: int, default: 0x1234, edges: none}
+      - {name: t0, offset: 0x44, kind: int, default: 2, edges: none}
+      - {name: v1, offset: 0x48, kind: int, default: 0x3e9a9fbe, edges: none}
+      - {name: t1, offset: 0x4c, kind: int, default: 3, edges: none}
+capture: [eax, "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v1: 0}}
+  - {stk: {v1: 0x42a00000}}
+  - {stk: {v1: 0xc2340000}}
+  - {stk: {v1: 0xff800000}}
+  - {stk: {t0: 0}}
+  - {stk: {t1: 0}}
