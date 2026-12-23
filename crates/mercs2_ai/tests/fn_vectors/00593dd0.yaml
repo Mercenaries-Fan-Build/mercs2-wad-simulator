@@ -1,0 +1,31 @@
+# 0x593DD0: `velocity_or_zero`. `eax` = the guid, `esi` = the out vector; plain `ret`, `eax` = the out pointer. A split
+# function (`sub esp,0xC; jmp 0x50486D; mov ecx,[0x245D818]; jmp 0x593DD8`): the pool is the word at 0x245D818 (0x17BF888, the
+# value the mid-mission capture holds); its row for the guid (`0x5857E0`, stubbed to answer `row`) holds the object at
+# +0, whose vtable +0x4C (stubbed) answers the velocity's address. A row whose first word is 0 gives zeros.
+# Not reached: the pool without a row (the stub answers one value per spec).
+function: 0x00593DD0
+name: fn_00593dd0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: guid, kind: int, reg: eax}
+  - {name: row, kind: heap, size: 0x10, fields: [{name: o, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0x0E000210}]}
+  - {name: obj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x60, fields: [{name: vel, offset: 0x4C, kind: stub, to: velocity}]}
+  - name: vel
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -30, max: 30, default: 1.0}
+      - {name: y, offset: 4, kind: f32, min: -30, max: 30, default: 2.0}
+      - {name: z, offset: 8, kind: f32, min: -30, max: 30, default: 3.0}
+  - {name: out, kind: out, size: 12, reg: esi}
+  - {name: pool, kind: global, address: 0x0245D818, size: 4, fields: [{name: v, offset: 0, kind: int, edges: none, min: 24901768, max: 24901768, default: 24901768}]}
+stubs:
+  - {name: lookup, at: 0x005857E0, convention: cdecl, args: [{name: guid, reg: eax}, {name: pool, reg: ecx}], returns: 0x0E000100}
+  - {name: velocity, convention: thiscall, args: [{name: object}, {name: out}], returns: 0x0E000480}
+capture: ["out:out", calls]
+cases:
+  - {}
+  - {row: {o: 0}}
+generate: {seed: 6, count: 60, edges: true}
