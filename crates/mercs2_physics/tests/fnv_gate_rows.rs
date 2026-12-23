@@ -576,7 +576,8 @@ mod retail {
 
     /// `_global_gateentrance`: two kind-4 records on a frame body that has a shape. `_pmcoutpost_gate`
     /// (`0x6307D65B`) and the PMC HQ doors (`0xFA91F7B7`, `0x7A4CEDB3`) hold their joints on a fixed body with no
-    /// shape, which the port's world cannot hold, so they get no joint here; so does `0x4594D8DA`.
+    /// shape, which the port's world cannot hold, so they get no joint here. `0x4594D8DA` holds its joints on a
+    /// shaped body and gets both here; its first link has no shape, which the engine refuses the whole unit for.
     const GATE: u32 = 0xFA82_1B70;
 
     fn model(hash: u32) -> ModelPhysics {
