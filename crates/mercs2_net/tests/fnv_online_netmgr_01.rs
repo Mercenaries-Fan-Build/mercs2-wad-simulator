@@ -557,7 +557,7 @@ fn fn_006ca470_lobby_name_select_world_missing() {
 }
 
 /// `0x6CA560` and `0x6CA640`: the guard as `0x6CA390`; the writes to `+0x1BC`, `+0x1B8`, `+0x170`, `+0x174`, the memset of `+0xDA65`,
-/// and (for `0x6CA560`) the call `0x8468F0` with (inner + `0x38`, the word, `0x1E`), then `0x609940` and `0x61C550`. Inputs 10 and 11
+/// and (for `0x6CA560`) the call `0x8468F0` with (inner + `0x38`, the word, `0x1E`, `edi` = 1), then `0x609940` and `0x61C550`. Inputs 10 and 11
 /// are `[0x1175FB0]` and the dword at `0x14D81E8`; `world` is what `0x609940` answers.
 fn lobby_select_rows(text: &str, function: &str, rows: usize, world: u32, has_select: bool) {
     let v = load(text, function);
@@ -572,7 +572,7 @@ fn lobby_select_rows(text: &str, function: &str, rows: usize, world: u32, has_se
         s.lobby.block_da65.fill(0xAA);
         if has_select { s.lobby_select_default(&mut host, arg) } else { s.lobby_select_local(&mut host) }
         let (exe, targets, skip): (Vec<Call>, &[u32], &[u32]) = if has_select {
-            (calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0, 0], &[0], &[0; 5]]), &[0x9EE8D8, 0x8468F0, 0x609940, 0x61C550], &[0])
+            (calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0, 0, 0], &[0], &[0; 5]]), &[0x9EE8D8, 0x8468F0, 0x609940, 0x61C550], &[0])
         } else {
             (calls(&c.outputs[2], &[&[0, 0, 0], &[0], &[0; 5]]), &[0x9EE8D8, 0x609940, 0x61C550], &[0])
         };
@@ -902,7 +902,7 @@ fn fn_006cbae0_lobby_player_row() {
         let row = &c.inputs[1];
         let named = s.lobby.name_178[0] != 0;
         s.lobby_player_row(&mut host, row);
-        let exe = calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0x40, 0]]);
+        let exe = calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0x40, 0, 0]]);
         same_calls(c.index, &exe, &[0x9EE8D8, 0x8468F0], &[0], &host.calls, &Bases { transport, inner: word(&c.inputs[2], 0x3C) });
         let memsets: Vec<&Call> = exe.iter().filter(|x| x.stub == 0).collect();
         assert_eq!(memsets.len(), usize::from(named), "case {} the name's memset", c.index);
