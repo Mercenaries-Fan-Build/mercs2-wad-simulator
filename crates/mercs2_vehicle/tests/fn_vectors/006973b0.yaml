@@ -1,0 +1,71 @@
+name: "0x6973B0 (input mapper: attach a seat weapon), every lookup answers"
+function: 0x006973b0
+# Entry: EAX = this, stack rider, name; ret 8. 0x697300 (with its splice, [0x245D7C0] = 0xDF7D88), 0x697250 and 0x6972A0
+# run as they are. Stubs as in 00697300.yaml, plus 0x538E40 (eax relation, edi name, stack parent).
+# This file: every lookup answers. _norow: 0x649440 gives 0 (no record, no door). _nogun: 0x538E40 gives 0. _noinv:
+# 0x5857E0 gives 0.
+# Branches: detach by name (case 1) / by weapon alone (3) / neither (2); inventory in use (4) / not; record key 0 (5).
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245d7c0, bytes: "887ddf00"}
+stubs:
+  - name: lookup
+    at: 0x00649440
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: key, reg: ecx}, {name: sub}]
+    returns: 0x017C0000
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args: [{name: record, bytes: 24}]
+    returns: 0
+  - name: door
+    at: 0x004e57d0
+    convention: cdecl
+    args: [{name: record, reg: esi, bytes: 13}]
+    returns: 0
+  - name: inventory
+    at: 0x005857e0
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: table, reg: ecx}]
+    returns: 0x017C0100
+  - name: release
+    at: 0x0051dfa0
+    convention: cdecl
+    args: [{name: weapon}, {name: speed}, {name: third}]
+    returns: 0
+  - name: owner
+    at: 0x0051fee0
+    convention: cdecl
+    args: [{name: weapon}, {name: who}]
+    returns: 0
+  - name: link
+    at: 0x00538e40
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: name, reg: edi}, {name: parent}]
+    returns: 0x2222
+args:
+  - {name: this, kind: inout, size: 0x30, reg: eax, fields: [
+      {name: owner, offset: 4, kind: int, default: 7},
+      {name: entity, offset: 0x14, kind: int, default: 8},
+      {name: key, offset: 0x18, kind: int, default: 0x55},
+      {name: name, offset: 0x1C, kind: int, default: 10},
+      {name: weapon, offset: 0x20, kind: int, default: 11},
+      {name: door, offset: 0x24, kind: int, default: 1}]}
+  - {name: rider, kind: int, default: 12}
+  - {name: name, kind: int, default: 0x33}
+  - {name: row, kind: global, address: 0x017C0000, size: 12, fields: [{name: key, offset: 4, kind: int, default: 0x55}]}
+  - {name: inv, kind: global, address: 0x017C0100, size: 0x28, fields: [
+      {name: weapon, offset: 8, kind: int, default: 11}, {name: inuse, offset: 0x20, kind: int, default: 0}]}
+capture: [calls, "out:this", "out:inv"]
+cases:
+  - {}
+  - {this: {name: 0, weapon: 0, key: 0, door: 0}}
+  - {this: {name: 0}}
+  - {inv: {inuse: 0x77}}
+  - {row: {key: 0}}
+  - {row: {key: 0x66}}
+  - {this: {weapon: 0}, inv: {weapon: 0}}
+  - {this: {name: 0, weapon: 0}, row: {key: 0x44}, inv: {weapon: 5, inuse: 6}, name: 10}
