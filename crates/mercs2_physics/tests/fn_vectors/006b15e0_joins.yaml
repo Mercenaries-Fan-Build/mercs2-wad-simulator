@@ -2,8 +2,9 @@
 # constraint take-off 0x6B1A00 running as the exe's code, so that the body's type byte changes (the joins at 0x6B1819 run) and
 # the constraint list is not empty (the re-add loop 0x6B17B0 runs). 006b15e0.yaml stubs both.
 # Recorded: 0x8E0BF0 (the constraint off its island), 0x8E1030 (added again), 0x6B1200 (the island merge).
-# The entity: fixed, a saved box motion, one master constraint and one slave constraint, two collision entries. Each partner
-# is of a type and on an island (the entity's or another) of its own.
+# The entity: fixed, a saved box motion, up to one master constraint, one slave constraint and two collision entries. Each
+# partner has a type of its own and an island that is not the entity's: the skip of a partner on the same island
+# (0x6B184F) is not a case.
 # Port: `HavokWorld::cross_fixed`; the test compares the constraints added again, in order, and the merges asked for.
 function: 0x006b15e0
 name: fn_006b15e0_joins
