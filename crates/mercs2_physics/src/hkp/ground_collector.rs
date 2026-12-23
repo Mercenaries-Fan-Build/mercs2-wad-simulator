@@ -18,8 +18,120 @@
 //! `+0x1D8`, `+0x1DC` three floats the slot `+4` function adds into.
 
 use super::shape::Vec4;
-use super::sse::{add, mul};
+use super::sse::{add, mul, sub};
 use super::x87;
+
+/// The property `0x406130` asks a body for and `0x427610` reads as the body's mass for the character.
+pub const PROPERTY_CHARACTER_MASS: u32 = 0x2009;
+
+/// `float [0xD2D8B4]` as the image and the mid-mission dump hold it: a value `0x427610` answers with instead
+/// of the body's own when it is not negative.
+pub const CHARACTER_MASS_OVERRIDE: f32 = -1.0;
+
+/// `float [0xB97744]`, what `0x427610` answers for a body without the property.
+pub const DEFAULT_CHARACTER_MASS: f32 = 4.0;
+
+/// `0x427610` (`esi` = the body; the result in `xmm0`): `[0xD2D8B4]` (`forced`) when `comiss` finds it
+/// `>= 0` (`jnc`, so a NaN is not), else the body's property `0x2009` taken as a float's bits, else 4.0.
+pub fn character_mass_of(forced: f32, property: Option<u32>) -> f32 {
+    if forced >= 0.0 {
+        return forced;
+    }
+    property.map_or(DEFAULT_CHARACTER_MASS, f32::from_bits)
+}
+
+/// `0x41BA70` (`esi` = a collidable, the result in `al`): whether the surface is on collision layer 19. The
+/// root collidable's filter info (`[root + 0x1C] & 0x1F`) says so itself; else, for a collidable with a
+/// parent whose shape is there, the world's material table (`[[[0x117504C] + 0x23C] + 0x74] + index*4 +
+/// 0x110`, the index `[shape + 0xC]`) must have bit 10 set (`material`, `None` without a parent or shape),
+/// and then the filter info the parent's container gives the shape key (`key_filter`, slot `+0x10` of the
+/// object at `shape + 0x10`) decides.
+pub fn surface_on_layer_19(root_filter: u32, material: Option<u32>, key_filter: impl FnOnce() -> u32) -> bool {
+    const LAYER_19: u32 = 0x13;
+    if root_filter & 0x1F == LAYER_19 {
+        return true;
+    }
+    match material {
+        Some(m) if (m >> 10) & 1 != 0 => key_filter() & 0x1F == LAYER_19,
+        _ => false,
+    }
+}
+
+/// What the filtering add `0x424F50` reads about the object under a contact's second collidable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilterSubject {
+    /// The world object of the root collidable, `root + (i8)[root + 0x10]`; 0 for none.
+    pub owner: u32,
+    /// The value of the owner's property `0x2001` (`0x407BC0`), 0 without one.
+    pub ground_property: u32,
+    /// The game object `[owner + 0xC]`.
+    pub object: Option<FilterObject>,
+    /// `0x4077D0(root)`: the rigid body, when the root's broadphase handle is an entity's.
+    pub body: Option<FilterBody>,
+}
+
+/// The fields of the game object `[owner + 0xC]` that `0x424F50` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilterObject {
+    /// Byte `+0x131`.
+    pub byte_131: u8,
+    /// Byte `+0x15`.
+    pub byte_15: u8,
+    /// `+0x10`.
+    pub word_10: u32,
+    /// Byte `+0x224`.
+    pub byte_224: u8,
+    /// Byte `+0x225`.
+    pub byte_225: u8,
+    /// Whether the owner's property `0x2005` has a value that is not 0.
+    pub has_2005_value: bool,
+}
+
+/// What `0x424F50` reads of the rigid body under a contact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilterBody {
+    /// `[body + 0x2C] & 0x1F`: the body's collision layer.
+    pub layer: u32,
+    /// `0x406130`: the body has property `0x2009`.
+    pub has_character_mass: bool,
+    /// The motion's type, `[body + 0xD8]` (`0x4027F0` answers for 6, keyframed, and 7, fixed).
+    pub motion_type: u8,
+    /// [`character_mass_of`] the body.
+    pub character_mass: f32,
+    /// `0x407660(0x200A)`: the body has property `0x200A`.
+    pub has_200a: bool,
+}
+
+/// What the filtering add `0x424F50` asks and tells other objects, one method per call, in the exe's order.
+/// `actor` is the collector's owner.
+pub trait CollectorCalls {
+    /// `0x427670`: the push of the character on the body; `(impulse, position)` when there is one.
+    fn push_body(&mut self, record: &ContactRecord) -> Option<([f32; 3], [f32; 3])>;
+    /// `0x42C3B0(impulse, body, position, 1)`.
+    fn post_impulse(&mut self, impulse: [f32; 3], position: [f32; 3]);
+    /// `0x4271C0(normal, position)` with the body and the actor: the harm the character does the body.
+    fn strike_body(&mut self, normal: [f32; 3], position: [f32; 3]);
+    /// `0x41BA70` of the contact's second collidable.
+    fn on_layer_19(&mut self, collidable: u32) -> bool;
+    /// `0x412710`: the body's velocity at the world point.
+    fn point_velocity(&mut self, point: Vec4) -> Vec4;
+    /// `0x40E1E0` of the contact's second collidable: the six bytes of its surface's material.
+    fn surface_material(&mut self, collidable: u32) -> [u8; 6];
+    /// The actor's virtual `+0x30`.
+    fn actor_is_player(&mut self) -> bool;
+    /// The actor's virtual `+0xF4`.
+    fn actor_value_f4(&mut self) -> u32;
+    /// The actor's virtual `+0xB4`: `(dt, value_f4, {0xFFFF, 0xEEEE, 0}, ground_property, material)`.
+    fn actor_stepped_on(&mut self, dt: f32, value_f4: u32, ground_property: u32, material: [u8; 6]);
+    /// The object's virtual `+0xB4`: `(dt, ground_property, {0xFFFF, 0xEEEE, 0}, value_f4, {0xFFFF, 0xEEEE, 0})`.
+    fn object_stepped_on(&mut self, dt: f32, ground_property: u32, value_f4: u32);
+    /// `[ground_property + 0x60]`.
+    fn ground_value_60(&mut self) -> u32;
+    /// `0x42BEF0`: the 16-byte message.
+    fn post_message(&mut self, message: [u32; 4]);
+    /// The object's virtual `+0xE0`.
+    fn object_kind(&mut self) -> u32;
+}
 
 /// The vtable the constructor `0x424E00` stores at `+0x00` (`0x424E00` / `0x424E25`).
 pub const VTABLE: u32 = 0x00BA_8FA0;
@@ -233,6 +345,96 @@ impl GroundCollector {
             root_b: root_of(record.body_b),
             key_b: shape_key_of(record.body_b),
         });
+    }
+
+    /// The filtering add `0x424F50` (slot `+4`; `ecx` = the collector, `[esp+4]` = the record, `ret 4`).
+    ///
+    /// Nothing happens for a collidable without a world object, an object without property `0x2001`, no game
+    /// object, or one with byte `+0x131` set. Then, for a rigid body:
+    /// * a body with a character mass of 0.0 that is neither keyframed nor fixed is pushed
+    ///   (`push_body`, `post_impulse`, `strike_body`), at most while the counter `+0x1A4` is not above 0x20,
+    ///   and no point is kept;
+    /// * a surface on layer 19 adds `normal * -w` to the three floats at `+0x1D4`, keeps a point with `w =
+    ///   -w - 3.0` when `-w > 3.0`, strikes the body, and never keeps the record itself;
+    /// * a body on layer 10 whose velocity at the point along the normal is above 0.25 is told to the actor
+    ///   (`actor_stepped_on`), and no point is kept;
+    /// * for a player actor on an object with byte `+0x15` clear, a body with property `0x200A` is told to the
+    ///   object and a message is posted.
+    ///
+    /// What reaches the end is kept (`add_contact`) unless the object is of kind 1 with `+0x224` set and
+    /// `+0x225` not 1, or is of another kind and has a value in property `0x2005`. `dt` is `[0x1175A90]`.
+    /// `parent_of` and `shape_key_of` are those of [`GroundCollector::add_contact`].
+    pub fn add_filtered(
+        &mut self,
+        record: &ContactRecord,
+        subject: &FilterSubject,
+        dt: f32,
+        calls: &mut impl CollectorCalls,
+        parent_of: impl Fn(u32) -> u32,
+        shape_key_of: impl Fn(u32) -> u32,
+    ) {
+        if subject.owner == 0 || subject.ground_property == 0 {
+            return;
+        }
+        let Some(object) = subject.object else { return };
+        if object.byte_131 != 0 {
+            return;
+        }
+        let normal = [record.normal[0], record.normal[1], record.normal[2]];
+        let position = [record.position[0], record.position[1], record.position[2]];
+        if let Some(body) = subject.body {
+            // 0x42500B..0x42501B: ucomiss against 0.0 with lahf/test 0x44/jp, taken only when ordered and equal
+            if body.has_character_mass && !matches!(body.motion_type, 6 | 7) && body.character_mass == 0.0 {
+                if self.owner == 0 || self.added as i32 > 0x20 {
+                    return;
+                }
+                if let Some((impulse, at)) = calls.push_body(record) {
+                    calls.post_impulse(impulse, at);
+                    calls.strike_body(normal, at);
+                }
+                self.added = self.added.wrapping_add(1);
+                return;
+            }
+            if calls.on_layer_19(record.body_b) {
+                // 0x4250D5: [0xBEAA2C] is -0.0, so this is -w; a NaN keeps its own bits (subss keeps the second
+                // operand's NaN when the first is a number)
+                let depth = sub(-0.0, record.normal[3]);
+                self.accum[0] = add(mul(normal[0], depth), self.accum[0]);
+                self.accum[1] = add(self.accum[1], mul(normal[1], depth));
+                self.accum[2] = add(self.accum[2], mul(normal[2], depth));
+                if depth > 3.0 {
+                    let mut deep = *record;
+                    deep.normal[3] = sub(depth, 3.0);
+                    self.add_contact(&deep, parent_of, shape_key_of);
+                }
+                if self.owner != 0 {
+                    calls.strike_body(normal, position);
+                }
+                return;
+            }
+            if body.layer == 10 {
+                let v = calls.point_velocity(record.position);
+                let along = add(add(mul(v[1], normal[1]), mul(v[0], normal[0])), mul(v[2], normal[2]));
+                if along > 0.25 {
+                    if self.owner != 0 {
+                        let material = calls.surface_material(record.body_b);
+                        let value = calls.actor_value_f4();
+                        calls.actor_stepped_on(dt, value, subject.ground_property, material);
+                    }
+                    return;
+                }
+            }
+            if self.owner != 0 && calls.actor_is_player() && object.byte_15 == 0 && body.has_200a {
+                let value = calls.actor_value_f4();
+                calls.object_stepped_on(dt, subject.ground_property, value);
+                let word_60 = calls.ground_value_60();
+                calls.post_message([0, object.word_10, word_60, 0x200A]);
+            }
+        }
+        let keep = if calls.object_kind() == 1 { object.byte_224 == 0 || object.byte_225 == 1 } else { !object.has_2005_value };
+        if keep {
+            self.add_contact(record, parent_of, shape_key_of);
+        }
     }
 
     /// The add `0x425510` (slot `+8`; `edi` = the 0x30-byte event, `ecx` = the collector, `ret 4`): the event's
