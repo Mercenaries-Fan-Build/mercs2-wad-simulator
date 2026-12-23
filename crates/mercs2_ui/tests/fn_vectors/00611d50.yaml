@@ -48,11 +48,12 @@ args:
       - {name: y, offset: 4, kind: f32, min: -900, max: 900}
       - {name: z, offset: 8, kind: f32, min: -900, max: 900}
   - {name: p0a, kind: global, address: 0x01991020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 1, max: 100}]}
-  - {name: p0b, kind: global, address: 0x01991030, size: 4, fields: [{name: state, offset: 0, kind: int, min: -1, max: 0, edges: bounded}]}
-  - {name: p0c, kind: global, address: 0x01991454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  # Generated rows have both players live with a key and room in the list; the explicit rows hold the rest.
+  - {name: p0b, kind: global, address: 0x01991030, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: p0c, kind: global, address: 0x01991454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 1, max: 1, edges: none}]}
   - {name: p1a, kind: global, address: 0x01992020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 1, max: 100}]}
-  - {name: p1b, kind: global, address: 0x01992030, size: 4, fields: [{name: state, offset: 0, kind: int, min: -1, max: 0, edges: bounded}]}
-  - {name: p1c, kind: global, address: 0x01992454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: p1b, kind: global, address: 0x01992030, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: p1c, kind: global, address: 0x01992454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 1, max: 1, edges: none}]}
   - name: w0
     kind: global
     address: 0x0199303C
@@ -70,8 +71,8 @@ args:
       - {name: y, offset: 4, kind: f32, min: -900, max: 900}
       - {name: z, offset: 8, kind: f32, min: -900, max: 900}
   - {name: buffer, kind: global, address: 0x01900004, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1}]}
-  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: c1, offset: 4, kind: int, min: 0, max: 8, edges: bounded}]}
-  - {name: owner, kind: global, address: 0x0194005C, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 6, edges: none}, {name: c1, offset: 4, kind: int, min: 0, max: 6, edges: none}]}
+  - {name: owner, kind: global, address: 0x0194005C, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 3, edges: none}]}
   - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
 capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
 cases:
