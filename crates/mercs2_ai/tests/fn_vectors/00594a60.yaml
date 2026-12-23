@@ -1,0 +1,17 @@
+# 0x594A60: `behaviours::path_enter`, the +0x20 of "PathFollower". ECX = the node: +0x4D0..+0x4D8 = 0, +0x4DC = [0xB9B664] (1.0).
+function: 0x00594A60
+name: fn_00594a60
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x4E0
+    fields:
+      - {name: x, offset: 0x4D0, kind: f32, default: 1}
+      - {name: y, offset: 0x4D4, kind: f32, default: 2}
+      - {name: z, offset: 0x4D8, kind: f32, default: 3}
+      - {name: share, offset: 0x4DC, kind: f32, default: 4}
+capture: ["out:self"]
+generate: {seed: 60, count: 8, edges: true}
