@@ -15,6 +15,9 @@
 //!   `0x82364828`) runs the **unload pass** `0x82364D38` (every slot whose owner is not 4 and that no wanted
 //!   entry names is unloaded; the pass returns how many are unloading) and, only when that is 0, the **load
 //!   pass** `0x82364E00` (each wanted entry with no matching slot is requested with its owner).
+//! * Room for temporary (briefing and interior VO) banks: no bank is asked to leave because the slot table is
+//!   full. `Sound.LoadTempBank` enters a mode in which the update unloads every slot whose owner is neither
+//!   script nor temp ([`BankManager::load_temp`]), and the wanted banks come back when the mode ends.
 //!
 //! Bank *file* I/O goes through the WAD streaming manager on PC (`FUN_00872f80` etc.); the host reads
 //! the requested tables from its mounted WAD stack ([`crate::AudioEngine::serve_bank_requests`]) and
@@ -145,6 +148,16 @@ pub struct WantedBank {
     pub owner: u32,
 }
 
+/// Entries of the temporary-bank table (`+0x824`, `0xC` of 12 bytes).
+pub const TEMP_SLOTS: usize = 0xC;
+
+/// One temporary-bank entry (`{name hash, type hash, owner 3}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TempBank {
+    pub hash: u32,
+    pub type_hash: u32,
+}
+
 /// Entries of the callback table (`+0x8B8`, `0x80` of 16 bytes).
 pub const CALLBACK_SLOTS: usize = 0x80;
 
@@ -166,14 +179,21 @@ impl Default for CallbackTable {
     }
 }
 
-/// The bank manager: the 65-slot load state machine, the 20-entry wanted table and the 128-entry callback table.
-/// A request is never refused for the number still loading (`0x6026C0` keeps no such count): the 64 in flight
+/// The bank manager: the 65-slot load state machine, the 20-entry wanted table, the 12-entry temporary table and
+/// the 128-entry callback table. A request is never refused for the number still loading (`0x6026C0` keeps no such count): the 64 in flight
 /// is `MrxSoundBanks`' own limit, in Lua.
 #[derive(Clone, Debug, Default)]
 pub struct BankManager {
     slots: HashMap<SlotKey, BankSlot>,
     /// `+0x728`: a free entry is `None` (the exe's name hash 0).
     wanted: [Option<WantedBank>; WANTED_SLOTS],
+    /// `+0x824`: a free entry is `None` (the exe's name hash 0).
+    temp: [Option<TempBank>; TEMP_SLOTS],
+    /// `+0x8B4`: temporary entries stored minus those removed, in one byte.
+    temp_count: u8,
+    /// `+0x724`: a temporary bank has been asked for and not yet given up. The update then runs
+    /// [`temp_update`](Self::temp_update) instead of the wanted passes.
+    temp_mode: bool,
     next_seq: u64,
     /// `+0x8B8`.
     callbacks: CallbackTable,
@@ -224,6 +244,115 @@ impl BankManager {
             },
         );
         true
+    }
+
+    /// `Sound.LoadTempBank` (`0x00602BD0`, body `0x028BE000`): store the bank in the first free temporary entry,
+    /// queue the callback and enter the temporary mode, in which the update unloads every slot whose owner is
+    /// neither script nor temp. The same bank asked twice takes two entries. With all 12 held, nothing happens:
+    /// no entry, no callback. Returns whether an entry was taken.
+    pub fn load_temp(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
+        self.load_temp_key(pandemic_hash_m2(name), kind, callback)
+    }
+
+    fn load_temp_key(&mut self, hash: u32, kind: BankKind, callback: Option<CallbackId>) -> bool {
+        let type_hash = kind.type_hash();
+        let Some(free) = self.temp.iter_mut().find(|e| e.is_none_or(|t| t.hash == 0)) else {
+            return false;
+        };
+        *free = Some(TempBank { hash, type_hash });
+        self.temp_count = self.temp_count.wrapping_add(1);
+        if let Some(callback) = callback {
+            self.queue_callback(hash, type_hash, callback);
+        }
+        if !self.temp_mode {
+            // The exe's update in this mode also fades and stops the ambience (`[0x1175FA8]`, `0x606130`,
+            // `0x6060E0`), holds the temporary loads until it has stopped, and leaves the mode once it has
+            // started again. This manager has no such object: it behaves as with the ambience stopped.
+            println!("[unported] 0x00606130");
+        }
+        self.temp_mode = true;
+        true
+    }
+
+    /// `Sound.UnloadTempBank` (`0x00602CC0`, body `0x02933000`): free the first temporary entry of this bank and
+    /// queue the callback. With no such entry, nothing happens, and no callback. Returns whether one was freed.
+    pub fn unload_temp(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
+        self.unload_temp_key(pandemic_hash_m2(name), kind, callback)
+    }
+
+    fn unload_temp_key(&mut self, hash: u32, kind: BankKind, callback: Option<CallbackId>) -> bool {
+        let entry = TempBank { hash, type_hash: kind.type_hash() };
+        let Some(found) = self.temp.iter_mut().find(|e| **e == Some(entry)) else {
+            return false;
+        };
+        *found = None;
+        self.temp_count = self.temp_count.wrapping_sub(1);
+        if let Some(callback) = callback {
+            self.queue_callback(hash, entry.type_hash, callback);
+        }
+        true
+    }
+
+    /// Whether the manager is in the temporary mode (`+0x724`).
+    pub fn temp_mode(&self) -> bool {
+        self.temp_mode
+    }
+
+    /// The update's temporary branch (`0x00601E32`–`0x00601F7D`): every held slot whose owner is neither script
+    /// nor temp is unloaded, whether or not its sounds are playing; then the temporary unload pass and, only when
+    /// it found nothing to do, the temporary load pass. The mode ends when no temporary entry is left and the two
+    /// passes did nothing.
+    fn temp_update(&mut self) {
+        for (hash, kind) in self.keys_where(|s| s.owner != OWNER_SCRIPT && s.owner != OWNER_TEMP) {
+            self.unload_key(hash, kind, None);
+        }
+        let mut busy = self.temp_unload_pass();
+        if busy == 0 {
+            busy = self.temp_load_pass();
+        }
+        if self.temp_count == 0 && busy == 0 {
+            self.temp_mode = false;
+        }
+    }
+
+    /// `0x00602D50`: a temp slot that is unloading is counted; one no temporary entry names is unloaded and
+    /// counted.
+    fn temp_unload_pass(&mut self) -> usize {
+        let mut count = 0;
+        for (hash, kind) in self.keys_where(|s| s.owner == OWNER_TEMP) {
+            let unloading = self.slot(&(hash, kind)).is_some_and(|s| s.state == LoadState::Unloading);
+            let named = self.temp.contains(&Some(TempBank { hash, type_hash: kind.type_hash() }));
+            if unloading {
+                count += 1;
+            } else if !named {
+                self.unload_key(hash, kind, None);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// `0x00602DF0`: each temporary entry with no temp slot of its bank is requested with owner temp. Returns the
+    /// number requested.
+    fn temp_load_pass(&mut self) -> usize {
+        let mut count = 0;
+        for entry in self.temp.into_iter().flatten() {
+            let Some(kind) = BankKind::from_type_hash(entry.type_hash) else { continue };
+            if self.owner_of(&(entry.hash, kind)) == Some(OWNER_TEMP) {
+                continue;
+            }
+            let name = format!("0x{:08X}", entry.hash);
+            self.request(&name, entry.hash, kind, None, OWNER_TEMP);
+            count += 1;
+        }
+        count
+    }
+
+    /// The keys of the slots `wanted` picks, in key order.
+    fn keys_where(&self, wanted: impl Fn(&BankSlot) -> bool) -> Vec<SlotKey> {
+        let mut keys: Vec<SlotKey> = self.slots.iter().filter(|(_, s)| wanted(s)).map(|(key, _)| *key).collect();
+        keys.sort();
+        keys
     }
 
     /// `0x82364C10`: add a wanted entry. The same entry twice is a no-op; with no free entry the add is
@@ -308,13 +437,15 @@ impl BankManager {
         }
     }
 
-    /// The `UpdateLoads` pass (`FUN_00601DD0`) over `dt` seconds: the unload pass, then (only when it
-    /// returned 0) the load pass; submitted requests start loading, and every loading slot's timer runs
+    /// The `UpdateLoads` pass (`FUN_00601DD0`) over `dt` seconds: in the temporary mode its temporary branch,
+    /// else the unload pass and (only when it returned 0) the load pass; then submitted requests start loading, and every loading slot's timer runs
     /// (`FUN_00601FB0`). A slot whose timer reaches [`LOAD_TIMEOUT`] is released, which lets its callbacks fire
     /// with no failure flag (`FUN_00602430`); a released slot of an owner other than script or temp clears
     /// its wanted entry (`FUN_823650C8`). Returns the released requests, for the host to report.
     pub fn tick(&mut self, dt: f32) -> Vec<(String, BankKind)> {
-        if self.unload_pass() == 0 {
+        if self.temp_mode {
+            self.temp_update();
+        } else if self.unload_pass() == 0 {
             self.load_pass();
         }
         let mut released = Vec::new();
@@ -334,7 +465,11 @@ impl BankManager {
         let mut names = Vec::new();
         for key in &released {
             if let Some(s) = self.release_slot(key.0, key.1) {
-                if s.owner != OWNER_SCRIPT && s.owner != OWNER_TEMP {
+                // `0x602470`–`0x60249F`: a temp slot gives up its temporary entry, any other owner but script its
+                // wanted entry.
+                if s.owner == OWNER_TEMP {
+                    self.unload_temp_key(s.hash, s.kind, None);
+                } else if s.owner != OWNER_SCRIPT {
                     self.wanted_clear_matching(s.hash, s.kind.type_hash(), s.owner);
                 }
                 names.push((s.name, s.kind));
@@ -692,6 +827,51 @@ mod tests {
         assert_eq!(m.loaded(), vec![("amb".to_string(), BankKind::Wave)]);
         assert!(m.unload("amb", BankKind::Ambience, None));
         assert_eq!(m.unloading_keys(), vec![(pandemic_hash_m2("amb"), BankKind::Wave)]);
+    }
+
+    /// A temporary bank evicts every slot but the script's and its own, wanted or not; the wanted banks come back
+    /// once the last temporary bank is gone (`0x601E32`–`0x601F7D`).
+    #[test]
+    fn a_temporary_bank_evicts_the_wanted_banks_until_it_is_given_up() {
+        let mut m = BankManager::new();
+        m.load("ui_hud", BankKind::Sound, None);
+        m.complete_load("ui_hud", BankKind::Sound);
+        m.wanted_add(0x7777, WB, OWNER_WEAPON);
+        m.tick(0.0);
+        m.complete_load_key(&(0x7777, BankKind::Wave));
+        assert!(m.load_temp("vo_scene", BankKind::Sound, Some(3)));
+        let temp = (pandemic_hash_m2("vo_scene"), BankKind::Sound);
+        m.tick(0.0);
+        assert_eq!(m.unloading_keys(), vec![(0x7777, BankKind::Wave)], "the weapon's bank leaves, still wanted");
+        assert_eq!(m.owner_of(&temp), Some(OWNER_TEMP));
+        assert!(m.drain_callbacks().is_empty(), "held while the temporary bank loads");
+        m.complete_unload_key(&(0x7777, BankKind::Wave));
+        m.complete_load_key(&temp);
+        assert_eq!(m.drain_callbacks(), vec![3]);
+        m.tick(0.0);
+        assert!(!m.holds(0x7777, BankKind::Wave), "no wanted load in the temporary mode");
+        assert!(m.holds(pandemic_hash_m2("ui_hud"), BankKind::Sound), "the script's bank stays");
+        assert!(m.unload_temp("vo_scene", BankKind::Sound, None));
+        m.tick(0.0);
+        assert_eq!(m.unloading_keys(), vec![temp]);
+        assert!(m.temp_mode());
+        m.complete_unload_key(&temp);
+        m.tick(0.0);
+        assert!(!m.temp_mode());
+        m.tick(0.0);
+        assert_eq!(m.pending_keys(), vec![(0x7777, BankKind::Wave)]);
+    }
+
+    /// The 13th temporary bank and the unload of one not held do nothing and call nothing back.
+    #[test]
+    fn a_full_temporary_table_and_a_missing_entry_call_nothing_back() {
+        let mut m = BankManager::new();
+        for i in 0..TEMP_SLOTS {
+            assert!(m.load_temp_key(0x100 + i as u32, BankKind::Sound, None));
+        }
+        assert!(!m.load_temp_key(0x200, BankKind::Sound, Some(1)));
+        assert!(!m.unload_temp_key(0x200, BankKind::Sound, Some(2)));
+        assert!(m.drain_callbacks().is_empty());
     }
 
     /// "Loaded" needs both the soundbank and the wavebank of the hash resident (`0x82364ED8`).
