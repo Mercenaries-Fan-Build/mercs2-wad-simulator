@@ -1,0 +1,42 @@
+# 0x50D3D0(eax = handle, out): the queue's pop, at most 16 records. handle is !k for k in 0..8. Cases: gate set; the
+# subscriber's count 0 / negative; no slots (count 0); no flag holds the bit (count above 0: the count becomes 0);
+# more than 16 slots for the subscriber (the buffer's limit); a flag left 0 (the compactor 0x50D5C0 runs).
+function: 0x0050D3D0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+thread: {tls_array: {0: tls}}
+args:
+  - {name: tls, kind: heap, size: 16}
+  - {name: handle, kind: int, reg: eax, min: -8, max: -1, edges: bounded}
+  - {name: out, kind: out, size: 0x100}
+  - name: state
+    kind: global
+    address: 0x01236A80
+    size: 0x28
+    fields:
+      - {name: count, offset: 0, kind: int, min: 0, max: 24, edges: bounded}
+      - {name: mask, offset: 4, kind: u8}
+      - {name: p0, offset: 0x08, kind: int, min: -2, max: 24}
+      - {name: p1, offset: 0x0C, kind: int, min: -2, max: 24}
+      - {name: p2, offset: 0x10, kind: int, min: -2, max: 24}
+      - {name: p3, offset: 0x14, kind: int, min: -2, max: 24}
+      - {name: p4, offset: 0x18, kind: int, min: -2, max: 24}
+      - {name: p5, offset: 0x1C, kind: int, min: -2, max: 24}
+      - {name: p6, offset: 0x20, kind: int, min: -2, max: 24}
+      - {name: p7, offset: 0x24, kind: int, min: -2, max: 24}
+  - {name: slots, kind: global, address: 0x01236AA8, size: 0x180}
+  - {name: flags, kind: global, address: 0x0123AAA8, size: 24}
+  - {name: gate, kind: global, address: 0x0123AEA8, size: 1, fields: [{name: b, offset: 0, kind: u8, default: 0, edges: none, min: 0, max: 0}]}
+capture: [eax, "out:out", "mem:0x01236A80:0x28", "mem:0x01236AA8:0x180", "mem:0x0123AAA8:24"]
+cases:
+  - {handle: -1, gate: {b: 1}, state: {count: 4, p0: 4}}
+  - {handle: -1, state: {count: 4, p0: 0}}
+  - {handle: -2, state: {count: 4, p1: -1}}
+  - {handle: -1, state: {count: 0, p0: 3}}
+  - {handle: -1, state: {count: 4, p0: 3}, flags: "000000000000000000000000000000000000000000000000"}
+  - {handle: -1, state: {count: 24, p0: 24}, flags: "010101010101010101010101010101010101010101010101"}
+  - {handle: -1, state: {count: 24, p0: 24}, flags: "030303030303030303030303030303030303030303030303"}
+  - {handle: -8, state: {count: 6, p7: 6}, flags: "808180818081000000000000000000000000000000000000"}
+  - {handle: -2, state: {count: 12, p1: 12}, flags: "000203000201030200000000000000000000000000000000"}
+generate: {seed: 5, count: 60, edges: true}
