@@ -1,0 +1,29 @@
+# FUN_006ABAB0 (pc-v10, 0x6ABAB0..0x6ABBF8): the disguise object's reset. `eax` = the object, plain `ret`. It reads nothing
+# of the object but the flag byte +0x90 (`and 0xF8`) and writes +0x10, +0x14, +0x18, +0x1C..+0x7C, +0x7C, +0x80, +0x84,
+# +0x90 and +0xA0. The port's item is `mercs2_player::disguise::init`. No branch.
+function: 0x006abab0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: obj
+    kind: inout
+    reg: eax
+    size: 0xA4
+    fields:
+      - {name: f0, offset: 0x00, kind: int}
+      - {name: f4, offset: 0x04, kind: f32}
+      - {name: f10, offset: 0x10, kind: int}
+      - {name: f14, offset: 0x14, kind: int}
+      - {name: f18, offset: 0x18, kind: int}
+      - {name: g0, offset: 0x1C, kind: int}
+      - {name: s0, offset: 0x20, kind: int}
+      - {name: t7, offset: 0x78, kind: int}
+      - {name: count, offset: 0x7C, kind: int}
+      - {name: rate, offset: 0x80, kind: int}
+      - {name: f84, offset: 0x84, kind: int}
+      - {name: flags, offset: 0x90, kind: u8}
+      - {name: a0, offset: 0xA0, kind: u8}
+capture: ["out:obj"]
+cases:
+  - {obj: {flags: 0xFF, a0: 1, count: 8, rate: 5, f84: 6, g0: 7, s0: 8, t7: 9}}
+generate: {seed: 21, count: 12, edges: true}
