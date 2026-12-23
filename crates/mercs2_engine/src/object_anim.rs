@@ -16,7 +16,7 @@ use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_script::bindings::ObjectAnimation;
 
 use crate::mesh::BoneRig;
-use crate::pose::{PoseLayer, Posed, ShownTurrets, CLIP_PRIORITY};
+use crate::pose::{PoseLayer, Posed, ShownTurret, ShownTurrets, CLIP_PRIORITY};
 
 /// The decoded clip as the animation object a binding samples (vtable `+0xC`). The port's clips hold no float track.
 struct ClipAnimation(Arc<AnimClip>);
@@ -195,39 +195,42 @@ impl ObjectAnimations {
     /// Slot 5 (`0x67B5C0`) on `local`, the local array the controllers below the clips wrote on `rig`, the rig of
     /// `model`: the bones the clips animate take their blend, every other bone keeps its local. The controllers
     /// above the clips (slot 7 above 8: the wheels answer 10, `0x68EAE0`) write after this.
-    pub fn overlay(&self, c: &mut ObjectAnimationController, model: u32, rig: &[BoneRig], local: Vec<QsTransform>) -> Vec<QsTransform> {
+    ///
+    /// The roof guns are below the clips (`BoneCtrlPhysicsActor` `0xBCD520`, slot 7 `0x685EC0`, its record's 1), so
+    /// under a clip `turrets` are turned here, first. Answers the local array and the roof guns the caller has still
+    /// to turn: all of them when no clip is playing, none otherwise.
+    pub fn overlay<'a>(&self, c: &mut ObjectAnimationController, model: u32, rig: &[BoneRig], mut local: Vec<QsTransform>, turrets: &'a [ShownTurret]) -> (Vec<QsTransform>, &'a [ShownTurret]) {
         let playing = c.playing() && c.model == model;
         c.written = playing;
         if !playing {
-            return local;
+            return (local, turrets);
         }
+        turn(rig, &mut local, turrets);
         match overlaid(&mut c.controller, rig, &local) {
-            Ok(posed) => posed,
+            Ok(posed) => (posed, &[]),
             Err(why) => {
                 self.say_once(format!("[anim] model 0x{model:08X}: a clip does not pose: {why}"));
-                local
+                (local, &[])
             }
         }
     }
 
-    /// The local array of an entity with bone controllers, in `FUN_00695D10`'s order: the reference pose, the
-    /// `layers` of priority up to the clips' ([`CLIP_PRIORITY`], slot 7 of `0xBCD358`, `0x69F790`), the clips,
-    /// then the layers above it.
-    pub fn layered(&self, clips: Option<&mut ObjectAnimationController>, model: u32, rig: &[BoneRig], layers: &[PoseLayer]) -> Vec<QsTransform> {
+    /// [`Self::overlay`] for an entity with bone controllers, in `FUN_00695D10`'s order: the reference pose, the
+    /// `layers` of priority up to the clips' ([`CLIP_PRIORITY`], slot 7 of `0xBCD358`, `0x69F790`) and the roof
+    /// guns, the clips, then the layers above it.
+    pub fn layered<'a>(&self, clips: Option<&mut ObjectAnimationController>, model: u32, rig: &[BoneRig], layers: &[PoseLayer], turrets: &'a [ShownTurret]) -> (Vec<QsTransform>, &'a [ShownTurret]) {
+        let Some(c) = clips else { return (crate::pose::layered_locals(rig, layers), turrets) };
         let (below, mut above): (Vec<PoseLayer>, Vec<PoseLayer>) = layers.iter().cloned().partition(|l| l.priority <= CLIP_PRIORITY);
-        let mut local = crate::pose::layered_locals(rig, &below);
-        if let Some(c) = clips {
-            local = self.overlay(c, model, rig, local);
-        }
+        let (mut local, left) = self.overlay(c, model, rig, crate::pose::layered_locals(rig, &below), turrets);
         above.sort_by_key(|l| l.priority);
         for (bone, qs) in above.into_iter().flat_map(|l| l.locals) {
             local[bone] = qs;
         }
-        local
+        (local, left)
     }
 
     /// The poses of the entities that have a controller and no other pose pass (no bone controllers, no car wheels):
-    /// the reference pose, the clips, then the roof guns. An entity whose last clip went is answered once more,
+    /// the reference pose, the roof guns, then the clips. An entity whose last clip went is answered once more,
     /// at the pose without it. A human's palette is its human controller's, which the clip is not laid over.
     pub fn standing(&self, world: &mut World) -> Vec<(Entity, u32, Posed)> {
         let mut out = Vec::new();
@@ -246,8 +249,9 @@ impl ObjectAnimations {
                 continue;
             }
             let Some(skeleton) = self.skeletons.get(&c.model).and_then(Option::as_ref).filter(|_| c.model == model.model) else { continue };
-            let local = self.overlay(c, model.model, &skeleton.rig, crate::pose::bind_qs(&skeleton.rig));
-            let posed = crate::pose::pose_wheels_and_turrets(&skeleton.rig, &local, &[], turrets.map_or(&[], |t| t.0.as_slice()));
+            let turrets = turrets.map_or(&[][..], |t| t.0.as_slice());
+            let (local, turrets) = self.overlay(c, model.model, &skeleton.rig, crate::pose::bind_qs(&skeleton.rig), turrets);
+            let posed = crate::pose::pose_wheels_and_turrets(&skeleton.rig, &local, &[], turrets);
             out.push((entity, c.model, posed));
         }
         out
@@ -256,6 +260,19 @@ impl ObjectAnimations {
     /// The rig [`Self::standing`] posed `model` on.
     pub fn rig(&self, model: u32) -> Option<&[BoneRig]> {
         self.skeletons.get(&model).and_then(Option::as_ref).map(|s| s.rig.as_slice())
+    }
+}
+
+/// The roof guns' bones turned on the local array. A turn is about the bone's own axis, so it is the one
+/// [`crate::pose::pose_wheels_and_turrets`] gives the bone as a root of its own.
+fn turn(rig: &[BoneRig], local: &mut [QsTransform], turrets: &[ShownTurret]) {
+    for (bone, qs) in rig.iter().zip(local) {
+        if turrets.iter().any(|t| t.yaw_bone == bone.name_hash || t.pitch_bone == bone.name_hash) {
+            let mut alone = bone.clone();
+            alone.parent = -1;
+            // A turn whose node this one-bone rig does not hold is passed over.
+            *qs = crate::pose::pose_wheels_and_turrets(&[alone], &[*qs], &[], turrets).model[0];
+        }
     }
 }
 
