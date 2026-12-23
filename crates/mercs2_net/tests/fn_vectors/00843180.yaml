@@ -1,0 +1,18 @@
+# 0x00843180: SlotLink::construct. ecx = the slot (the element constructor of the slot array); plain ret; eax = the slot.
+# Clears the low 17 bits of +4, sets both queues empty (+0x24, +0x40: head and tail -1, count and +0xC..+0x14 zero, flag byte 1),
+# calls 0x00843200 (nothing to clear: both counts are 0) and zeroes +0x70. 0x00843200 then stores its stale stack word
+# (`[esp-4]` after `and esp,-8`, here 0x0F0EFFE4) masked with 0xFFFE0000 at +4. No branch.
+function: 0x00843180
+name: fn_00843180
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: slot, kind: this, size: 0x74, fill: 0x5A, fields: [{name: hi, offset: 4, kind: int}]}
+  - {name: word, kind: global, address: 0x0F0EFFE4, size: 4, fields: [{name: w, offset: 0, kind: int, default: 0}]}
+capture: [eax, "out:slot"]
+cases:
+  - {word: {w: -1}}
+  - {word: {w: 0x00020000}, slot: {hi: -1}}
+  - {word: {w: 0x0001FFFF}, slot: {hi: 0x55555555}}
+  - {word: {w: 0x1234FFFF}}
+  - {}
