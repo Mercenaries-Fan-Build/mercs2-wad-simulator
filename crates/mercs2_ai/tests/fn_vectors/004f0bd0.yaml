@@ -1,0 +1,31 @@
+# 0x4F0BD0 Chatter::start (post.rs). ecx = the manager. Calls 0x4F0150 (its base's reset), 0x4F0E30 (stack: the
+# manager), then stores what 0x4B2370, 0x4B6E30, 0x4F2460 answer at +0xBBA0..+0xBBA8, empties the list of lines being
+# said (pointer 0 = the sentinel's word, count 0), resets the free list to the sentinel and pushes the 20 records, 19
+# first. The five callees are recording stubs. One straight path while the capacity is 20.
+name: fn_004f0bd0
+function: 0x004f0bd0
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: base, convention: cdecl, args: [], returns: 0, at: 0x004F0150}
+  - {name: other, convention: stdcall, args: [{name: mgr}], returns: 0, at: 0x004F0E30}
+  - {name: open_a, convention: cdecl, args: [], returns: 0x1111, at: 0x004B2370}
+  - {name: open_b, convention: cdecl, args: [], returns: 0x2222, at: 0x004B6E30}
+  - {name: open_c, convention: cdecl, args: [], returns: 0x3333, at: 0x004F2460}
+args:
+  - {name: mgr, kind: int, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - {name: handles, kind: global, address: 0x014C6AA8, size: 12}
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB8
+    fields:
+      - {name: a0, offset: 0x00, kind: int, edges: none}
+      - {name: asent, offset: 0x50, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 20, default: 5, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: fsent, offset: 0xAC, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 20, default: 3, edges: none}
+      - {name: fcap, offset: 0xB4, kind: int, min: 20, max: 20, default: 20, edges: none}
+capture: [calls, "mem:0x014C6AA8:12", "mem:0x014C6AB4:0xB8"]
+generate: {seed: 157, count: 6, edges: false}
