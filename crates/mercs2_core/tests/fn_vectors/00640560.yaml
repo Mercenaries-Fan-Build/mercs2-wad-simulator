@@ -1,0 +1,26 @@
+# 0x640560, thiscall, one stack argument, `ret 4`: [ecx+0x28] = n; [ecx+0x26] = the word of (the exponent field of
+# (float)n) - 127. No branch. The cases hold the values where the rounding of the conversion moves the exponent.
+function: 0x00640560
+name: fn_00640560
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x4C}
+  - {name: n, kind: int}
+capture: [this]
+cases:
+  - {n: 0}
+  - {n: 1}
+  - {n: 2}
+  - {n: 3}
+  - {n: 255}
+  - {n: 256}
+  - {n: 257}
+  - {n: 16777215}
+  - {n: 16777216}
+  - {n: 33554430}
+  - {n: 33554431}
+  - {n: 2147483647}
+  - {n: -1}
+  - {n: -2147483648}
+generate: {seed: 21, count: 60, edges: true}
