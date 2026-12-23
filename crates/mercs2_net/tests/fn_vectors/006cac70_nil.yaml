@@ -1,0 +1,25 @@
+name: network manager sign-in result, 0x6CAC70, no shell movie (Session::sign_in_result)
+function: 0x006cac70
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# As 006cac70_yes.yaml, signed in, with 0x609940 answering 0: no connectingDisplay invoke, the rest as before.
+stubs:
+  - {name: close, convention: cdecl, args: [], returns: 0, at: 0x006158C0}
+  - {name: text, convention: cdecl, args: [{name: hash}], returns: 0x00ABC123, at: 0x00464230}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+  - {name: start, convention: cdecl, args: [{name: eax, reg: eax}], returns: 0, at: 0x00847760}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: a0, kind: in, size: 0x10, fields: [{name: b, offset: 0, kind: u8, default: 1}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: ph, offset: 0x1C, kind: int, default: 7}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_8a, kind: global, address: 0x00DFBD8A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_f139, kind: global, address: 0x014DE361, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xAA}]}
+capture: ["mem:0x014CF380:1", "mem:0x014DE361:1", "out:trn", calls]
+cases:
+  - {}
