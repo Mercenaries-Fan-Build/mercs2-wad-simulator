@@ -1,0 +1,37 @@
+# 0x7369E0 (esi = the source node, edi = the link slot): the source takes a reference, the node in [slot+4] unlinks the slot
+# (0x736950, run as it is), the slot joins the source's output list, [slot+4] = the source, the source takes the link's
+# reference and gives back the first. Writes: source +0x08, +0x1C, +0x0C..; slot +4; the old node's words.
+# Case map: no old source (cases 1, 2), an old source that drops to 0 and is deleted (slot 1 stub), one that keeps references,
+# one whose list lacks the slot. The source connecting a slot it already feeds is 007369e0_self.yaml.
+function: 0x007369e0
+name: fn_007369e0_node_connect
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: delete, convention: thiscall, args: [{name: self, reg: ecx}, {name: flag}], returns: 0}
+args:
+  - {name: node, kind: inout, size: 0x28, reg: esi, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: word, offset: 8, kind: u16, default: 0x000B},
+      {name: o0, offset: 0x0C, kind: int, default: 11},
+      {name: o1, offset: 0x10, kind: int, default: 12},
+      {name: count, offset: 0x1C, kind: u8, default: 0, min: 0, max: 3, edges: bounded}]}
+  - {name: slot, kind: inout, size: 8, reg: edi, fields: [{name: head, offset: 0, kind: int, default: 77}, {name: src, offset: 4, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}]}
+  - {name: old, kind: global, address: 0x019F0100, size: 0x28, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: word, offset: 8, kind: u16, default: 0x0013},
+      {name: o0, offset: 0x0C, kind: ptr, to: slot},
+      {name: o1, offset: 0x10, kind: int, default: 22},
+      {name: count, offset: 0x1C, kind: u8, default: 2, min: 0, max: 2, edges: bounded}]}
+  - {name: vt, kind: heap, size: 8, fields: [{name: d, offset: 4, kind: stub, to: delete}]}
+capture: ["out:node", "out:slot", "out:old", calls]
+cases:
+  - {slot: {src: 0}}
+  - {slot: {src: 0}, node: {count: 2, word: "0x001B"}}
+  - {}
+  - {old: {word: "0x000B"}}
+  - {old: {word: "0x000F"}}
+  - {old: {count: 0}}
+  - {node: {word: "0x0003"}}
+  - {node: {count: 3}}
+generate: {seed: 73690, count: 40}
