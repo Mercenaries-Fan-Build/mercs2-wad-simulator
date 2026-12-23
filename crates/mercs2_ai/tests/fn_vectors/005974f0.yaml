@@ -1,0 +1,58 @@
+# 0x5974F0: `behaviours::run_in_dir_enter`, the +0x20 of "RunInDir". ECX = the node; plain `ret`. 0x665AF0 (EDI = the actor's guid) twice
+# (zeros when false); a record of two points, the position and position + +0x74..0x7C * [0xB9C174] (10.0), flags 1, 1, count 2; the node
+# named "PathFollower" in the actor's table; 0x595AD0 copies the record to its +0x78 (all 64 points through the FPU, 64 flag bytes, the
+# words at +0x340 and +0x344), then +0x3BC = 0. 0x595AD0 goes through a splice that loads EDI from [0x245D984] (8 in the mid-mission
+# capture: 8 loops of 8 points). Points 2..63 are what the stack holds and are not compared.
+# 0x665AF0 is replaced by a jump to a function poked into unused image memory that logs (0x10, edi) at 0x011A5000, copies 0x011A5310..1B
+# to [esi] and answers 0x011A531C.
+function: 0x005974F0
+name: fn_005974f0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245D984, bytes: "08000000"}
+  - {address: 0x00665AF0, bytes: "e98bf2b300"}
+  - {address: 0x011A4D80, bytes: "8b1500501a01c704d504501a0110000000893cd508501a01ff0500501a01a110531a018906a114531a01894604a118531a01894608a01c531a01c3"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - name: p
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: actor, offset: 0x68, kind: ptr, to: a}
+      - {name: dx, offset: 0x74, kind: f32, min: -1, max: 1, default: 1}
+      - {name: dy, offset: 0x78, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: dz, offset: 0x7C, kind: f32, min: -1, max: 1, default: 0}
+  - name: a
+    kind: inout
+    size: 0x98
+    fields:
+      - {name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1000, default: 7}
+      - {name: slots, offset: 0x7C, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: values, offset: 0x84, kind: ptr, to: values}
+      - {name: keys, offset: 0x88, kind: ptr, to: keys}
+  - {name: keys, kind: heap, size: 8, fields: [{name: k, offset: 0, kind: int, edges: none, min: 0x05B5DC1E, max: 0x05B5DC1E, default: 0x05B5DC1E}]}
+  - {name: values, kind: heap, size: 8, fields: [{name: v, offset: 0, kind: ptr, to: follower}]}
+  - name: follower
+    kind: inout
+    size: 0x4E0
+    fields:
+      - {name: count, offset: 0x3B8, kind: int, edges: none, min: 0, max: 64, default: 9}
+      - {name: cursor, offset: 0x3BC, kind: int, edges: none, min: 0, max: 63, default: 5}
+      - {name: at_3c0, offset: 0x3C0, kind: int, edges: none, min: 0, max: 1, default: 0}
+  - name: at
+    kind: global
+    address: 0x011A5310
+    size: 13
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1}
+      - {name: y, offset: 4, kind: f32, min: -100, max: 100, default: 2}
+      - {name: z, offset: 8, kind: f32, min: -100, max: 100, default: 3}
+      - {name: ok, offset: 12, kind: u8, edges: none, min: 0, max: 1, default: 1}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x24, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: ["out:follower", "out:p", "mem:0x011A5000:0x24"]
+cases:
+  - {}
+  - {at: {ok: 0}}
+generate: {seed: 57, count: 20, edges: true}
