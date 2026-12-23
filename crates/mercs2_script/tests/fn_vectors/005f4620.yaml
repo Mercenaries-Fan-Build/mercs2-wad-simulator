@@ -1,0 +1,29 @@
+# 0x005F4620: the parse of an Event.GameStateChange registration (factory 0x5F4690, vtable 0xBBB4F0 slot 0).
+# thiscall, `ret 4`: ECX = the registration record, [esp+4] = the argument table (a pointer to a word that holds the lua_State).
+# The name reader 0x59FB00 runs as real code for index 1 (record +0x20, required) and index 2 (record +0x24, 0 when that
+# read fails). Branches reached: state a string, not a string, empty (hash 0: refused); phase a string, nil, empty.
+function: 0x005f4620
+name: fn_005f4620
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 0x7777}, {name: f24, offset: 0x24, kind: int, default: 0x7777}]}
+  - {name: args, kind: in, size: 4, fields: [{name: L, offset: 0, kind: ptr, to: lua}]}
+  - {name: lua, kind: heap, size: 0x40, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 16}, {name: base, offset: 0xC, kind: ptr, to: stk}, {name: ci, offset: 0x14, kind: ptr, to: stk}, {name: last, offset: 0x1C, kind: ptr, to: stk, at: 0x80}]}
+  - {name: stk, kind: heap, size: 0x80, fields: [{name: v0, offset: 0, kind: ptr, to: word}, {name: t0, offset: 4, kind: int, default: 4}, {name: v1, offset: 8, kind: ptr, to: word2}, {name: t1, offset: 12, kind: int, default: 4}]}
+  - {name: word, kind: heap, size: 0x30, fields: [{name: s0, offset: 0x10, kind: u8, default: 0x50}, {name: s1, offset: 0x11, kind: u8, default: 0x61}, {name: s2, offset: 0x12, kind: u8, default: 0x75}, {name: s3, offset: 0x13, kind: u8, default: 0}]}
+  - {name: word2, kind: heap, size: 0x30, fields: [{name: s0, offset: 0x10, kind: u8, default: 0x45}, {name: s1, offset: 0x11, kind: u8, default: 0x78}, {name: s2, offset: 0x12, kind: u8, default: 0}]}
+imports: auto
+slots: auto
+capture: [eax, this]
+cases:
+  - {}
+  - {stk: {t0: 0}}
+  - {stk: {t0: 2}}
+  - {word: {s0: 0}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 2}}
+  - {word2: {s0: 0}}
+  - {word: {s0: 0x70, s1: 0x41, s2: 0x55}, word2: {s0: 0x65, s1: 0x58}}
+  - {word: {s0: 0x4c, s1: 0x6f, s2: 0x61}}
+  - {word: {s0: 0xff, s1: 0xfe}}
