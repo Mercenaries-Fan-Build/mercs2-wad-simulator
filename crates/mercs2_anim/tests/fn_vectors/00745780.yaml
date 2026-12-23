@@ -1,0 +1,15 @@
+# 0x745780 (ecx = the sampler): al = bit 2 of the byte +0x40 (the upper bytes of eax are not set).
+function: 0x00745780
+name: fn_00745780_sampler_wrapped
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: this, size: 0x44, fields: [{name: f, offset: 0x40, kind: u8, default: 0, min: 0, max: 255}]}
+capture: [eax]
+cases:
+  - {}
+  - {node: {f: 4}}
+  - {node: {f: 3}}
+  - {node: {f: "0xFB"}}
+  - {node: {f: "0xFF"}}
+generate: {seed: 7457, count: 20}
