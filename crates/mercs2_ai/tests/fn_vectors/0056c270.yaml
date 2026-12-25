@@ -1,0 +1,88 @@
+# 0x56C270: the helicopter flies toward a point (`toward` in heli.rs). cdecl: eax = the agent `inner` (edi inside), four stack
+# arguments: [ebp+8] the point `to` (a pointer to three floats), [ebp+0xC] the speed (f32), [ebp+0x10] face (int), [ebp+0x14]
+# from_winch: its LOW BYTE only is read (`cmp byte ptr [ebp+0x14], 0`, 0x56C29D). The body sits behind the SecuROM slot
+# [0x0244FE20] (`jmp [0x244fe20]` at 0x56C281): the dump holds 0x00513439, a stub that loads the record (`mov esi,[edi+0x960]`)
+# and jumps to 0x56C287, where the body goes on in the prologue's own frame.
+# Reads: inner+0x280..+0x288 (his place), +0x290..+0x29C (his turn, for the aim's axes in `solve`), +0x39C (the vehicle), +0x518
+#   (the heading of the frame before, the yaw post), +0x960 (the pilot record P); P+0x10, +0x14 (his height now and before),
+#   +0x38, +0x3C, +0x40 (his speeds), +0x44, +0x48, +0x4C (MaxFwdSpeed, MaxRightSpeed, MaxElevationSpeed), +0xB0 and +0xB8 (the
+#   winch point, read when from_winch is nonzero, 0x56C2E8), +0xC4 (the share of the controls, 0x56C29D's `divss`), +0xD0 (flags:
+#   bit 1 scales the most speed and the controls, bit 6 smooths the right control).
+# Writes: P+0xC8 (the heading to the point, 0x56C379), P+0xCC (the right control, through `solve`), and the ring posts (0x538C00,
+#   recording stub `ring`, esi = {vehicle, control, value, 0}) through `hold` (0x56BB60, a slot thunk, resolved from the dump),
+#   `solve` (0x56C020, native) and the setters they call.
+# The origin of the flat way is the helicopter's place (+0x280, +0x288: 0x56C2DA) when from_winch is 0, else the record's winch
+# point (+0xB0, +0xB8: 0x56C2E8). The height is always `to.y` less P+0x10. The same d feeds `to_heading`, `far`, the hold test
+# (0.5 > far, 0x56C3A0) and the vector `solve` takes (0x56C3DA).
+function: 0x0056c270
+name: toward
+convention: cdecl
+fpu_cw: 0x027F
+# 0x823BC0's atan2 and the heading's double math run in the C runtime, as in 0x56D5B0 (the mid-mission dump).
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+slots: auto
+stubs:
+  - name: ring
+    convention: cdecl
+    at: 0x00538c00
+    args:
+      - {name: block, reg: esi, bytes: 16}
+    returns: 0
+args:
+  - name: inner
+    kind: inout
+    size: 0x964
+    reg: eax
+    fields:
+      - {name: px, offset: 0x280, kind: f32, min: -50, max: 50, default: 0, edges: none}
+      - {name: py, offset: 0x284, kind: f32, min: -20, max: 50, default: 15, edges: none}
+      - {name: pz, offset: 0x288, kind: f32, min: -50, max: 50, default: 12, edges: none}
+      # edges: none: a NaN or infinite turn sends atan2 into the C runtime's errno path (a thread block the spec does not set up)
+      - {name: qx, offset: 0x290, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qy, offset: 0x294, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qz, offset: 0x298, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qw, offset: 0x29c, kind: f32, min: -1, max: 1, default: 1, edges: none}
+      - {name: vehicle, offset: 0x39c, kind: int, default: 9}
+      - {name: last, offset: 0x518, kind: f32, min: -4, max: 4, default: 0, edges: none}
+      - {name: pilot, offset: 0x960, kind: ptr, to: rec}
+  - {name: to, kind: ptr, to: vec}
+  - {name: speed, kind: f32, min: 0.05, max: 1.5, default: 1.0, edges: none}
+  - {name: face, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - {name: from_winch, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - name: vec
+    kind: heap
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -50, max: 50, default: 0, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -20, max: 50, default: 8, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -50, max: 50, default: -30, edges: none}
+  - name: rec
+    kind: heap
+    size: 0xD4
+    fields:
+      - {name: sf, offset: 0x38, kind: f32, min: -30, max: 30, default: 0, edges: none}
+      - {name: sr, offset: 0x3C, kind: f32, min: -30, max: 30, default: 0, edges: none}
+      - {name: su, offset: 0x40, kind: f32, min: -30, max: 30, default: 0, edges: none}
+      - {name: max_fwd, offset: 0x44, kind: f32, min: 5, max: 40, default: 30, edges: none}
+      - {name: max_right, offset: 0x48, kind: f32, min: 5, max: 30, default: 20, edges: none}
+      - {name: max_elev, offset: 0x4C, kind: f32, min: 5, max: 30, default: 15, edges: none}
+      - {name: y, offset: 0x10, kind: f32, min: -20, max: 50, default: 15, edges: none}
+      - {name: py, offset: 0x14, kind: f32, min: -20, max: 50, default: 14, edges: none}
+      - {name: wx, offset: 0xB0, kind: f32, min: -50, max: 50, default: 20, edges: none}
+      - {name: wz, offset: 0xB8, kind: f32, min: -50, max: 50, default: -2, edges: none}
+      - {name: scale, offset: 0xC4, kind: f32, min: 0.2, max: 2, default: 1, edges: none}
+      - {name: held, offset: 0xCC, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: flags, offset: 0xD0, kind: u8, min: 0, max: 255, edges: bounded}
+capture: [calls, "out:rec"]
+cases:
+  - {inner: {px: 0, py: 15, pz: 12, last: 0}, vec: {x: 0, y: 12, z: -60}, speed: 1.0, face: 0, from_winch: 0, rec: {flags: 0}}
+  - {inner: {px: 0, py: 15, pz: 12, last: 0}, vec: {x: 0, y: 12, z: -60}, speed: 1.0, face: 0, from_winch: 1, rec: {wx: 20, wz: -2, flags: 0}}
+  - {inner: {px: 0, py: 15, pz: 12, last: 0}, vec: {x: 0, y: 15, z: -60}, speed: 1.0, face: 1, from_winch: 1, rec: {wx: 0.2, wz: -59.8, flags: 0}}
+  - {inner: {px: 0, py: 15, pz: 12, last: 0}, vec: {x: 0, y: 12, z: 11.8}, speed: 1.0, face: 0, from_winch: 0, rec: {wx: 3, wz: -40, flags: 0}}
+  - {inner: {px: 0, py: 15, pz: 12, last: 0.2}, vec: {x: 30, y: 12, z: -20}, speed: 0.5, face: 1, from_winch: 0, rec: {scale: 0.5, flags: 2}}
+  - {inner: {px: 0, py: 15, pz: 12, last: 0.2}, vec: {x: 30, y: 12, z: -20}, speed: 0.5, face: 1, from_winch: 1, rec: {wx: -10, wz: 4, scale: 0.5, flags: 2}}
+  - {inner: {px: 0, py: 15, pz: 12, last: 0.2}, vec: {x: 2, y: 13, z: 11}, speed: 1.0, face: 0, from_winch: 1, rec: {wx: 1, wz: 10, scale: 0.5, flags: 66, held: 0.25}}
+  - {inner: {px: 0, py: 15, pz: 12, last: -0.3}, vec: {x: 0, y: 2, z: -40}, speed: 1.0, face: 1, from_winch: 0, rec: {y: 6, py: 5.5, flags: 64, held: -0.4}}
+generate: {seed: 61, count: 24, edges: true}
