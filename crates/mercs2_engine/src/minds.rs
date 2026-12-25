@@ -506,9 +506,10 @@ pub fn think(
                 // INFERRED: a player looks where his body does; the exe takes his own record of it (`0x55921D`)
                 let upright = world.get::<&mercs2_core::HumanState>(b.entity).map_or(true, |s| s.stance == crate::ai::place::stance::UPRIGHT);
                 // `0x58AF00`: his record's velocity (`+0x28`) is that of his physics actor (`0x432740`, slot `+0x4C`), for a
-                // person the player or not `0x4244A0`, the character proxy's; one that is not finite is taken as zero
-                // (`0x822D40`)
-                let velocity = if b.velocity.is_finite() { b.velocity } else { Vec3::ZERO };
+                // person the player or not `0x4244A0`, the character proxy's, or his ragdoll's while that is up (his proxy
+                // keeps what it had when he was knocked down); one that is not finite is taken as zero (`0x822D40`)
+                let velocity = asks.game.ragdolls.velocity(asks.havok, b.guid).map_or(b.velocity, Vec3::from_array);
+                let velocity = if velocity.is_finite() { velocity } else { Vec3::ZERO };
                 Person { guid: b.guid, pos: b.point, velocity, facing: b.facing, upright, relation, visibility: seen, audibility: heard, looked_at, in_view, dead: b.dead }
             })
             .collect();
