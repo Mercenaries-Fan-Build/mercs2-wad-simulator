@@ -368,10 +368,12 @@ impl VoicePool {
         };
     }
 
-    /// The wave a voice has just won could not be made: its bank is gone (`0x00837C30`) or its stream did not open
-    /// (`0x00837B36`, which gives the wave back through `0x00837D50`). A voice that loops forever waits and tries
-    /// again in its next tick (`FUN_00836c70` writes state 0 over the waveless instance, `0x00837741..0x00837759`);
-    /// any other is over.
+    /// The wave a voice has just won could not be made: its stream did not open (`0x00837B36`, which gives the wave
+    /// back through `0x00837D50`), or its clip was gone when it was due (the engine's check, before the wave is taken:
+    /// `0x00837874` answers no clip with state 2 at `0x00837C30`, and no wave is taken or stolen). A voice that loops
+    /// forever waits and tries again in its next tick (`FUN_00836c70` writes state 0 over the waveless instance,
+    /// `0x00837741..0x00837759`); any other is over. The exe also releases a started cue when its bank is unloaded
+    /// (`0x0082F8A0`), which is not ported (STANDINS 155): here a loop waits for its bank.
     pub fn fail_wave(&mut self, id: VoiceId) {
         self.release_wave(id);
         if let Some(v) = self.get_mut(id) {
@@ -406,23 +408,26 @@ impl VoicePool {
     /// 3. With still no wave the voice waits if it loops and is over otherwise (`0x00837B15..0x00837B21`).
     ///
     /// Waiting is [`CreatingWave`](InstanceState::CreatingWave) without a wave, tried again on the next tick; over is
-    /// [`Finished`](InstanceState::Finished).
-    fn create_wave(&mut self, id: VoiceId) {
-        let Some(v) = self.voices.get(id.0 as usize) else { return };
+    /// [`Finished`](InstanceState::Finished). Answers the voice the wave was stolen from, when one was (`0x00837C50`).
+    /// The caller makes the voice's source, or detaches the victim's, in the order of [`step`](Self::step).
+    pub fn create_wave(&mut self, id: VoiceId) -> Option<VoiceId> {
+        let v = self.voices.get(id.0 as usize)?;
         let (looping, volume, priority) = (v.looping, v.wave_volume, v.priority_now());
         if volume <= 0.0 && looping {
-            return;
+            return None;
         }
         let mut refused = volume.abs() < 0.01 && !looping;
+        let mut stolen = None;
         if !refused && self.waves.len() >= self.wave_capacity {
             if let Some(victim) = self.get_lowest_priority() {
                 if priority > self.voices.get(victim.0 as usize).map_or(0.0, Voice::priority_now) {
                     self.steal_wave(victim);
+                    stolen = Some(victim);
                 }
             }
             refused = self.waves.len() >= self.wave_capacity;
             if refused && looping {
-                return;
+                return stolen;
             }
         }
         if !refused {
@@ -435,6 +440,7 @@ impl VoicePool {
                 (false, false) => InstanceState::Playing,
             };
         }
+        stolen
     }
 
     fn start_voice(v: &mut Voice, req: &VoiceRequest) {
@@ -474,12 +480,12 @@ impl VoicePool {
     }
 
     /// Advance every voice's FSM by `dt` seconds. This is the shared-code half of
-    /// `PalSoundInstance::Update` (`FUN_00836c70`): resolve start delays, create waves, tear down
-    /// Stopping/Finished, and recycle terminal slots to Free. Sample production and the end-of-wave
-    /// `CheckFinished` signal come from the mixer, which flips a voice to
-    /// [`Finished`](InstanceState::Finished) via [`mark_finished`](Self::mark_finished). Waves are given out after the
-    /// other steps, to the voices due one in the order they were started.
-    pub fn tick(&mut self, dt: f32) {
+    /// `PalSoundInstance::Update` (`FUN_00836c70`): resolve start delays, tear down Stopping/Finished, and recycle
+    /// terminal slots to Free. It answers the voices due a wave in this update, in the order they were started, and
+    /// their waves are made by [`create_wave`](Self::create_wave), one voice at a time. Sample production and the
+    /// end-of-wave `CheckFinished` signal come from the mixer, which flips a voice to
+    /// [`Finished`](InstanceState::Finished) via [`mark_finished`](Self::mark_finished).
+    pub fn step(&mut self, dt: f32) -> Vec<VoiceId> {
         let alloc = &mut self.alloc;
         let waves = &mut self.waves;
         let mut due: Vec<(u64, VoiceId)> = Vec::new();
@@ -539,7 +545,12 @@ impl VoicePool {
             }
         }
         due.sort_unstable_by_key(|&(started, _)| started);
-        for (_, id) in due {
+        due.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// [`step`](Self::step), then [`create_wave`](Self::create_wave) for each voice it answers, in its order.
+    pub fn tick(&mut self, dt: f32) {
+        for id in self.step(dt) {
             self.create_wave(id);
         }
     }
