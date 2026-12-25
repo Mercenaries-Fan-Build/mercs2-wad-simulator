@@ -2398,8 +2398,8 @@ impl AudioEngine {
                 .map(|v| v.id)
                 .collect();
             // `FUN_00836c70`'s voices, in the order their waves are made; each is handed out whole before the next
-            // (`0x00837830` runs from start to end for one instance). The sources of the dead go first, so the streams
-            // the waves open are not held up by them.
+            // (`0x00837830` runs from start to end for one instance). The sources of the dead go first: that gives back
+            // their read buffers. The exe lets each go where its walk reaches it (`0x008401D3`).
             let starting = self.pool.step(dt);
             self.detach_sources();
             self.hand_out_waves(&starting);
@@ -2935,8 +2935,8 @@ impl AudioEngine {
     }
 
     /// The sources that go before any wave is handed out: a free slot's, and an instance's whose voice holds no wave (a
-    /// reaped voice's, or one whose wave was given up). A stream a dead source holds is then free for the waves opened
-    /// below. A voice with no instance (an explicit source's direct voice) keeps its source, as it has none to rebuild.
+    /// reaped voice's, or one whose wave was given up). A dead stream's read buffers go with it; its stream table
+    /// entry stays until the file is closed. A voice with no instance (an explicit source's direct voice) keeps its source, as it has none to rebuild.
     fn detach_sources(&mut self) {
         for i in 0..self.pool.capacity() as u32 {
             let id = VoiceId(i);
