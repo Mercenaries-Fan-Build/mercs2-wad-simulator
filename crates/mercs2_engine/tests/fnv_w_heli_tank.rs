@@ -469,7 +469,7 @@ fn put_floor(rig: &mut Rig, top: f32) {
     let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 0xFFFF_FFFF, 0xFFFF);
     // The static owner class, `0xBA9368`.
     let owner = havok::link_owner(0x0070_0000, 0x00BA_9368, false).unwrap_or_else(|e| panic!("{e}"));
-    let bodies = vec![WorldBody { body, shape, collision_filter_info: 0, quality_type: 1 }];
+    let bodies = vec![WorldBody { body, shape: Some(shape), collision_filter_info: 0, quality_type: 1 }];
     rig.game.insert_unit(&mut rig.havok, 0x70_0000, owner, bodies, (Vec3::ZERO, Quat::IDENTITY)).unwrap_or_else(|e| panic!("{e}"));
 }
 
