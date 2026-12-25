@@ -47,6 +47,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use mercs2_exemap::functiontables::{self, FunctionTable};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -88,61 +89,11 @@ struct Func {
     body: String,           // decompiled text, or a one-line note when the decompiler failed
 }
 
-/// The reviewed tables of function pointers whose entries get a label of their own (`crates/mercs2_exemap/data/function_tables.tsv`, shared with `exemap`).
-const FUNCTION_TABLES: &str = include_str!("../../mercs2_exemap/data/function_tables.tsv");
-
-/// One such table: the address range of its slots and what its entries are.
-#[derive(Debug, PartialEq, Eq)]
-struct FnTable {
-    start: u32,
-    end: u32,
-    label: String,
-    what: String,
-}
-
-/// The tables declared for `image`. Columns: image, start, end, label, what, evidence (every cell
-/// non-empty; `start` and `end` are `0x` addresses, `end` exclusive; ranges of one image do not overlap).
-fn parse_tables(text: &str, image: &str) -> Result<Vec<FnTable>, String> {
-    let mut out: Vec<FnTable> = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        let n = i + 1;
-        if line.starts_with('#') || line.is_empty() {
-            continue;
-        }
-        let c: Vec<&str> = line.split('\t').collect();
-        if i == 0 || c[0] == "image" {
-            if c != ["image", "start", "end", "label", "what", "evidence"] {
-                return Err(format!("function_tables.tsv line {n}: header is not image, start, end, label, what, evidence"));
-            }
-            continue;
-        }
-        let [img, start, end, label, what, evidence] = c[..] else {
-            return Err(format!("function_tables.tsv line {n}: {} cells, not 6", c.len()));
-        };
-        if [img, start, end, label, what, evidence].iter().any(|s| s.is_empty()) {
-            return Err(format!("function_tables.tsv line {n}: an empty cell"));
-        }
-        if img != image {
-            continue;
-        }
-        let addr = |s: &str| u32::from_str_radix(s.strip_prefix("0x").unwrap_or(""), 16).map_err(|_| format!("function_tables.tsv line {n}: {s:?} is not a 0x address"));
-        let (start, end) = (addr(start)?, addr(end)?);
-        if start >= end || start % 4 != 0 || end % 4 != 0 {
-            return Err(format!("function_tables.tsv line {n}: {start:#x}..{end:#x} is not a range of 4-byte slots"));
-        }
-        if let Some(o) = out.iter().find(|o| start < o.end && o.start < end) {
-            return Err(format!("function_tables.tsv line {n}: overlaps the table {:#x}..{:#x}", o.start, o.end));
-        }
-        out.push(FnTable { start, end, label: label.to_string(), what: what.to_string() });
-    }
-    Ok(out)
-}
-
 /// The functions held by the declared tables: from the slot inventory (`exemap slots`: table, offset
 /// in bytes, kind, value), every `fn` slot whose address lies inside a declared table. A table is
 /// matched by the address of the slot, not by the inventory's own table start, because the inventory
 /// cuts a table at every slot that is not (yet) a function.
-fn held_by_tables(text: &str, tables: &[FnTable], what: &str) -> Result<HashMap<u32, usize>, String> {
+fn held_by_tables(text: &str, tables: &[FunctionTable], what: &str) -> Result<HashMap<u32, usize>, String> {
     let mut held: HashMap<u32, usize> = HashMap::new();
     let mut slots_in = vec![0usize; tables.len()];
     for (i, line) in text.lines().enumerate() {
@@ -818,7 +769,8 @@ fn main() {
         funcs.iter().enumerate().map(|(i, f)| (f.addr, i)).collect();
 
     // 1-bis. function tables with a label of their own: function -> (label, note)
-    let tables = parse_tables(FUNCTION_TABLES, &info.image_id).unwrap_or_else(|e| panic!("{e}"));
+    let mut tables = functiontables::embedded().unwrap_or_else(|e| panic!("{e}"));
+    tables.retain(|t| t.image == info.image_id);
     let mut tabled: HashMap<u32, (String, String)> = HashMap::new();
     if tables.is_empty() {
         eprintln!("fn tables : none declared for {}", info.image_id);
@@ -2222,26 +2174,9 @@ mod tests {
         classify_residue(funcs, &primary, &master, &tabled)
     }
 
-    const TABLES: &str = "image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x00b0569c\t0x00b0569c\tx\ty\tz\n";
-
-    #[test]
-    fn table_rows_are_checked() {
-        let ok = "image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x00b00000\t0x00b00010\tstatic_init\tw\te\npc-v11\t0x00b00004\t0x00b00008\tother\tw\te\n";
-        let t = parse_tables(ok, "pc-v10").unwrap();
-        assert_eq!(t, vec![FnTable { start: 0xb0_0000, end: 0xb0_0010, label: "static_init".into(), what: "w".into() }]);
-        assert!(parse_tables(ok, "ps3-v100").unwrap().is_empty());
-        assert!(parse_tables(TABLES, "pc-v10").unwrap_err().contains("range"));
-        let overlap = format!("{ok}pc-v10\t0x00b00008\t0x00b00020\ta\tw\te\n");
-        assert!(parse_tables(&overlap, "pc-v10").unwrap_err().contains("overlaps"));
-        assert!(parse_tables("image\tstart\n", "pc-v10").unwrap_err().contains("header"));
-        assert!(parse_tables("image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x1000\t0x1010\tl\t\te\n", "pc-v10").unwrap_err().contains("empty"));
-        // the shipped table parses for the image it names
-        assert_eq!(parse_tables(FUNCTION_TABLES, "pc-v10").unwrap().len(), 1);
-    }
-
     #[test]
     fn slots_are_held_by_the_address_of_the_slot() {
-        let t = parse_tables("image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x00b00000\t0x00b00010\tstatic_init\tw\te\n", "pc-v10").unwrap();
+        let t = functiontables::parse("image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x00b00000\t0x00b00010\tstatic_init\tw\te\n").unwrap();
         // two inventory tables cut where a slot was not a function; a slot outside, a non-function row
         let inv = "table\toffset\tkind\tvalue\n0x00affff8\t8\tfn\t0x00401000\n0x00affff8\t12\tfn\t0x00401010\n0x00b00008\t0\tfn\t0x00401020\n0x00b00008\t4\tobj\t0x00401030\n0x00b00008\t8\tfn\t0x00401040\n";
         let held = held_by_tables(inv, &t, "inv").unwrap();
