@@ -399,13 +399,15 @@ pub fn heading_of(q: Quat) -> f32 {
     }
 }
 
-/// The heading of a way `(dx, dz)` as the exe takes it: `-0 - atan2(-0 - dx, dz)`, -0 for none (`0x54AD3B`).
+/// The heading of a way `(dx, dz)` as the exe takes it: `-0 - atan2(-0 - dx, dz)`, -0 for none (`0x54AD3B`). The exe widens
+/// both to double (`cvtss2sd` at `0x56C32D`, `cvtps2pd` at `0x56C331`), calls `__libm_sse2_atan2` (`0xA74B6C`, `0x56C334`),
+/// rounds the result to f32 (`cvtsd2ss` at `0x56C34D`) and negates it in f32 (`subss` at `0x56C357`).
 fn heading_to(dx: f32, dz: f32) -> f32 {
     let nx = -0.0 - dx;
     if dz == 0.0 && nx == 0.0 {
         -0.0
     } else {
-        -0.0 - nx.atan2(dz)
+        -0.0 - ((nx as f64).atan2(dz as f64) as f32)
     }
 }
 
@@ -564,7 +566,8 @@ impl Fly<'_> {
         let probe = if 50.0 > far - reach { far - reach } else { 50.0 };
         let struck = self.probe(from, dir, probe, Vec3::new(size, tall, size));
         if struck >= 1.0 && self.p.timers[AVOID] <= 0.0 {
-            self.toward(ahead, speed, face);
+            // `0x56D453`: from his place (the fourth argument is 0)
+            self.toward(ahead, speed, face, false);
             return;
         }
         // `0x56D462`: round what is ahead: the heading turns to the clearer side of the rays sent the frame before
@@ -574,7 +577,8 @@ impl Fly<'_> {
         let steer = self.p.fan_steer();
         self.p.heading += (-0.0 - steer) * dt * PI;
         self.p.pitch += (1.0 - struck) * TAU * dt;
-        self.toward(ahead, speed, face);
+        // `0x56D4D0`: from his place (the fourth argument is 0)
+        self.toward(ahead, speed, face, false);
         let twice = struck * probe * 2.0;
         let length = if twice > 20.0 { twice } else { 20.0 };
         let flat = (dir.x * dir.x + dir.z * dir.z).sqrt();
@@ -633,10 +637,14 @@ impl Fly<'_> {
         }
     }
 
-    /// `0x56C270`: within half a metre he holds its height; within `MaxFwdSpeed` metres he slows in proportion.
-    fn toward(&mut self, to: Vec3, speed: f32, face: bool) {
+    /// `0x56C270`: within half a metre he holds its height; within `MaxFwdSpeed` metres he slows in proportion. `from_winch`
+    /// (its fourth argument, the low byte of `[ebp+0x14]`, `cmp byte ptr` at `0x56C29D`) takes the flat way from the record's
+    /// winch point (`+0xB0`, `+0xB8`, `0x56C2E8`) where 0 takes it from his place (`+0x280`, `+0x288`, `0x56C2DA`). The height is
+    /// `to.y` less his `+0x10` in both. The same way gives `to_heading` (`+0xC8`), the distance and the vector of `solve`.
+    fn toward(&mut self, to: Vec3, speed: f32, face: bool, from_winch: bool) {
         let most = if self.p.flags & 2 != 0 { self.p.max_fwd / self.p.scale } else { self.p.max_fwd };
-        let d = Vec3::new(to.x - self.f.pos.x, to.y - self.p.y, to.z - self.f.pos.z);
+        let (ox, oz) = if from_winch { (self.p.winch_point.x, self.p.winch_point.z) } else { (self.f.pos.x, self.f.pos.z) };
+        let d = Vec3::new(to.x - ox, to.y - self.p.y, to.z - oz);
         self.p.to_heading = heading_to(d.x, d.z);
         let far = (d.z * d.z + d.y * d.y + d.x * d.x).sqrt();
         if 0.5 > far {
@@ -911,8 +919,8 @@ pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal:
             fly.hold(floor, true);
             return Outcome::Goes;
         }
-        // `0x549B58`: no face (`0x549B4F`)
-        fly.toward(g.at, 1.0, false);
+        // `0x549B58`: no face (`0x549B4F`), from the winch point (the fourth argument is 1)
+        fly.toward(g.at, 1.0, false, true);
         return Outcome::Goes;
     }
     // `0x5496BD`: the cargo's place and velocity (his own without its owner)
@@ -930,8 +938,8 @@ pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal:
         // `0x54989A`: face (measured: the copter drop's `0x56C270` calls from `0x56D4D5` carry 1), not lifted (`0x549859`)
         fly.fly_to(base + way * lead, 1.0, true, false);
     } else {
-        // `0x5498B4`: no face (`0x5498AB`)
-        fly.toward(g.at, 1.0, false);
+        // `0x5498B4`: no face (`0x5498AB`), from the winch point (the fourth argument is 1)
+        fly.toward(g.at, 1.0, false, true);
     }
     // `0x5498BD`: where the cargo lands if let go now, falling `h` at 2/9 s² a metre (`0xBEB8D4`)
     let h = cargo.y - g.at.y;
@@ -1089,7 +1097,8 @@ fn land_on(fly: &mut Fly, r: &crate::drop_zone::DropZoneRecord, point: Vec3, zon
     if f64::from(r.ask.inner_radius) * 0.5 > far {
         fly.descend();
     } else if r.ask.outer_radius > far as f32 {
-        fly.toward(at, 1.0, false);
+        // `0x549520`: no face, from his place (the fourth argument is 0)
+        fly.toward(at, 1.0, false, false);
     } else {
         fly.fly_to(at, 1.0, true, false);
     }
@@ -1560,5 +1569,54 @@ mod fn_vectors_i2_ai_01 {
             scaled += usize::from(p.flags & 2 != 0);
         }
         assert!(near > 3 && far > 3 && smooth > 3 && scaled > 3, "near {near} far {far} smooth {smooth} scaled {scaled}");
+    }
+
+    /// `0x56C270`: the flight toward a point, from the helicopter's place (the fourth argument 0, `0x56C2DA`) or from the
+    /// record's winch point (1, `0x56C2E8`). Input 0 is the agent (`+0x280` his place, `+0x290` his turn, `+0x39C` the vehicle,
+    /// `+0x518` his heading in the frame before, `+0x960` the record); input 1 the pointer to the point, 2 the speed, 3 face, 4
+    /// the fourth argument, 5 the point's three floats, 6 the record (`+0x10`, `+0x14`, `+0x38`..`+0x40`, `+0x44`..`+0x4C`,
+    /// `+0xB0`, `+0xB8`, `+0xC4`, `+0xCC`, `+0xD0`). Output 0 the posts, output 1 the record: `+0xC8` (the heading to the point,
+    /// `0x56C379`) and `+0xCC` (the right control `solve` keeps).
+    #[test]
+    fn fn_0056c270_toward() {
+        let v = load(include_str!("../tests/fn_vectors/0056c270.vec"), "0x0056c270");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (47, 0));
+        let fl = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        let (mut winch_origin, mut place_origin, mut faced, mut scaled) = (0, 0, 0, 0);
+        for c in ok {
+            let (inner, rec) = (&c.inputs[0], &c.inputs[6]);
+            let rotation = Quat::from_xyzw(fl(inner, 0x290), fl(inner, 0x294), fl(inner, 0x298), fl(inner, 0x29C));
+            let f = HeliFacts { vehicle: word(inner, 0x39C), pos: Vec3::new(fl(inner, 0x280), fl(inner, 0x284), fl(inner, 0x288)), rotation, ..tests::alouette() };
+            let mut p = Pilot {
+                y: fl(rec, 0x10),
+                prev_y: fl(rec, 0x14),
+                speed: [fl(rec, 0x3C), fl(rec, 0x40), fl(rec, 0x38)],
+                max_fwd: fl(rec, 0x44),
+                max_right: fl(rec, 0x48),
+                max_elev: fl(rec, 0x4C),
+                winch_point: Vec3::new(fl(rec, 0xB0), fl(rec, 0xB4), fl(rec, 0xB8)),
+                scale: fl(rec, 0xC4),
+                right_held: fl(rec, 0xCC),
+                flags: rec[0xD0],
+                last_heading: fl(inner, 0x518),
+                ..Pilot::default()
+            };
+            let to = Vec3::new(fl(&c.inputs[5], 0), fl(&c.inputs[5], 4), fl(&c.inputs[5], 8));
+            let (speed, face, from_winch) = (c.input_f32(2), c.input_u32(3) != 0, c.input_u32(4) != 0);
+            let mut world = crate::mind::tests::field();
+            let mut out = Vec::new();
+            // The smoothing of the right control reads the agent's frame time at `inner + 0x508` (`mulss 0x508(%ecx)`, `0x56BA8D`).
+            Fly { p: &mut p, f: &f, dt: fl(inner, 0x508), out: &mut out, world: &mut world }.toward(to, speed, face, from_winch);
+            let want = ring_calls(&c.outputs[0]);
+            assert!(same_posts(&want, &posted(&out)), "case {}: exe {:x?} port {:x?}", c.index, want, posted(&out));
+            assert!(same_f32(word(&c.outputs[1], 0xC8), p.to_heading), "case {}: to_heading exe {:08x} port {}", c.index, word(&c.outputs[1], 0xC8), p.to_heading);
+            assert!(same_f32(word(&c.outputs[1], 0xCC), p.right_held), "case {}: right held", c.index);
+            winch_origin += usize::from(from_winch);
+            place_origin += usize::from(!from_winch);
+            faced += usize::from(face);
+            scaled += usize::from(p.flags & 2 != 0);
+        }
+        assert!(winch_origin > 3 && place_origin > 3 && faced > 3 && scaled > 3, "winch {winch_origin} place {place_origin} faced {faced} scaled {scaled}");
     }
 }
