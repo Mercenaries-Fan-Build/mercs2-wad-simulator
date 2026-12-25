@@ -467,6 +467,24 @@ struct Playback {
     control: CueControl,
 }
 
+/// The instance of a started cue that holds voice `id`, with the cue's guid: the single-track instance or one of the
+/// tracks' instances. An explicit-source cue's direct voice has none.
+fn owner_of(playbacks: &[Playback], id: VoiceId) -> Option<(u32, &Instance)> {
+    playbacks.iter().find_map(|pb| {
+        let tracks = pb.tracks.iter().flat_map(|t| t.sounds.instances.iter());
+        pb.single.iter().chain(tracks).find(|i| i.voice == Some(id)).map(|i| (pb.req.cue_guid, i))
+    })
+}
+
+/// [`owner_of`], mutably.
+fn owner_mut(playbacks: &mut [Playback], id: VoiceId) -> Option<(u32, &mut Instance)> {
+    playbacks.iter_mut().find_map(|pb| {
+        let cue = pb.req.cue_guid;
+        let tracks = pb.tracks.iter_mut().flat_map(|t| t.sounds.instances.iter_mut());
+        pb.single.iter_mut().chain(tracks).find(|i| i.voice == Some(id)).map(|i| (cue, i))
+    })
+}
+
 /// The controls a music deck has over its cue ([`MusicCues`]); any other cue keeps the defaults.
 #[derive(Clone, Copy, Debug)]
 struct CueControl {
@@ -2367,8 +2385,8 @@ impl AudioEngine {
         }
         if !self.paused {
             self.advance_playbacks(dt);
-            // The voices `VoicePool::tick` may give a wave or refuse one: those not yet started or waiting, and any
-            // resumed without one.
+            // The voices the pool's step may give a wave or refuse one: those not yet started or waiting, and any
+            // resumed without one. The bookkeeping after the hand-out reads them.
             let due: Vec<VoiceId> = self
                 .pool
                 .iter_active()
@@ -2379,7 +2397,12 @@ impl AudioEngine {
                 })
                 .map(|v| v.id)
                 .collect();
-            self.pool.tick(dt);
+            // `FUN_00836c70`'s voices, in the order their waves are made; each is handed out whole before the next
+            // (`0x00837830` runs from start to end for one instance). The sources of the dead go first, so the streams
+            // the waves open are not held up by them.
+            let starting = self.pool.step(dt);
+            self.detach_sources();
+            self.hand_out_waves(&starting);
             self.sync_waves(&due);
         }
         // An emitter's source goes with its holder: a cue's own with the cue, an object's with its record. A child cue
@@ -2771,7 +2794,8 @@ impl AudioEngine {
         let clip_rate = match self.clip(wave.wavebank, wave.index) {
             Ok(clip) => clip.sample_rate,
             // The bank was released after the cue started. A loop takes its instance all the same and waits for the
-            // bank (`0x00837C30`, `0x00837759`); its rate is read when the bank is back.
+            // bank (`0x00837C30`, `0x00837759`); its rate is read when the bank is back. The exe also releases a
+            // started cue when its bank is unloaded (`0x0082F8A0`), which is not ported (STANDINS 155).
             Err(_) if choice.loop_byte == 0xFF => 0,
             Err(e) => {
                 // This sound finishes without playing.
@@ -2910,17 +2934,77 @@ impl AudioEngine {
         false
     }
 
-    /// Keep the mixer's sources with the voice pool's waves after its tick. `due` holds the voices that could get a
-    /// wave in that tick. A voice that holds a wave and has no source gets one, which starts the clip
-    /// (`0x00837830`); one whose wave was given up loses its source (the exe destroys the wave, and a waiting
-    /// instance has none). A reaped voice's source goes, and its instance forgets it.
-    fn sync_waves(&mut self, due: &[VoiceId]) {
+    /// The sources that go before any wave is handed out: a free slot's, and an instance's whose voice holds no wave (a
+    /// reaped voice's, or one whose wave was given up). A stream a dead source holds is then free for the waves opened
+    /// below. A voice with no instance (an explicit source's direct voice) keeps its source, as it has none to rebuild.
+    fn detach_sources(&mut self) {
         for i in 0..self.pool.capacity() as u32 {
             let id = VoiceId(i);
             if self.pool.get(id).is_some_and(|v| v.state == InstanceState::Free) {
                 self.mixer.detach(id);
             }
         }
+        for pb in &self.playbacks {
+            let tracks = pb.tracks.iter().flat_map(|t| t.sounds.instances.iter());
+            for inst in pb.single.iter().chain(tracks) {
+                if let Some(id) = inst.voice {
+                    if !self.pool.holds_wave(id) {
+                        self.mixer.detach(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `PalSoundInstance::CreateWave` (`0x00837830`) for each voice [`VoicePool::step`] answered, in that order, each one
+    /// whole before the next is looked at. The clip is looked up first (`0x00837874`): one that is not resident refuses
+    /// the voice with no wave taken and no steal (`0x00837C30`), and the instance is noted as unplayed. Otherwise the
+    /// pool gives the voice a wave, or takes one from the voice it steals from, whose source goes at once. A voice that
+    /// holds a wave gets its source, which opens the clip's stream (`0x00837AAF`); one whose stream does not open gives
+    /// its wave back before the next voice is looked at (`0x00837B36`, `0x00837D50`). A voice with no instance only
+    /// takes its wave.
+    fn hand_out_waves(&mut self, starting: &[VoiceId]) {
+        let mut playbacks = std::mem::take(&mut self.playbacks);
+        for &id in starting {
+            let refusal = match owner_of(&playbacks, id) {
+                Some((cue, inst)) => inst.wave.and_then(|w| self.clip(w.wavebank, w.index).err().map(|e| (cue, e, inst.loop_count))),
+                None => None,
+            };
+            if let Some((cue, e, loops)) = refusal {
+                self.unplayed.note(cue, e);
+                self.pool.fail_wave(id);
+                if loops != 0xFF {
+                    if let Some((_, inst)) = owner_mut(&mut playbacks, id) {
+                        inst.voice = None;
+                    }
+                }
+                continue;
+            }
+            if let Some(victim) = self.pool.create_wave(id) {
+                if owner_of(&playbacks, victim).is_some() {
+                    self.mixer.detach(victim);
+                }
+            }
+            if !self.pool.holds_wave(id) {
+                continue;
+            }
+            if let Some((cue, inst)) = owner_mut(&mut playbacks, id) {
+                let Some(wave) = inst.wave else { continue };
+                if !self.mixer.is_attached(id) && self.voice_live(id) {
+                    if self.attach_wave(id, inst, wave, cue) {
+                        self.submit_values(id, inst);
+                    } else if inst.loop_count != 0xFF {
+                        inst.voice = None;
+                    }
+                }
+            }
+        }
+        self.playbacks = playbacks;
+    }
+
+    /// After the hand-out: a playback forgets a voice the pool has reaped, and an instance whose voice was due and ended
+    /// without a wave notes why (`NO_WAVE`). `due` holds the voices that could get a wave in that tick.
+    fn sync_waves(&mut self, due: &[VoiceId]) {
         let mut playbacks = std::mem::take(&mut self.playbacks);
         for pb in &mut playbacks {
             let free = |pool: &VoicePool, id| pool.get(id).is_none_or(|v| v.state == InstanceState::Free);
@@ -2933,20 +3017,11 @@ impl AudioEngine {
                 let Some(id) = inst.voice else { continue };
                 if free(&self.pool, id) {
                     inst.voice = None;
-                } else if !self.pool.holds_wave(id) {
-                    self.mixer.detach(id);
-                    if due.contains(&id) && self.pool.get(id).is_some_and(|v| v.state == InstanceState::Finished) {
-                        self.unplayed.note(pb.req.cue_guid, NO_WAVE);
-                    }
-                } else {
-                    let Some(wave) = inst.wave else { continue };
-                    if !self.mixer.is_attached(id) && self.voice_live(id) {
-                        if self.attach_wave(id, inst, wave, pb.req.cue_guid) {
-                            self.submit_values(id, inst);
-                        } else if inst.loop_count != 0xFF {
-                            inst.voice = None;
-                        }
-                    }
+                } else if !self.pool.holds_wave(id)
+                    && due.contains(&id)
+                    && self.pool.get(id).is_some_and(|v| v.state == InstanceState::Finished)
+                {
+                    self.unplayed.note(pb.req.cue_guid, NO_WAVE);
                 }
             }
         }
