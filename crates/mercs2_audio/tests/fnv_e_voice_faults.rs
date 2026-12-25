@@ -57,6 +57,33 @@ fn group(priority: f32, looping: bool, positional: bool) -> GroupSpec {
     GroupSpec { sound_id: 1, category: "sfx".into(), head, form }
 }
 
+/// A one-shot on the resident wave of the bank (wave 1), `priority` as [`group`].
+fn resident_one_shot(priority: f32) -> GroupSpec {
+    let mut g = group(priority, false, false);
+    g.form = GroupFormSpec::Single { wave: 1, gain: 1.0, unknown_30: 0.0, weight: 1.0 };
+    g
+}
+
+/// A one-shot that starts `delay_s` after its sound fires: a multi-wave group without a loop (`byte_2c` 0) whose delay
+/// is `unknown_3c` (`engine.rs:886`, the instance's `delay_a`), with `unknown_40` (`delay_b`) 0.
+fn delayed_one_shot(priority: f32, delay_s: f32) -> GroupSpec {
+    let mut g = group(priority, false, false);
+    let params = MultiGroupParams {
+        byte_2c: 0,
+        selection: 0,
+        byte_2f: 0,
+        unknown_30: 0.0,
+        unknown_34: 0.0,
+        unknown_3c: delay_s,
+        unknown_40: 0.0,
+        word_48: 0,
+        floats_4c: [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        unknown_64: 0.0,
+    };
+    g.form = GroupFormSpec::Multi { params, waves: vec![(0, 1.0)] };
+    g
+}
+
 /// A one-track cue playing group `index` at `start_s`.
 fn body(index: usize, start_s: f32) -> CueBodySpec {
     let sound = Sound {
@@ -99,17 +126,27 @@ fn looping_parent() -> CueBodySpec {
 }
 
 /// An engine holding the bank: the cues of [`CUES`], `late_loop`, which plays `quiet_loop`'s sound 0.2 s after it
-/// starts, and `looping_parent` ([`looping_parent`]).
+/// starts, and `looping_parent` ([`looping_parent`]). Wave 1 is the resident clip `resident_once` plays, and
+/// `late_filler` is `filler_loop`'s sound 0.2 s after it starts, `delayed_speech` a one-shot that starts 0.5 s after
+/// its sound fires ([`delayed_one_shot`]).
 fn engine() -> AudioEngine {
-    let groups = CUES.iter().map(|&(_, priority, looping, positional)| group(priority, looping, positional)).collect();
+    let mut groups: Vec<GroupSpec> = CUES.iter().map(|&(_, priority, looping, positional)| group(priority, looping, positional)).collect();
+    groups.push(resident_one_shot(0.3));
+    groups.push(delayed_one_shot(0.98, 0.5));
     let def = |name: &str, body| CueDef { name: name.into(), guid: m2(name), byte_06: 0, gain: 1.0, body };
     let mut cues: Vec<CueDef> = CUES.iter().enumerate().map(|(i, c)| def(c.0, body(i, 0.0))).collect();
     cues.push(def("late_loop", body(1, 0.2)));
     cues.push(def("looping_parent", looping_parent()));
+    cues.push(def("late_filler", body(2, 0.2)));
+    cues.push(def("delayed_speech", body(7, 0.0)));
+    cues.push(def("resident_once", body(6, 0.0)));
     let spec = TablesSpec {
         name: BANK.into(),
         hash: m2(BANK),
-        waves: vec![WaveSpec { clip_hash: 1, pcm: Pcm16 { channels: 1, sample_rate: 22050, samples: vec![1000; 22050 * 4] } }],
+        waves: vec![
+            WaveSpec { clip_hash: 1, pcm: Pcm16 { channels: 1, sample_rate: 22050, samples: vec![1000; 22050 * 4] } },
+            WaveSpec { clip_hash: 2, pcm: Pcm16 { channels: 1, sample_rate: 22050, samples: vec![1000; 22050 * 4] } },
+        ],
         groups,
         cues,
     };
@@ -164,11 +201,12 @@ fn game_dir(test: &str) -> std::path::PathBuf {
 /// The 64-sample blocks of the streamed wave.
 const BLOCKS: usize = 1400;
 
-/// Replace the bank's wave by one streamed from `speech`, for every wave made from now on.
+/// Replace the bank's wave 0 by one streamed from `speech`, for every wave made from now on. Wave 1 stays resident.
 fn stream_the_wave(eng: &mut AudioEngine) {
     let range = StreamRange { offset: 0, size: (BLOCKS * 36) as u32, length: (BLOCKS * 128) as u32 };
     let clip = DecodedClip { clip_hash: 1, channels: 1, sample_rate: 22050, samples: Vec::new(), stream: Some(range) };
-    eng.register_wavebank(Wavebank { self_hash: m2(BANK), stream_name: Some("speech".into()), clips: vec![clip] });
+    let resident = DecodedClip { clip_hash: 2, channels: 1, sample_rate: 22050, samples: vec![1000; 22050 * 4], stream: None };
+    eng.register_wavebank(Wavebank { self_hash: m2(BANK), stream_name: Some("speech".into()), clips: vec![clip, resident] });
 }
 
 // ---- the shipped banks, thousands of random calls --------------------------------------------------
@@ -640,4 +678,66 @@ fn a_cue_stopped_while_paused_ends_after_the_resume() {
     }
     frames(&mut eng, 30);
     assert_nothing_left(&eng, &[h]);
+}
+
+// ---- a sound whose wave cannot be made takes no wave from another one -----------------------------
+
+/// `0x00837874` looks the clip up before anything else in `CreateWave`: a loop whose bank is gone when its sound fires
+/// (`0x00837C30`) takes no wave by stealing one, so every quieter sound keeps its wave while it waits for the bank.
+#[test]
+fn a_loop_whose_bank_is_gone_steals_no_wave() {
+    let mut eng = engine();
+    let quiet: Vec<CueHandle> = (0..64).map(|_| cue(&mut eng, "quiet", None)).collect();
+    frames(&mut eng, 5);
+    assert_eq!(eng.pool.waves_in_use(), 64, "every wave is held");
+    let louder = cue(&mut eng, "late_filler", None);
+    frames(&mut eng, 1);
+    assert!(eng.unload_wavebank(m2(BANK)));
+    for update in 0..10 {
+        frames(&mut eng, 1);
+        assert!(quiet.iter().all(|&h| heard(&eng, h)), "update {update}: a quieter sound lost its wave");
+    }
+    assert!(voice(&eng, louder).is_some() && !heard(&eng, louder), "the loop fired, has its instance and waits for its bank");
+}
+
+/// The same for a one-shot: its bank goes while its start delay runs. It ends, and no quieter sound loses its wave.
+#[test]
+fn a_one_shot_whose_bank_goes_in_its_start_delay_steals_no_wave() {
+    let mut eng = engine();
+    let quiet: Vec<CueHandle> = (0..64).map(|_| cue(&mut eng, "quiet", None)).collect();
+    frames(&mut eng, 5);
+    assert_eq!(eng.pool.waves_in_use(), 64, "every wave is held");
+    let speech = cue(&mut eng, "delayed_speech", None);
+    frames(&mut eng, 1);
+    let v = voice(&eng, speech).expect("the sound fired and took a voice");
+    assert!(!eng.pool.holds_wave(v), "it waits out its start delay");
+    assert!(eng.unload_wavebank(m2(BANK)));
+    frames(&mut eng, 30);
+    assert!(!eng.cue_is_playing(speech), "the one-shot ended");
+    assert!(quiet.iter().all(|&h| heard(&eng, h)), "a quieter sound lost its wave");
+}
+
+/// `0x00837B36` gives a refused stream's wave back in the same update (`0x00837D50`), before the next instance is
+/// looked at. A streamed sound due first, whose stream does not open, leaves its wave to the resident one-shot due after
+/// it, which does not outrank the holders, so the one-shot plays in that update.
+#[test]
+fn a_wave_whose_stream_does_not_open_goes_to_the_next_sound() {
+    let mut eng = engine();
+    for _ in 0..63 {
+        cue(&mut eng, "filler_loop", None);
+    }
+    frames(&mut eng, 5);
+    assert_eq!(eng.pool.waves_in_use(), 63, "one wave is free");
+    eng.set_game_dir(game_dir("next_sound"));
+    for k in 0..6 {
+        let name = format!("s{k}");
+        eng.open_stream_file(&name, &name).expect("the table takes six files");
+    }
+    stream_the_wave(&mut eng);
+    cue(&mut eng, "speech", None);
+    let resident = cue(&mut eng, "resident_once", None);
+    frames(&mut eng, 1);
+    assert!(eng.unplayed().iter().any(|u| u.cue == m2("speech") && u.reason.contains("stream table is full")), "the streamed sound was refused its stream");
+    assert!(heard(&eng, resident), "the resident one-shot got the wave in the same update");
+    assert!(voice(&eng, resident).and_then(|v| eng.mixer.position(v)).is_some_and(|p| p > 0.0), "and plays");
 }
