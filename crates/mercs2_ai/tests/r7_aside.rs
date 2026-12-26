@@ -43,6 +43,7 @@ impl Bystander for Street {
         false
     }
     fn delete(&mut self, _: u32) {}
+    fn run_out(&mut self, _: u32) {}
     fn command(&mut self, _: u32, command: Command) {
         if let Command::Move(to) = command {
             self.order = to;
