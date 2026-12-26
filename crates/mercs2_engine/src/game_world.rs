@@ -6424,19 +6424,22 @@ impl StreamingWorld {
     }
 
     /// Each frame: every weapon's magazine object gets its do-not-draw bit ([`Self::mark_magazine_object`]), and every
-    /// visual takes its render object's bit 0 as the scene's do-not-draw mark ([`Scene::set_entity_hidden`]), so the
-    /// bit is read live, not only when it is written.
+    /// visual takes its render object's bit 0 as the scene's do-not-draw mark ([`Scene::set_entity_hidden`]), and its
+    /// alpha `+0x19C` as the scene's instance alpha ([`Scene::set_entity_alpha`]), so both are read live, not only
+    /// when they are written.
     fn sync_render_flags(&self, scene: &mut crate::scene::Scene, world: &mercs2_core::World) {
         let magazines: Vec<u32> = world.query::<&crate::combat::components::RuntimeWeaponProjectile>().iter().map(|r| r.magazine).collect();
         for m in magazines {
             self.mark_magazine_object(m);
         }
         for (&key, &e) in &self.prop_ents {
-            let flagged = {
+            let (flagged, alpha) = {
                 let guids = self.guids.borrow();
-                guids.runtime_scene(key).map(|r| r.render_object).filter(|&ro| ro != 0).and_then(|ro| guids.render_node(ro)).is_some_and(|n| n.flags & 1 != 0)
+                let node = guids.runtime_scene(key).map(|r| r.render_object).filter(|&ro| ro != 0).and_then(|ro| guids.render_node(ro));
+                (node.is_some_and(|n| n.flags & 1 != 0), node.map_or(1.0, |n| n.alpha))
             };
             scene.set_entity_hidden(self.scope, e, flagged);
+            scene.set_entity_alpha(self.scope, e, alpha);
         }
     }
 
