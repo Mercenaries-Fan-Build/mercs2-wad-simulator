@@ -5445,14 +5445,19 @@ impl EngineHost for GameScriptHost {
         }
         self.delete_queue.borrow_mut().push(mercs2_core::delete_queue::DeleteRecord { guid: key, bytes: [0; 4] });
     }
-    /// `Object.FadeOut` (`0x5CDD40`) puts the fade `rate = 1/duration` on the list `0x17BFD38` (`FUN_00532DE0`), which the
-    /// instance's alpha `+0x19C` follows (`FUN_00469200`). The object is not removed. The port has no per-instance alpha:
-    /// said once, the object stays drawn.
+    /// `Object.FadeOut` (`0x5CDD40`): its fade record `{rate, 0, 1, duration, flag}` (`rate = 1/duration`, 0 for a duration of
+    /// 1e-4 or less) goes on the list `0x17BFD38` with one step at dt 0 ([`crate::alpha_anim::fade_out`], the list's insert
+    /// `0x532DE0`). The record's alpha is the object's `+0x19C` ([`crate::alpha_anim::RenderFades`]). With the flag the
+    /// object is deleted when the duration runs out; without it the alpha goes back to 1 and the object stays.
     fn object_fade_out(&mut self, guid: u64, duration: f32, flag: bool) {
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] 0x005CDD40 Object.FadeOut / FUN_00469200: no per-instance alpha in the renderer (render stream); 0x{guid:08X} fades over {duration} s (flag {flag}) in the original, stays opaque here");
-        }
+        let resolved = self.resolve_guid(guid);
+        let Ok(key) = u32::try_from(resolved) else { return };
+        let list = self.fade_list.clone();
+        let mut render = crate::alpha_anim::RenderFades { guids: &self.guids, queue: &self.delete_queue };
+        match list.try_borrow_mut() {
+            Ok(mut l) => crate::alpha_anim::fade_out(&mut l, &mut render, key, duration, flag),
+            Err(_) => println!("[unported] 0x005CDD40 Object.FadeOut: the RtAlphaAnimation list 0x17BFD38 is borrowed; 0x{key:08X} does not fade"),
+        };
     }
     /// `Object.SetVisible` (`0x5D03B0`): the render instance of the guid (`0x649C60`) gets bit 0 of its word `+0x10` cleared or
     /// set; the answer is whether the instance exists. The original's scene (`script/object_visible`, `ws-script1c`):
