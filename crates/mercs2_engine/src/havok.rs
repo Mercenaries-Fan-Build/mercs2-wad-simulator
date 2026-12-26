@@ -6756,13 +6756,18 @@ impl HavokGame {
     }
 
     /// The same push for a streamed unit's owner (a prop), by its entity key. `false` for a key with no unit. A unit
-    /// that was moved is kept for [`Self::take_placed_units`]. A fixed body is moved like any other (the port's
-    /// links carry no `+0x59`).
+    /// that was moved is kept for [`Self::take_placed_units`]. A fixed body is moved like any other (no link of the
+    /// port has `+0x59` set). A moved terrain unit keeps its entries of the cell table where its build stored them:
+    /// `0x442030` has one call, the terrain owner's build `0x441EB0` (`0x442010`), and its destructor's `0x602E48`;
+    /// the owner's SetTransform slot `+0x84` is `0x430540`, which does not reach it.
     pub fn transform_unit(&mut self, world: &mut HavokWorld, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
         let Some(u) = self.units.get(&u64::from(key)) else { return false };
-        let (bodies, (offset, turn)) = (u.bodies.clone(), u.place);
+        let (bodies, (offset, turn), terrain) = (u.bodies.clone(), u.place, u.terrain);
         if self.place_owner_bodies(world, &bodies, offset, turn, pos, quat) {
             self.placed_units.insert(u64::from(key));
+            if terrain {
+                self.unported_once("0x00441EB0: SetTransform moved a terrain unit: its entries of the cell table 0x00E793A0 stay where the build stored them, so the ground query does not find it at its new place".to_string());
+            }
         }
         true
     }
@@ -6793,9 +6798,19 @@ impl HavokGame {
     /// setTransform is `0x41DE30`: nothing for a link with `+0x5C` of 1 or more or `+0x34` of 0; a body already within
     /// `[0xB97EEC]` of its target is left (`0x41DE82`); a fixed body whose link has `+0x59` set is first made
     /// keyframed; a keyframed body is driven there by velocity (`0x944FB0`, not ported), any other, a fixed one too,
-    /// takes setPositionAndRotation (`0x8D5C30`, [`HavokWorld::set_entity_position_and_rotation`]). The port's links
-    /// carry none of the three fields; every link is taken to have `+0x5C` = 0, `+0x34` not 0 and `+0x59` = 0
-    /// (INFERRED). No velocity is cleared and the body is not woken, so a resting car stays where it is put (recording
+    /// takes setPositionAndRotation (`0x8D5C30`, [`HavokWorld::set_entity_position_and_rotation`]).
+    ///
+    /// The port's links keep none of the three fields. Over the 3,918 links of the five captures (those whose list
+    /// head at `+0x08` or `+0x18` points to itself) `+0x34` is never 0 (it is the world object, the body at `+0x38`
+    /// where there is one), and `+0x5C` and `+0x59` are 0; the constructor `0x41C530` writes 0 to all three. No writer
+    /// of another `+0x5C` is found. `+0x59` is set to 1 at `0x4D3303`, after setMotionType(6) at `0x4D32E2`, by the
+    /// state command `SetNodePhysicsModelKeyframed` (hash `0xECADCE57`, handler `0x4D3200`), and `0x41D490` clears it
+    /// after setMotionType(7). The port does not run that command (the destruction system logs it `[unported]`), so
+    /// none of its links has `+0x59` set. A link without a body (`+0x38` 0) takes a phantom's setTransform
+    /// `0x8E7800` instead: the 56 such links of the captures are all human actors', which
+    /// [`Self::transform_human`] moves.
+    ///
+    /// No velocity is cleared and the body is not woken, so a resting car stays where it is put (recording
     /// `script/object_physics`). Answers whether a body was moved.
     fn place_owner_bodies(&mut self, world: &mut HavokWorld, bodies: &[usize], offset: Vec3, turn: Quat, pos: [f32; 3], quat: [f32; 4]) -> bool {
         use mercs2_core::d3dx;
