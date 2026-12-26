@@ -5109,6 +5109,8 @@ pub struct Link {
 #[derive(Default)]
 pub struct ClassLists {
     lists: std::collections::BTreeMap<i32, Vec<u32>>,
+    /// The owner whose bodies are being swapped ([`HavokGame::rebuild_owner`]): its `+0x130` stays set.
+    rebuilding: Option<u32>,
 }
 
 /// The shared [`ClassLists`]: the port's game side holds one handle and the script host keeps a clone of it.
@@ -5125,6 +5127,9 @@ impl ClassLists {
 
     /// The owner's "physics off" (`0x430280`): the owner out of its class's list; the others keep their order.
     pub fn off(&mut self, owner: &LinkOwner) {
+        if self.rebuilding == Some(owner.guid) {
+            return;
+        }
         if let Some(list) = self.lists.get_mut(&owner.type_id) {
             list.retain(|&g| g != owner.guid);
             if list.is_empty() {
@@ -5925,6 +5930,8 @@ pub struct HavokGame {
     /// The blasts' pushes read it ([`crate::explosion::Pushes::step`]); the world step empties it (`0x403A9E`, [`step`]).
     built: Vec<u32>,
     units: HashMap<u64, Unit>,
+    /// The units a rebuild left without a body, each with its owner, which is still on its class list.
+    bare_units: std::collections::BTreeMap<u64, LinkOwner>,
     /// Each boat entity's body and action in the world.
     boats: HashMap<Entity, (usize, usize)>,
     /// The buoyancy actions by their handles in the world.
@@ -6449,6 +6456,30 @@ impl HavokGame {
                 }
             }
             world.release_entity(e);
+        }
+        if let Some(owner) = self.bare_units.remove(&unit) {
+            self.links.classes.borrow_mut().off(&owner);
+        }
+        Ok(())
+    }
+
+    /// The owner rebuild's swap of bodies (`0x431760`): `swap` takes the car `guid`'s or the unit `unit`'s old bodies
+    /// out and puts the new ones in, and the owner keeps its place on its class list. The exe hands `0x431760` the
+    /// owner's `+0x130` (`0x4034B4`) and ends with `+0x1C` for a set one (`0x4301A0`, which returns at once then), also
+    /// with no link left (`0x431839` `jle` to `0x431EBE`): a unit left without a body stays listed until
+    /// [`Self::remove_unit`].
+    pub fn rebuild_owner(&mut self, world: &mut HavokWorld, guid: u32, unit: u64, swap: impl FnOnce(&mut Self, &mut HavokWorld) -> Result<(), String>) -> Result<(), String> {
+        let first = self.cars.get(&guid).and_then(|c| c.bodies.first()).or_else(|| self.units.get(&unit).and_then(|u| u.bodies.first()));
+        let owner = first.and_then(|&b| self.links.get(b)).map(|l| l.owner).or_else(|| self.bare_units.get(&unit).copied());
+        self.links.classes.borrow_mut().rebuilding = owner.map(|o| o.guid);
+        let swapped = swap(self, world);
+        self.links.classes.borrow_mut().rebuilding = None;
+        swapped?;
+        if let Some(owner) = owner {
+            if !self.cars.contains_key(&guid) && self.units.get(&unit).is_none_or(|u| u.bodies.is_empty()) {
+                self.units.entry(unit).or_insert(Unit { bodies: Vec::new(), follows: None, terrain: false, group: None });
+                self.bare_units.insert(unit, owner);
+            }
         }
         Ok(())
     }
@@ -8048,6 +8079,58 @@ mod tests {
         assert_eq!(members(HUMAN_TYPE), [0x1002, 0x1001], "the owner's last link taken off takes it out of the list");
         r.game.remove_unit(&mut r.world, 0x1002).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(members(HUMAN_TYPE), [0x1001], "a unit taken out is off first");
+    }
+
+    /// A rebuild ([`HavokGame::rebuild_owner`], `0x431760`) swaps a unit's bodies with its owner kept at its place on
+    /// the class list, also when no body remains; a unit taken out afterwards leaves the list.
+    #[test]
+    fn class_lists_keep_a_rebuilt_owners_place() {
+        let mut r = Rig::default();
+        let lists = r.game.links.class_lists();
+        let members = || lists.borrow().members(6).to_vec();
+        let owner = |guid: u64| rig_owner(guid, STATIC_OWNER);
+        let at = |x: f32| cube(Vec3::new(x, 5.0, 0.0), Vec3::ZERO);
+        for (unit, x) in [(0x1001u64, 0.0), (0x1002, 3.0)] {
+            r.game.insert_unit(&mut r.world, unit, owner(unit), vec![at(x)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let rebuild = |r: &mut Rig, bodies: Vec<WorldBody>| {
+            r.game
+                .rebuild_owner(&mut r.world, 0x1001, 0x1001, |game, world| {
+                    game.remove_unit(world, 0x1001)?;
+                    game.insert_unit(world, 0x1001, rig_owner(0x1001, STATIC_OWNER), bodies, ORIGIN)
+                })
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        rebuild(&mut r, vec![at(0.0), at(1.0)]);
+        assert_eq!(members(), [0x1001, 0x1002], "new bodies, the same place");
+        rebuild(&mut r, Vec::new());
+        assert_eq!(members(), [0x1001, 0x1002], "no body left: still listed");
+        rebuild(&mut r, vec![at(0.0)]);
+        assert_eq!(members(), [0x1001, 0x1002], "rebuilt again from no body");
+        rebuild(&mut r, Vec::new());
+        r.game.remove_unit(&mut r.world, 0x1001).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(members(), [0x1002], "the unit unloaded with no body leaves the list");
+    }
+
+    /// Outside a rebuild a unit's physics off (`0x430280`) unlinks its owner and the next on (`0x4301A0`) appends at
+    /// the tail; so does a hibernation or unload ([`HavokGame::remove_unit`]) followed by the next wake.
+    #[test]
+    fn class_lists_put_an_owner_at_the_tail_after_an_off_or_an_unload() {
+        let mut r = Rig::default();
+        let lists = r.game.links.class_lists();
+        let members = || lists.borrow().members(6).to_vec();
+        let at = |x: f32| cube(Vec3::new(x, 5.0, 0.0), Vec3::ZERO);
+        for (unit, x) in [(0x1001u64, 0.0), (0x1002, 3.0)] {
+            r.game.insert_unit(&mut r.world, unit, rig_owner(unit, STATIC_OWNER), vec![at(x)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let body = r.game.unit_bodies(0x1001).expect("the unit is in")[0];
+        r.game.physics_off(&mut r.world, body);
+        r.game.physics_on(&mut r.world, body);
+        assert_eq!(members(), [0x1002, 0x1001], "off then on");
+        r.game.remove_unit(&mut r.world, 0x1002).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(members(), [0x1001], "hibernated or unloaded");
+        r.game.insert_unit(&mut r.world, 0x1002, rig_owner(0x1002, STATIC_OWNER), vec![at(3.0)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(members(), [0x1001, 0x1002], "woken again at the tail");
     }
 
     /// Every link carries its owner record: the guid it was made for and its class's kind (static 6,
