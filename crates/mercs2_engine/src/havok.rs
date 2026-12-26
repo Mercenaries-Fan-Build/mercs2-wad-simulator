@@ -5012,7 +5012,7 @@ fn car_links(records: CarRecords, model: &UnitModel, guid: u32, physics: &crate:
     let args = hull_args.as_ref().unwrap_or(args);
     let (mut bodies, slots) = create_physics(&model.physics, args, groups, record.f32(CAR_MASS))?;
     let Some(first) = bodies.first() else {
-        return Err(format!("car 0x{guid:08X}: CreatePhysics built no link, so the build slot returns 0 (0x436F86); what its caller does then is not read"));
+        return Err(format!("car 0x{guid:08X}: CreatePhysics built no link, so the build slot returns 0 (0x436F86) and the rebuild 0x431760 returns at once (0x43182A); what the first build's caller does then is not read"));
     };
     let link_mass = st(ld(first.body.motion.mass()) * ld(f32::from_bits(CAR_LINK_MASS_FACTOR)));
     for b in &mut bodies[1..] {
@@ -6464,24 +6464,27 @@ impl HavokGame {
     }
 
     /// The owner rebuild's swap of bodies (`0x431760`): `swap` takes the car `guid`'s or the unit `unit`'s old bodies
-    /// out and puts the new ones in, and the owner keeps its place on its class list. The exe hands `0x431760` the
-    /// owner's `+0x130` (`0x4034B4`) and ends with `+0x1C` for a set one (`0x4301A0`, which returns at once then), also
-    /// with no link left (`0x431839` `jle` to `0x431EBE`): a unit left without a body stays listed until
+    /// out and puts the new ones in, and the owner keeps its place on its class list. The old links go in `0x4325C0`
+    /// (owner `+0xAC`, `0x430CD0`), which leaves the owner's `+0x130` alone. When the build slot (`+0x120`) makes no
+    /// link it returns 0 and `0x431760` returns at once (`0x43182A`), with no physics on or off. A slot that returns
+    /// nonzero ends with `+0x1C` for a set `+0x130` (`0x4301A0`, which returns at once then), also with no link
+    /// (`0x431839` `jle` to `0x431EBE`). Either way the owner stays listed. A unit left without a body stays in, until
     /// [`Self::remove_unit`].
     pub fn rebuild_owner(&mut self, world: &mut HavokWorld, guid: u32, unit: u64, swap: impl FnOnce(&mut Self, &mut HavokWorld) -> Result<(), String>) -> Result<(), String> {
+        let had = self.units.contains_key(&unit);
         let first = self.cars.get(&guid).and_then(|c| c.bodies.first()).or_else(|| self.units.get(&unit).and_then(|u| u.bodies.first()));
         let owner = first.and_then(|&b| self.links.get(b)).map(|l| l.owner).or_else(|| self.bare_units.get(&unit).copied());
         self.links.classes.borrow_mut().rebuilding = owner.map(|o| o.guid);
         let swapped = swap(self, world);
         self.links.classes.borrow_mut().rebuilding = None;
-        swapped?;
-        if let Some(owner) = owner {
-            if !self.cars.contains_key(&guid) && self.units.get(&unit).is_none_or(|u| u.bodies.is_empty()) {
-                self.units.entry(unit).or_insert(Unit { bodies: Vec::new(), follows: None, terrain: false, group: None });
+        // A unit that was in stays in, also when the swap put nothing back or failed: its holder still takes it out.
+        if had && !self.cars.contains_key(&guid) {
+            let kept = self.units.entry(unit).or_insert(Unit { bodies: Vec::new(), follows: None, terrain: false, group: None });
+            if let (true, Some(owner)) = (kept.bodies.is_empty(), owner) {
                 self.bare_units.insert(unit, owner);
             }
         }
-        Ok(())
+        swapped
     }
 
     /// The owner's "physics on" (slot 7, `0x4301A0`) for one link's body: a body whose `+0x64` is 0 is
@@ -8110,6 +8113,25 @@ mod tests {
         rebuild(&mut r, Vec::new());
         r.game.remove_unit(&mut r.world, 0x1001).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(members(), [0x1002], "the unit unloaded with no body leaves the list");
+    }
+
+    /// A unit put in with no body has no link and so no owner to keep; rebuilt to nothing it is still in, and is taken
+    /// out without an error. A swap that fails after taking the old bodies out leaves the unit in as well.
+    #[test]
+    fn a_bodiless_unit_rebuilt_to_nothing_is_still_taken_out() {
+        let mut r = Rig::default();
+        r.game.insert_unit(&mut r.world, 0x1001, rig_owner(0x1001, STATIC_OWNER), Vec::new(), ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        r.game.rebuild_owner(&mut r.world, 0x1001, 0x1001, |game, world| game.remove_unit(world, 0x1001)).unwrap_or_else(|e| panic!("{e}"));
+        r.game.remove_unit(&mut r.world, 0x1001).unwrap_or_else(|e| panic!("{e}"));
+
+        r.game.insert_unit(&mut r.world, 0x1002, rig_owner(0x1002, STATIC_OWNER), vec![cube(Vec3::new(0.0, 5.0, 0.0), Vec3::ZERO)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        let failed = r.game.rebuild_owner(&mut r.world, 0x1002, 0x1002, |game, world| {
+            game.remove_unit(world, 0x1002)?;
+            Err("the build failed".into())
+        });
+        assert_eq!(failed, Err("the build failed".to_string()));
+        r.game.remove_unit(&mut r.world, 0x1002).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.links.class_lists().borrow().members(6).is_empty(), "and its owner leaves the list");
     }
 
     /// Outside a rebuild a unit's physics off (`0x430280`) unlinks its owner and the next on (`0x4301A0`) appends at
