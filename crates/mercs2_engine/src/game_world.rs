@@ -3334,6 +3334,11 @@ pub struct StreamingWorld {
     /// The loaded entities' `LineRegion` records (the pool `0x17BDC68`): the `lineregion` asset each
     /// names, kept like [`Self::density_records`].
     line_records: std::collections::HashMap<u32, u32>,
+    /// The loaded entities' `SphereRegion` rows (the pool `0x17BDA38`, its one word the radius's f32 bits), kept like
+    /// [`Self::line_records`] (`0x649C00` reads them: [`Self::sphere_radius`]).
+    sphere_records: std::collections::HashMap<u32, u32>,
+    /// The loaded entities' `CircleRegion` rows (the pool `0x17BDC18`), kept the same way ([`Self::circle_radius`]).
+    circle_records: std::collections::HashMap<u32, u32>,
     /// The loaded entities' `BoundaryData` rows (the pool `0x17BDCB8`, its one word an enum), kept the same way.
     boundary_records: std::collections::HashMap<u32, u32>,
     /// The `Path` rows of the loaded layers (`0xDF6C88`), by entity key, each with its asset. Like the roads' paths
@@ -3470,6 +3475,46 @@ impl StreamingWorld {
     pub fn line_region_of(&self, key: u32) -> Option<&mercs2_formats::lineregion::LineShape> {
         let hash = self.line_records.get(&key)?;
         self.line_assets.get(hash)
+    }
+
+    /// The radius of the sphere region `key` (`FUN_005857E0` on the pool `0x17BDA38`, read as `0x649C00` reads it): the
+    /// f32 of the row's word, `None` with no row ([`Self::pool_word`]).
+    pub fn sphere_radius(&self, key: u32) -> Option<f32> {
+        self.pool_word(&self.sphere_records, &self.templates.sphere_regions, key).map(f32::from_bits)
+    }
+
+    /// The radius of the circle region `key` (the pool `0x17BDC18`), as [`Self::sphere_radius`].
+    pub fn circle_radius(&self, key: u32) -> Option<f32> {
+        self.pool_word(&self.circle_records, &self.templates.circle_regions, key).map(f32::from_bits)
+    }
+
+    /// The word of the `LineRegion` row of `key` (the pool `0x17BDC68`): the name hash of its `lineregion` asset, the key
+    /// of [`Self::line_asset`]. `None` with no row ([`Self::pool_word`]).
+    pub fn line_region_word(&self, key: u32) -> Option<u32> {
+        self.pool_word(&self.line_records, &self.templates.line_region_rows, key)
+    }
+
+    /// The placed `lineregion` asset with name hash `hash` (the class lookup `0x45F050`'s record), once loaded.
+    pub fn line_asset(&self, hash: u32) -> Option<&mercs2_formats::lineregion::LineShape> {
+        self.line_assets.get(&hash)
+    }
+
+    /// `0x649C00` on one pool's row for `key` (`0x5857E0`, as the exe's `FUN_005857E0` reads it): the key's own row (the
+    /// layers' records, then the templates' rows); else, only for a placed key (`key as i32 > 0`), the row of the key's
+    /// SceneObject template, one level (template 0 has none). `None` when neither has a row.
+    fn pool_word(&self, layer: &std::collections::HashMap<u32, u32>, templates: &std::collections::BTreeMap<u32, u32>, key: u32) -> Option<u32> {
+        let row = |k: u32| layer.get(&k).or_else(|| templates.get(&k)).copied();
+        if let Some(word) = row(key) {
+            return Some(word);
+        }
+        if (key as i32) <= 0 {
+            return None;
+        }
+        let template = self.guids.borrow().scene(key)?.template;
+        if template == 0 {
+            return None;
+        }
+        row(template)
     }
 
     /// The region lookups of `AddBoundary`'s body `0x2D20000`: the entity's `LineRegion` record (`0x5857E0` on
@@ -3646,6 +3691,8 @@ impl StreamingWorld {
             door_pass_failed: Default::default(),
             density_records: std::collections::HashMap::new(),
             line_records: std::collections::HashMap::new(),
+            sphere_records: std::collections::HashMap::new(),
+            circle_records: std::collections::HashMap::new(),
             boundary_records: std::collections::HashMap::new(),
             path_records: std::collections::HashMap::new(),
             line_assets: std::collections::HashMap::new(),
@@ -4848,6 +4895,12 @@ impl StreamingWorld {
         for (k, asset) in mercs2_formats::placement::component_words(&c, "LineRegion").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
             self.line_records.insert(k, asset);
         }
+        for (k, word) in mercs2_formats::placement::component_words(&c, "SphereRegion").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
+            self.sphere_records.insert(k, word);
+        }
+        for (k, word) in mercs2_formats::placement::component_words(&c, "CircleRegion").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
+            self.circle_records.insert(k, word);
+        }
         for (k, word) in mercs2_formats::placement::component_words(&c, "BoundaryData").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
             self.boundary_records.insert(k, word);
         }
@@ -5333,6 +5386,8 @@ impl StreamingWorld {
         self.round_rows.remove(&key);
         self.density_records.remove(&key);
         self.line_records.remove(&key);
+        self.sphere_records.remove(&key);
+        self.circle_records.remove(&key);
         self.boundary_records.remove(&key);
         self.path_records.remove(&key);
         for (_, c) in crate::worldutil::ROAD_CLASSES {
@@ -12760,6 +12815,48 @@ mod terrain_texture_tests {
             let points: Vec<[u32; 2]> = shape.points.iter().map(|p| [p[0].to_bits(), p[1].to_bits()]).collect();
             assert_eq!(points, POINTS);
             assert_eq!([shape.min_x, shape.max_x, shape.min_z, shape.max_z].map(f32::to_bits), BOUNDS);
+        }
+
+        /// The rows `0x649C00` reads for `Object.InsideBoundary`'s region (`0x5857E0` on the pools `0x17BDA38` sphere,
+        /// `0x17BDC68` line region): the template `0x80009985` (`_global_racecheckpoint`) answers its SphereRegion radius
+        /// 10.0 from the worldentity with no layer loaded; the region entity `0x00140126` (`PMCCon018OutOfBounds`, layer
+        /// `0xE6F6EA81`) has no LineRegion word before its layer loads, has one while the layer is loaded, and none once
+        /// the layer unloads. Its placed entity has no sphere row at any time.
+        #[test]
+        fn a_region_entity_has_its_line_row_only_while_its_layer_is_loaded() {
+            const REGION: u32 = 0x0014_0126;
+            const LAYER: u32 = 0xE6F6_EA81;
+            const TEMPLATE: u32 = 0x8000_9985;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+
+            assert_eq!(sw.sphere_radius(TEMPLATE), Some(10.0), "the template's SphereRegion row");
+            assert_eq!(sw.sphere_radius(REGION), None, "no layer, no sphere row");
+            assert_eq!(sw.line_region_word(REGION), None, "no layer, no LineRegion row");
+
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, LAYER, true);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.line_region_word(REGION).is_some_and(|w| w != 0), "the layer's LineRegion row");
+            assert_eq!(sw.sphere_radius(REGION), None, "the entity has no sphere row");
+
+            // A placed key with no row of its own takes its SceneObject template's (`0x649C00`).
+            const PLACED: u32 = 0x7FFF_0001;
+            let mut row = *guids.borrow().scene(REGION).expect("the region's SceneObject row");
+            row.template = TEMPLATE;
+            guids.borrow_mut().set_scene(PLACED, row);
+            assert_eq!(sw.sphere_radius(PLACED), Some(10.0), "the template's row, through the placed key");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, LAYER, true), "the unload is queued");
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(guids.borrow().layer_request_status(mercs2_core::LayerOp::Unload, LAYER), Some(true), "the layer is gone");
+            assert_eq!(sw.line_region_word(REGION), None, "the unload removed the row");
         }
 
         /// The population region of `vz_state_staging_oildepot`'s `PopulationDensity` entity
