@@ -1151,6 +1151,8 @@ pub struct Mercs2Game {
     runtime: mercs2_engine::runtime::GameRuntime,
     // Gameplay/camera runtime state, wired in on load.
     player: mercs2_engine::player::PlayerController,
+    /// The hero's visual as setup built it, kept for his switch-on ([`Self::restore_hero`]); `None` before setup.
+    hero_visual: Option<HeroVisual>,
     mode: CamMode,
     /// The dev/debug free-fly camera (eye + yaw/pitch); the fly math lives in `mercs2_engine::camera`.
     free_cam: mercs2_engine::camera::FreeCamera,
@@ -1556,6 +1558,7 @@ impl Mercs2Game {
             store: Rc::new(RefCell::new(AssetStore::default())),
             runtime,
             player: mercs2_engine::player::PlayerController::new(Vec3::ZERO),
+            hero_visual: None,
             mode: CamMode::Free,
             free_cam: mercs2_engine::camera::FreeCamera::new(
                 Vec3::new(0.0, 2500.0, 4500.0), 0.0, -0.5,
@@ -3061,14 +3064,14 @@ impl Mercs2Game {
                 .expect("the local player possesses a character after the boot");
             let key = u32::try_from(character).unwrap_or_else(|_| panic!("the hero's character 0x{character:X} is not a 32-bit key"));
             let bound = self.guids.borrow().entity_of(key).filter(|&e| ctx.world.borrow().contains(e));
-            let player = (t, ModelRef { model: p.hash }, anim, SkinPalette { mats: bind });
-            self.player.entity = Some(match bound {
-                Some(e) => {
-                    ctx.world.borrow_mut().insert(e, player).expect("contains checked");
-                    e
-                }
-                None => ctx.world.borrow_mut().spawn(player),
-            });
+            let stream = self.script_host.borrow().stream().expect("the boot attached the streaming world");
+            // His visual: the model, the pose and the place, joined onto the entity his activation made (or made here). His
+            // `Health` starts at his health row (`FUN_006654B0`), as his switch-on starts it.
+            let visual = HeroVisual { model: p.hash, anim, mats: bind };
+            let health = stream.borrow().health_row(key);
+            let e = join_hero_visual(&mut ctx.world.borrow_mut(), &self.guids.borrow(), key, t, &visual, health).unwrap_or_else(|e| panic!("[hero] {e}"));
+            self.player.entity = Some(e);
+            self.hero_visual = Some(visual);
             println!("[world] hero 0x{key:08X} entity {:?} (made at its activation: {})", self.player.entity, bound.is_some());
             if let Some(pe) = self.player.entity {
                 let w = ctx.world.borrow();
@@ -3083,17 +3086,10 @@ impl Mercs2Game {
                 // The seat changes the boot's last round made reach the riders' actors.
                 self.apply_seat_changes(ctx.world);
                 let guid = u32::try_from(character).unwrap_or_else(|_| panic!("[havok] the hero's character 0x{character:X} is not a 32-bit GUID"));
-                let stream = self.script_host.borrow().stream().expect("the boot attached the streaming world");
                 let physics = stream.borrow().human_physics(guid).unwrap_or_else(|e| panic!("[havok] the hero: {e}"));
                 assert_eq!(physics, data.player_physics, "[havok] the hero's row template carries another _HumanPhysics record than its named template");
                 // The hero's listeners from `_HumanPhysics`' on (its physics actor, its animation controller, its
                 // `RuntimeInventory`) ran in its activation's complete, as every human's do, when the boot drained them.
-                // His RuntimeHealth: the hero entity the activation made has none; the row is his `Health` (`FUN_006654B0`).
-                if ctx.world.borrow().get::<&mercs2_core::Health>(pe).is_err() {
-                    if let Some(h) = stream.borrow().health_row(guid) {
-                        let _ = ctx.world.borrow_mut().insert_one(pe, mercs2_core::Health::new(h));
-                    }
-                }
                 let riding = stream.borrow().riding_of(guid);
                 let phantom = ctx.world.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(pe).ok().map(|a| a.phantom());
                 let cheat = ctx.world.borrow().get::<&mercs2_engine::combat::CheatInfiniteAmmo>(pe).is_ok();
@@ -6064,8 +6060,35 @@ impl Mercs2Game {
     /// One drain of human activations and removals ([`drain_human_ops`]) over this game's script host, GUID map and
     /// runtime, the human ops `stream` queued.
     fn apply_human_ops(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, ops: Vec<mercs2_engine::game_world::HavokOp>) {
+        // The hero's activation place, read before the drain takes the op: his switch-on puts his visual back there.
+        let hero = self.hero_key().and_then(|key| activation_place(&ops, key).map(|place| (key, place)));
         self.runtime.drain_human_ops(&self.script_host, &self.guids, world, stream, ops, &mut self.unported_listeners);
+        if let Some((key, place)) = hero {
+            self.restore_hero(world, stream, key, place);
+        }
         mercs2_engine::script_host::drain_object_scripts(&self.script, &self.script_host, stream, world);
+    }
+
+    /// The hero's key: the character the local player possesses (setup's).
+    fn hero_key(&self) -> Option<u32> {
+        let character = self.script_host.borrow().player().roster.local().map(|p| p.character).filter(|&c| c != 0)?;
+        u32::try_from(character).ok()
+    }
+
+    /// The hero's switch-on: when his activation drained and he has no model (the switch-off took it, [`release_human`]), his
+    /// visual goes back on him at the place the activation gives him, by the join setup uses ([`join_hero_visual`]), with his
+    /// health row. Before setup there is no visual yet: the boot's activation is the one setup builds him on.
+    fn restore_hero(&mut self, world: &RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, key: u32, place: Transform) {
+        let Some(visual) = self.hero_visual.clone() else { return };
+        let has_model = self.guids.borrow().entity_of(key).is_some_and(|e| world.borrow().get::<&ModelRef>(e).is_ok());
+        if has_model {
+            return;
+        }
+        let health = stream.borrow().health_row(key);
+        let e = join_hero_visual(&mut world.borrow_mut(), &self.guids.borrow(), key, place, &visual, health).unwrap_or_else(|e| panic!("[hero] {e}"));
+        self.player.entity = Some(e);
+        self.player.place(&mut world.borrow_mut(), place.translation);
+        println!("[hero] 0x{key:08X} switched on at {:?}: model 0x{:08X} put back on him at his activation", place.translation, visual.model);
     }
 
     /// One controller pass ([`mercs2_engine::spawn::update_human_controllers`]) over `world` with `dt`, the streaming world
