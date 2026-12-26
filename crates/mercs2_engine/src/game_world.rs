@@ -5036,9 +5036,9 @@ impl StreamingWorld {
     /// `+6`, `+5` as three cdecl words of which only the low bytes are read), the delete queue consumer's gate
     /// (`0x004F2AC3`):
     /// - a negative key (a template): false (`0x00471D51`);
-    /// - a placed key (not 0, bits 30..31 clear, `0x00471D57..0x00471D5F`) calls `0x006B2EC0` and with its answer and
-    ///   `b5` 0 refuses (`0x00471D73..0x00471D7C`): not ported, an error naming it (no ported producer queues a placed
-    ///   key); key 0 (`0x6CD880`'s Players relation row of a player with no character answers it) is an error too;
+    /// - a placed key (not 0, bits 30..31 clear, `0x00471D57..0x00471D5F`) calls `0x006B2EC0` ([`Self::placed_nibble`]) and
+    ///   with its answer and `b5` 0 refuses (`0x00471D73..0x00471D7C`); key 0 (`0x6CD880`'s Players relation row of a player
+    ///   with no character answers it) is an error, not ported;
     /// - `[0x00DFBD77]` set (`0x00471D7E`; 0 in both captures and in a single-player game) takes the net-key test
     ///   (`0x006B2E80`, `b4`): not taken;
     /// - the key's own Players container (`0xDF9B90`) row (`0x006CD820` → `0x004F2200` in both captures: `0x6496B0` on
@@ -5051,15 +5051,29 @@ impl StreamingWorld {
     /// player world. Gate: `handoff/parity/ws-vehicles39/gen_delete_check.py` on the new-game capture's bytes
     /// (`dc_NG.txt`): the hero 0x40004E98 and the player 0x40000014 refuse except with `b6`, the Carbine 0x40005256
     /// passes with every word, the template 0x80001234 refuses with every word.
-    pub(crate) fn delete_check(players: &mercs2_player::PlayerWorld, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
+    pub(crate) fn delete_check(players: &mercs2_player::PlayerWorld, placed_nibble: bool, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
         if (guid as i32) < 0 {
             return Ok(false);
         }
-        if guid == 0 || guid & 0xC000_0000 == 0 {
-            return Err(format!("0x00471D40: the delete check of key 0x{guid:08X} (words {b4}, {b6}, {b5}) takes the placed-key test 0x006B2EC0 or the Players relation row of key 0, not ported"));
+        if guid == 0 {
+            return Err(format!("0x00471D40: the delete check of key 0 (words {b4}, {b6}, {b5}) takes the Players relation row of key 0 (0x006CD880), not ported"));
+        }
+        // `0x471D57..0x471D7C`: a placed key (bits 30 and 31 clear) with `0x6B2EC0` true is refused unless `b5`.
+        if guid & 0xC000_0000 == 0 && placed_nibble && b5 == 0 {
+            return Ok(false);
         }
         let player = players.roster.by_guid(u64::from(guid)).is_some() || crate::script_host::players_relation_owner(players, guid)? != 0;
         Ok(!player || b6 != 0)
+    }
+
+    /// `0x6B2EC0` on a key: [`PlacedCatalog::placed_nibble`].
+    pub(crate) fn placed_nibble(&self, key: u32) -> bool {
+        self.catalog.placed_nibble(key)
+    }
+
+    /// `0x6CF4A0` on a key: [`PlacedCatalog::placed_bit4`].
+    pub(crate) fn placed_bit4(&self, key: u32) -> bool {
+        self.catalog.placed_bit4(key)
     }
 
     /// The delete consumer's id row test (`0x6496B0` on the Flags container `0xDF6D08`, `0x004F2AD3..0x004F2B14`): the
@@ -10715,6 +10729,21 @@ mod entity_light_tests {
         LightObject { light_type: LightObject::TYPE_POINT, color: [1.0; 3], params: [1.0, 0.5, 8.0, 0.0, 0.5, 0.8, 0.0, 0.0, 0.0] }
     }
 
+    /// `0x471D40` on a placed key (bits 30..31 clear, key > 0): with `0x6B2EC0` set (the nibble) and `b5` 0 the delete is
+    /// refused (`0x471D73..0x471D7C`); `b5` 1 passes it; a clear nibble passes with every word. A template (negative) and a
+    /// negative key are refused at once (`0x471D51`).
+    #[test]
+    fn a_placed_key_with_its_nibble_is_refused_unless_b5() {
+        let players = mercs2_player::PlayerWorld::single_player(0x4000_0001);
+        const PLACED: u32 = 0x0000_1234;
+        assert_eq!(StreamingWorld::delete_check(&players, true, PLACED, 0, 0, 0), Ok(false), "nibble set, b5 0: refused");
+        assert_eq!(StreamingWorld::delete_check(&players, true, PLACED, 0, 0, 1), Ok(true), "nibble set, b5 1: passes");
+        assert_eq!(StreamingWorld::delete_check(&players, false, PLACED, 0, 0, 0), Ok(true), "nibble clear: passes");
+        assert_eq!(StreamingWorld::delete_check(&players, false, PLACED, 0, 1, 0), Ok(true), "nibble clear: passes with b6");
+        assert_eq!(StreamingWorld::delete_check(&players, true, 0x8000_1234, 0, 0, 0), Ok(false), "a template: refused");
+        assert!(StreamingWorld::delete_check(&players, true, 0, 0, 0, 0).is_err(), "key 0 is not ported (0x006CD880)");
+    }
+
     /// A runtime spawn of a light template (a link child, or a `Pg.Spawn`): its node is its light.
     fn runtime_light(key: u32) -> PlacedObject {
         PlacedObject {
@@ -11387,6 +11416,8 @@ mod stream_collision_tests {
                 total += 1;
                 nibble += usize::from(o.flags & 0xF != 0);
                 bit4 += usize::from(o.flags & 0x10 != 0);
+                assert_eq!(catalog.placed_nibble(o.key), o.flags & 0xF != 0, "0x{:08X}: 0x006B2EC0 answers the nibble", o.key);
+                assert_eq!(catalog.placed_bit4(o.key), o.flags & 0x10 != 0, "0x{:08X}: 0x006CF4A0 answers bit 4", o.key);
             }
             eprintln!("[flags] layers_static: {total} placed entities, {nibble} with flags & 0xF != 0, {bit4} with bit 4 set");
             assert!(total > 0, "layers_static places entities");
