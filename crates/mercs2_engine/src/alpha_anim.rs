@@ -83,7 +83,7 @@ static REMOVE_SAID: AtomicBool = AtomicBool::new(false);
 /// see below), a record without it sets the alpha to 1 and the key stays. Answers whether the record is over; the exe
 /// then takes it off the list (`0x5E0580`, at `0x46932B`), which the callers do.
 pub fn step_record(rec: &mut FadeRecord, key: u32, dt: f32, host: &mut dyn FadeHost) -> bool {
-    if !(rec.rem >= 0.0) {
+    if rec.rem.is_nan() || rec.rem < 0.0 {
         if rec.delete() {
             // `0x469269`..`0x4692DE`: `0x6B2EC0`, `0x6B2E80`, `0x6CD820`, `0x6CD880`, `0x6CF4A0` and `0x6CF4E0` decide
             // whether the placed object is removed as well (`0x6CF4E0`). Their bodies are not ported, so the queue push
@@ -189,7 +189,7 @@ pub fn run_out(list: &mut FadeList, host: &mut dyn FadeHost, key: u32) {
 /// above 1e-4, NaN included), the record is `{rate, 0.0, 1.0, duration, flag}`. One step with dt 0, then the list
 /// (`0x532DE0`). With `flag` the key is deleted when the duration runs out; without it the alpha goes back to 1.
 pub fn fade_out(list: &mut FadeList, host: &mut dyn FadeHost, key: u32, duration: f32, flag: bool) {
-    let rate = if !(duration.abs() > FADE_OUT_MIN_DURATION) { 0.0 } else { FULL / duration };
+    let rate = if duration.is_nan() || duration.abs() <= FADE_OUT_MIN_DURATION { 0.0 } else { FULL / duration };
     let mut rec = FadeRecord { rate, zero: 0.0, scale: FULL, rem: duration, flag: u8::from(flag) };
     if step_record(&mut rec, key, 0.0, host) {
         list.remove(key);
