@@ -17,11 +17,22 @@ struct Street {
     order: Vec3,
     walled: bool,
     orders: usize,
+    /// Each run-out (`0x596BD0`): the person, the orders he had been given and the frame it came on.
+    run_outs: Vec<(u32, usize, usize)>,
+    /// The frame counter, one per `Scene::pass` frame.
+    frame: usize,
+    /// The frame of his first walking order: the run's start.
+    first_order: Option<usize>,
+    /// Removed by the game at the end of the fade (`0x4F30D0`'s queue): gone from the street, given no more orders.
+    deleted: bool,
 }
+
+/// The fade after a run-out: `0.5` s (`0xBBB99C`) at 30 frames a second.
+const FADE_FRAMES: usize = 15;
 
 impl Bystander for Street {
     fn position(&self, guid: u32) -> Option<[f32; 3]> {
-        (guid == PERSON).then_some(self.at)
+        (guid == PERSON && !self.deleted).then_some(self.at)
     }
     fn rotation(&self, _: u32) -> Option<[f32; 4]> {
         Some([0.0, 0.0, 0.0, 1.0])
@@ -43,11 +54,17 @@ impl Bystander for Street {
         false
     }
     fn delete(&mut self, _: u32) {}
-    fn run_out(&mut self, _: u32) {}
+    fn run_out(&mut self, guid: u32) {
+        self.run_outs.push((guid, self.orders, self.frame));
+    }
     fn command(&mut self, _: u32, command: Command) {
+        if self.deleted {
+            return;
+        }
         if let Command::Move(to) = command {
             self.order = to;
             self.orders += 1;
+            self.first_order.get_or_insert(self.frame);
         }
     }
 }
@@ -60,7 +77,8 @@ struct Scene {
 
 impl Scene {
     fn new(walled: bool) -> Scene {
-        let mut s = Scene { reactor: Reactor::default(), street: Street { at: [0.0; 3], order: Vec3::ZERO, walled, orders: 0 }, rng: Lcg::new(7) };
+        let street = Street { at: [0.0; 3], order: Vec3::ZERO, walled, orders: 0, run_outs: Vec::new(), frame: 0, first_order: None, deleted: false };
+        let mut s = Scene { reactor: Reactor::default(), street, rng: Lcg::new(7) };
         let street = &mut s.street;
         s.reactor.enter(PERSON, &mut s.rng, |r, who, rng| run(r, who, 0.0, rng, street));
         s
@@ -70,10 +88,16 @@ impl Scene {
     fn pass(&mut self, seconds: f32) {
         for _ in 0..(seconds / DT) as usize {
             self.reactor.clock += DT;
+            self.street.frame += 1;
             run(&mut self.reactor, 0, DT, &mut self.rng, &mut self.street);
-            if !self.street.walled {
+            if !self.street.walled && !self.street.deleted {
                 self.street.at[0] += self.street.order.x * 5.0 * DT;
                 self.street.at[2] += self.street.order.z * 5.0 * DT;
+            }
+            if let Some(&(_, _, run_out)) = self.street.run_outs.first() {
+                if self.street.frame >= run_out + FADE_FRAMES {
+                    self.street.deleted = true;
+                }
             }
         }
     }
@@ -92,20 +116,29 @@ impl Scene {
     }
 }
 
+/// Replaces `a_second_car_moves_him_again`, which pinned a port behaviour. The exe does not have him stand and wait for
+/// a second car: `RunInDir` (`0x597680`) runs him for 2.0 s (`0xB92874`), then `0x596BD0` puts him on the fade list and
+/// the fade ends in his deletion (`alpha_anim` tests). So the run-out comes once, at the end of the run, and after it he
+/// is given no further order. Whether the delete happens is the game's (`mercs2_engine`), not this mock's.
 #[test]
-fn a_second_car_moves_him_again() {
+fn a_person_told_to_run_out_of_a_car_is_faded_once_at_the_end_of_his_run() {
     let mut s = Scene::new(false);
     s.car(1.5);
     s.pass(5.0);
-    let first = s.street.at[0];
-    assert!(first > 5.0, "he stepped off to the side away from the car: {first}");
-    assert_eq!(s.street.order, Vec3::ZERO, "and stands");
-    // 10 s after the first car, when the bars on "Cower" and "RunInPanic" have lifted.
-    s.pass(5.0);
+    assert_eq!(s.street.run_outs.len(), 1, "one run-out");
+    let (guid, orders_then, frame) = s.street.run_outs[0];
+    assert_eq!(guid, PERSON, "the run-out is for him");
+    assert!(orders_then > 0, "he ran before the run-out: {orders_then} orders");
+    // The exe's run is 2.0 s (0xB92874) from the node's start, which the port does not time from the same tick: the
+    // first walking order comes some frames after the start, so the run-out falls at least 2.0 s and within 0.5 s after.
+    let start = s.street.first_order.expect("he was walked");
+    let ran = (frame - start) as f32 * DT;
+    assert!(ran >= 2.0 - DT && ran <= 2.5, "the run-out comes 2.0 s into his run (0xB92874), from his first step: {ran} s");
+    assert!(s.street.deleted, "the fade ends in his deletion");
+    let before = s.street.orders;
     s.car(1.5);
-    s.pass(5.0);
-    assert!(s.street.at[0] > first + 5.0, "the second car moves him too: {} then {}", first, s.street.at[0]);
-    assert_eq!(s.street.order, Vec3::ZERO);
+    assert_eq!(s.street.run_outs.len(), 1, "a second car finds him gone: no second run-out");
+    assert_eq!(s.street.orders, before, "and gives him no order");
 }
 
 #[test]
@@ -121,14 +154,17 @@ fn a_person_alarmed_by_a_blow_keeps_still_and_still_dodges() {
     assert!(s.street.at[0] > 5.0, "a car still moves him: {}", s.street.at[0]);
 }
 
-/// `0x59A170` (the entry of "WalkTheSidewalks") lays a path only when "PathFollower" holds none, and the body `0x59A220`
-/// only then or within 1.5 m of its last point (`0x5958C0`): a run's path is kept, so one who cannot get through goes on
-/// being walked at it after the run.
+/// Replaces `a_person_who_cannot_get_through_keeps_the_path_of_his_run`, which pinned a port path (`path.count`) the exe
+/// does not show. The exe's run is the same whether or not he gets through: the run is 2.0 s, then the run-out (`0x596BD0`).
+/// So a walled person who is told to run is run-out once at the end of the run, and is given no order after it.
 #[test]
-fn a_person_who_cannot_get_through_keeps_the_path_of_his_run() {
+fn a_person_who_cannot_get_through_fades_at_the_end_of_his_run() {
     let mut s = Scene::new(true);
     s.car(1.5);
     s.pass(8.0);
-    assert_eq!(s.reactor.actors[0].path.count, 2, "the run's two points");
-    assert_ne!(s.street.order, Vec3::ZERO, "and the order along them");
+    assert_eq!(s.street.run_outs.len(), 1, "one run-out, however far he got");
+    let (_, orders_then, _) = s.street.run_outs[0];
+    assert!(s.street.deleted, "removed at the end of the fade");
+    // The run-out's own frame and the fade's frames: the game removes him at the end of the fade, so no order comes after.
+    assert!(s.street.orders - orders_then <= FADE_FRAMES + 1, "orders only during the fade: {} after the run-out", s.street.orders - orders_then);
 }
