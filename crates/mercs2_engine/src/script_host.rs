@@ -3942,7 +3942,7 @@ impl EngineHost for GameScriptHost {
             return Vec::new();
         };
         if classes.contains(&8) {
-            NO_CLASS_8.call_once(|| println!("[unported] 0x005D3CA0 Pg.FastCollectFlying: the port builds no physics owner of class 8 (owner vtable 0x00BA9880); its list is empty here"));
+            NO_CLASS_8.call_once(|| println!("[unported] 0x00BA9880 Pg.FastCollectFlying (0x005D3CA0) walks class 8: the port builds no physics owner of this vtable (_JetPhysics), so jets are missing from the answer"));
         }
         let members: Vec<u64> = {
             let lists = lists.borrow();
