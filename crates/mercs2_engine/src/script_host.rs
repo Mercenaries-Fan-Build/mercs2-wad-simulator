@@ -3961,6 +3961,33 @@ impl EngineHost for GameScriptHost {
             }
         }
     }
+    /// The SphereRegion row of the region's key (`0x005857E0` on the pool `0x17BDA38`, `0x649C00`): the radius. `None`
+    /// without an attached streaming world, or with no row.
+    fn boundary_sphere_radius(&self, region: u64) -> Option<f32> {
+        let key = u32::try_from(region).ok()?;
+        let stream = self.stream.as_ref()?.borrow();
+        stream.sphere_radius(key)
+    }
+    /// The CircleRegion row of the region's key (`0x005857E0` on the pool `0x17BDC18`): the radius, as
+    /// [`Self::boundary_sphere_radius`].
+    fn boundary_circle_radius(&self, region: u64) -> Option<f32> {
+        let key = u32::try_from(region).ok()?;
+        let stream = self.stream.as_ref()?.borrow();
+        stream.circle_radius(key)
+    }
+    /// The LineRegion row of the region's key (`0x005857E0` on the pool `0x17BDC68`): its word, the asset's name hash.
+    /// `None` without an attached streaming world, or with no row.
+    fn boundary_line_row(&self, region: u64) -> Option<u32> {
+        let key = u32::try_from(region).ok()?;
+        let stream = self.stream.as_ref()?.borrow();
+        stream.line_region_word(key)
+    }
+    /// The class lookup `0x0045F050` of a LineRegion word: the `lineregion` asset, placed when loaded. `None` without an
+    /// attached streaming world, or while the asset is not loaded.
+    fn boundary_line_asset(&self, word: u32) -> Option<mercs2_formats::lineregion::LineShape> {
+        let stream = self.stream.as_ref()?.borrow();
+        stream.line_asset(word).cloned()
+    }
     // ===== The player concern → `mercs2_player`. =====
     //
     // These two accessors replace 21 bespoke overrides. Three of the old ones encoded behaviour the
