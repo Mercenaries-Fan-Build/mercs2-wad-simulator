@@ -52,7 +52,9 @@ pub const SCENE_18_PRIORITY: u16 = 0x4000;
 /// The SceneObject row bits the port holds beside [`SceneRow`], by key, as the row's i16 rotation is held: those
 /// without another home. The row's `+0x1A` bit 2 (non-static) is the catalog's static flag (`PlacedObject::is_static`
 /// in `mercs2_engine`), bit 3 (removed) the streaming world's removed set, `+0x18` bits 0..11 the grid's block and bits
-/// 12..13 [`SceneRow::state`]. A new row starts with none set (the spawn worker `0x673070` writes `+0x1A` = bit 2 only,
+/// 12..13 [`SceneRow::state`]. The placement's flags are not held here: `+0x1A` bits 4..7 hold flags bits 0..3 and `+0x1B`
+/// bit 0 holds flags bit 4 (`PlacedObject::flags` in `mercs2_engine`, read by `0x6B2EC0` and `0x6CF4A0`). A new row starts
+/// with none of these set (the spawn worker `0x673070` writes `+0x1A` bit 2 from its argument, `+0x1B` = `0x40` and
 /// `+0x18` = `0x0FFF`); a row replaced by [`GuidMap::set_scene`] keeps them, as a SetTransform does; a removal drops them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneBits {
