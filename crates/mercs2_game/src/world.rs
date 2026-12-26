@@ -4249,7 +4249,13 @@ impl Mercs2Game {
         let host = self.script_host.borrow();
         let fades = host.fade_list();
         let queue = host.delete_queue();
-        let mut render = mercs2_engine::alpha_anim::RenderFades { guids: &self.guids, queue: &queue };
+        let players = host.player();
+        let mut render = mercs2_engine::alpha_anim::RenderFades {
+            guids: &self.guids,
+            queue: &queue,
+            stream: self.stream.as_deref(),
+            players: &players,
+        };
         fades.borrow_mut().step_all(dt, &mut render);
     }
 
@@ -4293,10 +4299,11 @@ impl Mercs2Game {
                 world.get::<&mercs2_core::Health>(e).ok().map(|h| h.cur)
             };
             let damage_handle = game.damage_queue.handles[mercs2_engine::subscriber_queue::DAMAGE_REACTOR];
+            let players_world = host.player();
             let mut street = crate::ambient::Street {
                 guids: &self.guids,
                 links: &links,
-                players: host.player().roster.all_characters().iter().filter_map(|&c| u32::try_from(c).ok()).collect(),
+                players: players_world.roster.all_characters().iter().filter_map(|&c| u32::try_from(c).ok()).collect(),
                 sw: &sw,
                 velocities: &velocities,
                 healths: &healths,
@@ -4304,6 +4311,8 @@ impl Mercs2Game {
                 damage,
                 delete_queue: &delete_queue,
                 fades: &fades,
+                stream: &stream,
+                players_world: &players_world,
                 reports: &self.population_reports,
                 orders: Vec::new(),
             };
