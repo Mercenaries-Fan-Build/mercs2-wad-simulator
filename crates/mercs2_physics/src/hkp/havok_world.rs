@@ -193,6 +193,10 @@ enum Operation {
     /// 4: setMotionType `0x8D50D0`'s (`0x8D50E3`–`0x8D510A`), with its three argument bytes (`+8` the type, `+9` the
     /// activation, `+0xA` the filter update's mode, here `full_check`, read at `0x8F8BDC`–`0x8F8BEA`).
     SetMotionType { entity: usize, motion_type: u8, activation: u32, full_check: bool },
+    /// 0x15: the update after a move `0x8D5AA0`'s (`0x8D5ABB`–`0x8D5ACD`).
+    EntityMoved { entity: usize },
+    /// 0x17: setPositionAndRotation `0x8D5C30`'s (`0x8D5C46`–`0x8D5CAD`), with its copies of the two vectors.
+    SetPositionAndRotation { entity: usize, position: Vec4, rotation: Vec4 },
 }
 
 /// The task header of one island's integrate job (`FUN_009001B0` `0x900261`–`0x9002C9`), which its
@@ -443,7 +447,7 @@ impl HavokWorld {
     fn queue(&mut self, op: Operation) {
         self.pending_count += 1;
         match &op {
-            Operation::AddEntity { entity, .. } | Operation::RemoveEntity { entity } | Operation::ActivateEntity { entity } | Operation::DeactivateEntity { entity } | Operation::UpdateFilterOnEntity { entity, .. } | Operation::SetMotionType { entity, .. } => {
+            Operation::AddEntity { entity, .. } | Operation::RemoveEntity { entity } | Operation::ActivateEntity { entity } | Operation::DeactivateEntity { entity } | Operation::UpdateFilterOnEntity { entity, .. } | Operation::SetMotionType { entity, .. } | Operation::EntityMoved { entity } | Operation::SetPositionAndRotation { entity, .. } => {
                 self.entities.bodies[*entity].references += 1
             }
             Operation::AddEntityBatch { entities, .. } => {
@@ -620,6 +624,17 @@ impl HavokWorld {
                 // own (`0x8D50D0` takes the no-world path for an entity that has left).
                 Operation::SetMotionType { entity, motion_type, activation, full_check } => {
                     self.set_motion_type(entity, motion_type, activation, full_check, l);
+                    self.release_entity(entity);
+                }
+                // Case 0x15 (`0x8F90EE`): `0x8D5AA0` again.
+                Operation::EntityMoved { entity } => {
+                    self.entity_moved(entity, l);
+                    self.release_entity(entity);
+                }
+                // Case 0x17 (`0x8F9109`): `0x8D5BD0` with the record's two vectors.
+                Operation::SetPositionAndRotation { entity, position, rotation } => {
+                    self.motion_mut(entity).set_position_and_rotation(position, rotation);
+                    self.entity_moved(entity, l);
                     self.release_entity(entity);
                 }
             }
@@ -1961,16 +1976,53 @@ impl HavokWorld {
         taken
     }
 
-    /// The simulation's reset of one entity's collision information (vtable `+0x20` `0x92C660(entities, 1, world,
-    /// 0)`): each of its agents' times invalidated (`0x8F3050` with `0x8F2300` → `0x908C60`, not ported) and its
-    /// bounding-volume record made invalid (`0x8EF4F0`). Its events of the continuous step (`0x92B740`) have no
-    /// counterpart: the port keeps none.
-    fn reset_collision_information(&mut self, e: usize) {
-        let body = self.narrowphase.body_mut(e);
-        if !body.collision_entries.is_empty() {
-            println!("[unported] 0x00908C60 the agents of a body made fixed keep their times: {} of entity {e}", body.collision_entries.len());
+    /// setPositionAndRotation `0x8D5C30(entity; position, rotation)`: for a body in a locked world, queued
+    /// (operation 0x17); else the motion's (vtable `+0x38`) and [`Self::entity_moved`] (`0x8D5BD0`). No velocity is
+    /// touched.
+    pub fn set_entity_position_and_rotation(&mut self, e: usize, position: Vec4, rotation: Vec4, l: &mut dyn EntityListener) {
+        if self.entities.bodies[e].in_world && self.is_locked() {
+            self.queue(Operation::SetPositionAndRotation { entity: e, position, rotation });
+            return;
         }
-        if let Some(record) = &mut body.entity_aabb {
+        self.motion_mut(e).set_position_and_rotation(position, rotation);
+        self.entity_moved(e, l);
+    }
+
+    /// The update after a body's place was written, `0x8D5AA0(entity)` (its middle at `0x8D5ABB`): nothing outside a
+    /// world; in a locked world queued (operation 0x15); else, under the lock, the reset of its collision information
+    /// (`0x92C660`, one entity) and the update of its box and pairs (`0x8F3A50`, which has no expansion; the port
+    /// passes over a body without a shape, as `0x8D5B02` does). The body is not woken: for an island not marked
+    /// active (`0x8DD630`) the exe activates a moving body only with the byte `world + 0xC6` set (`0x8D5B25`), which
+    /// the game's world has clear (the five captures), and then runs the listeners of `world + 0x138` (`0x8EB070`),
+    /// of which it has none (the array's count is 0 in the capture).
+    pub fn entity_moved(&mut self, e: usize, l: &mut dyn EntityListener) {
+        if !self.entities.bodies[e].in_world {
+            return;
+        }
+        if self.is_locked() {
+            self.queue(Operation::EntityMoved { entity: e });
+            return;
+        }
+        self.lock_count += 1;
+        self.reset_collision_information(e);
+        self.recalc_aabbs(&[e], l);
+        self.unlock(l);
+    }
+
+    /// The simulation's reset of one entity's collision information (vtable `+0x20` `0x92C660(entities, 1, world,
+    /// 0)` → `0x8F42F0`): the times of each of its agents invalidated (`0x8F3050` with `0x8F2300` → `0x908C60`,
+    /// [`AgentEntry::invalidate_times`]) and its bounding-volume record made invalid (`0x8EF4F0`). `0x92B650`, which
+    /// drops events of the continuous step, runs for a count other than 1.
+    fn reset_collision_information(&mut self, e: usize) {
+        for (id, other) in self.narrowphase.body(e).collision_entries.clone() {
+            let islands = [self.island_of(e), self.island_of(other)];
+            let found = islands.into_iter().find_map(|i| self.islands[i].track.iter().position(|a| a.id == id).map(|k| (i, k)));
+            match found {
+                Some((i, k)) => self.islands[i].track[k].invalidate_times(),
+                None => eprintln!("[havok] 0x008F3050: agent entry {id} of entity {e} is on neither its island's track nor its partner's"),
+            }
+        }
+        if let Some(record) = &mut self.narrowphase.body_mut(e).entity_aabb {
             record.invalidate();
         }
     }
