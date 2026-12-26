@@ -371,6 +371,31 @@ pub trait EngineHost {
         let _ = region;
         None
     }
+    /// The sphere pool row of the region's key (`0x005857E0` on the pool `0x17BDA38`, the row's first word as an f32
+    /// radius; `0x5CF6C0` reads it). `None` when no row, which the exe's lookup also reads as none. A host with no
+    /// world has no rows.
+    fn boundary_sphere_radius(&self, region: u64) -> Option<f32> {
+        let _ = region;
+        None
+    }
+    /// The circle pool row of the region's key (`0x005857E0` on the pool `0x17BDC18`, the first word as an f32 radius;
+    /// `0x5CF6C0` reads it when the key has no sphere row). `None` when no row. A host with no world has no rows.
+    fn boundary_circle_radius(&self, region: u64) -> Option<f32> {
+        let _ = region;
+        None
+    }
+    /// The line-region pool row of the region's key (`0x005857E0` on the pool `0x17BDC68`; its one word is the
+    /// `lineregion` asset's name hash, `0x5CF6C0` at `0x005CF746`). `None` when no row. A host with no world has no rows.
+    fn boundary_line_row(&self, region: u64) -> Option<u32> {
+        let _ = region;
+        None
+    }
+    /// The class lookup `0x0045F050` (tag `0x6310807F`) of a line-region word: the loaded `lineregion` asset placed, its
+    /// shape. `None` when the asset is not loaded (the exe's lookup finds no record). A host with no world has none.
+    fn boundary_line_asset(&self, word: u32) -> Option<mercs2_formats::lineregion::LineShape> {
+        let _ = word;
+        None
+    }
     /// The region lookups of `AddBoundary`'s body `0x2D20000`: the region's `LineRegion` asset placed (`0x45F000`,
     /// `0x45E970`) and its `BoundaryData` word; `None` when it has no record or asset, which the body answers false.
     fn boundary_region_add(&mut self, region: u64) -> Option<(mercs2_formats::lineregion::LineShape, Option<u32>)> {
