@@ -173,6 +173,9 @@ impl Tree for Fake {
     fn delete(&mut self, guid: u32) {
         self.log.push((0x0D, guid));
     }
+    fn run_out(&mut self, guid: u32) {
+        self.log.push((0x0E, guid));
+    }
     fn flee_within(&mut self, at: [f32; 3], radius: f32, force: bool) {
         self.log.extend(at.map(|c| (0x11, c.to_bits())));
         self.log.push((0x12, radius.to_bits()));
@@ -190,7 +193,6 @@ impl Tree for Fake {
     fn unported(&mut self, address: u32, _what: &str) {
         let guid = self.actor.guid;
         match address {
-            0x0059_6BD0 => self.log.push((0x0E, guid)),
             0x0059_6C70 => self.log.push((0x15, guid)),
             other => panic!("unexpected unported address 0x{other:08X}"),
         }
@@ -669,6 +671,8 @@ fn a_person_told_to_flee_runs_and_stops() {
     struct Street {
         /// The sticks of the move orders, in order.
         moves: Vec<[f32; 3]>,
+        /// The people run out (`0x596BD0`), in order.
+        run_outs: Vec<u32>,
     }
     impl Bystander for Street {
         fn position(&self, guid: u32) -> Option<[f32; 3]> {
@@ -682,6 +686,9 @@ fn a_person_told_to_flee_runs_and_stops() {
         }
         fn delete(&mut self, guid: u32) {
             panic!("0x{guid:08X} was deleted")
+        }
+        fn run_out(&mut self, guid: u32) {
+            self.run_outs.push(guid);
         }
         fn command(&mut self, _guid: u32, command: Command) {
             if let Command::Move(stick) = command {
@@ -739,6 +746,7 @@ fn a_person_told_to_flee_runs_and_stops() {
     let seconds = (over - started) as f32 * step;
     assert!((2.0..2.5).contains(&seconds), "ran {seconds} s");
     assert!(!frames[over][0], "the flight ends with it: Flee left");
+    assert_eq!(street.run_outs, vec![7], "the run's end runs him out (0x596BD0), once");
     // "PathFollower" (`0x594AF0`) orders him along the path at the running stick, 0.67 times the turn's share.
     let along = |s: &[f32; 3]| (0..3).map(|k| s[k] * step_taken[k]).sum::<f32>() / 10.0;
     // He never leaves where he stands here, so the path stays straight ahead of him: the turn's share is 1.
