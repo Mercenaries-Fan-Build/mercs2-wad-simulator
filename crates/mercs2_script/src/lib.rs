@@ -294,6 +294,15 @@ pub trait EngineHost {
     fn object_set_position(&mut self, guid: u64, pos: [f32; 3]);
     /// `Object.SetYaw` — set an actor's heading (degrees).
     fn object_set_yaw(&mut self, guid: u64, yaw: f32);
+    /// `Object.SetTransformToObject` (`0x005CD1F0`): `object` takes `target`'s hardpoint `hardpoint` (the answer of
+    /// `0x006886A0`: its row 3 the position, `FUN_008231D0` of it the rotation), or else `target`'s own transform
+    /// (`0x00665AF0`), in one SetTransform (`0x006658B0`). `hardpoint` 0 = none. Answers whether the call returns
+    /// true: false is the nil of a target with no transform, and of a hardpoint lookup this host cannot make.
+    /// No default body beyond the log line: a host with a world overrides it.
+    fn object_set_transform_to_object(&mut self, object: u64, target: u64, hardpoint: u32) -> bool {
+        println!("[unported] 0x005CD1F0 Object.SetTransformToObject(0x{object:08X}, 0x{target:08X}, hardpoint 0x{hardpoint:08X}): this host has no world");
+        false
+    }
     /// Whether `guid` has a place to read (`FUN_00665AF0` finds a row): `Object.GetPosition` answers nil when not
     /// (a removed object), PROVEN in the original (scenes/script/object_remove.scene).
     fn object_has_place(&self, guid: u64) -> bool {
@@ -3813,7 +3822,8 @@ mod tests {
         // `_MODULEINDEX` are the loader's.
         // 1064 → 1067: `Graphics.Contrast.{SetLimit,SetMultiplier}` and
         // `Graphics.Monochrome.SetGradient`.
-        const EXPECTED_REAL: usize = 1067;
+        // 1067 → 1068: `Object.SetTransformToObject` (`0x005CD1F0`), a stub until its hardpoint and target transform landed.
+        const EXPECTED_REAL: usize = 1068;
         // 28 → 32 on 2026-07-26 with the `Movie` namespace. Note these four are the one place in this
         // crate where `stub` does NOT mean "retail also does nothing": `Movie.{Start,Stop,Pause,Resume}`
         // have real retail bodies (`0x005C6510`/`0x005C6480`/`0x005C64B0`/`0x005C64E0`, none of them the
@@ -3823,7 +3833,8 @@ mod tests {
         // `0x005E0C80`) that take a callback no system here calls yet. Debt, as the `Movie` four are.
         // 34 → 35 with `Atmosphere.SetSky`, which retail also does nothing for.
         // 35 → 30: five `_SYS` hooks are real.
-        const EXPECTED_STUB: usize = 30;
+        // 30 → 29: `Object.SetTransformToObject` is real (see EXPECTED_REAL).
+        const EXPECTED_STUB: usize = 29;
 
         let host = Rc::new(RefCell::new(RecordingHost::default()));
         let h = ScriptHost::bare().unwrap();
@@ -3851,8 +3862,8 @@ mod tests {
         assert_eq!(by("Debug").real_count(), 1);
         assert_eq!(by("Sys").real_count(), 64);
         assert_eq!(by("Pg").real_count(), 80);
-        assert_eq!(by("Object").real_count(), 86);
-        assert_eq!(by("Object").stub_count(), 1);
+        assert_eq!(by("Object").real_count(), 87);
+        assert_eq!(by("Object").stub_count(), 0);
         assert_eq!(by("Player").real_count(), 107);
         assert_eq!(by("Event").real_count(), 4);
         assert_eq!(by("Vehicle").real_count(), 40);
