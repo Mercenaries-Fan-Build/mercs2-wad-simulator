@@ -9992,6 +9992,45 @@ mod tests {
             assert_eq!(guids.borrow().state(flagged), Some(0), "switched off: asleep");
         }
 
+        /// Round 7 (`script/fade_out_placed`): `Object.FadeOut(key, 0.5, true)` on a flagged placed key. Its record ends
+        /// inside the frames' steps of the fade list (`0x675E50`), the record's delete chain (`0x469269`) asks the placed
+        /// nibble and bit 4 and removes the key (`0x6CF4E0`), and the frame's consumer switches it off: asleep, row kept.
+        #[test]
+        fn a_fade_out_with_the_delete_flag_switches_a_flagged_placed_key_off() {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, statics) = retail_world(&host);
+            let guids = host.borrow().guids();
+            load_static_layers(&host, &sw, &statics);
+            let keys: Vec<u32> = {
+                let gm = guids.borrow();
+                statics.iter().filter_map(|&l| gm.layer(l)).flat_map(|r| r.keys.iter().copied()).collect()
+            };
+            let flagged = {
+                let s = sw.borrow();
+                keys.iter().copied().find(|&k| s.placed_nibble(k) && s.placed_bit4(k)).expect("the layer has a flagged placed key")
+            };
+            guids.borrow_mut().set_state(flagged, 2);
+            let pos = guids.borrow().scene(flagged).expect("a SceneObject row").pos;
+
+            host.borrow_mut().object_fade_out(u64::from(flagged), 0.5, true);
+            let h = host.borrow();
+            let fades = h.fade_list();
+            let queue = h.delete_queue();
+            let players = h.player();
+            for _ in 0..10 {
+                let mut render = crate::alpha_anim::RenderFades { guids: &guids, queue: &queue, stream: Some(&*sw), players: &players };
+                fades.borrow_mut().step_all(0.125, &mut render);
+                sw.borrow_mut().run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            }
+            drop(players);
+            drop(queue);
+            drop(fades);
+            drop(h);
+
+            assert_eq!(guids.borrow().state(flagged), Some(0), "the faded key is switched off: asleep");
+            assert_eq!(guids.borrow().scene(flagged).map(|r| r.pos), Some(pos), "with its row and position");
+        }
+
         /// A retail world with the mid-mission player's car (`0x800063D8`), the Speed Boat (`0x80006A22`) and the hero
         /// `"Chris"` spawned by `Pg.Spawn` (each vehicle's seat objects come from its SeatLink loop), the three bound to
         /// the Lua globals `uCar`, `uBoat`, `uHero`.
