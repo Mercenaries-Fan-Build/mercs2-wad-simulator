@@ -4944,6 +4944,8 @@ impl StreamingWorld {
                 }
                 let state = gm.state(k).unwrap_or(0);
                 gm.set_scene(k, mercs2_core::SceneRow { pos: o.pos, quat: o.quat, template: o.parent, state });
+                // The rebuilt row is a fresh placement: a key `Object.Remove` switched off (`0x248AC99`) is on again.
+                self.removed.remove(&k);
                 if dynamic {
                     gm.set_runtime_layer(k, layer);
                 }
@@ -4997,26 +4999,37 @@ impl StreamingWorld {
         self.destroy_request(key, true)
     }
 
-    /// `Object.Remove`'s placed branch (`0x5CDC00` at `0x5CDCED`: `FUN_006CF4A0` then `FUN_004F82A0`, slot `0x245A054` ->
-    /// `0x248ABD0`, which sets bit 3 of the placement row's byte `+0x1A`, `or [eax+0x1a], 8` at `0x248AC95`): the key's
-    /// own rows go at once, with no pass through the delete queue's gate `FUN_004F2980`, whose placed-key test is the
-    /// queue's, not this branch's. The original's scene (`script/object_remove_placed`) shows the name, position and
-    /// liveness gone within a frame and the object back when its layer is loaded again, so the layer's records
-    /// rebuild the rows and the bit is not kept.
+    /// `FUN_004F82A0` (slot `0x245A054` -> `0x248ABD0`), the placed branch of `Object.Remove` (`0x5CDC00` at `0x5CDCED`,
+    /// after `FUN_006CF4A0` true) and of the fade chain's delete (`0x469269`): the key is switched off, not destroyed.
+    /// Its name, its row and its position still answer afterwards (the original's `script/fade_out_placed` and
+    /// `script/object_remove_placed_flagged` scenes), and the layer's records bring it back when the layer loads again.
     ///
-    /// The rows go where the delete queue's consumer runs ([`Self::run_placed_removals`]), after the scripts' pump, as in
-    /// the original, where the object still answers in the frame of the call and is gone one frame later (the scene's
-    /// `kept_alive` 1 at 1.018 s, 0 at 1.034 s).
+    /// The switch goes where the delete queue's consumer runs ([`Self::run_placed_removals`]), after the scripts' pump, as
+    /// in the original, where the object still answers in the frame of the call.
     pub fn remove_placed(&mut self, key: u32) {
         if !self.placed_removals.contains(&key) {
             self.placed_removals.push(key);
         }
     }
 
-    /// The placed keys [`Self::remove_placed`] was given, destroyed now.
+    /// `0x248ABD0` for each key [`Self::remove_placed`] was given, its four parts in the exe's order:
+    /// 1. `0x53AD30(key, 1)` ([`Self::immediate_exit`]): a seat's rider leaves its seat;
+    /// 2. a key with bit 30 clear (`0x248AC01`..`0x248AC74`): the WHAT record's `+0x18` bit 3, found through the lookup
+    ///    `0x1A54030` (a SecuROM VM thunk) and the record read `0x45E3F0` (unread): not ported, logged once;
+    /// 3. `or byte [row+0x1A], 8` (`0x248AC99`, the placement row's removed bit): [`Self::removed`];
+    /// 4. `0x4F6AB0(key)` ([`Self::delete_deactivate`]): not asleep, it goes to state 0 and leaves its population region.
+    ///
+    /// Nothing is destroyed here: the rows stay, as the original keeps them.
     pub fn run_placed_removals(&mut self) -> Result<(), String> {
         for key in std::mem::take(&mut self.placed_removals) {
-            self.destroy_request(key, true)?;
+            self.immediate_exit(key)?;
+            if key & 0x4000_0000 == 0 {
+                self.unported_once("0x00248AC34", || {
+                    format!("0x00248ABD0 part 2 for key 0x{key:08X}: the WHAT record's +0x18 bit 3 (lookup 0x01A54030 is a SecuROM VM thunk; 0x0045E3F0 unread) is not written")
+                });
+            }
+            self.removed.insert(key);
+            self.delete_deactivate(key);
         }
         Ok(())
     }
@@ -5037,8 +5050,8 @@ impl StreamingWorld {
     /// (`0x004F2AC3`):
     /// - a negative key (a template): false (`0x00471D51`);
     /// - a placed key (not 0, bits 30..31 clear, `0x00471D57..0x00471D5F`) calls `0x006B2EC0` ([`Self::placed_nibble`]) and
-    ///   with its answer and `b5` 0 refuses (`0x00471D73..0x00471D7C`); key 0 (`0x6CD880`'s Players relation row of a player
-    ///   with no character answers it) is an error, not ported;
+    ///   with its answer and `b5` 0 refuses (`0x00471D73..0x00471D7C`); key 0 is logged and left out, not an error: its
+    ///   Players relation row (`0x6CD880`, a player with no character) is not read, so the delete of key 0 is not made;
     /// - `[0x00DFBD77]` set (`0x00471D7E`; 0 in both captures and in a single-player game) takes the net-key test
     ///   (`0x006B2E80`, `b4`): not taken;
     /// - the key's own Players container (`0xDF9B90`) row (`0x006CD820` → `0x004F2200` in both captures: `0x6496B0` on
@@ -12853,6 +12866,91 @@ mod terrain_texture_tests {
             assert!(after > next + 2, "the dirty reload re-ran the link loops (next key 0x{after:08X} after 0x{next:08X})");
             let r = guids.borrow().layer(layer).cloned().unwrap();
             assert_eq!((r.status, r.reloading, r.dirty), (2, false, false), "OnLoad cleared bits 1 and 3");
+        }
+
+        /// The vz world with `layer` requested dynamic and applied, for the placed-removal tests.
+        fn vz_world_with_layer(layer: &str) -> (std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>, StreamingWorld, u32) {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            let hash = pandemic_hash_m2(layer);
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, hash, true);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            (guids, sw, hash)
+        }
+
+        /// Round 5 (`0x4F82A0` body `0x248ABD0`): `Object.Remove` of a flagged placed key switches it off and destroys
+        /// nothing. `0x0013CEAF` ("VZ Soldier 0x0013ceaf", flags `0x597`: nibble and bit 4 set) keeps its name, its row
+        /// and its position, is asleep (state 0), and is marked removed (`0x248AC99`, row `+0x1A` bit 3), so the grid
+        /// does not wake it near the hero. The original's scene (`script/fade_out_placed`) shows the name and the
+        /// position answering after the fade.
+        #[test]
+        fn a_flagged_placed_removal_keeps_its_rows_and_stays_asleep() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, _) = vz_world_with_layer("Vz_State_OilJob008_H_Staging");
+            let key = 0x0013_CEAF;
+            let name = pandemic_hash_m2("VZ Soldier 0x0013ceaf");
+            assert_eq!(guids.borrow().key_by_name_hash(name), Some(key), "the soldier's name resolves");
+            assert!(sw.placed_nibble(key) && sw.placed_bit4(key), "flags 0x597: the placed branch switches it off");
+            let pos = guids.borrow().scene(key).expect("a SceneObject row").pos;
+            guids.borrow_mut().set_state(key, 2);
+
+            sw.remove_placed(key);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+
+            let gm = guids.borrow();
+            assert_eq!(gm.key_by_name_hash(name), Some(key), "the name still answers");
+            assert_eq!(gm.scene(key).map(|r| r.pos), Some(pos), "the row keeps its position");
+            assert_eq!(gm.state(key), Some(0), "asleep");
+            drop(gm);
+            assert!(sw.removed.contains(&key), "marked removed: the grid does not wake it");
+        }
+
+        /// The delete of an unflagged placed key is the queue's destroy (`0x4F2A90` → `0x6748C0`): `0x0013CEAE` ("Path
+        /// 0x0013ceae", flags 0) loses its name and its row. The control for the flagged case above.
+        #[test]
+        fn an_unflagged_placed_key_is_destroyed_by_its_delete() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, _) = vz_world_with_layer("Vz_State_OilJob008_H_Staging");
+            let key = 0x0013_CEAE;
+            let name = pandemic_hash_m2("Path 0x0013ceae");
+            assert_eq!(guids.borrow().key_by_name_hash(name), Some(key), "the path's name resolves");
+            assert!(!sw.placed_nibble(key), "flags 0: no placed-branch switch");
+
+            sw.destroy(key).unwrap_or_else(|e| panic!("{e}"));
+
+            assert_eq!(guids.borrow().key_by_name_hash(name), None, "the destroy takes the name");
+            assert!(guids.borrow().scene(key).is_none(), "and the row");
+            assert!(!sw.removed.contains(&key));
+        }
+
+        /// A flagged removed key comes back when its layer loads again: `0x5A2779`'s layer records rebuild its rows
+        /// and the removed mark goes with the rebuild (`load_layer` clears it). Until then it is off.
+        #[test]
+        fn a_removed_placed_key_returns_when_its_layer_loads_again() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let layer_name = "Vz_State_OilJob008_H_Staging";
+            let (guids, mut sw, layer) = vz_world_with_layer(layer_name);
+            let key = 0x0013_CEAF;
+            let name = pandemic_hash_m2("VZ Soldier 0x0013ceaf");
+            sw.remove_placed(key);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.removed.contains(&key), "switched off before the layer goes");
+
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+
+            assert_eq!(guids.borrow().key_by_name_hash(name), Some(key), "the layer's records bring the soldier back");
+            assert!(guids.borrow().scene(key).is_some(), "with a row");
+            assert!(!sw.removed.contains(&key), "the layer's load clears the removed mark");
         }
 
         /// `AddBoundary`'s lookups (`0x2D20000`) of the opening's region `BoundaryIntro` (`0x001369F4`, layer
