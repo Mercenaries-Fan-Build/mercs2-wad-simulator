@@ -64,6 +64,8 @@ enum Ev {
     Queue(u32),
     /// `0x5E0580` on the key (the list's remove, made after a record that is over).
     Remove(u32),
+    /// `0x6CF4E0` on the key (the placed object's removal, from the delete chain).
+    PlacedRemove(u32),
 }
 
 /// The port's side of the host: the events in order, the alpha the render object took, and whether a render object exists.
@@ -84,6 +86,20 @@ impl FadeHost for Host {
     }
     fn queue_delete(&mut self, key: u32) {
         self.events.push(Ev::Queue(key));
+    }
+    /// The vectors' keys are not placed objects: no placed row answers (`0x6B2EC0`, `0x6CF4A0`) and no player row
+    /// (`0x6CD820`, `0x6CD880`), so the delete chain queues the key alone.
+    fn placed_nibble(&mut self, _: u32) -> bool {
+        false
+    }
+    fn placed_bit4(&mut self, _: u32) -> bool {
+        false
+    }
+    fn player(&mut self, _: u32) -> bool {
+        false
+    }
+    fn remove_placed(&mut self, key: u32) {
+        self.events.push(Ev::PlacedRemove(key));
     }
 }
 
