@@ -148,7 +148,7 @@ pub enum RenderNodeClass {
 }
 
 /// A render node (the record's `+0x34`) as the port holds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderNode {
     pub class: RenderNodeClass,
     /// The model hash it was made from.
@@ -163,13 +163,17 @@ pub struct RenderNode {
     /// `+0x1E4`: the model instance the complete made with it (`0x66982A`), 0 when it made none (a tiny node, or
     /// a record whose `+0x30` was already set).
     pub instance: u32,
+    /// `+0x19C`: the node's alpha, which the fade of an object writes (the RtAlphaAnimation record's step `0x469200`
+    /// stores `rem * rate + zero` here, `mercs2_engine::alpha_anim`); the drawn instance alphas take it. The base constructor `0x46E3F0` stores
+    /// 1.0 (`movss [esi+0x19C], xmm0` at `0x46E43C`, xmm0 = `[0xB9B664]` = 1.0).
+    pub alpha: f32,
 }
 
 impl RenderNode {
     /// The node a constructor makes from a model resource whose `+0x18` dword is `resource_flags` (the model's
-    /// `INFO` `+0x1C`): `+0x10` = its low word or 4, `+0x1E4` = 0 ([`Self::flags`]).
+    /// `INFO` `+0x1C`): `+0x10` = its low word or 4, `+0x1E4` = 0 ([`Self::flags`]), `+0x19C` = 1.0 ([`Self::alpha`]).
     pub fn constructed(class: RenderNodeClass, model: u32, resource_flags: u32) -> Self {
-        Self { class, model, flags: resource_flags as u16 | 4, instance: 0 }
+        Self { class, model, flags: resource_flags as u16 | 4, instance: 0, alpha: 1.0 }
     }
 }
 
@@ -1364,6 +1368,16 @@ mod tests {
         gm.remove(0x4004_9388);
         gm.signature_remove(0x4004_9388, 249).unwrap();
         assert_eq!(gm.signature(0x4004_9388), None, "a removed key's fallback finds no template: nothing");
+    }
+
+    /// A node is made at alpha 1 (`+0x19C`, `0x46E43C`), and its alpha is written and read back in place.
+    #[test]
+    fn a_render_node_is_made_opaque_and_its_alpha_is_kept() {
+        let mut gm = GuidMap::new();
+        let n = gm.new_render_node(RenderNode::constructed(RenderNodeClass::Full, 0x0BBA_3066, 0x0890));
+        assert_eq!(gm.render_node(n).unwrap().alpha, 1.0);
+        gm.render_node_mut(n).unwrap().alpha = 0.25;
+        assert_eq!(gm.render_node(n).unwrap().alpha, 0.25);
     }
 
     /// Handles name one instance or node each, never 0, and a removed key drops its record's.
