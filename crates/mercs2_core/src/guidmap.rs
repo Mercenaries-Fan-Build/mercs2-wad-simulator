@@ -490,6 +490,13 @@ impl GuidMap {
         self.runtime_layer.get(&key).copied()
     }
 
+    /// Erase `key`'s RuntimeLayerId row (`0x64A0D0`, which calls `0x621C40`). The layer unload
+    /// runs it for every key the layer placed, before the rule that spares a key is asked, so a spared key loses its
+    /// row too.
+    pub fn clear_runtime_layer(&mut self, key: u32) {
+        self.runtime_layer.remove(&key);
+    }
+
     /// Every key a dynamic layer placed.
     pub fn keys_of_runtime_layer(&self, layer: u32) -> Vec<u32> {
         self.runtime_layer.iter().filter(|(_, &l)| l == layer).map(|(&k, _)| k).collect()
@@ -885,7 +892,7 @@ impl GuidMap {
     /// Mark the layer that `key`'s RuntimeLayerId row names dirty ([`LayerRecord::dirty`]), for a key without bit
     /// `0x40000000`. Two exe paths do this with the same lookup sequence: the SceneObject row's remove listener
     /// `0x671B20` ([`Self::remove`], `0x67580F`, then `0x675814..0x675866`), and `0x248ABD0` part 2 for a switched-off
-    /// placed key (`0x248AC04..0x248AC74`, [`crate::game_world::StreamingWorld::run_placed_removals`]). Part 2 reaches
+    /// placed key (`0x248AC04..0x248AC74`, `StreamingWorld::run_placed_removals` in mercs2_engine). Part 2 reaches
     /// the container through the thunk `0x1A54030`, a SecuROM VM thunk that cannot be read, so reading the container as
     /// RuntimeLayerId is INFERRED from the lookup it feeds (`0x5857E0`, the row lookup, as in `0x671B20`). The mark is
     /// what makes `Pg.ReloadLayer` rebuild the layer: the original's `script/object_remove_placed_reload` scene shows the
