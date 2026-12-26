@@ -4127,6 +4127,9 @@ impl EngineHost for GameScriptHost {
                 }
             }
         };
+        if self.guids.borrow().scene(o).is_none() {
+            println!("[unported] 0x0063D9C0 Object.SetTransformToObject(0x{o:08X}, 0x{t:08X}): the object has no SceneObject row and none is added: no listener hears this write");
+        }
         self.set_transform(object, |p, q| {
             *p = at.0;
             *q = at.1;
@@ -9719,6 +9722,18 @@ mod tests {
         let moved: Option<bool> = sh.eval(r#"return Object.SetTransformToObject(__guid(10), "no_such_node")"#).unwrap();
         assert_eq!(moved, None, "nil");
         assert_eq!(set_transform_frame(&host, 10).0, [1.0, 2.0, 3.0], "unmoved");
+    }
+
+    /// A name whose bytes are not UTF-8 is still a name that was given: it is not found, so the target is 0 and the
+    /// answer is nil, with no error. A guid after it is read at the next index, and the name replaces it.
+    #[test]
+    fn set_transform_to_object_with_a_name_that_is_not_utf8_is_nil() {
+        let (host, sh) = set_transform_host([0.0, 0.0, 0.0, 1.0]);
+        for call in [r#"return Object.SetTransformToObject(__guid(10), "\255")"#, r#"return Object.SetTransformToObject(__guid(10), "\255", __guid(500))"#] {
+            let moved: Option<bool> = sh.eval(call).unwrap();
+            assert_eq!(moved, None, "nil: {call}");
+            assert_eq!(set_transform_frame(&host, 10).0, [1.0, 2.0, 3.0], "unmoved: {call}");
+        }
     }
 
     /// `(g, nil, "hp")`: the hardpoint is never read (argument 2 is no guid and no name), so the target is 0 and the
