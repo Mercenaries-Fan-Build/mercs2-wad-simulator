@@ -1,0 +1,57 @@
+# FUN_005CF6C0 (pc-v10), scenario: the polygon test 0x45EBB0 answers inside. Convention, branches and stubs as 005cf6c0_sphere.yaml.
+function: 0x005cf6c0
+name: fn_005cf6c0_inside
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: row
+    convention: cdecl
+    args: [{name: pool, reg: ecx}, {name: key, reg: eax}]
+    returns: [0, 0, 0x017bda38]
+    at: 0x005857e0
+  - name: rec
+    convention: cdecl
+    args: [{name: q, reg: eax, bytes: 8}]
+    returns: [0x017bda40]
+    at: 0x0045f050
+  - name: kind
+    convention: cdecl
+    args: [{name: r, reg: eax}]
+    returns: [1]
+    at: 0x00441810
+  - name: poly
+    convention: cdecl
+    args: [{name: r, reg: eax}, {name: p, reg: ecx, bytes: 12}]
+    returns: [1]
+    at: 0x0045ebb0
+args:
+  - {name: key, kind: int, reg: ecx, default: 0x00140126, edges: none}
+  - name: region
+    kind: in
+    reg: eax
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 0}
+      - {name: y, offset: 4, kind: f32, default: 0}
+      - {name: z, offset: 8, kind: f32, default: 0}
+  - name: object
+    kind: in
+    reg: esi
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 3}
+      - {name: y, offset: 4, kind: f32, default: 0}
+      - {name: z, offset: 8, kind: f32, default: 4}
+  - name: word
+    kind: global
+    address: 0x017bda38
+    size: 4
+    fields:
+      - {name: r, offset: 0, kind: int, default: 0xF537B67E}
+capture: [eax, calls]
+cases:
+  - {}
+  - {key: 0}
+  - {key: 4294967295}
+  - {object: {x: 300, y: -500, z: -70}}
+  - {word: {r: 0}}
