@@ -4,7 +4,8 @@
 //!
 //! `00469200`: one step of a record. The port's step makes the same calls, in the same order, with the same arguments
 //! (the render object's `set_alpha`, the delete queue, the list's removal), the render object's alpha and the record's
-//! bytes after the step are the exe's. The delete chain (`0x6B2EC0`..`0x6CF4E0`) is not ported: its stubs are not compared.
+//! bytes after the step are the exe's. The delete chain (`0x469269..0x4692DE`) is ported (`alpha_anim.rs`), but these vectors do not compare its stubs
+//! (`0x6B2EC0`..`0x6CF4E0`, `0x471D40`, `0x5CDC00`): their exe-run vectors are open (round 6, F2).
 //! `00596BD0`: the run-out record, its step with dt 0 and its insert into the list.
 //! `005CDD40`: Object.FadeOut. Its three Lua readers are replaced in the image by the spec's code (the spec says so): what
 //! the vectors pin is FadeOut's own code after the reads, its record, its step and its insert.
