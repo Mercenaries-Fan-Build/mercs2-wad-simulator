@@ -2303,9 +2303,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
                             let mut stream = stream.borrow_mut();
                             stream.link_tree_hears(&writes).unwrap_or_else(|e| panic!("[riding] {e}"));
                             match viewer {
-                                Some(v) if !interior_only => stream.step(&mut *scene, &mut world.borrow_mut(), v, &|_| false),
-                                Some(v) => stream.step_headless(v, &|_| false),
-                                None => stream.apply_layer_ops(&|_| false),
+                                Some(v) if !interior_only => stream.step(&mut *scene, &mut world.borrow_mut(), v),
+                                Some(v) => stream.step_headless(v),
+                                None => stream.apply_layer_ops(),
                             }
                             .unwrap_or_else(|e| panic!("[stream] {e}"));
                             if let Some(block) = static_block.take_if(|_| stream.static_block_loaded()) {
@@ -2404,7 +2404,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     let settled = {
                         let ops = {
                             let mut sw = stream.borrow_mut();
-                            sw.step(&mut *ctx.scene, &mut ctx.world.borrow_mut(), viewer, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
+                            sw.step(&mut *ctx.scene, &mut ctx.world.borrow_mut(), viewer).unwrap_or_else(|e| panic!("[stream] {e}"));
                             // The link-tree pass after the grid step, as each frame `FUN_004C9740` runs it
                             // (`0x4C998F`, then `0x4C9A10`): the roots the step's activations posted are solved.
                             sw.link_pass(&mut ctx.world.borrow_mut()).unwrap_or_else(|e| panic!("[riding] {e}"));
@@ -5127,15 +5127,14 @@ impl Mercs2Game {
         // The viewer is the camera's target: the hero on foot, the vehicle when riding (`player.pos`
         // follows the seated vehicle).
         let viewer = self.player.pos.to_array();
-        // A dynamic layer's unload spares the player-controlled entity: the vehicle the hero rides.
         // The vehicles a rider that is not asleep sits in: the seat relations also hold the default riders of parked
-        // vehicles (the spawn worker's `Rider` arm), asleep until their seats wake, which do not move a vehicle.
+        // vehicles (the spawn worker's `Rider` arm), asleep until their seats wake, which do not move a vehicle. A layer
+        // unload spares the hero's vehicle by the exe's rule (`GameWorld::layer_unload_spares`), not here.
         let seated: Vec<u32> = {
             let guids = self.guids.borrow();
             let awake = |rider: u64| u32::try_from(rider).ok().and_then(|r| guids.state(r)).is_some_and(|s| s != 0);
             self.script_host.borrow().seated().into_iter().filter(|(r, _, _)| awake(*r)).filter_map(|(_, v, _)| u32::try_from(v).ok()).collect()
         };
-        let ridden = self.script_host.borrow().hero_seat().and_then(|(vehicle, _)| u32::try_from(vehicle).ok());
         // The script of a level in play asked for a layer of the static block in an earlier step.
         let brought = self.stream.as_ref().is_some_and(|sw| sw.borrow().static_block_loaded());
         if let Some(block) = self.static_block.take_if(|_| brought) {
@@ -5150,7 +5149,7 @@ impl Mercs2Game {
             }
             {
                 let mut w = ctx.world.borrow_mut();
-                sw.step(&mut *ctx.scene, &mut w, viewer, &|k| Some(k) == ridden).unwrap_or_else(|e| panic!("[stream] {e}"));
+                sw.step(&mut *ctx.scene, &mut w, viewer).unwrap_or_else(|e| panic!("[stream] {e}"));
                 // A vehicle somebody sits in moves.
                 for &key in &seated {
                     sw.wake_vehicle(key, &mut w).unwrap_or_else(|e| panic!("[riding] {e}"));
