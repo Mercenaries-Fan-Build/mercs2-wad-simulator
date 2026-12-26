@@ -222,6 +222,9 @@ pub struct GameScriptHost {
     /// (`FUN_00527380`) push their records here; the gameplay bundle's consumer drains it
     /// ([`crate::gameplay::GameplaySystems::attach_delete_queue`]).
     delete_queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>,
+    /// The RtAlphaAnimation list `0x17BFD38`: the run-out of a person who ran or fled (`0x596BD0`, the ambient's Tree) and
+    /// `Object.FadeOut` (`0x5CDD40`) put records here; the frame steps them ([`Self::fade_list`]).
+    fade_list: Rc<RefCell<crate::alpha_anim::FadeList>>,
     /// The kill queue `0x011B51A8` (`FUN_0042BE60`): `Object.Kill` (`0x005CDEC0`) pushes `{guid, 0, 0, 0, 0}`; the gameplay
     /// bundle's kill pass takes the records ([`crate::gameplay::GameplaySystems::attach_kill_queue`]).
     kill_queue: Rc<RefCell<Vec<u32>>>,
@@ -1360,6 +1363,7 @@ impl GameScriptHost {
             weapon_events_full_logged: false,
             weapon_reloads: Vec::new(),
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
+            fade_list: Rc::new(RefCell::new(crate::alpha_anim::FadeList::new())),
             kill_queue: Rc::new(RefCell::new(Vec::new())),
             loadout_fire_reported: RefCell::new(std::collections::BTreeSet::new()),
             burning: std::collections::HashSet::new(),
@@ -1571,6 +1575,12 @@ impl GameScriptHost {
     /// The deferred delete queue `0x016E9778` the loadout bindings write, for the gameplay bundle's consumer to share.
     pub fn delete_queue(&self) -> Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>> {
         self.delete_queue.clone()
+    }
+
+    /// The RtAlphaAnimation list `0x17BFD38` ([`crate::alpha_anim::FadeList`]), shared by the run-out and `Object.FadeOut`
+    /// and stepped by the frame.
+    pub fn fade_list(&self) -> Rc<RefCell<crate::alpha_anim::FadeList>> {
+        self.fade_list.clone()
     }
 
     /// The kill queue `Object.Kill` writes, for the gameplay bundle's kill pass to share.
