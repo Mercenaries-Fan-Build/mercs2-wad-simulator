@@ -2011,8 +2011,9 @@ impl HavokWorld {
 
     /// The simulation's reset of one entity's collision information (vtable `+0x20` `0x92C660(entities, 1, world,
     /// 0)` → `0x8F42F0`): the times of each of its agents invalidated (`0x8F3050` with `0x8F2300` → `0x908C60`,
-    /// [`AgentEntry::invalidate_times`]) and its bounding-volume record made invalid (`0x8EF4F0`). `0x92B650`, which
-    /// drops events of the continuous step, runs for a count other than 1.
+    /// [`AgentEntry::invalidate_times`]) and its bounding-volume record made invalid (`0x8EF4F0`). Its events of the
+    /// continuous step are dropped: for a count of 1 by `0x92B740` (called at `0x92C694`), for any other count by
+    /// `0x92B650`. They have no counterpart: the port keeps none.
     fn reset_collision_information(&mut self, e: usize) {
         for (id, other) in self.narrowphase.body(e).collision_entries.clone() {
             let islands = [self.island_of(e), self.island_of(other)];
@@ -3503,12 +3504,16 @@ mod settype_a_scenes {
     }
 
     fn cube(w: &mut HavokWorld, x: f32) -> usize {
+        cube_filtered(w, x, CUBE_FILTER)
+    }
+
+    fn cube_filtered(w: &mut HavokWorld, x: f32, filter_info: u32) -> usize {
         let mut m = Motion::new([x, 0.95, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
         m.set_mass(100.0);
         m.set_inertia_local([100.0 / 6.0; 3]);
         let mut body = RigidBody::new(m, material(), 0xFFFF_FFFF, 0);
         body.set_deactivator(Deactivator::Spatial, None);
-        let c = w.create_entity(body, RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], [0.5; 3]))), CUBE_FILTER, 3);
+        let c = w.create_entity(body, RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], [0.5; 3]))), filter_info, 3);
         assert!(w.add_entity(c, ACTIVATE, &mut NoListener));
         c
     }
@@ -3610,6 +3615,12 @@ mod settype_a_scenes {
             let mut on_tracks = tracks.clone();
             on_tracks.sort_unstable();
             assert_eq!(on_tracks, named, "every collision entry is on exactly one track");
+        }
+
+        /// The lock, the count and the queue at rest.
+        fn nothing_queued(&self) {
+            let w = &self.w;
+            assert_eq!((w.lock_count, w.pending_count, w.operations_held, w.operations.len()), (0, 0, false, 0));
         }
 
         fn set(&mut self, e: usize, t: u8) -> MotionTypeChange {
@@ -3719,6 +3730,93 @@ mod settype_a_scenes {
         assert_eq!(s.island(s.a), s.w.fixed_island);
         assert_eq!(s.w.entities.bodies[s.a].references, refs);
         s.check();
+    }
+
+    /// A mover lying on the floor at x = −2 with a cube over it, and a second cube over x = +2: the scene, the mover,
+    /// the cube at the old place and the cube at the new one. The mover has its agent with the first alone.
+    fn move_scene() -> (Scene, usize, usize, usize) {
+        let mut s = scene_at(false, 1.02);
+        let mover = cube(&mut s.w, -2.5);
+        let over = |w: &mut HavokWorld, x: f32| {
+            // No system group, so it meets the mover (the scene's cubes share one, which the filter rejects).
+            let c = cube_filtered(w, x, CUBE_FILTER & 0xFFFF);
+            w.motion_mut(c).set_position_and_rotation([x, 1.9, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+            w.entity_moved(c, &mut NoListener);
+            c
+        };
+        let old = over(&mut s.w, -2.5);
+        let new = over(&mut s.w, 2.5);
+        let met = (s.w.narrowphase.find_entry(mover, old).is_some(), s.w.narrowphase.find_entry(mover, new).is_some());
+        assert_eq!(met, (true, false), "the mover meets the cube at its place alone");
+        (s, mover, old, new)
+    }
+
+    const NEW_PLACE: Vec4 = [2.5, 0.95, 0.0, 0.0];
+    const UNTURNED: Vec4 = [0.0, 0.0, 0.0, 1.0];
+
+    /// setPositionAndRotation under the world lock is queued (operation 0x17) with a reference and does nothing until
+    /// the unlock, which moves the body, its box and its pairs.
+    #[test]
+    fn a_transform_set_under_the_lock_is_queued() {
+        let (mut s, mover, old, new) = move_scene();
+        let refs = s.w.entities.bodies[mover].references;
+        let before = s.w.motion(mover).transform();
+        s.w.lock_count = 1;
+        s.w.set_entity_position_and_rotation(mover, NEW_PLACE, UNTURNED, &mut NoListener);
+        assert_eq!(s.w.operations, vec![Operation::SetPositionAndRotation { entity: mover, position: NEW_PLACE, rotation: UNTURNED }]);
+        assert_eq!((s.w.pending_count, s.w.entities.bodies[mover].references), (1, refs + 1));
+        assert_eq!(s.w.motion(mover).transform(), before, "nothing moves under the lock");
+        assert!(s.w.narrowphase.find_entry(mover, old).is_some() && s.w.narrowphase.find_entry(mover, new).is_none());
+        s.w.unlock(&mut NoListener);
+        assert_eq!(s.w.motion(mover).transform().0.to_array(), [2.5, 0.95, 0.0]);
+        assert!(s.w.narrowphase.find_entry(mover, new).is_some(), "it is met at the new place");
+        assert!(s.w.narrowphase.find_entry(mover, old).is_none(), "and not at the old one");
+        assert_eq!(s.w.entities.bodies[mover].references, refs);
+        s.nothing_queued();
+    }
+
+    /// The update after a place was written is queued under the lock (operation 0x15): the box and the pairs stay
+    /// until the unlock.
+    #[test]
+    fn a_moved_bodys_update_under_the_lock_is_queued() {
+        let (mut s, mover, old, new) = move_scene();
+        let refs = s.w.entities.bodies[mover].references;
+        s.w.lock_count = 1;
+        s.w.motion_mut(mover).set_position_and_rotation(NEW_PLACE, UNTURNED);
+        s.w.entity_moved(mover, &mut NoListener);
+        assert_eq!(s.w.operations, vec![Operation::EntityMoved { entity: mover }]);
+        assert_eq!((s.w.pending_count, s.w.entities.bodies[mover].references), (1, refs + 1));
+        assert!(s.w.narrowphase.find_entry(mover, old).is_some() && s.w.narrowphase.find_entry(mover, new).is_none());
+        s.w.unlock(&mut NoListener);
+        assert!(s.w.narrowphase.find_entry(mover, new).is_some() && s.w.narrowphase.find_entry(mover, old).is_none());
+        assert_eq!(s.w.entities.bodies[mover].references, refs);
+        s.nothing_queued();
+    }
+
+    /// A body taken out of the world while its move is pending, before the move in the queue or after it: the queue
+    /// runs through, the place is written, and each reference comes back (the world's own goes with the removal).
+    #[test]
+    fn a_body_removed_with_a_move_pending() {
+        for removal_first in [true, false] {
+            let (mut s, mover, _, new) = move_scene();
+            let refs = s.w.entities.bodies[mover].references;
+            s.w.lock_count = 1;
+            if removal_first {
+                assert!(!s.w.remove_entity(mover, &mut NoListener));
+            }
+            s.w.set_entity_position_and_rotation(mover, NEW_PLACE, UNTURNED, &mut NoListener);
+            s.w.entity_moved(mover, &mut NoListener);
+            if !removal_first {
+                assert!(!s.w.remove_entity(mover, &mut NoListener));
+            }
+            assert_eq!(s.w.entities.bodies[mover].references, refs + 3, "removal first: {removal_first}");
+            s.w.unlock(&mut NoListener);
+            let body = &s.w.entities.bodies[mover];
+            assert_eq!((body.in_world, body.references), (false, refs - 1), "removal first: {removal_first}");
+            assert_eq!(s.w.motion(mover).transform().0.to_array(), [2.5, 0.95, 0.0]);
+            assert!(s.w.narrowphase.find_entry(mover, new).is_none());
+            s.nothing_queued();
+        }
     }
 
     /// A fixed body without a shape (a prop's part with no geometry) made keyframed, without activation, and fixed
