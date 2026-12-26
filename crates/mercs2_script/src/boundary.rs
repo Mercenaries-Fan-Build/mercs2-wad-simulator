@@ -20,7 +20,9 @@
 //! Not in this module (logged as unported where the feed reaches them, never evaluated):
 //! - the bStop subject predicate (`0x5EDEC0`, a SecuROM VM stub; reached only with bStop set);
 //! - the mode-0 path after a containment (`0x02475570`'s obfuscated branch, SecuROM code);
-//! - the sphere and circle shapes (modes 1 and 2): their radius comes from a number argument this port never gets.
+//! - the sphere and circle shapes (modes 1 and 2) of the test: their radius is the SphereRegion / CircleRegion pool row
+//!   (`0x5857E0`), which [`region_holds`] reads for `Object.InsideBoundary` (`0x005CF790`) and `Object.OutsideBoundary`
+//!   (`0x005CF880`, [`inside_query`]); the test's modes 1 and 2 are not ported.
 
 use mercs2_formats::lineregion::LineShape;
 
@@ -82,6 +84,11 @@ pub trait BoundaryWorld {
     fn line_region_row(&self, region: u64) -> Option<u32> {
         unported_once("line", region, "0x017BDC68 the line-region pool row lookup (0x5857E0)");
         None
+    }
+    /// The class lookup `0x45F050` (tag `0x6310807F`) of a line-region row's word, the `lineregion` asset's name hash:
+    /// the loaded asset's shape. [`region_holds`] and [`region_shape_choice`] ask with the row's word.
+    fn line_region_asset(&self, word: u32) -> Option<LineShape> {
+        self.region_shape(u64::from(word))
     }
 }
 
@@ -160,11 +167,44 @@ pub fn region_shape_choice(world: &dyn BoundaryWorld, region: u64) -> Option<Reg
         return Some(RegionShapeChoice { mode: 2, word_28: (r * r).to_bits() });
     }
     let word = world.line_region_row(region)?;
-    let mode = match world.region_shape(u64::from(word)) {
+    let mode = match world.line_region_asset(word) {
         Some(shape) if shape.kind_ok() => 3,
         _ => 0,
     };
     Some(RegionShapeChoice { mode, word_28: word })
+}
+
+/// `FUN_005CF6C0` (`ecx` the region's key, `eax` its position, `esi` the object's position; `al` the answer): whether the
+/// object is in the region. The squared distance `d2 = dx*dx + dy*dy + dz*dz` is f32 over all three axes, Y included
+/// (`0x5CF6D5..0x5CF6F8`, `d` = region minus object). A sphere row of the key (pool `0x17BDA38`, `0x5857E0`), else a circle
+/// row (`0x17BDC18`), is final: inside when `r * r > d2` (`0x5CF71D..0x5CF722`; the unordered compare of a NaN is outside),
+/// and the polygon is not tried. With neither, the line-region row (`0x17BDC68`) gives the record's word, the class lookup
+/// `0x45F050` its asset, `0x441810` must accept its kind (2 or 4), and the polygon test `0x45EBB0` decides on the object's
+/// position. No row, no asset or an unaccepted kind is outside.
+pub fn region_holds(world: &dyn BoundaryWorld, region: u64, region_pos: [f32; 3], object_pos: [f32; 3]) -> bool {
+    let d = [region_pos[0] - object_pos[0], region_pos[1] - object_pos[1], region_pos[2] - object_pos[2]];
+    let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if let Some(r) = world.sphere_radius(region).or_else(|| world.circle_radius(region)) {
+        return r * r > d2;
+    }
+    let Some(word) = world.line_region_row(region) else { return false };
+    let Some(shape) = world.line_region_asset(word) else { return false };
+    lineregion_contains(&shape, object_pos).unwrap_or(false)
+}
+
+/// `Object.InsideBoundary` (`0x005CF790`) and `Object.OutsideBoundary` (`0x005CF880`) for the object (their first
+/// argument) and the region (their second). The exe reads the region's position (GetTransform `0x665AF0`) first, then the
+/// object's; a missing row on either answers nil (the push-nil `0x4B2A50`, `0x5CF847`). Otherwise the answer is [`region_holds`].
+///
+/// INFERRED: the two any-character sentinels are answered nil without a read. They are not objects and have no row, so
+/// their GetTransform finds none; that the exe's transform read answers 0 for them was not checked on the exe.
+pub fn inside_query(world: &dyn BoundaryWorld, object: u64, region: u64) -> Option<bool> {
+    if [object, region].into_iter().any(|g| g == SENTINEL_ANY || g == SENTINEL_ANY_ALT) {
+        return None;
+    }
+    let region_pos = world.transform(region)?;
+    let object_pos = world.transform(object)?;
+    Some(region_holds(world, region, region_pos, object_pos))
 }
 
 /// The action byte the parse stores (`0x5F3A40` at `0x5F3AFA`): `a` for an action starting with `a`, else the
@@ -394,5 +434,171 @@ mod tests {
         assert_eq!(action_code("alive"), b'a');
         // The exe compares the first byte with lowercase `a` only (`cmp byte [eax], 0x61`), so `Alive` is `tolower('l')`.
         assert_eq!(action_code("Alive"), b'l');
+    }
+
+    /// A [`BoundaryWorld`] with explicit rows: the transforms, the sphere and circle radii, the line-region words and
+    /// the loaded assets by word.
+    #[derive(Default)]
+    struct Rows {
+        at: std::collections::HashMap<u64, [f32; 3]>,
+        spheres: std::collections::HashMap<u64, f32>,
+        circles: std::collections::HashMap<u64, f32>,
+        line_rows: std::collections::HashMap<u64, u32>,
+        assets: std::collections::HashMap<u32, LineShape>,
+    }
+
+    impl BoundaryWorld for Rows {
+        fn transform(&self, guid: u64) -> Option<[f32; 3]> {
+            self.at.get(&guid).copied()
+        }
+        fn roster_slot(&self, _slot: u32) -> Option<RosterSlot> {
+            None
+        }
+        fn region_shape(&self, region: u64) -> Option<LineShape> {
+            self.line_rows.get(&region).and_then(|w| self.assets.get(w)).cloned()
+        }
+        fn sphere_radius(&self, region: u64) -> Option<f32> {
+            self.spheres.get(&region).copied()
+        }
+        fn circle_radius(&self, region: u64) -> Option<f32> {
+            self.circles.get(&region).copied()
+        }
+        fn line_region_row(&self, region: u64) -> Option<u32> {
+            self.line_rows.get(&region).copied()
+        }
+        fn line_region_asset(&self, word: u32) -> Option<LineShape> {
+            self.assets.get(&word).cloned()
+        }
+    }
+
+    const REGION: u64 = 0x4000_0100;
+    const OBJECT: u64 = 0x4000_0200;
+    const WORD: u32 = 0xF537_B67E;
+
+    /// A world with the region at the origin (when `region` is set) and the object at `object`.
+    fn placed(region: bool, object: [f32; 3]) -> Rows {
+        let mut w = Rows::default();
+        if region {
+            w.at.insert(REGION, [0.0; 3]);
+        }
+        w.at.insert(OBJECT, object);
+        w
+    }
+
+    /// The polygon of [`square`] under the line-region word [`WORD`], as a region row.
+    fn with_polygon(mut w: Rows) -> Rows {
+        w.line_rows.insert(REGION, WORD);
+        w.assets.insert(WORD, square());
+        w
+    }
+
+    #[test]
+    fn a_sphere_row_is_inside_within_its_radius() {
+        let mut w = placed(true, [3.0, 0.0, 4.0]);
+        w.spheres.insert(REGION, 10.0);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(true), "d2 = 25 < 100");
+    }
+
+    #[test]
+    fn a_sphere_row_is_outside_on_its_edge() {
+        let mut w = placed(true, [10.0, 0.0, 0.0]);
+        w.spheres.insert(REGION, 10.0);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false), "d2 = 100 = r*r is not inside");
+    }
+
+    #[test]
+    fn a_sphere_row_counts_y() {
+        let mut w = placed(true, [0.0, 9.0, 0.0]);
+        w.spheres.insert(REGION, 10.0);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(true), "9 up is inside 10");
+        w.at.insert(OBJECT, [0.0, 11.0, 0.0]);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false), "11 up is outside 10: Y enters d2");
+    }
+
+    #[test]
+    fn a_nan_sphere_radius_is_outside() {
+        let mut w = placed(true, [0.0, 0.0, 0.0]);
+        w.spheres.insert(REGION, f32::NAN);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false), "an unordered compare is outside");
+    }
+
+    #[test]
+    fn a_failing_sphere_row_does_not_fall_to_the_polygon() {
+        // The object is inside the polygon but outside the sphere: the sphere row is final.
+        let mut w = with_polygon(placed(true, [105.0, 0.0, -45.0]));
+        w.spheres.insert(REGION, 1.0);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false));
+    }
+
+    #[test]
+    fn a_circle_row_is_tested_as_a_sphere() {
+        let mut w = placed(true, [3.0, 0.0, 4.0]);
+        w.circles.insert(REGION, 10.0);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(true));
+        w.at.insert(OBJECT, [30.0, 0.0, 0.0]);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false));
+    }
+
+    #[test]
+    fn a_line_row_is_the_polygon_of_its_asset() {
+        let mut w = with_polygon(placed(true, [105.0, 0.0, -45.0]));
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(true), "inside the square");
+        w.at.insert(OBJECT, [99.0, 0.0, -45.0]);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false), "outside the square");
+    }
+
+    #[test]
+    fn a_line_row_ignores_y() {
+        let mut w = with_polygon(placed(true, [105.0, 500.0, -45.0]));
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(true));
+        w.at.insert(OBJECT, [105.0, -500.0, -45.0]);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(true));
+    }
+
+    #[test]
+    fn a_line_row_of_another_kind_is_outside() {
+        let mut w = placed(true, [105.0, 0.0, -45.0]);
+        w.line_rows.insert(REGION, WORD);
+        w.assets.insert(WORD, LineShape { kind: 3, ..square() });
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false));
+    }
+
+    #[test]
+    fn a_line_row_without_its_asset_is_outside() {
+        let mut w = placed(true, [105.0, 0.0, -45.0]);
+        w.line_rows.insert(REGION, WORD);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false));
+    }
+
+    #[test]
+    fn a_region_with_no_row_is_outside() {
+        let w = placed(true, [105.0, 0.0, -45.0]);
+        assert_eq!(inside_query(&w, OBJECT, REGION), Some(false));
+    }
+
+    #[test]
+    fn a_region_without_a_transform_answers_none() {
+        let mut w = placed(false, [3.0, 0.0, 4.0]);
+        w.spheres.insert(REGION, 10.0);
+        assert_eq!(inside_query(&w, OBJECT, REGION), None);
+    }
+
+    #[test]
+    fn an_object_without_a_transform_answers_none() {
+        let mut w = placed(true, [3.0, 0.0, 4.0]);
+        w.spheres.insert(REGION, 10.0);
+        w.at.remove(&OBJECT);
+        assert_eq!(inside_query(&w, OBJECT, REGION), None);
+    }
+
+    #[test]
+    fn the_any_character_sentinels_answer_none() {
+        let mut w = placed(true, [3.0, 0.0, 4.0]);
+        w.spheres.insert(REGION, 10.0);
+        w.at.insert(SENTINEL_ANY, [3.0, 0.0, 4.0]);
+        w.at.insert(SENTINEL_ANY_ALT, [3.0, 0.0, 4.0]);
+        assert_eq!(inside_query(&w, SENTINEL_ANY, REGION), None, "any-character object");
+        assert_eq!(inside_query(&w, SENTINEL_ANY_ALT, REGION), None, "second any-character object");
+        assert_eq!(inside_query(&w, OBJECT, SENTINEL_ANY), None, "any-character region");
     }
 }
