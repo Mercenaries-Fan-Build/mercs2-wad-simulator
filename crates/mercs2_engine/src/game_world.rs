@@ -10730,6 +10730,7 @@ mod entity_light_tests {
             low_res_mesh: None,
             scrub: None,
             is_static: false,
+            flags: 0,
             model: None,
             node: NodeSource::Light(point_light(), LightScales::default()),
             archetype: crate::spawn::Archetype::Prop,
@@ -11360,6 +11361,35 @@ mod stream_collision_tests {
                 own.len(),
                 by_template.len()
             );
+        }
+
+        /// The placed catalog's flags are the Transform flags' bits 0..4 of each placed entity of the retail `layers_static`
+        /// block ([`PlacedObject::flags`], `FUN_0063D7C0`'s row meaning): bits 0..3 the `+0x1A` high nibble, bit 4 the
+        /// `+0x1B` bit 0. The counts are printed for the handover.
+        #[test]
+        fn a_placed_entitys_flags_are_its_transform_flags_bits_0_to_4() {
+            use crate::worldutil::{PlacedCatalog, TemplateRecords};
+            let ls = crate::worldutil::schema_wire_tests::retail::retail_layers_static();
+            let path = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
+            let templates = TemplateRecords::load(&mut crate::asset::AssetSource::discover(wad::path(&path), &[]).unwrap_or_else(|e| panic!("{e}")))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let mut catalog = PlacedCatalog::default();
+            catalog.add_block(&ls, &templates).unwrap_or_else(|e| panic!("{e}"));
+            let raw: std::collections::HashMap<u32, u16> = mercs2_formats::placement::placed_entities(&ls)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .into_iter()
+                .map(|e| (e.key, e.flags))
+                .collect();
+            let (mut nibble, mut bit4, mut total) = (0usize, 0usize, 0usize);
+            for o in catalog.iter() {
+                let want = (raw[&o.key] & 0x1F) as u8;
+                assert_eq!(o.flags, want, "0x{:08X}: the catalog's flags are its Transform flags' bits 0..4", o.key);
+                total += 1;
+                nibble += usize::from(o.flags & 0xF != 0);
+                bit4 += usize::from(o.flags & 0x10 != 0);
+            }
+            eprintln!("[flags] layers_static: {total} placed entities, {nibble} with flags & 0xF != 0, {bit4} with bit 4 set");
+            assert!(total > 0, "layers_static places entities");
         }
 
         /// A Carbine spawned in range wakes inside the call with its PhysicalLink child (`0x8000844E`); both
