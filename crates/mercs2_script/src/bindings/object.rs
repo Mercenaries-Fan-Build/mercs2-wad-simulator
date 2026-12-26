@@ -663,6 +663,9 @@ mod fn_vectors_sys3_move {
                 continue;
             };
 
+            // Once the object reads, the exe asks for a hardpoint or takes the target's transform: one of the two is always called.
+            assert!(calls.iter().any(|c| c.stub == "hardpoint" || c.stub == "get_transform"), "case {}: no transform call", c.index);
+
             // 0x648D80 is handed the target's name hash exactly when the port has a target name.
             let names = calls_to(&calls, "name_lookup");
             match &port.target_name {
@@ -719,5 +722,11 @@ mod fn_vectors_sys3_move {
     #[test]
     fn fn_005cd1f0_no_argument() {
         check(&load(include_str!("../../tests/fn_vectors/005cd1f0_n0.vec")));
+    }
+
+    /// The edges of the readers: an empty name does not advance the index, a light guid 0 is an object.
+    #[test]
+    fn fn_005cd1f0_edges() {
+        check(&load(include_str!("../../tests/fn_vectors/005cd1f0_edges.vec")));
     }
 }
