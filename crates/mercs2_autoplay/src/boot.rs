@@ -149,8 +149,8 @@ pub fn boot_new_game(vz_wad: &Path, hero: Hero, trace_out: &Path) -> Result<Sess
         let viewer = host.borrow().hero_position();
         let mut stream = stream.borrow_mut();
         match viewer {
-            Some(v) => stream.step_headless(v, &|_| false),
-            None => stream.apply_layer_ops(&|_| false),
+            Some(v) => stream.step_headless(v),
+            None => stream.apply_layer_ops(),
         }
         .unwrap_or_else(|e| panic!("[stream] {e}"));
         stream.settled()
