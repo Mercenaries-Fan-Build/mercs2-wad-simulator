@@ -2210,6 +2210,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), Some(ctx.world.clone()), self.runtime.havok_game.system_groups(), ctx.scope);
         let stream = Rc::new(RefCell::new(stream));
         self.script_host.borrow_mut().attach_stream(stream.clone());
+        self.script_host.borrow_mut().attach_class_lists(self.runtime.havok_game.links.class_lists());
         stream.borrow_mut().attach_script_refs(self.script.script_refs_handle());
         self.runtime.gameplay.attach_stream(stream.clone());
         if !interior_only {
