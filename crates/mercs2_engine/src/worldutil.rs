@@ -1472,10 +1472,11 @@ impl PlacedCatalog {
         self.objects.get(&key)
     }
 
-    /// The mask `[0x245FAD4]` that `0x408A08` ANDs with the row's `+0x1B` (`0x408A14`): 0x3F in the mid-mission, flying-winch
-    /// and jacket captures, 0 in the new-game and clean-load captures. The port holds 0x3F, the mid-mission value. The
-    /// code that packs the row's `+0x1B` byte masks it with the same constant: `0x703BE9 and ecx,0x3f` (bytes `83 e1 3f`,
-    /// in `0x703BD0`). The mask's own store is not found in the exe, so the value is accepted on that evidence.
+    /// The global `[0x245FAD4]` that `0x4089F0` reads (its body `0x408A08..0x408A33` ANDs it with the row's `+0x1B` at
+    /// `0x408A14`): 0x3F in three of the five captures (flying-winch, mid-mission and jacket), 0 in the other two
+    /// (new-game and clean-load). The port holds 0x3F, the mid-mission value; its store is not found in the exe. The
+    /// code that packs the row's `+0x1B` byte masks it with `0x703BE9 and ecx,0x3f` (bytes `83 e1 3f`, in `0x703BD0`):
+    /// that is a different mask with the same value, and it is the cite for 0x3F only, not for the global `0x4089F0` reads.
     pub const ROW_1B_MASK: u8 = 0x3F;
 
     /// `0x006B2EC0` on a key: the placement's flags bits 0..3 are not 0, the row's `+0x1A` high nibble that `0x703BD0`
