@@ -5014,24 +5014,29 @@ impl StreamingWorld {
 
     /// `0x248ABD0` for each key [`Self::remove_placed`] was given, its four parts in the exe's order:
     /// 1. `0x53AD30(key, 1)` ([`Self::immediate_exit`]): a seat's rider leaves its seat;
-    /// 2. a key with bit 30 clear (`0x248AC01`..`0x248AC74`): the WHAT record's `+0x18` bit 3, found through the lookup
-    ///    `0x1A54030` (a SecuROM VM thunk) and the record read `0x45E3F0` (unread): not ported, logged once;
+    /// 2. a key with bit 30 clear (`0x248AC04`..`0x248AC74`): the layer its RuntimeLayerId row names is marked dirty
+    ///    ([`GuidMap::mark_layer_dirty_of`]), so `Pg.ReloadLayer` rebuilds it and the key comes back (the container is
+    ///    read as RuntimeLayerId, INFERRED: the thunk `0x1A54030` is a SecuROM VM thunk; its layer-record lookup
+    ///    `0x45E3F0` is the one `0x671B20` uses);
     /// 3. `or byte [row+0x1A], 8` (`0x248AC99`, the placement row's removed bit): [`Self::removed`];
     /// 4. `0x4F6AB0(key)` ([`Self::delete_deactivate`]): not asleep, it goes to state 0 and leaves its population region.
     ///
-    /// Nothing is destroyed here: the rows stay, as the original keeps them.
+    /// Nothing is destroyed here: the rows stay, as the original keeps them. An error from part 1 does not drop the
+    /// keys after it: each key runs all four parts, and the first error is returned once the list is done.
     pub fn run_placed_removals(&mut self) -> Result<(), String> {
+        let mut first_err = None;
         for key in std::mem::take(&mut self.placed_removals) {
-            self.immediate_exit(key)?;
-            if key & 0x4000_0000 == 0 {
-                self.unported_once("0x00248AC34", || {
-                    format!("0x00248ABD0 part 2 for key 0x{key:08X}: the WHAT record's +0x18 bit 3 (lookup 0x01A54030 is a SecuROM VM thunk; 0x0045E3F0 unread) is not written")
-                });
+            if let Err(e) = self.immediate_exit(key) {
+                first_err.get_or_insert(e);
             }
+            self.guids.borrow_mut().mark_layer_dirty_of(key);
             self.removed.insert(key);
             self.delete_deactivate(key);
         }
-        Ok(())
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// `FUN_004F2A90({key, 0, b5, 0, 0})`: [`Self::destroy`] with the request's `+5` as given (the SeatLink loop's
@@ -12951,6 +12956,65 @@ mod terrain_texture_tests {
             assert_eq!(guids.borrow().key_by_name_hash(name), Some(key), "the layer's records bring the soldier back");
             assert!(guids.borrow().scene(key).is_some(), "with a row");
             assert!(!sw.removed.contains(&key), "the layer's load clears the removed mark");
+        }
+
+        /// Round 6 (`0x248ABD0` part 2, `0x248AC04..0x248AC74`): a placed key with bit 30 clear marks its layer dirty, so
+        /// `Pg.ReloadLayer` (`mrxlayermanager.lua:229`) rebuilds the layer and brings the switched-off object back. The
+        /// original's `object_remove_placed_reload` scene shows him back after the reload (his position changes from the
+        /// reload on; the control `object_remove_placed_noreload` does not move him). Without the dirty mark the reload of
+        /// the clean layer is skipped (`RELOAD_SKIPS_CLEAN_LAYERS`) and the mark stays.
+        #[test]
+        fn a_removed_placed_key_comes_back_when_its_layer_reloads() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let layer_name = "Vz_State_OilJob008_H_Staging";
+            let (guids, mut sw, layer) = vz_world_with_layer(layer_name);
+            let key = 0x0013_CEAF;
+            let name = pandemic_hash_m2("VZ Soldier 0x0013ceaf");
+            let pos = guids.borrow().scene(key).expect("a SceneObject row").pos;
+            sw.remove_placed(key);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.removed.contains(&key), "switched off");
+            assert!(guids.borrow().layer(layer).is_some_and(|r| r.dirty), "0x248AC04..0x248AC74 marks the key's layer dirty");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false), "Pg.ReloadLayer is accepted");
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+
+            let gm = guids.borrow();
+            assert_eq!(gm.key_by_name_hash(name), Some(key), "the reload brings the name back");
+            assert_eq!(gm.scene(key).map(|r| r.pos), Some(pos), "with its row and its position");
+            drop(gm);
+            assert!(!sw.removed.contains(&key), "the reload's rebuild clears the removed mark: the grid may wake it");
+        }
+
+        /// Round 6 (F2, second half): a placed key through the delete queue's consumer (`consume_deletes`, `0x4F2BB0`). The
+        /// flagged `0x0013CEAF` has its nibble and `b5` 0, so `0x471D40` refuses its delete and its name and row stay. The
+        /// unflagged `0x0013CEAE` has no nibble, so its delete destroys its name and row. The exe-run vectors of `0x471D40`
+        /// are open (listed in the handover).
+        #[test]
+        fn a_placed_key_through_the_delete_consumer_is_refused_when_flagged_and_destroyed_when_not() {
+            use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, sw, _) = vz_world_with_layer("Vz_State_OilJob008_H_Staging");
+            let flagged = 0x0013_CEAF;
+            let plain = 0x0013_CEAE;
+            let flagged_name = pandemic_hash_m2("VZ Soldier 0x0013ceaf");
+            let plain_name = pandemic_hash_m2("Path 0x0013ceae");
+            let stream = std::rc::Rc::new(std::cell::RefCell::new(sw));
+            let queue = std::rc::Rc::new(std::cell::RefCell::new(DeleteQueue::default()));
+            let audio = std::rc::Rc::new(std::cell::RefCell::new(crate::audio::AudioEngine::default()));
+            let mut gp = crate::gameplay::GameplaySystems::new(audio, guids.clone());
+            gp.attach_delete_queue(queue.clone());
+            gp.attach_stream(stream.clone());
+            queue.borrow_mut().push(DeleteRecord { guid: flagged, bytes: [0; 4] });
+            queue.borrow_mut().push(DeleteRecord { guid: plain, bytes: [0; 4] });
+            let player = mercs2_player::PlayerWorld::default();
+            gp.consume_deletes(&mut mercs2_core::World::new(), &player, &mut |_| Ok(())).unwrap_or_else(|e| panic!("{e}"));
+
+            let gm = guids.borrow();
+            assert_eq!(gm.key_by_name_hash(flagged_name), Some(flagged), "refused: the flagged key keeps its name");
+            assert!(gm.scene(flagged).is_some(), "and its row");
+            assert_eq!(gm.key_by_name_hash(plain_name), None, "destroyed: the unflagged key loses its name");
+            assert!(gm.scene(plain).is_none(), "and its row");
         }
 
         /// `AddBoundary`'s lookups (`0x2D20000`) of the opening's region `BoundaryIntro` (`0x001369F4`, layer
