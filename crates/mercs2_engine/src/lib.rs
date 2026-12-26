@@ -87,6 +87,7 @@ pub mod riding;
 pub mod exit_spot;
 pub mod link_tree;
 pub mod light_animation;
+pub mod alpha_anim;
 /// The engine's rounds host (`RoundHost` / `SceneHost` / `KillHost`) over the GuidMap, the delete queue and the
 /// weapon templates.
 pub mod round_host;
