@@ -9952,7 +9952,7 @@ mod tests {
                     gm.request_layer(mercs2_core::LayerOp::Load, l, false);
                 }
             }
-            sw.borrow_mut().apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.borrow_mut().apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
         }
 
         /// Round 5 (`0x5CDC00` at `0x5CDCED`): `Object.Remove` of a placed key whose nibble (`0x6B2EC0`) is set and whose
@@ -10041,7 +10041,7 @@ mod tests {
             let set_guid = |sh: &ScriptHost, name: &str, g: u64| sh.lua().globals().set(name, mercs2_script::Guid(g)).unwrap_or_else(|e| panic!("{e}"));
             let (sw, _) = retail_world(&host);
             let at = [100.0f32, 0.0, 100.0];
-            sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
             let spawn = |what: &str, x: f32| -> u32 {
                 let g: mercs2_script::Guid = sh.eval(&format!("return Pg.Spawn({what}, {x}, {}, {})", at[1], at[2])).unwrap_or_else(|e| panic!("{what}: {e}"));
                 u32::try_from(g.raw()).unwrap_or_else(|_| panic!("{what}: no entity key"))
@@ -10258,8 +10258,8 @@ mod tests {
                 let viewer = host.borrow().hero_position();
                 let mut sw = sw.borrow_mut();
                 match viewer {
-                    Some(v) => sw.step_headless(v, &|_| false),
-                    None => sw.apply_layer_ops(&|_| false),
+                    Some(v) => sw.step_headless(v),
+                    None => sw.apply_layer_ops(),
                 }
                 .unwrap_or_else(|e| panic!("[stream] {e}"));
                 sw.settled()
@@ -10571,8 +10571,8 @@ mod tests {
             publish_gameplay_pose(host, rt, camera, dt);
             let viewer = host.borrow().hero_position();
             match viewer {
-                Some(v) => sw.borrow_mut().step_headless(v, &|_| false),
-                None => sw.borrow_mut().apply_layer_ops(&|_| false),
+                Some(v) => sw.borrow_mut().step_headless(v),
+                None => sw.borrow_mut().apply_layer_ops(),
             }
             .unwrap_or_else(|e| panic!("[stream] {e}"));
             sw.borrow_mut().physics_headless().unwrap_or_else(|e| panic!("[stream] {e}"));
@@ -11843,7 +11843,7 @@ end
                 pandemic_hash_m2("Vz_State_VzaCon001"),
                 true,
             );
-            sw.borrow_mut().apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.borrow_mut().apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
 
             // The binding — not the index — must answer. This is the path `vzacon001.lua` actually takes.
             let guid = host.borrow_mut().guid_by_name("VzaCon001_StartingBoat");
@@ -11887,7 +11887,7 @@ end
             assert!(sh.eval::<bool>("return _woke == nil").unwrap(), "the boat is asleep: the gate waits");
             // The hibernation grid wakes it with a viewer at the boat; the next poll fires the gate.
             for _ in 0..16 {
-                sw.borrow_mut().step_headless([x, y, z], &|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.borrow_mut().step_headless([x, y, z]).unwrap_or_else(|e| panic!("{e}"));
             }
             assert_eq!(host.borrow().guids().borrow().state(0x000B_378F), Some(2), "the boat activated");
             pump_resident(&sh, &host, 0.1);
@@ -11942,7 +11942,7 @@ end
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
             let (sw, _) = retail_world(&host);
             let at = [100.0f32, 0.0, 100.0];
-            sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
             let sh = resident_script_host(host.clone()).expect("the resident script host starts");
             let (plain, plain_name) = named_template_with_hc_flags(false, model_ships);
             let name = format!("{plain_name:?}");
@@ -11995,7 +11995,7 @@ end
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
             let (sw, _) = retail_world(&host);
             let at = [100.0f32, 0.0, 100.0];
-            sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
             let sh = resident_script_host(host.clone()).expect("the resident script host starts");
             let (plain, plain_name) = named_template_with_hc_flags(false, model_ships);
             let (flagged, flagged_name) = named_template_with_hc_flags(true, |_, _| true);
@@ -12034,7 +12034,7 @@ end
             // Moved next to the viewer, the asleep one wakes through the grid.
             sh.exec(&format!("Object.SetPosition(__far, {}, {}, {})", at[0], at[1], at[2]), "@move").unwrap();
             for _ in 0..4 {
-                sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
             }
             assert!(sh.eval::<bool>("return Object.IsAwake(__far)").unwrap(), "re-celled next to the viewer, it activates");
         }
@@ -12047,7 +12047,7 @@ end
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
             let (sw, _) = retail_world(&host);
             let at = [100.0f32, 0.0, 100.0];
-            sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
             let sh = resident_script_host(host.clone()).expect("the resident script host starts");
             let (template, name) = named_template_with_hc_flags(false, |w, m| m.is_some_and(|m| m != 0 && !crate::wad::has_model(w, m)));
             let guid: mercs2_script::Guid = sh
@@ -12065,7 +12065,7 @@ end
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
             let (sw, _) = retail_world(&host);
             let at = [100.0f32, 0.0, 100.0];
-            sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
             let sh = resident_script_host(host.clone()).expect("the resident script host starts");
             let (template, name) = named_template_with_hc_flags(false, |_, m| m == Some(0));
             let guid: mercs2_script::Guid = sh
