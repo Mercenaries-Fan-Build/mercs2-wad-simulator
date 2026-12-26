@@ -61,6 +61,76 @@ fn line_regions(block: &[u8]) -> Result<HashMap<u32, u32>, String> {
     Ok(out)
 }
 
+/// `layer --regions`: every `SphereRegion`, `CircleRegion`, `LineRegion` and `BoundaryData` record of the world's
+/// templates and of every layer, as tab-separated `source class key name template word x y z`: the record's one word
+/// (a sphere's or circle's radius as an f32, a line region's asset name hash), and the entity's place.
+pub fn layer_regions(wadpath: &str) -> Result<(), String> {
+    const CLASSES: [&str; 4] = ["SphereRegion", "CircleRegion", "LineRegion", "BoundaryData"];
+    let mut assets = AssetSource::discover(wadpath, &[])?;
+    let we = world(&mut assets)?;
+    let templates = TemplateRecords::from_worldentity(&we)?;
+    let names: HashMap<u32, &str> = templates.names.iter().map(|(k, n)| (*k, n.as_str())).collect();
+    for c in we.components.iter().filter(|c| CLASSES.contains(&c.class.as_str())) {
+        for r in &c.records {
+            let word = match &r.payload {
+                mercs2_formats::worldentity::Payload::Fixed(b) if b.len() == 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                other => return Err(format!("template {}: a payload that is not one word: {other:?}", c.class)),
+            };
+            for &k in &r.keys {
+                println!("template\t{}\t0x{k:08X}\t{}\t-\t0x{word:08X}\t-\t-\t-", c.class, names.get(&k).copied().unwrap_or("-"));
+            }
+        }
+    }
+    let mut hashes = BTreeSet::new();
+    for path in assets.paths() {
+        let mut f = File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let size = f.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+        let arch = mercs2_formats::ffcs::load_ffcs_archive(&mut f, size).map_err(|e| format!("{path}: {e}"))?;
+        hashes.extend(arch.aset.iter().filter(|e| e.type_id == TYPE_ID_LAYER).map(|e| e.asset_hash));
+    }
+    let mut failed = Vec::new();
+    for &h in &hashes {
+        let Some(block) = assets.ecs_container(LAYER_TYPE_HASH, h)? else {
+            failed.push(format!("0x{h:08X}: no container"));
+            continue;
+        };
+        let read = (|| -> Result<(), String> {
+            let mut rows = Vec::new();
+            for class in CLASSES {
+                for (k, word) in mercs2_formats::placement::component_words(&block, class)? {
+                    rows.push((class, k, word));
+                }
+            }
+            if rows.is_empty() {
+                return Ok(());
+            }
+            let mut catalog = PlacedCatalog::default();
+            catalog.add_block(&block, &templates)?;
+            let own: HashMap<u32, String> = placed_names(&block).into_iter().collect();
+            for (class, k, word) in rows {
+                let (template, pos) = match catalog.get(k) {
+                    Some(o) => (
+                        names.get(&o.parent).copied().unwrap_or("-"),
+                        format!("{}\t{}\t{}", o.pos[0], o.pos[1], o.pos[2]),
+                    ),
+                    None => ("-", "-\t-\t-".to_string()),
+                };
+                let name = own.get(&k).map(String::as_str).unwrap_or("-");
+                println!("0x{h:08X}\t{class}\t0x{k:08X}\t{name}\t{template}\t0x{word:08X}\t{pos}");
+            }
+            Ok(())
+        })();
+        if let Err(e) = read {
+            failed.push(format!("0x{h:08X}: {e}"));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} layers did not read:\n{}", failed.len(), failed.join("\n")))
+    }
+}
+
 pub fn layer(wadpath: &str, hash: u32, overlays: &[String]) -> Result<(), String> {
     let mut assets = AssetSource::discover(wadpath, overlays)?;
     let we = world(&mut assets)?;
