@@ -1473,8 +1473,9 @@ impl PlacedCatalog {
     }
 
     /// The mask `[0x245FAD4]` that `0x408A08` ANDs with the row's `+0x1B` (`0x408A14`): 0x3F in the mid-mission, flying-winch
-    /// and jacket captures, 0 in the new-game and clean-load captures. Its one reader is `0x408A14`; no absolute store to it
-    /// was found in the exe, so the port holds the mid-mission value.
+    /// and jacket captures, 0 in the new-game and clean-load captures. The port holds 0x3F, the mid-mission value. The
+    /// code that packs the row's `+0x1B` byte masks it with the same constant: `0x703BE9 and ecx,0x3f` (bytes `83 e1 3f`,
+    /// in `0x703BD0`). The mask's own store is not found in the exe, so the value is accepted on that evidence.
     pub const ROW_1B_MASK: u8 = 0x3F;
 
     /// `0x006B2EC0` on a key: the placement's flags bits 0..3 are not 0, the row's `+0x1A` high nibble that `0x703BD0`
@@ -1485,8 +1486,8 @@ impl PlacedCatalog {
 
     /// `0x006CF4A0` on a key: `0x4089F0` answers bit 0 of the row's `+0x1B` ANDed with the mask `[0x245FAD4]`
     /// (`0x408A08..0x408A33`). A placed key's `+0x1B` bit 0 is the placement's flags bit 4 ([`PlacedObject::flags`]). The
-    /// mask is [`ROW_1B_MASK`]: 0x3F in the mid-mission, flying-winch and jacket captures, 0 in the new-game and clean-load
-    /// captures (where the answer would be false); its writer is not found in the exe. A key with no placement answers false.
+    /// mask is [`ROW_1B_MASK`] (0x3F, the value and its evidence are there): with 0 the answer would be false, as in the
+    /// new-game and clean-load captures. A key with no placement answers false.
     pub fn placed_bit4(&self, key: u32) -> bool {
         self.get(key).is_some_and(|o| o.flags & 0x10 != 0 && Self::ROW_1B_MASK & 1 != 0)
     }
