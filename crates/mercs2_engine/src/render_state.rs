@@ -525,6 +525,19 @@ mod tests {
     }
 
     #[test]
+    fn an_instance_alpha_scales_every_record_alpha() {
+        // The object's `+0x19C` is the alpha the three record alphas scale by (`record_alphas`): a fade at
+        // 0.25 draws each record at a quarter of what it draws at 1.0, and 0 draws none.
+        let (frac, sharpness, fade) = (0.3, 2.0, 0.8);
+        let whole = record_alphas(frac, sharpness, 1.0, fade).array();
+        let quarter = record_alphas(frac, sharpness, 0.25, fade).array();
+        for (q, w) in quarter.iter().zip(whole.iter()) {
+            assert!((q - 0.25 * w).abs() < 1e-6, "{q} vs {}", 0.25 * w);
+        }
+        assert_eq!(record_alphas(frac, sharpness, 0.0, fade).array(), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
     fn a_zero_mask_overlaps_nothing_and_never_draws() {
         let rs = RenderState::rung0(0);
         assert!(!rs.segment_visible(0x00, -1));
