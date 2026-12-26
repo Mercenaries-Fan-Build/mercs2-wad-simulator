@@ -4743,7 +4743,15 @@ impl StreamingWorld {
                         self.load_block_siblings(layer)?;
                     }
                 }
-                LayerOp::Reload => self.load_layer(layer)?,
+                // A reload of a dirty layer unloads it, then re-reads it: its dynamic entities are destroyed (names and
+                // rows go) and `OnLoad` rebuilds them, a switched-off key included. The original does this on
+                // `Pg.ReloadLayer` (`script/object_remove_placed_reload`, run `1226_142549`: the soldier and the
+                // untouched Path both drop out for two frames and come back at their placed positions). Both happen
+                // in this step; the original's re-read takes two frames more (INFERRED: its container read is asynchronous).
+                LayerOp::Reload => {
+                    self.unload_layer(layer, exempt)?;
+                    self.load_layer(layer)?;
+                }
                 LayerOp::Unload => self.unload_layer(layer, exempt)?,
             }
         }
@@ -4881,10 +4889,9 @@ impl StreamingWorld {
     /// its LandingZone rows, its population regions and its lights; a dynamic layer's entities get its
     /// RuntimeLayerId — then status 2. A layer the archive does not carry fails (status 3). A reload reaches
     /// here only for a dirty layer ([`mercs2_core::LayerRecord::dirty`]; a clean one is not re-read, `0x5A2779`) and
-    /// re-reads the container over the entities still placed: `OnLoad` `0x45E5F0` destroys nothing before
-    /// `0x654940`, and the re-read `0x8741A0` calls each resource's slot `+0x1C`, `0x848E30` (`ret 4`) on a layer;
-    /// whether the archive's re-read runs the layer's `Unload` (slot `+0x2C`, `0x45E4E0`) before `OnLoad` is not
-    /// read. A key already registered keeps its grid entry.
+    /// re-reads the container after the layer's `Unload` ([`Self::unload_layer`], run first by [`Self::apply_layer_ops`]):
+    /// the original's reload unloads a dirty layer before its re-read (`script/object_remove_placed_reload`). A key
+    /// the unload destroyed comes back with a fresh row and grid entry here; a key still registered keeps its grid entry.
     fn load_layer(&mut self, layer: u32) -> Result<(), String> {
         use mercs2_formats::hash::pandemic_hash_m2;
         let Some(c) = layer_container(&mut self.wad, layer)? else {
@@ -5019,7 +5026,8 @@ impl StreamingWorld {
     ///    read as RuntimeLayerId, INFERRED: the thunk `0x1A54030` is a SecuROM VM thunk; its layer-record lookup
     ///    `0x45E3F0` is the one `0x671B20` uses);
     /// 3. `or byte [row+0x1A], 8` (`0x248AC99`, the placement row's removed bit): [`Self::removed`];
-    /// 4. `0x4F6AB0(key)` ([`Self::delete_deactivate`]): not asleep, it goes to state 0 and leaves its population region.
+    /// 4. `0x4F6AB0(key)` ([`Self::switch_off`]): the full deactivation the grid's own switch-off runs, its listeners'
+    ///    deactivates included (the soldier's body, visual, weapons and sounds go; `object_remove_placed_reload`).
     ///
     /// Nothing is destroyed here: the rows stay, as the original keeps them. An error from part 1 does not drop the
     /// keys after it: each key runs all four parts, and the first error is returned once the list is done.
@@ -5031,12 +5039,30 @@ impl StreamingWorld {
             }
             self.guids.borrow_mut().mark_layer_dirty_of(key);
             self.removed.insert(key);
-            self.delete_deactivate(key);
+            self.switch_off(key);
         }
         match first_err {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+
+    /// `0x4F6AB0(key)` for a switched-off placed key, headless: [`Activator::deactivate`], the function the grid's
+    /// switch-off runs (`0x4F6B1D..`, the listeners in the activation array's order, then the link children). The
+    /// link children it took out of a state other than 0 leave the pending queue; the visuals of the key and of
+    /// those children go to the next presented step ([`Self::pending_visuals`]), where [`Self::sync_visual`] despawns
+    /// each one, since none is awake any more. The exe's `0x4F6AB0` does not take the key itself out of the queue.
+    fn switch_off(&mut self, key: u32) {
+        let mut queue = std::mem::take(&mut self.queue);
+        let mut host = Activator { sw: &mut *self, present: None, dequeue: Vec::new() };
+        mercs2_core::activation::ActivationHost::deactivate(&mut host, key);
+        let dequeue = std::mem::take(&mut host.dequeue);
+        for &c in &dequeue {
+            queue.remove(c);
+        }
+        self.queue = queue;
+        self.pending_visuals.push(key);
+        self.pending_visuals.extend(dequeue);
     }
 
     /// `FUN_004F2A90({key, 0, b5, 0, 0})`: [`Self::destroy`] with the request's `+5` as given (the SeatLink loop's
@@ -12846,6 +12872,9 @@ mod terrain_texture_tests {
             let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
             let links = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
             sw.attach_links(links.clone());
+            // A dirty reload destroys the layer's riders, which read the roster (`0x674DF0`), and a kit model draws the game LCG.
+            sw.attach_rng(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::random::Lcg::game())));
+            sw.attach_players(std::rc::Rc::new(std::cell::RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001))));
 
             let layer = pandemic_hash_m2("vz_state_pmccon001");
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
@@ -12884,6 +12913,9 @@ mod terrain_texture_tests {
             let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
             let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
             sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            // The script host's shares: a kit model's MIXR draws the game LCG, a destroyed rider reads the roster.
+            sw.attach_rng(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::random::Lcg::game())));
+            sw.attach_players(std::rc::Rc::new(std::cell::RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001))));
             let hash = pandemic_hash_m2(layer);
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, hash, true);
             sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
@@ -12984,6 +13016,85 @@ mod terrain_texture_tests {
             assert_eq!(gm.scene(key).map(|r| r.pos), Some(pos), "with its row and its position");
             drop(gm);
             assert!(!sw.removed.contains(&key), "the reload's rebuild clears the removed mark: the grid may wake it");
+        }
+
+        /// Activates `key` headless as the grid does (begin, then complete): the queue's own `activate`.
+        fn activate_headless(sw: &mut StreamingWorld, key: u32) -> bool {
+            let mut queue = std::mem::take(&mut sw.queue);
+            let mut host = Activator { sw: &mut *sw, present: None, dequeue: Vec::new() };
+            let done = queue.activate(&mut host, key, false, true, true);
+            let dequeue = std::mem::take(&mut host.dequeue);
+            for c in dequeue {
+                queue.remove(c);
+            }
+            sw.queue = queue;
+            done.unwrap_or_else(|e| panic!("{e}"))
+        }
+
+        /// Round 7 (`0x248ABD0` part 4, `0x248AC9D` → `0x4F6AB0`): switching a placed key off runs the listeners' deactivates,
+        /// as the grid's own switch-off does (`0x4F6B1D..0x4F6B90`). The awake soldier's ModelName record (listener 4, the
+        /// RuntimeSceneObject) goes; his name, row and position still answer. `delete_deactivate`, the shortcut, left it.
+        #[test]
+        fn a_switched_off_placed_key_runs_its_listeners_deactivates() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, _) = vz_world_with_layer("Vz_State_OilJob008_H_Staging");
+            let key = 0x0013_CEAF;
+            let name = pandemic_hash_m2("VZ Soldier 0x0013ceaf");
+            let pos = guids.borrow().scene(key).expect("a SceneObject row").pos;
+            assert!(activate_headless(&mut sw, key), "the soldier activates headless");
+            assert!(guids.borrow().runtime_scene(key).is_some(), "awake: his ModelName record is made");
+
+            sw.remove_placed(key);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+
+            let gm = guids.borrow();
+            assert!(gm.runtime_scene(key).is_none(), "the deactivate's ModelName listener removed his record");
+            assert_eq!(gm.state(key), Some(0), "asleep");
+            assert_eq!(gm.key_by_name_hash(name), Some(key), "the name still answers");
+            assert_eq!(gm.scene(key).map(|r| r.pos), Some(pos), "with his row and position");
+        }
+
+        /// Round 7 (`script/object_remove_placed_reload`, run `1226_142549`): `Pg.ReloadLayer` of the dirty layer unloads it, then
+        /// re-reads it. The switched-off soldier is rebuilt, and the grid wakes him beside the hero (state 1 or 2 after the
+        /// step). This outcome holds with or without the unload (the re-read clears his removed mark and the grid wakes him);
+        /// the unload itself is pinned by `a_reload_rebuilds_the_untouched_keys_of_the_layer_too`.
+        #[test]
+        fn a_removed_placed_key_is_awake_beside_the_hero_after_its_layer_reloads() {
+            let (guids, mut sw, layer) = vz_world_with_layer("Vz_State_OilJob008_H_Staging");
+            let key = 0x0013_CEAF;
+            sw.remove_placed(key);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            let pos = guids.borrow().scene(key).expect("a SceneObject row").pos;
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false), "Pg.ReloadLayer is accepted");
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+
+            let state = guids.borrow().state(key);
+            assert!(matches!(state, Some(1) | Some(2)), "awake again beside the hero: state {state:?}");
+        }
+
+        /// Round 7 (the reload's unload reaches the layer's other keys, `script/object_remove_placed_reload`: the untouched Path
+        /// `0x0013CEAE` also drops out and comes back at its placed position). The unload destroys each dynamic entity, so the
+        /// re-read builds a fresh row, asleep: state 0 (INFERRED: the exe's state of a rebuilt row is not read). Without the
+        /// unload the Path keeps the state it had.
+        #[test]
+        fn a_reload_rebuilds_the_untouched_keys_of_the_layer_too() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, layer) = vz_world_with_layer("Vz_State_OilJob008_H_Staging");
+            let path = 0x0013_CEAE;
+            let name = pandemic_hash_m2("Path 0x0013ceae");
+            let pos = guids.borrow().scene(path).expect("a SceneObject row").pos;
+            guids.borrow_mut().set_state(path, 2);
+            sw.remove_placed(0x0013_CEAF);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false));
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+
+            let gm = guids.borrow();
+            assert_eq!(gm.key_by_name_hash(name), Some(path), "the Path's name is back");
+            assert_eq!(gm.scene(path).map(|r| r.pos), Some(pos), "at its placed position");
+            assert_eq!(gm.state(path), Some(0), "rebuilt, not kept awake");
         }
 
         /// Round 6 (F2, second half): a placed key through the delete queue's consumer (`consume_deletes`, `0x4F2BB0`). The
