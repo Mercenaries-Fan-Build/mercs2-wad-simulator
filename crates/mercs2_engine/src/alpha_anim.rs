@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
 use mercs2_core::GuidMap;
+use mercs2_player::PlayerWorld;
+
+use crate::game_world::StreamingWorld;
 
 /// `[0xB92874]`: the rate of the run-out fade, `1 / 0.5`, and the record's `+0x00`.
 const RUN_OUT_RATE: f32 = 2.0;
@@ -65,33 +68,36 @@ impl FadeRecord {
     }
 }
 
-/// What a record's step reaches outside the list: the render objects and the delete queue.
+/// What a record's step reaches outside the list: the render objects, the delete queue, and the placed and player rows
+/// the delete chain reads.
 pub trait FadeHost {
     /// `0x649C60` on `key`, then `+0x19C` of the render object it finds becomes `alpha`. Answers whether the object exists.
     fn set_alpha(&mut self, key: u32, alpha: f32) -> bool;
     /// `0x4F30D0` with the record `{key, 0, 0, 0, 0}`: the delete queue.
     fn queue_delete(&mut self, key: u32);
+    /// `0x006B2EC0` on a placed key (bits 30..31 clear): the placement's flags bits 0..3 are not 0.
+    fn placed_nibble(&mut self, key: u32) -> bool;
+    /// `0x006CF4A0` on a key: the placement's flags bit 4 (the row's `+0x1B` bit 0, under its mask).
+    fn placed_bit4(&mut self, key: u32) -> bool;
+    /// `0x006CD820` or `0x006CD880` on a key: the key is a player's row, or a player's character's relation row.
+    fn player(&mut self, key: u32) -> bool;
+    /// `0x006CF4E0` (`0x004F82A0`): the placed object is removed.
+    fn remove_placed(&mut self, key: u32);
 }
 
-static DELETE_CHAIN_SAID: AtomicBool = AtomicBool::new(false);
 static NOTIFY_SAID: AtomicBool = AtomicBool::new(false);
 static REMOVE_SAID: AtomicBool = AtomicBool::new(false);
+static KEY_ZERO_SAID: AtomicBool = AtomicBool::new(false);
 
 /// `0x469200(record, key, dt)` (`ret 4`): one step of a record. While the remaining time is not below 0 (NaN counts as
 /// below, `comiss` then `jb`), the key's alpha becomes `rem * rate + zero` and the remaining time falls by `scale * dt`.
-/// Once it is below 0 the record is over: a record with `delete` queues the key (`0x4F30D0`, after the delete chain,
-/// see below), a record without it sets the alpha to 1 and the key stays. Answers whether the record is over; the exe
-/// then takes it off the list (`0x5E0580`, at `0x46932B`), which the callers do.
+/// Once it is below 0 the record is over: a record with `delete` runs the delete chain ([`delete_chain`]), a record
+/// without it sets the alpha to 1 and the key stays. Answers whether the record is over; the exe then takes it off the
+/// list (`0x5E0580`, at `0x46932B`), which the callers do.
 pub fn step_record(rec: &mut FadeRecord, key: u32, dt: f32, host: &mut dyn FadeHost) -> bool {
     if rec.rem.is_nan() || rec.rem < 0.0 {
         if rec.delete() {
-            // `0x469269`..`0x4692DE`: `0x6B2EC0`, `0x6B2E80`, `0x6CD820`, `0x6CD880`, `0x6CF4A0` and `0x6CF4E0` decide
-            // whether the placed object is removed as well (`0x6CF4E0`). Their bodies are not ported, so the queue push
-            // alone is made; every path of the exe's chain ends in that push.
-            if !DELETE_CHAIN_SAID.swap(true, Ordering::Relaxed) {
-                println!("[unported] 0x00469269 delete chain (0x6B2EC0, 0x6B2E80, 0x6CD820, 0x6CD880, 0x6CF4A0, 0x6CF4E0): whether a placed object is removed as well is not decided; key 0x{key:08X} is queued alone");
-            }
-            host.queue_delete(key);
+            delete_chain(key, host);
         } else {
             host.set_alpha(key, FULL);
         }
@@ -100,6 +106,33 @@ pub fn step_record(rec: &mut FadeRecord, key: u32, dt: f32, host: &mut dyn FadeH
     host.set_alpha(key, rec.rem * rec.rate + rec.zero);
     rec.rem -= rec.scale * dt;
     false
+}
+
+/// `0x469269`..`0x4692DE`: the delete chain of a record that ends with its flag. The key is queued in every case
+/// (`0x4F30D0` at `0x4692DE`); before it, the placed object is removed (`0x6CF4E0`) when the chain decides so and its bit 4
+/// is set. The chain asks, in order: a negative key goes straight to the removal test (`0x4692CA`); a placed key
+/// (bits 30..31 clear) asks `0x6B2EC0` and goes to the removal test when it is set; otherwise, and for a placed key whose
+/// nibble is clear, the Players rows decide (`0x46928B`: `0x6CD820`, then `0x6CD880`). Its net branch (`[0xDFBD77]` set,
+/// `0x6B2E80`) is not taken: the flag is 0 in single-player and in both captures, and no net session sets it here.
+/// Key 0 asks the Players relation (`0x6CD880`) of a key with no character, which is not read: that key is queued alone
+/// with a logged line.
+fn delete_chain(key: u32, host: &mut dyn FadeHost) {
+    let to_removal_test = if key == 0 {
+        if !KEY_ZERO_SAID.swap(true, Ordering::Relaxed) {
+            println!("[unported] 0x00469269 key 0: the Players relation of key 0 (0x006CD880) is not read; the record's key is queued without a placed removal");
+        }
+        false
+    } else if (key as i32) < 0 {
+        true
+    } else if key & 0xC000_0000 == 0 && host.placed_nibble(key) {
+        true
+    } else {
+        host.player(key)
+    };
+    if to_removal_test && host.placed_bit4(key) {
+        host.remove_placed(key);
+    }
+    host.queue_delete(key);
 }
 
 /// The RtAlphaAnimation list: the records by key, in the order they were added.
@@ -205,11 +238,29 @@ fn notify_unported(at: &str, key: u32) {
     }
 }
 
-/// The game's [`FadeHost`]: a key's render object (`0x649C60`, its `+0x19C` is the alpha) in the guid map, and the
-/// delete queue `0x016E9778` that `0x4F30D0` pushes to.
+/// The game's [`FadeHost`]: a key's render object (`0x649C60`, its `+0x19C` is the alpha) in the guid map, the delete
+/// queue `0x016E9778` that `0x4F30D0` pushes to, the streamed placed rows (`0x6B2EC0`, `0x6CF4A0`, `0x4F82A0`) and the
+/// Players container (`0x6CD820`, `0x6CD880`). With no streaming world attached no placed row answers, as the exe's row
+/// lookup answers 0 for a key with no row.
 pub struct RenderFades<'a> {
     pub guids: &'a RefCell<GuidMap>,
     pub queue: &'a RefCell<DeleteQueue>,
+    pub stream: Option<&'a RefCell<StreamingWorld>>,
+    pub players: &'a PlayerWorld,
+}
+
+impl RenderFades<'_> {
+    /// A question of the streamed catalog: false with no streaming world, and a line when the world is borrowed.
+    fn stream_answer(&self, key: u32, at: &str, ask: impl FnOnce(&StreamingWorld) -> bool) -> bool {
+        let Some(stream) = self.stream else { return false };
+        match stream.try_borrow() {
+            Ok(s) => ask(&s),
+            Err(_) => {
+                println!("[fades] {at} (0x{key:08X}): the streaming world is borrowed; the answer is not read");
+                false
+            }
+        }
+    }
 }
 
 impl FadeHost for RenderFades<'_> {
@@ -231,17 +282,56 @@ impl FadeHost for RenderFades<'_> {
             Err(_) => println!("[fades] 0x4F30D0 (0x{key:08X}): the delete queue 0x016E9778 is borrowed, the record's delete is lost"),
         }
     }
+
+    fn placed_nibble(&mut self, key: u32) -> bool {
+        self.stream_answer(key, "0x006B2EC0", |s| s.placed_nibble(key))
+    }
+
+    fn placed_bit4(&mut self, key: u32) -> bool {
+        self.stream_answer(key, "0x006CF4A0", |s| s.placed_bit4(key))
+    }
+
+    /// `0x6CD820` (the player's row) or `0x6CD880` (the owner of the character's row). A key whose relation owner is
+    /// wider than 32 bits is not a key ([`crate::script_host::players_relation_owner`]'s error): it is logged and not a player.
+    fn player(&mut self, key: u32) -> bool {
+        if self.players.roster.by_guid(u64::from(key)).is_some() {
+            return true;
+        }
+        match crate::script_host::players_relation_owner(self.players, key) {
+            Ok(owner) => owner != 0,
+            Err(e) => {
+                println!("[fades] {e}");
+                false
+            }
+        }
+    }
+
+    fn remove_placed(&mut self, key: u32) {
+        let Some(stream) = self.stream else {
+            println!("[fades] 0x006CF4E0 (0x{key:08X}): no streaming world is attached, the placed removal is not made");
+            return;
+        };
+        match stream.try_borrow_mut() {
+            Ok(mut s) => s.remove_placed(key),
+            Err(_) => println!("[fades] 0x006CF4E0 (0x{key:08X}): the streaming world is borrowed, the placed removal is lost"),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// What the host saw: each `set_alpha` in order, and the deletes.
+    /// What the host saw: each `set_alpha` in order, and the deletes. The placed and player answers are set per test
+    /// (all false by default: a person with no placed row and no player row); `removed` is each `remove_placed`.
     #[derive(Default)]
     struct Host {
         alphas: Vec<(u32, f32)>,
         deletes: Vec<u32>,
+        nibble: bool,
+        bit4: bool,
+        player: bool,
+        removed: Vec<u32>,
     }
 
     impl FadeHost for Host {
@@ -251,6 +341,18 @@ mod tests {
         }
         fn queue_delete(&mut self, key: u32) {
             self.deletes.push(key);
+        }
+        fn placed_nibble(&mut self, _: u32) -> bool {
+            self.nibble
+        }
+        fn placed_bit4(&mut self, _: u32) -> bool {
+            self.bit4
+        }
+        fn player(&mut self, _: u32) -> bool {
+            self.player
+        }
+        fn remove_placed(&mut self, key: u32) {
+            self.removed.push(key);
         }
     }
 
@@ -319,5 +421,55 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list.changes(), changes, "an insert over a key keeps the counter");
         assert_eq!(list.get(0x77).map(|r| r.rem), Some(0.5), "the new record starts again");
+    }
+
+    /// A deleting record that ends for a placed key whose nibble is set and whose bit 4 is clear: the key is queued and
+    /// not removed (`0x6CF4A0` is false), so the delete check refuses it later (`0x471D57`).
+    #[test]
+    fn a_placed_key_with_its_nibble_and_no_bit_4_is_queued_but_not_removed() {
+        let mut rec = FadeRecord { rate: 0.0, zero: 0.0, scale: 1.0, rem: -1.0, flag: 1 };
+        let mut host = Host { nibble: true, bit4: false, ..Host::default() };
+        assert!(step_record(&mut rec, 0x1000_0042, 0.0, &mut host));
+        assert_eq!(host.deletes, vec![0x1000_0042], "the queue push is made in every case");
+        assert!(host.removed.is_empty(), "bit 4 clear: the fade does not remove the placed object");
+    }
+
+    /// The same record with bit 4 set: the placed object is removed (`0x6CF4E0`), then the key is queued.
+    #[test]
+    fn a_placed_key_with_its_nibble_and_bit_4_is_removed_then_queued() {
+        let mut rec = FadeRecord { rate: 0.0, zero: 0.0, scale: 1.0, rem: -1.0, flag: 1 };
+        let mut host = Host { nibble: true, bit4: true, ..Host::default() };
+        assert!(step_record(&mut rec, 0x1000_0042, 0.0, &mut host));
+        assert_eq!(host.removed, vec![0x1000_0042]);
+        assert_eq!(host.deletes, vec![0x1000_0042]);
+    }
+
+    /// A placed key with a clear nibble, whose Players rows answer no: queued alone, whatever bit 4 says.
+    #[test]
+    fn a_placed_key_with_a_clear_nibble_is_queued_alone() {
+        let mut rec = FadeRecord { rate: 0.0, zero: 0.0, scale: 1.0, rem: -1.0, flag: 1 };
+        let mut host = Host { nibble: false, bit4: true, player: false, ..Host::default() };
+        assert!(step_record(&mut rec, 0x1000_0042, 0.0, &mut host));
+        assert!(host.removed.is_empty(), "no nibble and no player row: the removal test is not reached");
+        assert_eq!(host.deletes, vec![0x1000_0042]);
+    }
+
+    /// A player's key takes the Players rows (`0x46928B`): a row answers, and bit 4 set removes it.
+    #[test]
+    fn a_player_key_with_a_row_takes_the_removal_test() {
+        let mut rec = FadeRecord { rate: 0.0, zero: 0.0, scale: 1.0, rem: -1.0, flag: 1 };
+        let mut host = Host { player: true, bit4: true, ..Host::default() };
+        assert!(step_record(&mut rec, 0x4000_0014, 0.0, &mut host));
+        assert_eq!(host.removed, vec![0x4000_0014]);
+        assert_eq!(host.deletes, vec![0x4000_0014]);
+    }
+
+    /// A negative key goes straight to the removal test (`0x4692CA`), without the nibble.
+    #[test]
+    fn a_negative_key_takes_the_removal_test_at_once() {
+        let mut rec = FadeRecord { rate: 0.0, zero: 0.0, scale: 1.0, rem: -1.0, flag: 1 };
+        let mut host = Host { bit4: true, ..Host::default() };
+        assert!(step_record(&mut rec, 0xFFFF_FF00, 0.0, &mut host));
+        assert_eq!(host.removed, vec![0xFFFF_FF00]);
     }
 }
