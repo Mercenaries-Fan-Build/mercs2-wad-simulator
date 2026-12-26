@@ -464,10 +464,19 @@ impl RoundHost for EngineRoundHost<'_> {
         self.report(0x0047_24C9, "the RuntimeSoundEffect clear (container 0x017BF068, not loaded: no row answered)");
         Ok(())
     }
-    /// `FUN_004F2980` ([`StreamingWorld::delete_check`]) on the step's roster.
+    /// `FUN_004F2980` ([`StreamingWorld::delete_check`]) on the step's roster. A placed key (positive, bits 30..31 clear)
+    /// reads its `0x006B2EC0` answer from the streamed catalog ([`StreamingWorld::placed_nibble`]).
     fn delete_check(&mut self, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
         let players = self.players.ok_or_else(|| unheld(guid, "the delete check FUN_004F2980 (0x00471D40): the Players container 0x00DF9B90 (no roster)"))?;
-        StreamingWorld::delete_check(players, guid, b4, b6, b5)
+        let placed = guid as i32 > 0 && guid & 0xC000_0000 == 0;
+        let nibble = if placed {
+            let s = self.stream.ok_or_else(|| unheld(guid, "the placed-key test 0x006B2EC0 (0x00471D57): no streaming world is attached"))?;
+            let s = s.try_borrow().map_err(|_| format!("0x{guid:08X}: the placed-key test 0x006B2EC0: the streaming world is mutably borrowed"))?;
+            s.placed_nibble(guid)
+        } else {
+            false
+        };
+        StreamingWorld::delete_check(players, nibble, guid, b4, b6, b5)
     }
     /// The id row test ([`StreamingWorld::delete_id_row`]).
     fn id_row(&self, guid: u32) -> Result<bool, String> {
