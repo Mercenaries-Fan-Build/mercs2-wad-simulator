@@ -561,3 +561,163 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     b.install_global(GLOBAL)
 }
+
+#[cfg(test)]
+mod fn_vectors_sys3_move {
+    //! `0x005CD1F0` (`Object.SetTransformToObject`) against the exe's own bytes: each test reads the vectors file
+    //! `mercs2_probe fn-vectors` wrote for the spec (`tests/fn_vectors/<name>.yaml` -> `.vec`), rebuilds the exe's four
+    //! stack slots as Lua values, runs [`set_transform_args`] on them, and compares what the exe handed its callees with
+    //! what the port reads. The host's `guid_by_name` is not run here: the exe's name stub answers -1 (not found), and the
+    //! port's name step gives target 0 for a name, so the comparison uses 0 for a name's target. Found names are not covered.
+
+    use super::set_transform_args;
+    use mercs2_formats::fn_vectors::{Case, End, RecordedCall, Vectors};
+    use mercs2_formats::hash::pandemic_hash_m2_bytes;
+    use mercs2_luac::rt::{LightUserData, Lua, Value};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The TValue tags of the exe's stack (`stk` in the spec): nil, light userdata, string.
+    const TAG_NIL: u32 = 0;
+    const TAG_LIGHT: u32 = 2;
+    const TAG_STRING: u32 = 4;
+    /// Where the harness puts the string buffers `tstr1..3`: the first three heap blocks, with their input index.
+    const STRINGS: [(u32, usize); 3] = [(0x0E00_0100, 0), (0x0E00_0220, 1), (0x0E00_0340, 2)];
+    /// The input index of `L` (the inputs are `tstr1, tstr2, tstr3, L, cib, stk, hb, gs`): its `top` at +8, `base` at +12.
+    const L_INPUT: usize = 3;
+    /// The input index of `stk` (the inputs are `tstr1, tstr2, tstr3, L, cib, stk, hb, gs`).
+    const STK_INPUT: usize = 5;
+    /// The output index of `out:stk` (the captures are `eax, out:L, out:stk, calls`).
+    const STK_OUTPUT: usize = 2;
+    const CALLS_OUTPUT: usize = 3;
+
+    fn load(text: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x005cd1f0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} did not return", c.index);
+        }
+        v
+    }
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    /// The characters of the string at `address`: its buffer's bytes from +0x10 up to the first NUL.
+    fn string_at(c: &Case, address: u32) -> Vec<u8> {
+        let (_, input) = STRINGS
+            .iter()
+            .copied()
+            .find(|(a, _)| *a == address)
+            .unwrap_or_else(|| panic!("case {}: 0x{address:08x} is not one of the string buffers", c.index));
+        c.inputs[input][0x10..].split(|&x| x == 0).next().expect("a split yields a piece").to_vec()
+    }
+
+    /// The number of arguments the exe saw: `(L->top - L->base) / 8` on its input `L`.
+    fn stack_count(c: &Case) -> usize {
+        let l = &c.inputs[L_INPUT];
+        let (top, base) = (word(l, 8), word(l, 12));
+        assert!(top >= base && (top - base) % 8 == 0, "case {}: L->top {top:#x} is not a whole number of slots above base {base:#x}", c.index);
+        ((top - base) / 8) as usize
+    }
+
+    /// The stack slots the exe saw, as the Lua values `Object.SetTransformToObject` is called with.
+    fn stack_values(lua: &Lua, c: &Case) -> Vec<Value> {
+        let stk = &c.inputs[STK_INPUT];
+        (0..stack_count(c))
+            .map(|k| {
+                let (value, tag) = (word(stk, 8 * k), word(stk, 8 * k + 4));
+                match tag {
+                    TAG_NIL => Value::Nil,
+                    TAG_LIGHT => Value::LightUserData(LightUserData(value as usize as _)),
+                    TAG_STRING => Value::String(lua.create_string(string_at(c, value)).expect("a Lua string")),
+                    other => panic!("case {}: slot {k} has tag {other}, which this spec does not make", c.index),
+                }
+            })
+            .collect()
+    }
+
+    fn calls_to<'a>(calls: &'a [RecordedCall], stub: &str) -> Vec<&'a RecordedCall> {
+        calls.iter().filter(|c| c.stub == stub).collect()
+    }
+
+    fn arg(call: &RecordedCall, name: &str) -> u32 {
+        call.args.iter().find(|a| a.name == name).unwrap_or_else(|| panic!("{}: no argument {name}", call.stub)).word
+    }
+
+    /// Every row: the port reads from the exe's stack what the exe hands its callees, and returns nil exactly when the
+    /// exe pushed nil with no call.
+    fn check(v: &Vectors) {
+        for (i, c) in v.cases.iter().enumerate() {
+            let lua = Lua::new().expect("a Lua state");
+            let args = stack_values(&lua, c);
+            let parsed = set_transform_args(&lua, &args).expect("the port reads the arguments");
+            let calls = v.calls(i, CALLS_OUTPUT).expect("the calls decode");
+            // The exe pushes its result at its top (slot `count`), so its tag is at 8 * count + 4.
+            let pushed_tag = word(&c.outputs[STK_OUTPUT], 8 * stack_count(c) + 4);
+            let Some(port) = parsed else {
+                // No object: the port answers nil without reading a name, a target or a hardpoint, and the exe pushes nil with no call.
+                assert!(calls.is_empty(), "case {}: nil before any call", c.index);
+                assert_eq!(pushed_tag, TAG_NIL, "case {}: nil is pushed", c.index);
+                continue;
+            };
+
+            // 0x648D80 is handed the target's name hash exactly when the port has a target name.
+            let names = calls_to(&calls, "name_lookup");
+            match &port.target_name {
+                Some(name) => {
+                    assert_eq!(names.len(), 1, "case {}: the name is looked up once", c.index);
+                    assert_eq!(arg(names[0], "hash"), pandemic_hash_m2_bytes(name), "case {}: the name hash", c.index);
+                }
+                None => assert!(names.is_empty(), "case {}: no name, no lookup", c.index),
+            }
+
+            // The target the exe hands 0x6886A0 or 0x665AF0 is the port's target (0 where a name is looked up: not found).
+            let port_target = if port.target_name.is_some() { 0 } else { port.target as u32 };
+            for call in calls.iter().filter(|c| c.stub == "hardpoint" || c.stub == "get_transform") {
+                assert_eq!(arg(call, "target"), port_target, "case {}: the target {}", c.index, call.stub);
+            }
+
+            // The hardpoint hash the exe hands 0x6886A0 is the port's hardpoint; 0x6886A0 is called exactly when there is one.
+            let hardpoints = calls_to(&calls, "hardpoint");
+            if port.hardpoint == 0 {
+                assert!(hardpoints.is_empty(), "case {}: no hardpoint name, no hardpoint call", c.index);
+            } else {
+                assert_eq!(hardpoints.len(), 1, "case {}: the hardpoint is asked once", c.index);
+                assert_eq!(arg(hardpoints[0], "hash"), port.hardpoint, "case {}: the hardpoint hash", c.index);
+            }
+
+            // The object the exe moves (0x6658B0) is the port's object; a SetTransform happens exactly when the exe pushed true.
+            let set = calls_to(&calls, "set_transform");
+            if let Some(set) = set.first() {
+                assert_eq!(set.args[0].word, port.object as u32, "case {}: the object moved", c.index);
+                assert_eq!(set.args.len(), 2, "case {}: one stack word and the transform register", c.index);
+            }
+            assert_eq!(set.is_empty(), pushed_tag == TAG_NIL, "case {}: true is pushed exactly when SetTransform ran", c.index);
+        }
+    }
+
+    #[test]
+    fn fn_005cd1f0_set_transform_to_object() {
+        check(&load(include_str!("../../tests/fn_vectors/005cd1f0.vec")));
+    }
+
+    /// The hardpoint stub answers 0: every hardpoint takes the GetTransform path.
+    #[test]
+    fn fn_005cd1f0_hardpoint_zero() {
+        check(&load(include_str!("../../tests/fn_vectors/005cd1f0_hp0.vec")));
+    }
+
+    /// The hardpoint and GetTransform stubs answer 0: a target with no transform pushes nil and skips SetTransform.
+    #[test]
+    fn fn_005cd1f0_transform_zero() {
+        check(&load(include_str!("../../tests/fn_vectors/005cd1f0_hp0_gt0.vec")));
+    }
+
+    /// No argument: the exe's first branch pushes nil with no call.
+    #[test]
+    fn fn_005cd1f0_no_argument() {
+        check(&load(include_str!("../../tests/fn_vectors/005cd1f0_n0.vec")));
+    }
+}
