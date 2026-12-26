@@ -133,7 +133,7 @@ fn a_person_told_to_run_out_of_a_car_is_faded_once_at_the_end_of_his_run() {
     // first walking order comes some frames after the start, so the run-out falls at least 2.0 s and within 0.5 s after.
     let start = s.street.first_order.expect("he was walked");
     let ran = (frame - start) as f32 * DT;
-    assert!(ran >= 2.0 - DT && ran <= 2.5, "the run-out comes 2.0 s into his run (0xB92874), from his first step: {ran} s");
+    assert!((2.0 - DT..=2.5).contains(&ran), "the run-out comes 2.0 s into his run (0xB92874), from his first step: {ran} s");
     assert!(s.street.deleted, "the fade ends in his deletion");
     let before = s.street.orders;
     s.car(1.5);
