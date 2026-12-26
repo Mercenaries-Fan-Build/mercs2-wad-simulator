@@ -256,6 +256,12 @@ impl Tim {
     fn shift_time(&mut self, old_end: f32, new_end: f32) {
         self.time = if self.time == old_end { new_end } else { NEW_ENTRY_TIME };
     }
+
+    /// The invalidation of a TIM entry (`0x90AA53`..`0x90AA68` in a stream, `0x908C9E`..`0x908CB8` at top level):
+    /// time −1.0, sep zero; the manifold and the GSK cache stay.
+    fn invalidate(&mut self) {
+        (self.time, self.sep) = (NEW_ENTRY_TIME, [0.0; 4]);
+    }
 }
 
 /// The agent of a child entry, in a list-vs-list stream (`FUN_0090CF30`) or a 1n stream
@@ -313,6 +319,17 @@ impl Child {
                     e.agent.destroy(mgr);
                 }
             }
+        }
+    }
+
+    /// The invalidation walk `0x90A9F0` over a stream entry: commands 4 and 5 invalidate the TIM, commands 2, 3 and
+    /// 6 call the agent's slot 0 (types 2, 3, 8 and 9: `0x90A9F0` over the agent's stream), command 0 is skipped.
+    fn invalidate_times(&mut self) {
+        match self {
+            Child::Null => {}
+            Child::BvTree { stream, .. } => stream.iter_mut().for_each(|e| e.agent.invalidate_times()),
+            Child::Convex(t) => t.invalidate(),
+            Child::ListList { stream } => stream.iter_mut().for_each(|e| e.agent.invalidate_times()),
         }
     }
 
@@ -392,6 +409,19 @@ impl AgentEntry {
     /// The contact manager (`+0x08`).
     pub fn manager(&self) -> usize {
         self.manager
+    }
+
+    /// `0x908C60` on the entry: a command-4 entry takes time −1.0 and a zero separating normal (`+0x18`,
+    /// `+0x20`..`+0x2C`; agent3 #10's own slot 0 is null); commands 2 and 6 call the agent's slot 0, which for #8 and
+    /// #9 walks the stream (`0x90A9F0`) and for the bridge #1 (`0x8D2030`) calls the instance's slot `+0x24`,
+    /// `0x8CE060` (`ret 4`) for #31, #33, #37, #38 and the null object.
+    pub(crate) fn invalidate_times(&mut self) {
+        match &mut self.agent {
+            TopAgent::ListList(children) => children.iter_mut().for_each(|c| c.agent.invalidate_times()),
+            TopAgent::ShapeList(stream) => stream.iter_mut().for_each(|k| k.agent.invalidate_times()),
+            TopAgent::Convex(t) => t.invalidate(),
+            TopAgent::Bridge(_) | TopAgent::Unported(_) => {}
+        }
     }
 }
 
@@ -1825,6 +1855,30 @@ mod tests {
 
     fn rec(key: u32, min: [u32; 3], max: [u32; 3]) -> ListRecord {
         ListRecord { min, key, max }
+    }
+
+    /// `0x908C60` on a list-vs-list entry reaches every TIM in its streams (`0x90A9F0`): time −1.0 and a zero
+    /// separating normal; the agent's cache and manifold stay.
+    #[test]
+    fn the_invalidation_reaches_every_tim_and_keeps_the_agents() {
+        let cache = crate::hkp::gsk::GskCache { vertex_ids: [1, 2, 3, 4], dim_a: 1, dim_b: 2, max_dims: 0x12, flags: 0 };
+        let kept = ConvexAgent { cache, manifold: crate::hkp::manifold::Manifold::empty() };
+        let tim = || Child::Convex(Tim { time: 0.25, sep: [0.0, 1.0, 0.0, 0.5], agent: kept.clone() });
+        let stream = vec![KeyEntry { key: 3, agent: tim() }, KeyEntry { key: 4, agent: Child::Null }];
+        let children = vec![
+            ChildEntry { key_a: 0, key_b: 0, agent: tim() },
+            ChildEntry { key_a: 0, key_b: 1, agent: Child::BvTree { flipped: false, stream } },
+        ];
+        let mut entry = AgentEntry { id: 1, a: 0, b: 1, manager: 0, quality: 3, agent: TopAgent::ListList(children) };
+        entry.invalidate_times();
+        let TopAgent::ListList(children) = &entry.agent else { panic!("the entry keeps its agent") };
+        let Child::BvTree { stream, .. } = &children[1].agent else { panic!("the child keeps its agent") };
+        for agent in [&children[0].agent, &stream[0].agent] {
+            let Child::Convex(t) = agent else { panic!("the child keeps its agent") };
+            assert_eq!((t.time, t.sep), (NEW_ENTRY_TIME, [0.0; 4]));
+            assert_eq!(t.agent.cache, cache);
+        }
+        assert!(matches!(stream[1].agent, Child::Null));
     }
 
     /// The sweep's x test is strict for the first record of a group of four and non-strict for the
