@@ -13215,6 +13215,32 @@ mod terrain_texture_tests {
             assert!(guids.borrow().scene(path).is_none(), "and destroys the path");
         }
 
+        /// Round 8 (review: an object beside the hero that nothing links to him): a placed key of the layer that no link row
+        /// names and no player holds is not spared, though a player's character stands beside it. The unload destroys it
+        /// (its row goes), the hero keeps his row, and the reload rebuilds it at its placed position, asleep.
+        #[test]
+        fn an_unlinked_object_beside_a_player_is_destroyed_by_the_layer_unload_and_rebuilt() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, layer, _, links, players) = vz_world_handles(pandemic_hash_m2("Vz_State_OilJob008_H_Staging"));
+            let path = 0x0013_CEAE;
+            let pos = guids.borrow().scene(path).expect("the Path's SceneObject row").pos;
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
+            let hero = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(hero);
+            assert_eq!(links.borrow().owner_of(path), None, "nothing links the path");
+            assert!(!sw.layer_unload_spares(path).unwrap_or_else(|e| panic!("{e}")), "beside the hero, the rule does not spare it");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(path).is_none(), "the unload destroys it: its row goes");
+            assert!(guids.borrow().scene(hero).is_some(), "the hero keeps his row");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true), "the layer loads again");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(guids.borrow().scene(path).map(|r| r.pos), Some(pos), "the reload rebuilds it at its placed position");
+            assert_eq!(guids.borrow().state(path), Some(0), "rebuilt asleep");
+        }
+
         /// Round 8 (`0x69FD30`, arm 2: `0x2465839..0x24658FD`): a key whose physical link owner is a player's character and
         /// which has a carry edge (`CarriedBy`, the RuntimeEquipmentLink row of `0xDF9510`) is a weapon the player holds, and
         /// the layer's unload spares it. Without arm 2 the unload destroys it: its row goes and the edge goes with it.
