@@ -5932,6 +5932,8 @@ pub struct HavokGame {
     units: HashMap<u64, Unit>,
     /// The units a rebuild left without a body, each with its owner, which is still on its class list.
     bare_units: std::collections::BTreeMap<u64, LinkOwner>,
+    /// The units a SetTransform moved ([`Self::take_placed_units`]).
+    placed_units: BTreeSet<u64>,
     /// Each boat entity's body and action in the world.
     boats: HashMap<Entity, (usize, usize)>,
     /// The buoyancy actions by their handles in the world.
@@ -6734,27 +6736,95 @@ impl HavokGame {
         }
     }
 
-    /// A car owner's SetTransform (the SceneObject container's listener `0x434EA0` → the actor's slot `+0x84`
-    /// `0x430540(transform, -1)`): the car's bodies placed so link 0's body keeps its place in the entity's frame
-    /// ([`Self::sync_cars`]) and the other bodies keep theirs in link 0's. No body is activated: a resting car stays
-    /// where it is put (recording `script/object_physics`: a car put 5 m up hangs there). `false` for an entity that is
-    /// no car of this game. Stand-in: the bodies' broadphase boxes are not refreshed here, which the step does for an
-    /// active body only.
-    pub fn transform_car(&mut self, world: &mut HavokWorld, e: Entity, pos: [f32; 3], quat: [f32; 4]) -> bool {
-        let Some(c) = self.car_entities.get(&e).copied() else { return false };
-        let bodies = self.cars[&c.guid].bodies.clone();
-        let rotation = Quat::from_array(quat);
-        let (p0, q0) = world.motion(bodies[0]).transform();
-        let new_q = (rotation * c.turn).normalize();
-        let new_p = Vec3::from(pos) + rotation * c.offset;
-        // unit length at every step: what is over or under it would be doubled by each call on a car that stands still
-        let delta = (new_q * q0.inverse()).normalize();
-        for b in bodies {
-            let (p, q) = world.motion(b).transform();
-            let np = new_p + delta * (p - p0);
-            world.motion_mut(b).set_position_and_rotation([np.x, np.y, np.z, 0.0], (delta * q).normalize().to_array());
+    /// A car, tank or helicopter owner's SetTransform (the SceneObject container's listener `0x434EA0` → the actor's
+    /// slot `+0x84` `0x430540(transform, -1)`, [`Self::place_owner_bodies`]). `false` for an entity that is none of
+    /// these. A boat's body follows its entity instead (`mercs2_vehicle::boat_place_system`).
+    pub fn transform_vehicle(&mut self, world: &mut HavokWorld, e: Entity, pos: [f32; 3], quat: [f32; 4]) -> bool {
+        let (bodies, offset, turn) = if let Some(c) = self.car_entities.get(&e) {
+            (self.cars[&c.guid].bodies.clone(), c.offset, c.turn)
+        } else if let Some(c) = self.tank_entities.get(&e) {
+            (self.tanks[&c.guid].bodies.clone(), c.offset, c.turn)
+        } else if let Some((bodies, (_, offset, turn))) = self.helis.values().map(|h| (&h.bodies, h.frame())).find(|(_, f)| f.0 == e) {
+            (bodies.clone(), offset, turn)
+        } else {
+            return false;
+        };
+        self.place_owner_bodies(world, &bodies, offset, turn, pos, quat);
+        true
+    }
+
+    /// The same push for a streamed unit's owner (a prop), by its entity key. `false` for a key with no unit. A unit
+    /// that was moved is kept for [`Self::take_placed_units`]. Where a unit whose first body is fixed stands in its
+    /// entity's frame is not kept, so such a unit is reported and left.
+    pub fn transform_unit(&mut self, world: &mut HavokWorld, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
+        let Some(u) = self.units.get(&u64::from(key)) else { return false };
+        let (bodies, follows) = (u.bodies.clone(), u.follows);
+        let Some((_, offset, turn)) = follows else {
+            self.unported_once(format!("0x00430540 unit 0x{key:08X}: its first body is fixed and its place in the entity's frame is not kept: SetTransform does not move it"));
+            return true;
+        };
+        if self.place_owner_bodies(world, &bodies, offset, turn, pos, quat) {
+            self.placed_units.insert(u64::from(key));
         }
         true
+    }
+
+    /// The units [`Self::transform_unit`] moved since the last call: their entities may already hold the transform
+    /// their bodies answer, so a caller that follows only changes has to be told.
+    pub fn take_placed_units(&mut self) -> BTreeSet<u64> {
+        std::mem::take(&mut self.placed_units)
+    }
+
+    fn unported_once(&mut self, what: String) {
+        if !self.unported_notes.contains(&what) {
+            println!("[unported] {what}");
+            self.unported_notes.insert(what);
+        }
+    }
+
+    /// `0x430540(transform, -1)` over an owner's links: link 0's body takes the transform through the place
+    /// (`offset`, `turn`) it has in the entity's frame, and every other body keeps its place in link 0's. Each link's
+    /// setTransform is `0x41DE30`: a body already within `[0xB97EEC]` of its target is left (`0x41DE82`), a keyframed
+    /// body is driven there by velocity (`0x944FB0`, not ported), any other takes setPositionAndRotation
+    /// (`0x8D5C30`). No velocity is cleared. The body is not woken: the world's activate-on-move byte
+    /// (`world + 0xC6`, read at `0x8D5B25`) is 0 in the five captures, so a resting car stays where it is put
+    /// (recording `script/object_physics`). Stand-in: `0x8D5AA0`, which resets the moved body's collision agents and
+    /// updates its broadphase box, is not run; the step updates the box of an active body only. Answers whether a
+    /// body was moved.
+    fn place_owner_bodies(&mut self, world: &mut HavokWorld, bodies: &[usize], offset: Vec3, turn: Quat, pos: [f32; 3], quat: [f32; 4]) -> bool {
+        use mercs2_core::d3dx;
+        let Some(&root) = bodies.first() else { return false };
+        let rotation = Quat::from_array(quat).normalize();
+        let (p0, q0) = world.motion(root).transform();
+        let new_q = (rotation * turn).normalize();
+        let new_p = Vec3::from(pos) + rotation * offset;
+        // unit length at every step: what is over or under it would be doubled by each call on a car that stands still
+        let delta = (new_q * q0.inverse()).normalize();
+        let mut moved = false;
+        for &b in bodies {
+            let (p, q) = world.motion(b).transform();
+            let np = new_p + delta * (p - p0);
+            let nq = (delta * q).normalize();
+            let mut target = [0.0f32; 16];
+            for (i, row) in d3dx::matrix_rotation_quaternion(nq.to_array()).iter().enumerate() {
+                target[4 * i..4 * i + 3].copy_from_slice(row);
+            }
+            target[12..15].copy_from_slice(&np.to_array());
+            target[15] = 1.0;
+            if mercs2_physics::hkp::motion::transform_approximately_equal(&motion_transform(world.motion(b)), &target, f32::from_bits(LINK_SET_TRANSFORM_EPSILON)) {
+                continue;
+            }
+            if world.motion(b).motion_type == mercs2_physics::hkp::motion::MOTION_KEYFRAMED {
+                self.unported_once("0x00944FB0: SetTransform drives a keyframed body to its target by velocity: the body is left".to_string());
+                continue;
+            }
+            if world.entities.bodies[b].in_world() {
+                self.unported_once("0x008D5AA0: the collision agents and broadphase box of a body moved by SetTransform are not reset".to_string());
+            }
+            world.motion_mut(b).set_position_and_rotation([np.x, np.y, np.z, 0.0], nq.to_array());
+            moved = true;
+        }
+        moved
     }
 
     /// The script's `Object.EnablePhysics` / `DisablePhysics` (`0x5D0650`, [`ScriptPhysics`] on the entity) for the owner
@@ -9141,6 +9211,80 @@ mod tests {
         let (_, p, q) = placed[1];
         let (bp, bq) = r.world.motion(first).transform();
         assert!(close((p + q * Vec3::new(40.0, 0.0, 0.0), q), (bp, bq)), "unit 9's entity {p:?} {q:?} follows its first body {bp:?} {bq:?}");
+    }
+
+    /// A body's translation and rotation words, and its island's (active, marked active).
+    fn body_state(r: &Rig, e: usize) -> ([u32; 3], [u32; 4], (bool, bool)) {
+        let (p, q) = r.world.motion(e).transform();
+        let island = r.world.island(r.island_of(e));
+        (p.to_array().map(f32::to_bits), q.to_array().map(f32::to_bits), (island.is_active(), island.is_marked_active()))
+    }
+
+    /// A slab and on it the prop unit 7 of two stacked-apart cubes, asleep; its row under key 7.
+    fn sleeping_prop(r: &mut Rig) -> (Vec<usize>, mercs2_core::GuidMap, (Vec3, Quat)) {
+        let at = (Vec3::new(0.0, 0.5, 0.0), Quat::IDENTITY);
+        r.unit(1, vec![slab()], ORIGIN);
+        let bodies = r.unit(7, vec![cube(at.0, Vec3::ZERO), cube(Vec3::new(3.0, 0.5, 0.0), Vec3::ZERO)], at);
+        r.game.flush(&mut r.world);
+        for _ in 0..600 {
+            r.step(&Dry);
+        }
+        for &b in &bodies {
+            assert!(!r.world.island(r.island_of(b)).is_active(), "the prop sleeps");
+        }
+        let mut guids = mercs2_core::GuidMap::default();
+        guids.set_scene(7, mercs2_core::SceneRow { pos: at.0.to_array(), quat: at.1.to_array(), template: 0, state: 2 });
+        (bodies, guids, at)
+    }
+
+    /// One frame of the game's write-back and drain: the unit's entity takes its body's place into its row by the
+    /// owner's own commit (`0x432CD0`), which the physics listener does not hear.
+    fn write_back_frame(r: &mut Rig, guids: &mut mercs2_core::GuidMap) {
+        for (unit, p, q) in r.game.unit_transforms(&r.world) {
+            guids.commit_actor_transform(unit as u32, p.to_array(), q.to_array());
+        }
+        crate::locomotion::humans_take_row_writes(&r.ecs, guids, &mut r.game, &mut r.world);
+        r.step(&Dry);
+    }
+
+    /// The write-back of a resting prop, frame after frame, leaves its bodies' words and their sleep as they are.
+    #[test]
+    fn a_resting_prop_keeps_its_bodies_and_its_sleep_through_its_write_back() {
+        let mut r = Rig::default();
+        let (bodies, mut guids, _) = sleeping_prop(&mut r);
+        let before: Vec<_> = bodies.iter().map(|&b| body_state(&r, b)).collect();
+        for _ in 0..300 {
+            write_back_frame(&mut r, &mut guids);
+        }
+        assert_eq!(bodies.iter().map(|&b| body_state(&r, b)).collect::<Vec<_>>(), before);
+        assert!(r.game.take_placed_units().is_empty(), "nothing placed it");
+    }
+
+    /// A SetTransform of a prop's key (`0x434EA0` → `0x430540`) places all its bodies rigidly and wakes none; the
+    /// write-back after it keeps them there. The same transform again is within `[0xB97EEC]` and moves nothing.
+    #[test]
+    fn a_scripted_transform_places_a_props_bodies_and_wakes_none() {
+        let mut r = Rig::default();
+        let (bodies, mut guids, at) = sleeping_prop(&mut r);
+        let target = (Vec3::new(10.0, 6.0, -4.0), Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        assert!(guids.set_transform(7, target.0.to_array(), target.1.to_array()));
+        crate::locomotion::humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+        let placed: Vec<_> = bodies.iter().map(|&b| r.world.motion(b).transform()).collect();
+        assert!((placed[0].0 - target.0).length() < 1e-2 && placed[0].1.dot(target.1).abs() > 1.0 - 1e-4, "{placed:?}");
+        // The second cube stood 3 m along +X of the first; a quarter turn about +Y carries that to -Z.
+        assert!((placed[1].0 - (target.0 + Vec3::new(0.0, 0.0, -3.0))).length() < 1e-2, "{placed:?} from {at:?}");
+        assert_eq!(r.game.take_placed_units().into_iter().collect::<Vec<_>>(), [7]);
+        let after: Vec<_> = bodies.iter().map(|&b| body_state(&r, b)).collect();
+        assert!(after.iter().all(|s| s.2 == (false, false)), "still asleep: {after:?}");
+        for _ in 0..300 {
+            write_back_frame(&mut r, &mut guids);
+        }
+        assert_eq!(bodies.iter().map(|&b| body_state(&r, b)).collect::<Vec<_>>(), after, "it hangs where it was put");
+        let row = guids.scene(7).expect("the row");
+        assert!(guids.set_transform(7, row.pos, mercs2_core::hibernation::scene_object_rotation(mercs2_core::hibernation::scene_object_quat(row.quat))));
+        crate::locomotion::humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+        assert_eq!(bodies.iter().map(|&b| body_state(&r, b)).collect::<Vec<_>>(), after);
+        assert!(r.game.take_placed_units().is_empty());
     }
 
     /// An entity matrix turns a body the way the entity's quaternion turns its model: the cinfo's
