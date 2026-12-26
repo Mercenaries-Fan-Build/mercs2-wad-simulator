@@ -5419,32 +5419,73 @@ impl EngineHost for GameScriptHost {
         let gate = pw.vehicle_disguise_gate();
         pw.roster.by_character(guid).is_some_and(|p| mercs2_player::disguise::state(p, gate))
     }
-    /// `Object.Remove` (`0x5CDC00`): a guid that is a plain key (no `0xC0000000` bits) goes to the deferred delete queue
-    /// `0x016E9778` as `{guid, 0}` (`FUN_004F2A00(guid, 0)`; with the second argument true `FUN_004F2A30`, whose slot
-    /// `0x2458DDC` is not read: the original's scene shows the same removal within one frame for both, so it is queued the
-    /// same). The frame's consumer `FUN_004F2BB0` then deactivates and destroys it (`consume_deletes`). A guid with a high
-    /// bit set takes the `0x4F82A0` branch after `FUN_006CF4A0`, neither read.
+    /// `Object.Remove` (`0x5CDC00`), in the exe's order:
+    /// - key 0 (`0x5CDCAB`): its Players relation row (`0x6CD880`) is not read: logged, nothing is removed;
+    /// - the placed branch (`0x5CDCED`: `FUN_006CF4A0` true, then `FUN_004F82A0`) for a negative key, a key with bits 30..31 clear that
+    ///   `0x6B2EC0` answers for ([`StreamingWorld::placed_nibble`]), a player's character (`0x6CD820`, the roster's row)
+    ///   and a key the Players relation names (`0x6CD880`, [`players_relation_owner`]);
+    /// - else the deferred delete queue `0x016E9778` as `{guid, 0}` (`FUN_004F2A00(guid, 0)`; with the second argument
+    ///   true `FUN_004F2A30`, whose slot `0x2458DDC` is not read: the original's scene shows the same removal within one
+    ///   frame for both, so it is queued the same). The frame's consumer `FUN_004F2BB0` then deactivates and destroys it.
+    ///
+    /// The net-key test (`0x5CDCAB`: `[0xDFBD77]` and `0x6B2E80`) is not taken: `[0xDFBD77]` is 0 in a single-player game.
     fn object_remove(&mut self, guid: u64) {
         let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return };
-        // A key a layer brought in (not a 0x4... runtime key) is the exe's placed branch: `FUN_006B2EC0` / `FUN_006CF4A0` then
-        // `FUN_004F82A0` (its slot 0x245A054 -> 0x248ABD0 sets bit 3 of the placement row's byte +0x1A, `or [eax+0x1a], 8` at
-        // 0x248AC95). The original's scene (`object_remove_placed`): the name, position and liveness are gone at once and
-        // the layer's own reload brings the object back, so the port destroys the key's rows through the same queue; the
-        // layer's records rebuild them on its next load. A key with no SceneObject row has nothing to remove.
-        if key & 0xC000_0000 != 0x4000_0000 {
-            if self.guids.borrow().scene(key).is_none() {
-                println!("[unported] 0x005CDC00 Object.Remove: guid 0x{key:08X} has no SceneObject row (FUN_006CF4A0 false, or a negative key: FUN_006B2EC0 not read); nothing is removed");
-                return;
+        if key == 0 {
+            println!("[unported] 0x005CDC00 Object.Remove key 0: the Players relation row of key 0 (0x006CD880) is not read; nothing is removed");
+            return;
+        }
+        let placed = if (key as i32) < 0 {
+            true
+        } else {
+            let nibble = if key & 0x4000_0000 == 0 {
+                match self.stream.as_ref().map(|s| s.try_borrow().map(|s| s.placed_nibble(key))) {
+                    None => {
+                        println!("[unported] 0x005CDC00 Object.Remove key 0x{key:08X}: no streaming world, so 0x006B2EC0 is not read; nothing is removed");
+                        return;
+                    }
+                    Some(Ok(answer)) => answer,
+                    Some(Err(_)) => {
+                        println!("[unported] 0x005CDC00 Object.Remove key 0x{key:08X}: the streaming world is borrowed");
+                        return;
+                    }
+                }
+            } else {
+                false
+            };
+            if nibble {
+                true
+            } else {
+                let players = self.player.borrow();
+                if players.roster.by_guid(u64::from(key)).is_some() {
+                    true
+                } else {
+                    match players_relation_owner(&players, key) {
+                        Ok(owner) => owner != 0,
+                        Err(e) => {
+                            println!("[unported] 0x005CDC00 Object.Remove key 0x{key:08X}: {e}; nothing is removed");
+                            return;
+                        }
+                    }
+                }
             }
-            let Some(stream) = self.stream.clone() else { return };
-            match stream.try_borrow_mut() {
-                Ok(mut s) => s.remove_placed(key),
-                Err(_) => println!("[unported] 0x005CDC00 Object.Remove: placed key 0x{key:08X}: the streaming world is borrowed"),
+        };
+        if placed {
+            // `0x5CDCED`: `FUN_006CF4A0(key)` true → `FUN_004F82A0(key)`; false → nothing is done.
+            match self.stream.as_ref().map(|s| s.try_borrow_mut()) {
+                None => println!("[unported] 0x005CDC00 Object.Remove placed key 0x{key:08X}: no streaming world, so 0x006CF4A0 is not read; nothing is removed"),
+                Some(Ok(mut s)) => {
+                    if s.placed_bit4(key) {
+                        s.remove_placed(key);
+                    }
+                }
+                Some(Err(_)) => println!("[unported] 0x005CDC00 Object.Remove placed key 0x{key:08X}: the streaming world is borrowed"),
             }
             return;
         }
         self.delete_queue.borrow_mut().push(mercs2_core::delete_queue::DeleteRecord { guid: key, bytes: [0; 4] });
     }
+
     /// `Object.FadeOut` (`0x5CDD40`): its fade record `{rate, 0, 1, duration, flag}` (`rate = 1/duration`, 0 for a duration of
     /// 1e-4 or less) goes on the list `0x17BFD38` with one step at dt 0 ([`crate::alpha_anim::fade_out`], the list's insert
     /// `0x532DE0`). The record's alpha is the object's `+0x19C` ([`crate::alpha_anim::RenderFades`]). With the flag the
@@ -9912,6 +9953,43 @@ mod tests {
                 }
             }
             sw.borrow_mut().apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+        }
+
+        /// Round 5 (`0x5CDC00` at `0x5CDCED`): `Object.Remove` of a placed key whose nibble (`0x6B2EC0`) is set and whose
+        /// bit 4 is clear (`0x6CF4A0` false) does nothing: its row, its position and its state stay, through the frame's
+        /// consumer too. The control, a placed key with bit 4 set, is switched off and keeps its row (`0x4F82A0`).
+        #[test]
+        fn object_remove_of_a_placed_key_without_bit4_does_nothing() {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, statics) = retail_world(&host);
+            let guids = host.borrow().guids();
+            load_static_layers(&host, &sw, &statics);
+            // The placed keys of every static layer: a key with nibble set and bit 4 clear is in one of them.
+            let keys: Vec<u32> = {
+                let gm = guids.borrow();
+                statics.iter().filter_map(|&l| gm.layer(l)).flat_map(|r| r.keys.iter().copied()).collect()
+            };
+            let (plain, flagged) = {
+                let s = sw.borrow();
+                let plain = keys.iter().copied().find(|&k| s.placed_nibble(k) && !s.placed_bit4(k));
+                let flagged = keys.iter().copied().find(|&k| s.placed_nibble(k) && s.placed_bit4(k));
+                (plain.expect("the layer has a placed key with nibble set and bit 4 clear"), flagged.expect("the layer has a flagged placed key"))
+            };
+
+            // Both awake, so that a switch-off (`0x248AC99` then `0x4F6AB0`, state 0) shows in the state.
+            guids.borrow_mut().set_state(plain, 2);
+            guids.borrow_mut().set_state(flagged, 2);
+            let row = |k: u32| guids.borrow().scene(k).map(|r| (r.pos, guids.borrow().state(k)));
+            let (plain_before, flagged_before) = (row(plain), row(flagged));
+            assert_eq!(plain_before.map(|r| r.1), Some(Some(2)), "the plain key starts awake");
+            host.borrow_mut().object_remove(u64::from(plain));
+            sw.borrow_mut().run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(row(plain), plain_before, "a key with bit 4 clear is not switched off: row and state stay");
+
+            host.borrow_mut().object_remove(u64::from(flagged));
+            sw.borrow_mut().run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(row(flagged).map(|r| r.0), flagged_before.map(|r| r.0), "a flagged key keeps its row");
+            assert_eq!(guids.borrow().state(flagged), Some(0), "switched off: asleep");
         }
 
         /// A retail world with the mid-mission player's car (`0x800063D8`), the Speed Boat (`0x80006A22`) and the hero
