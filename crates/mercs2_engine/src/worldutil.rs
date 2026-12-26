@@ -993,6 +993,11 @@ pub struct PlacedObject {
     pub scrub: Option<u32>,
     /// Registered static ([`mercs2_formats::placement::PlacedEntity::is_static`]).
     pub is_static: bool,
+    /// The placement's Transform flags bits 0..4 under their SceneObject row meaning: bits 0..3 are the row's `+0x1A`
+    /// high nibble, bit 4 the row's `+0x1B` bit 0 (`FUN_0063D7C0`, `0x63D889..0x63D8EE`; the reader's own answer). A
+    /// runtime spawn has none: the spawn worker (`FUN_00673070`) writes `+0x1A` bit 2 and `+0x1B` = `0x40` only
+    /// (`0x6730AB`, `0x673145`), so its value is 0.
+    pub flags: u8,
     /// Its own `ModelName`, else its template's.
     pub model: Option<u32>,
     /// What makes its render node.
@@ -1335,6 +1340,7 @@ impl PlacedCatalog {
                 low_res_mesh: e.low_res_mesh,
                 scrub: scrub.get(&e.key).copied(),
                 is_static: e.is_static(),
+                flags: (e.flags & 0x1F) as u8,
                 model,
                 node,
                 archetype: templates.archetypes.get(&e.parent).copied().unwrap_or(crate::spawn::Archetype::Prop),
@@ -1387,6 +1393,7 @@ impl PlacedCatalog {
             low_res_mesh: None,
             scrub: None,
             is_static,
+            flags: 0,
             model,
             node: node_source(key, model, templates.tiny_geometry.contains(&template), None, light, None)?,
             archetype: templates.archetypes.get(&template).copied().unwrap_or(crate::spawn::Archetype::Prop),
