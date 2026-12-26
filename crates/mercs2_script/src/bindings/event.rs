@@ -1836,10 +1836,11 @@ fn test_proximity(host: &dyn crate::EngineHost, filter: u64, rec: &mut Proximity
     answer
 }
 
-/// The engine's reads for `Event.Boundary` (`crate::boundary::BoundaryWorld`), from the host. A roster slot is the
-/// player record `FUN_006CDAF0` finds (`roster.get`); the transform is GetTransform's; the region shape is the placed
-/// LineRegion of the region entity.
-struct HostWorld<'a>(&'a dyn crate::EngineHost);
+/// The engine's reads for `Event.Boundary` and `Object.InsideBoundary` (`crate::boundary::BoundaryWorld`), from the host. A
+/// roster slot is the player record `FUN_006CDAF0` finds (`roster.get`); the transform is GetTransform's; the sphere and
+/// circle radii are the SphereRegion and CircleRegion pool rows; the line-region row and its asset are the LineRegion pool
+/// row and its class lookup; the region shape is the placed LineRegion of the region entity.
+pub(crate) struct HostWorld<'a>(pub(crate) &'a dyn crate::EngineHost);
 
 impl BoundaryWorld for HostWorld<'_> {
     fn transform(&self, guid: u64) -> Option<[f32; 3]> {
@@ -1853,6 +1854,22 @@ impl BoundaryWorld for HostWorld<'_> {
 
     fn region_shape(&self, region: u64) -> Option<LineShape> {
         self.0.boundary_region_shape(region)
+    }
+
+    fn sphere_radius(&self, region: u64) -> Option<f32> {
+        self.0.boundary_sphere_radius(region)
+    }
+
+    fn circle_radius(&self, region: u64) -> Option<f32> {
+        self.0.boundary_circle_radius(region)
+    }
+
+    fn line_region_row(&self, region: u64) -> Option<u32> {
+        self.0.boundary_line_row(region)
+    }
+
+    fn line_region_asset(&self, word: u32) -> Option<LineShape> {
+        self.0.boundary_line_asset(word)
     }
 }
 
