@@ -10,7 +10,11 @@
 //! records queued in one frame; the table's remove (`0x64A0D0`, a SecuROM slot body) and its grow are not read, so the
 //! slot order cannot be reproduced yet.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
+use mercs2_core::GuidMap;
 
 /// `[0xB92874]`: the rate of the run-out fade, `1 / 0.5`, and the record's `+0x00`.
 const RUN_OUT_RATE: f32 = 2.0;
@@ -198,5 +202,122 @@ pub fn fade_out(list: &mut FadeList, host: &mut dyn FadeHost, key: u32, duration
 fn notify_unported(at: &str, key: u32) {
     if !NOTIFY_SAID.swap(true, Ordering::Relaxed) {
         println!("[unported] {at}: the signature notify of key 0x{key:08X} is not made");
+    }
+}
+
+/// The game's [`FadeHost`]: a key's render object (`0x649C60`, its `+0x19C` is the alpha) in the guid map, and the
+/// delete queue `0x016E9778` that `0x4F30D0` pushes to.
+pub struct RenderFades<'a> {
+    pub guids: &'a RefCell<GuidMap>,
+    pub queue: &'a RefCell<DeleteQueue>,
+}
+
+impl FadeHost for RenderFades<'_> {
+    fn set_alpha(&mut self, key: u32, alpha: f32) -> bool {
+        let mut guids = self.guids.borrow_mut();
+        let ro = guids.runtime_scene(key).map_or(0, |r| r.render_object);
+        match guids.render_node_mut(ro) {
+            Some(node) if ro != 0 => {
+                node.alpha = alpha;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn queue_delete(&mut self, key: u32) {
+        match self.queue.try_borrow_mut() {
+            Ok(mut q) => q.push(DeleteRecord { guid: key, bytes: [0; 4] }),
+            Err(_) => println!("[fades] 0x4F30D0 (0x{key:08X}): the delete queue 0x016E9778 is borrowed, the record's delete is lost"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the host saw: each `set_alpha` in order, and the deletes.
+    #[derive(Default)]
+    struct Host {
+        alphas: Vec<(u32, f32)>,
+        deletes: Vec<u32>,
+    }
+
+    impl FadeHost for Host {
+        fn set_alpha(&mut self, key: u32, alpha: f32) -> bool {
+            self.alphas.push((key, alpha));
+            true
+        }
+        fn queue_delete(&mut self, key: u32) {
+            self.deletes.push(key);
+        }
+    }
+
+    /// A person who ran out of the way: whole when the run-out starts, clear half a second later, then deleted at the
+    /// step after (`0x469200`'s end with the flag byte set: `0x4F30D0`), and off the list.
+    #[test]
+    fn a_person_who_runs_out_clears_over_half_a_second_then_is_deleted() {
+        let (mut list, mut host) = (FadeList::new(), Host::default());
+        run_out(&mut list, &mut host, 0x1234);
+        assert_eq!(host.alphas, vec![(0x1234, 1.0)], "the run-out's first step (dt 0) draws the person whole");
+        assert_eq!(list.get(0x1234).map(|r| r.rem), Some(0.5));
+        // dt 0.125 is exact in binary: the alphas are 1, 0.75, 0.5, 0.25, 0 and the delete is the sixth step's.
+        for _ in 0..5 {
+            list.step_all(0.125, &mut host);
+        }
+        let alphas: Vec<f32> = host.alphas.iter().map(|(_, a)| *a).collect();
+        assert_eq!(alphas, vec![1.0, 1.0, 0.75, 0.5, 0.25, 0.0], "the fade's alphas, one per step");
+        assert!(host.deletes.is_empty(), "the alpha reaches 0 at the fifth step, the person is not yet deleted");
+        list.step_all(0.125, &mut host);
+        assert_eq!(host.deletes, vec![0x1234], "the person is deleted once, at the end");
+        assert!(list.is_empty(), "the record leaves the list with its delete");
+    }
+
+    /// `Object.FadeOut` with its flag set deletes the object when the duration runs out (the flag is the deletion).
+    #[test]
+    fn fade_out_with_its_flag_deletes_at_the_end() {
+        let (mut list, mut host) = (FadeList::new(), Host::default());
+        fade_out(&mut list, &mut host, 0x55, 1.0, true);
+        // The record's remaining second runs out in four steps of 0.5 (alpha 1, 0.5, 0, then over).
+        for _ in 0..4 {
+            list.step_all(0.5, &mut host);
+        }
+        assert_eq!(host.deletes, vec![0x55]);
+        assert!(list.is_empty());
+    }
+
+    /// `Object.FadeOut` without its flag puts the alpha back to 1 at the end and drops the record: nothing is deleted.
+    #[test]
+    fn fade_out_without_its_flag_keeps_the_object_drawn() {
+        let (mut list, mut host) = (FadeList::new(), Host::default());
+        fade_out(&mut list, &mut host, 0x55, 1.0, false);
+        for _ in 0..4 {
+            list.step_all(0.5, &mut host);
+        }
+        assert!(host.deletes.is_empty(), "no flag, no delete");
+        assert_eq!(host.alphas.last(), Some(&(0x55, 1.0)), "the alpha ends at 1");
+        assert!(list.is_empty());
+    }
+
+    /// A duration of 1e-4 or less takes no rate (`0x5CDE5B`): the alpha stays 0 for the fade.
+    #[test]
+    fn a_zero_duration_fade_takes_no_rate() {
+        let (mut list, mut host) = (FadeList::new(), Host::default());
+        fade_out(&mut list, &mut host, 0x66, 0.0, false);
+        assert_eq!(list.get(0x66).map(|r| r.rate), Some(0.0));
+    }
+
+    /// A key that already has a record has it replaced in place (`0x64A600`): the count and the counter stay.
+    #[test]
+    fn a_second_run_out_replaces_the_record_in_place() {
+        let (mut list, mut host) = (FadeList::new(), Host::default());
+        run_out(&mut list, &mut host, 0x77);
+        let changes = list.changes();
+        list.step_all(0.25, &mut host);
+        run_out(&mut list, &mut host, 0x77);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.changes(), changes, "an insert over a key keeps the counter");
+        assert_eq!(list.get(0x77).map(|r| r.rem), Some(0.5), "the new record starts again");
     }
 }
