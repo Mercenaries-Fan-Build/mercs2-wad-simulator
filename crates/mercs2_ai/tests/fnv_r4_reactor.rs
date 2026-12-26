@@ -864,6 +864,7 @@ impl Bystander for Game {
         false
     }
     fn delete(&mut self, _: u32) {}
+    fn run_out(&mut self, _: u32) {}
     fn command(&mut self, _: u32, _: Command) {}
 }
 
