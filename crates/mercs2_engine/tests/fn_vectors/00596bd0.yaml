@@ -1,0 +1,32 @@
+# 0x596BD0: the run-out fade of a person (`RunInDir`'s end and `Flee`'s give-up call it with ESI = guid). It builds a five-word
+# record on the stack, {2.0, 0.0, 1.0, 0.5, byte 1} (`0x596BD0`..`0x596C19`), makes one step of it with dt 0 (`0x469200`, stubbed here:
+# the step is its own spec, 469200.yaml), inserts the record into the RtAlphaAnimation table T = 0x17BFD50 under the guid
+# (`0x64A600`, stubbed: its copy of the 20-byte element is captured), and when the table's count changed and the byte at 0xCFB58A is
+# set, notifies the signature 0x17BFD3C (`0x665590`, stubbed). Nothing is returned (`ret`).
+# The stubs replace the code at their addresses for the run; `capture: [calls]` records every call with its argument words and the
+# bytes behind its pointers. The table count at 0x17BFD54 is an input (the dump's count is 0). The insert stub does not change
+# the count, so the notify branch (count changed, then 0x665590 when the byte at 0xCFB58A is set) is not reached by these cases;
+# the port logs that notify as unported (`mercs2_engine::alpha_anim::run_out`).
+function: 0x00596BD0
+name: fn_00596bd0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: guid, kind: int, reg: esi, edges: none, min: 1, max: 1000, default: 7}
+  - {name: table_count, kind: global, address: 0x017BFD54, size: 4, fields: [{name: v, offset: 0, kind: int, edges: none, min: 0, max: 50, default: 0}]}
+  - {name: count_changes, kind: global, address: 0x017BFD80, size: 4, fields: [{name: v, offset: 0, kind: int, edges: none, min: 0, max: 1000, default: 0}]}
+  - {name: notify_flag, kind: global, address: 0x00CFB58A, size: 1, fields: [{name: v, offset: 0, kind: u8, edges: none, min: 0, max: 1, default: 1}]}
+  - {name: sig, kind: global, address: 0x017BFD3C, size: 4, fields: [{name: sig, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 241}]}
+stubs:
+  - {name: step, convention: stdcall, args: [{name: rec, reg: ecx, bytes: 20}, {name: key, reg: eax}, {name: dt}], returns: 0, at: 0x00469200}
+  - {name: insert, convention: stdcall, args: [{name: key}, {name: row, bytes: 20}], returns: 0, at: 0x0064A600}
+  - {name: signature, convention: cdecl, args: [{name: key}, {name: sig}], returns: 0, at: 0x00665590}
+capture: [calls, "mem:0x017BFD54:0x4"]
+cases:
+  - {}
+  - {table_count: {v: 3}}
+  - {notify_flag: {v: 0}}
+  - {table_count: {v: 3}, notify_flag: {v: 0}}
+  - {guid: 0}
+generate: {seed: 59, count: 24, edges: true}
