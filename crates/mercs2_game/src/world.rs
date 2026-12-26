@@ -4243,6 +4243,16 @@ impl Mercs2Game {
         }
     }
 
+    /// `0x675E50`: the RtAlphaAnimation list's step, every record with the frame's dt
+    /// (`alpha_anim::FadeList::step_all`). A record that ends queues its delete (`0x4F30D0`) and leaves the list.
+    fn step_fade_list(&self, dt: f32) {
+        let host = self.script_host.borrow();
+        let fades = host.fade_list();
+        let queue = host.delete_queue();
+        let mut render = mercs2_engine::alpha_anim::RenderFades { guids: &self.guids, queue: &queue };
+        fades.borrow_mut().step_all(dt, &mut render);
+    }
+
     /// The reactor's frame ([`crate::ambient::Ambient::react`]) over the game's answers, and its orders to the bodies, in
     /// their own call after the minds' ones. The velocity of an object is that of its vehicle body: the boat's, the Havok
     /// car's chassis link, else its `ChassisBody`.
@@ -5357,6 +5367,8 @@ impl Mercs2Game {
             self.population_select(&anchors.region, hero_owner, dt);
             self.ambient_frame(ctx.world, &anchors, dt, client, net_enabled);
         }
+        // 0x4C997D: the RtAlphaAnimation list steps once a frame (`0x675E50`), after the population update.
+        self.step_fade_list(ctx.time.dt);
         // The activation window: after the Havok step (`0x4C988F`) and the population update
         // (`0x4C9970`), the activation drain `FUN_004F8460` (`0x4C998F`) runs the queued activations'
         // completes; then the AI manager's retry of pending full-agent requests.
