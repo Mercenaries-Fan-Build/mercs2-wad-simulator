@@ -5008,8 +5008,10 @@ impl StreamingWorld {
     /// Destroy an entity (`FUN_004F2A90`, Xbox 360 `FUN_82255FF0`) with the layer unload's request (Xbox 360
     /// `FUN_821AE540`: `+4` 0, `+5` 1, `+6` 0, `+7` 0): deactivate it (`0x4F2B68`, the request's `+7` bit 7 clear;
     /// its visual goes in the next step), then `FUN_006748C0(key, 0, 0, 0, 1)` ([`Self::destroy_entity`]). The
-    /// gate `FUN_004F2980` (a SecuROM split; Xbox 360 `FUN_82255EC0`: net keys, a container row and the request's
-    /// `+4..+6`) and the `0xDCEB80` destroy listeners (`0x4F2B1C..0x4F2B56`) are not ported. A key `0x6496B0` finds
+    /// gate `FUN_004F2980` is ported as [`Self::delete_gate`], which [`Self::destroy_request`] calls first (the
+    /// delete queue's consumer does the same). The `0xDCEB80` destroy listeners (`0x4F2B1C..0x4F2B56`) are not
+    /// ported: each destroy logs that none of them runs. The second-stage queue `FUN_004F2C70` (`0x4F2B9F`) is not
+    /// ported either: the request's record is logged as not queued. A key `0x6496B0` finds
     /// no Flags row for (`0xDF6D08`, `0x4F2AE2`) is not destroyed; the port stands its SceneObject row in for that
     /// row (INFERRED: `0x6496B0`'s fallback to the template's row goes through the SceneObject row, so a key an
     /// earlier destroy took, a link child, answers none).
