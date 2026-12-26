@@ -5211,8 +5211,8 @@ impl StreamingWorld {
         })
     }
 
-    /// **STAND-IN** (the port's own protection, not the exe's rule; the fourth check of [`Self::layer_unload_spares`]): whether
-    /// `key` is a vehicle a player's character sits in, or is one of its link children. The walk reads the streaming world's
+    /// **STAND-IN** for `0x69FD30`'s answer to a vehicle a player's character sits in and to its link children: the port's own
+    /// protection, not the exe's rule (the fourth check of [`Self::layer_unload_spares`]). The walk reads the streaming world's
     /// own links: from `key` up through its SeatLink owner (the vehicle, `vehicle` owns its seats), its RiderLink owner (the
     /// seat, which owns its riders) and its RuntimePhysicalLink owner, and at each step asks whether that key's seats hold
     /// a player's character ("a player" is the Players test `0x6CD880`, as in arm 1 of [`Self::exe_unload_spares`]). So the
