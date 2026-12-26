@@ -4087,6 +4087,52 @@ impl EngineHost for GameScriptHost {
         let q = mercs2_core::glam::Quat::from_rotation_y(yaw.to_radians()).to_array();
         self.set_transform(guid, |_, r| *r = q);
     }
+    /// `Object.SetTransformToObject` (`0x005CD1F0`). A hardpoint is read by `0x006886A0` on the target's model instance
+    /// ([`crate::game_world::StreamingWorld::instance_hardpoint`], `HardpointLookup::FindTransforms`): its matrix's row 3
+    /// is the position and `0x8231D0` ([`mercs2_core::d3dx::matrix_to_quaternion`]) the rotation. Without a found
+    /// hardpoint, the target's own transform as `0x00665AF0` gives it ([`crate::link_tree::LinkFrame::get_transform`] on the
+    /// record and the SceneObject row, as [`crate::game_world::StreamingWorld::get_transform`] reads them). A lookup this
+    /// host cannot make (no streaming world, it is borrowed, the reader errs) is logged and writes nothing: it is not a
+    /// hardpoint that is missing.
+    fn object_set_transform_to_object(&mut self, object: u64, target: u64, hardpoint: u32) -> bool {
+        let (Ok(o), Ok(t)) = (u32::try_from(self.resolve_guid(object)), u32::try_from(self.resolve_guid(target))) else { return false };
+        let has_instance = self.guids.borrow().runtime_scene(t).is_some_and(|r| r.model_instance != 0);
+        let found = if hardpoint == 0 || !has_instance {
+            None
+        } else {
+            let Some(stream) = self.stream.as_ref() else {
+                println!("[unported] 0x006886A0 (hardpoint 0x{hardpoint:08X}) for Object.SetTransformToObject(0x{o:08X}, 0x{t:08X}): no streaming world is attached; nothing is moved");
+                return false;
+            };
+            let Ok(mut stream) = stream.try_borrow_mut() else {
+                println!("[unported] 0x006886A0 (hardpoint 0x{hardpoint:08X}) for Object.SetTransformToObject(0x{o:08X}, 0x{t:08X}): the streaming world is borrowed; nothing is moved");
+                return false;
+            };
+            match stream.instance_hardpoint(crate::game_world::HardpointLookup::FindTransforms, t, hardpoint) {
+                Ok(m) => m,
+                Err(e) => {
+                    println!("[unported] 0x006886A0 (hardpoint 0x{hardpoint:08X}) for Object.SetTransformToObject(0x{o:08X}, 0x{t:08X}): {e}; nothing is moved");
+                    return false;
+                }
+            }
+        };
+        let at = match found {
+            Some(m) => ([m[12], m[13], m[14]], mercs2_core::d3dx::matrix_to_quaternion(&m)),
+            None => {
+                let guids = self.guids.borrow();
+                let row = guids.scene(t).and_then(|row| guids.scene_rotation(t).map(|rot| (row.pos, rot)));
+                match crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(t), row) {
+                    Some(f) => (f.pos, f.quat),
+                    None => return false,
+                }
+            }
+        };
+        self.set_transform(object, |p, q| {
+            *p = at.0;
+            *q = at.1;
+        });
+        true
+    }
     /// `Object.GetYaw` (`0x5CC4E0`): the heading of the object's rotation in degrees (`× [0xBEAB1C]` =
     /// 180/π), by `0x823BC0`: `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` over the quaternion `(x, y, z, w)`
     /// with `n` its squared length, the direction its +Z points in the ground plane. The rotation is
@@ -9615,6 +9661,113 @@ mod tests {
         assert!((yaw_degrees(float) - got).abs() > 100.0, "the float's heading differs");
     }
 
+    /// A bare host with the `Object` namespace: guid 10 on a row at (1, 2, 3) with the identity rotation, guid 500 on a
+    /// row at (7, 8, 9) with `target_quat`, and guid 501 with no row at all.
+    fn set_transform_host(target_quat: [f32; 4]) -> (Rc<RefCell<GameScriptHost>>, ScriptHost) {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        {
+            let guids = host.borrow().guids();
+            let mut gm = guids.borrow_mut();
+            gm.set_scene(10, mercs2_core::SceneRow { pos: [1.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 0 });
+            gm.set_scene(500, mercs2_core::SceneRow { pos: [7.0, 8.0, 9.0], quat: target_quat, template: 0, state: 0 });
+        }
+        (host, sh)
+    }
+
+    /// The position and rotation `scene_frame` reads back for `key`'s SceneObject row.
+    fn set_transform_frame(host: &Rc<RefCell<GameScriptHost>>, key: u32) -> ([f32; 3], [f32; 4]) {
+        host.borrow().guids().borrow().scene_frame(key).expect("a SceneObject row")
+    }
+
+    /// `Object.SetTransformToObject(a, b)` (`0x005CD1F0`, no hardpoint) takes `b`'s own transform (`0x00665AF0`, its
+    /// SceneObject row through the i16s) whole: a rotation pitched and rolled, not yaw only.
+    #[test]
+    fn set_transform_to_object_takes_the_target_position_and_whole_rotation() {
+        let q = (mercs2_core::glam::Quat::from_rotation_x(0.6) * mercs2_core::glam::Quat::from_rotation_z(-0.4)).to_array();
+        let (host, sh) = set_transform_host(q);
+        let moved: Option<bool> = sh.eval("return Object.SetTransformToObject(__guid(10), __guid(500))").unwrap();
+        assert_eq!(moved, Some(true), "the call returns true");
+        let target = set_transform_frame(&host, 500);
+        let want = mercs2_core::hibernation::scene_object_rotation(mercs2_core::hibernation::scene_object_quat(q));
+        assert_eq!(target.1, want, "the target's own frame, as its i16 row reads back");
+        assert!(want[0].abs() > 0.1 && want[2].abs() > 0.1, "pitched and rolled: {want:?}");
+        let object = set_transform_frame(&host, 10);
+        assert_eq!(object.0, [7.0, 8.0, 9.0], "the target's position");
+        for k in 0..4 {
+            assert!((object.1[k] - target.1[k]).abs() < 1e-4, "component {k}: object {:?} target {:?}", object.1, target.1);
+        }
+    }
+
+    /// A target named by `Object.SetName` replaces the guid argument (`0x00648D80`).
+    #[test]
+    fn set_transform_to_object_takes_a_named_target() {
+        let q = mercs2_core::glam::Quat::from_rotation_y(0.7).to_array();
+        let (host, sh) = set_transform_host(q);
+        sh.exec(r#"Object.SetName(__guid(500), "set_transform_target")"#, "@named").unwrap();
+        let moved: Option<bool> = sh.eval(r#"return Object.SetTransformToObject(__guid(10), "set_transform_target")"#).unwrap();
+        assert_eq!(moved, Some(true));
+        assert_eq!(set_transform_frame(&host, 10).0, [7.0, 8.0, 9.0], "the named target's position");
+    }
+
+    /// A name no object holds replaces the target with 0 (`0x00648D80` finds nothing): nil, and the object does not move.
+    #[test]
+    fn set_transform_to_object_with_an_unknown_name_is_nil_and_moves_nothing() {
+        let (host, sh) = set_transform_host([0.0, 0.0, 0.0, 1.0]);
+        let moved: Option<bool> = sh.eval(r#"return Object.SetTransformToObject(__guid(10), "no_such_node")"#).unwrap();
+        assert_eq!(moved, None, "nil");
+        assert_eq!(set_transform_frame(&host, 10).0, [1.0, 2.0, 3.0], "unmoved");
+    }
+
+    /// `(g, nil, "hp")`: the hardpoint is never read (argument 2 is no guid and no name), so the target is 0 and the
+    /// answer is nil.
+    #[test]
+    fn set_transform_to_object_with_no_argument_2_is_nil() {
+        let (host, sh) = set_transform_host([0.0, 0.0, 0.0, 1.0]);
+        let moved: Option<bool> = sh.eval(r#"return Object.SetTransformToObject(__guid(10), nil, "hp")"#).unwrap();
+        assert_eq!(moved, None, "nil");
+        assert_eq!(set_transform_frame(&host, 10).0, [1.0, 2.0, 3.0], "unmoved");
+    }
+
+    /// A hardpoint name with a target that has no model instance: the hardpoint is not found, so the target's own
+    /// transform is taken and the answer is true.
+    #[test]
+    fn set_transform_to_object_with_no_model_instance_takes_the_target_transform() {
+        let q = mercs2_core::glam::Quat::from_rotation_x(-0.3).to_array();
+        let (host, sh) = set_transform_host(q);
+        let moved: Option<bool> = sh.eval(r#"return Object.SetTransformToObject(__guid(10), __guid(500), "hp_gun")"#).unwrap();
+        assert_eq!(moved, Some(true));
+        let target = set_transform_frame(&host, 500);
+        assert_eq!(set_transform_frame(&host, 10).0, target.0, "the target's position");
+    }
+
+    /// A target with no SceneObject row has no transform: nil, and the object does not move.
+    #[test]
+    fn set_transform_to_object_with_a_target_that_has_no_row_is_nil() {
+        let (host, sh) = set_transform_host([0.0, 0.0, 0.0, 1.0]);
+        let moved: Option<bool> = sh.eval("return Object.SetTransformToObject(__guid(10), __guid(501))").unwrap();
+        assert_eq!(moved, None, "nil");
+        assert_eq!(set_transform_frame(&host, 10).0, [1.0, 2.0, 3.0], "unmoved");
+    }
+
+    /// A hardpoint lookup this host cannot make (the target has a model instance, and no streaming world is attached)
+    /// is not a missing hardpoint: it answers nil and writes nothing.
+    #[test]
+    fn set_transform_to_object_with_a_hardpoint_it_cannot_read_writes_nothing() {
+        let (host, sh) = set_transform_host([0.0, 0.0, 0.0, 1.0]);
+        {
+            let guids = host.borrow().guids();
+            let mut gm = guids.borrow_mut();
+            let instance = gm.new_model_instance(mercs2_core::ModelInstance { model: 0x0BBA_3066, pose: Vec::new(), root_node: 0 });
+            gm.set_model_instance(500, instance, || Ok(0)).unwrap();
+        }
+        let moved: Option<bool> = sh.eval(r#"return Object.SetTransformToObject(__guid(10), __guid(500), "hp_gun")"#).unwrap();
+        assert_eq!(moved, None, "nil");
+        assert_eq!(set_transform_frame(&host, 10).0, [1.0, 2.0, 3.0], "unmoved");
+    }
+
     /// Lua `Object.*Health` and the combat system read/write the SAME `Health` component on a live entity —
     /// no divergence. The old shadow HashMap and the combat `Health` were disjoint; now Lua damage is
     /// visible to combat and vice-versa.
@@ -9794,6 +9947,32 @@ mod tests {
             assert_eq!(shape, vec![(None, Some(seat), vec![2, 3]), (Some(seat), None, vec![6, 7])]);
             assert!(changes.iter().flat_map(|c| &c.posts).all(|e| e.object == hero && e.seat == seat), "each post names the hero and the seat");
             assert!(sw.borrow_mut().take_seat_changes().is_empty());
+        }
+
+        /// `Object.SetTransformToObject`'s found hardpoint (`0x006886A0`) on the retail car: the hero takes the car's seat
+        /// hardpoint's matrix, its row 3 the position and `0x8231D0` the rotation, as [`StreamingWorld::instance_hardpoint`]
+        /// answers it. The hardpoint is the seat's SeatLink hash, a node of the car's model; the trait is called with that
+        /// hash (a Lua call names it by string, and no string of that hash is known here).
+        #[test]
+        fn set_transform_to_object_takes_a_found_hardpoint_of_the_retail_car() {
+            use crate::game_world::HardpointLookup;
+            let (host, _sh, sw, [car, _, hero]) = seat_world();
+            let seat = sw.borrow().seat_by_type(car, "d").expect("the car's driver seat object");
+            let hardpoint = sw.borrow().seat_links().record_of(seat).expect("the seat's SeatLink row").hardpoint;
+            let want = sw
+                .borrow_mut()
+                .instance_hardpoint(HardpointLookup::FindTransforms, car, hardpoint)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .expect("the seat's hardpoint is a node of the car's model");
+            let moved = host.borrow_mut().object_set_transform_to_object(u64::from(hero), u64::from(car), hardpoint);
+            assert!(moved, "a found hardpoint returns true");
+            let (pos, quat) = host.borrow().guids().borrow().scene_frame(hero).expect("the hero's SceneObject row");
+            assert_eq!(pos, [want[12], want[13], want[14]], "row 3 is the position");
+            let q = mercs2_core::d3dx::matrix_to_quaternion(&want);
+            let stored = mercs2_core::hibernation::scene_object_rotation(mercs2_core::hibernation::scene_object_quat(q));
+            for k in 0..4 {
+                assert!((quat[k] - stored[k]).abs() < 1e-3, "component {k}: row {quat:?}, matrix {stored:?}");
+            }
         }
 
         /// The front-light handler's inputs from the world (`StreamingWorld::front_lamp_events`): the hero's enter posts kind 3
