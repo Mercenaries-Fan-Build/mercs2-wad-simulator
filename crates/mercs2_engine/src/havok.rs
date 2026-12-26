@@ -5883,10 +5883,10 @@ struct Unit {
     /// The bodies in the order body construction built them, which is their owner's list's order
     /// ([`build_bodies`], [`Links::owner_links`]).
     bodies: Vec<usize>,
-    /// The first link's body when it is not fixed, and that body's place in the unit's entity's frame
-    /// when it was built (translation, rotation): the entity follows the body rigidly
-    /// ([`HavokGame::insert_unit`]).
-    follows: Option<(usize, Vec3, Quat)>,
+    /// The first link's body when it is not fixed: the entity follows it rigidly ([`HavokGame::insert_unit`]).
+    follows: Option<usize>,
+    /// The first link's body's place in the unit's entity's frame when it was built (translation, rotation).
+    place: (Vec3, Quat),
     /// A terrain owner's unit: its bodies are cells of [`HavokGame::cells`].
     terrain: bool,
     /// The owner's `+0x16`, its first system-group slot, when the build gave the slots ([`HavokGame::insert_owner`]).
@@ -6289,18 +6289,20 @@ impl HavokGame {
         }
         let mut handles = Vec::with_capacity(bodies.len());
         let mut follows = None;
+        let mut place = (Vec3::ZERO, Quat::IDENTITY);
         for (k, b) in bodies.into_iter().enumerate() {
             let moves = k == 0 && !b.body.is_fixed();
             let e = world.create_entity(b.body, b.shape, b.collision_filter_info, b.quality_type);
-            if moves {
+            if k == 0 {
                 let (p, q) = world.motion(e).transform();
                 let inverse = at.1.inverse();
-                follows = Some((e, inverse * (p - at.0), inverse * q));
+                place = (inverse * (p - at.0), inverse * q);
+                follows = moves.then_some(e);
             }
             self.links.insert_body(e, Link { owner, actions: Vec::new(), wake_on_add: false, physics_on: false });
             handles.push(e);
         }
-        self.units.insert(unit, Unit { bodies: handles.clone(), follows, terrain: false, group });
+        self.units.insert(unit, Unit { bodies: handles.clone(), follows, place, terrain: false, group });
         Ok(handles)
     }
 
@@ -6754,15 +6756,11 @@ impl HavokGame {
     }
 
     /// The same push for a streamed unit's owner (a prop), by its entity key. `false` for a key with no unit. A unit
-    /// that was moved is kept for [`Self::take_placed_units`]. Where a unit whose first body is fixed stands in its
-    /// entity's frame is not kept, so such a unit is reported and left.
+    /// that was moved is kept for [`Self::take_placed_units`]. A fixed body is moved like any other (the port's
+    /// links carry no `+0x59`).
     pub fn transform_unit(&mut self, world: &mut HavokWorld, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
         let Some(u) = self.units.get(&u64::from(key)) else { return false };
-        let (bodies, follows) = (u.bodies.clone(), u.follows);
-        let Some((_, offset, turn)) = follows else {
-            self.unported_once(format!("0x00430540 unit 0x{key:08X}: its first body is fixed and its place in the entity's frame is not kept: SetTransform does not move it"));
-            return true;
-        };
+        let (bodies, (offset, turn)) = (u.bodies.clone(), u.place);
         if self.place_owner_bodies(world, &bodies, offset, turn, pos, quat) {
             self.placed_units.insert(u64::from(key));
         }
@@ -6775,6 +6773,14 @@ impl HavokGame {
         std::mem::take(&mut self.placed_units)
     }
 
+    /// Those of `placed` whose first body is fixed and in the world: no entity follows them
+    /// ([`Self::unit_transforms`]), so a caller that keeps a copy of a unit's geometry places it by the
+    /// entity's own transform.
+    pub fn placed_fixed_units(&self, world: &HavokWorld, placed: &BTreeSet<u64>) -> Vec<u64> {
+        let fixed = |u: &&Unit| u.follows.is_none() && u.bodies.first().is_some_and(|&b| world.entities.bodies[b].in_world());
+        placed.iter().copied().filter(|unit| self.units.get(unit).as_ref().is_some_and(fixed)).collect()
+    }
+
     fn unported_once(&mut self, what: String) {
         if !self.unported_notes.contains(&what) {
             println!("[unported] {what}");
@@ -6784,12 +6790,12 @@ impl HavokGame {
 
     /// `0x430540(transform, -1)` over an owner's links: link 0's body takes the transform through the place
     /// (`offset`, `turn`) it has in the entity's frame, and every other body keeps its place in link 0's. Each link's
-    /// setTransform is `0x41DE30`: a body already within `[0xB97EEC]` of its target is left (`0x41DE82`), a keyframed
-    /// body is driven there by velocity (`0x944FB0`, not ported), any other takes setPositionAndRotation
-    /// (`0x8D5C30`). No velocity is cleared. The body is not woken: the world's activate-on-move byte
-    /// (`world + 0xC6`, read at `0x8D5B25`) is 0 in the five captures, so a resting car stays where it is put
-    /// (recording `script/object_physics`). Stand-in: `0x8D5AA0`, which resets the moved body's collision agents and
-    /// updates its broadphase box, is not run; the step updates the box of an active body only. Answers whether a
+    /// setTransform is `0x41DE30`: nothing for a link with `+0x5C` of 1 or more or `+0x34` of 0; a body already within
+    /// `[0xB97EEC]` of its target is left (`0x41DE82`); a fixed body whose link has `+0x59` set is first made
+    /// keyframed; a keyframed body is driven there by velocity (`0x944FB0`, not ported), any other, a fixed one too,
+    /// takes setPositionAndRotation (`0x8D5C30`, [`HavokWorld::set_entity_position_and_rotation`]). The port's links
+    /// carry none of the three fields, which is taken as 0, 0 and set (INFERRED). No velocity is cleared and the body
+    /// is not woken, so a resting car stays where it is put (recording `script/object_physics`). Answers whether a
     /// body was moved.
     fn place_owner_bodies(&mut self, world: &mut HavokWorld, bodies: &[usize], offset: Vec3, turn: Quat, pos: [f32; 3], quat: [f32; 4]) -> bool {
         use mercs2_core::d3dx;
@@ -6818,10 +6824,7 @@ impl HavokGame {
                 self.unported_once("0x00944FB0: SetTransform drives a keyframed body to its target by velocity: the body is left".to_string());
                 continue;
             }
-            if world.entities.bodies[b].in_world() {
-                self.unported_once("0x008D5AA0: the collision agents and broadphase box of a body moved by SetTransform are not reset".to_string());
-            }
-            world.motion_mut(b).set_position_and_rotation([np.x, np.y, np.z, 0.0], nq.to_array());
+            world.set_entity_position_and_rotation(b, [np.x, np.y, np.z, 0.0], nq.to_array(), &mut self.links);
             moved = true;
         }
         moved
@@ -7483,7 +7486,7 @@ impl HavokGame {
             .units
             .iter()
             .filter_map(|(&unit, u)| {
-                let (body, offset, turn) = u.follows?;
+                let (body, (offset, turn)) = (u.follows?, u.place);
                 if !world.entities.bodies[body].in_world() {
                     return None;
                 }
@@ -9285,6 +9288,60 @@ mod tests {
         crate::locomotion::humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
         assert_eq!(bodies.iter().map(|&b| body_state(&r, b)).collect::<Vec<_>>(), after);
         assert!(r.game.take_placed_units().is_empty());
+    }
+
+    /// A moved prop's box and pairs go with it (`0x8D5AA0`): a cube falling where a sleeping one stood reaches the
+    /// floor, and one falling where it was put comes to rest on it.
+    #[test]
+    fn a_moved_sleeping_prop_is_met_at_its_new_place_and_not_at_its_old_one() {
+        // One faller to a world: a faller that met the prop would wake it, and its step would move its box.
+        let target = Vec3::new(10.0, 0.5, -4.0);
+        let rest = |over: Vec3| {
+            let mut r = Rig::default();
+            let (bodies, mut guids, at) = sleeping_prop(&mut r);
+            assert!(guids.set_transform(7, target.to_array(), at.1.to_array()));
+            crate::locomotion::humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+            assert!(bodies.iter().all(|&b| !r.world.island(r.island_of(b)).is_active()), "the move wakes nothing");
+            let above = over + Vec3::Y * 2.0;
+            let faller = r.unit(8, vec![cube(above, Vec3::new(0.0, -3.0, 0.0))], (above, Quat::IDENTITY));
+            r.game.flush(&mut r.world);
+            for _ in 0..600 {
+                r.step(&Dry);
+            }
+            r.world.motion(faller[0]).transform().0.y
+        };
+        let old = rest(Vec3::new(0.0, 0.5, 0.0));
+        assert!((old - 0.5).abs() < 0.1, "nothing is left at the old place: {old}");
+        let new = rest(target);
+        assert!((new - 1.5).abs() < 0.1, "it rests on the moved cube: {new}");
+    }
+
+    /// A SetTransform moves a unit whose first body is fixed as it moves any other (`0x41DE30`), through the place
+    /// the body has in the entity's frame; no entity follows it, so the unit is answered for its geometry's copy.
+    #[test]
+    fn a_scripted_transform_moves_a_fixed_units_body() {
+        let mut r = Rig::default();
+        let at = (Vec3::new(1.0, 0.0, 0.0), Quat::IDENTITY);
+        let bodies = r.unit(7, vec![fixed_block(Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 0.5, 0.5))], at);
+        r.game.flush(&mut r.world);
+        r.step(&Dry);
+        let mut guids = mercs2_core::GuidMap::default();
+        guids.set_scene(7, mercs2_core::SceneRow { pos: at.0.to_array(), quat: at.1.to_array(), template: 0, state: 2 });
+        assert!(guids.set_transform(7, [10.0, 0.5, -4.0], at.1.to_array()));
+        crate::locomotion::humans_take_row_writes(&r.ecs, &mut guids, &mut r.game, &mut r.world);
+        // The block's body stood at the world's origin, 1 m along -X of its entity.
+        let p = r.world.motion(bodies[0]).transform().0;
+        assert!((p - Vec3::new(9.0, 0.5, -4.0)).length() < 1e-3, "{p:?}");
+        let placed = r.game.take_placed_units();
+        assert_eq!(r.game.placed_fixed_units(&r.world, &placed), [7]);
+        assert!(r.game.unit_transforms(&r.world).iter().all(|t| t.0 != 7));
+        let faller = r.unit(9, vec![cube(Vec3::new(9.0, 3.0, -4.0), Vec3::new(0.0, -3.0, 0.0))], (Vec3::new(9.0, 3.0, -4.0), Quat::IDENTITY));
+        r.game.flush(&mut r.world);
+        for _ in 0..600 {
+            r.step(&Dry);
+        }
+        let y = r.world.motion(faller[0]).transform().0.y;
+        assert!((y - 1.5).abs() < 0.1, "it rests on the moved block: {y}");
     }
 
     /// An entity matrix turns a body the way the entity's quaternion turns its model: the cinfo's
