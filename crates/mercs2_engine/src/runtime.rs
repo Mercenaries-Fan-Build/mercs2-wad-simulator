@@ -322,6 +322,17 @@ pub fn spawner_owner_health(world: &World, owner: Option<Entity>) -> f32 {
     }
 }
 
+/// Run `each` for every owner of the rebuild list, in its order, going on after an error: the exe's loop takes the next
+/// owner also when one's build is refused (`0x431828` returns, `0x4034C5`..`0x403416`). The errors, joined.
+fn for_every_owner(owners: Vec<u32>, each: impl FnMut(u32) -> Result<(), String>) -> Result<(), String> {
+    let errors: Vec<String> = owners.into_iter().map(each).filter_map(Result::err).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 /// Any unit vector perpendicular to `n` — the decal's surface tangent (the projection basis; the exact
 /// roll is cosmetic).
 fn perp(n: Vec3) -> Vec3 {
@@ -847,25 +858,35 @@ impl GameRuntime {
     /// static's new bodies are the ops it queued, applied here in order; a car's swap in with the owner's teardown
     /// ([`crate::havok::HavokGame::remove_car`], `0x42F340`) and the car the entity now carries
     /// ([`crate::havok::HavokGame::sync_cars`] puts it in the world).
+    ///
+    /// An owner that fails does not stop the ones behind it; the errors come back together.
     pub fn rebuild_owners(&mut self, sw: &mut crate::game_world::StreamingWorld, world: &mut mercs2_core::World) -> Result<(), String> {
-        for guid in self.gameplay.take_rebuild_list() {
-            let rebuilt = {
-                let (havok, game) = (&self.havok, &self.havok_game);
-                sw.rebuild_owner(world, guid, &|unit| game.owner_motion(havok, guid, unit))?
-            };
-            if let Some((e, built)) = rebuilt {
-                self.havok_game.rebuild_owner(&mut self.havok, guid, crate::game_world::prop_key(guid), |game, havok| {
-                    if game.car(guid).is_some() {
-                        game.remove_car(havok, guid)?;
-                    }
-                    world.insert_one(e, built).map_err(|err| format!("rebuild of 0x{guid:08X}: {err}"))?;
-                    game.sync_cars(world, havok)
-                })?;
-            }
-            self.apply_havok_ops(sw.take_havok_ops())?;
+        for_every_owner(self.gameplay.take_rebuild_list(), |guid| {
+            let rebuilt = self.rebuild_listed_owner(sw, world, guid);
+            // The ops an owner queued before it failed are applied too.
+            let applied = self.apply_havok_ops(sw.take_havok_ops());
             self.havok_game.flush(&mut self.havok);
-        }
-        Ok(())
+            match (rebuilt, applied) {
+                (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+                (a, b) => a.and(b),
+            }
+        })
+    }
+
+    /// One owner of the rebuild list: the streamer's build, and a car's swap.
+    fn rebuild_listed_owner(&mut self, sw: &mut crate::game_world::StreamingWorld, world: &mut mercs2_core::World, guid: u32) -> Result<(), String> {
+        let rebuilt = {
+            let (havok, game) = (&self.havok, &self.havok_game);
+            sw.rebuild_owner(world, guid, &|unit| game.owner_motion(havok, guid, unit))?
+        };
+        let Some((e, built)) = rebuilt else { return Ok(()) };
+        self.havok_game.rebuild_owner(&mut self.havok, guid, crate::game_world::prop_key(guid), |game, havok| {
+            if game.car(guid).is_some() {
+                game.remove_car(havok, guid)?;
+            }
+            world.insert_one(e, built).map_err(|err| format!("rebuild of 0x{guid:08X}: {err}"))?;
+            game.sync_cars(world, havok)
+        })
     }
 
     /// Apply one step's collision ops (the streamer's wakes and hibernates of unit triangles) to the fleet's broadphase, the
@@ -1160,6 +1181,23 @@ mod tests {
         // perp is a unit vector orthogonal to the surface normal.
         let t = perp(Vec3::Y);
         assert!((t.length() - 1.0).abs() < 1e-3 && t.dot(Vec3::Y).abs() < 1e-3);
+    }
+
+    /// The rebuild list's loop (`0x403416`..`0x4034C5`): an owner that fails does not drop the ones behind it, and each
+    /// error comes back.
+    #[test]
+    fn a_failed_rebuild_does_not_drop_the_owners_behind_it() {
+        let mut seen = Vec::new();
+        let result = super::for_every_owner(vec![1, 2, 3, 4], |guid| {
+            seen.push(guid);
+            if guid % 2 == 0 {
+                Ok(())
+            } else {
+                Err(format!("owner {guid}"))
+            }
+        });
+        assert_eq!(seen, [1, 2, 3, 4]);
+        assert_eq!(result, Err("owner 1; owner 3".to_string()));
     }
 
     /// A player's bullet (fed via `push_impact`) that hit no object (the ground) leaves no mark and no port puff: its surface
