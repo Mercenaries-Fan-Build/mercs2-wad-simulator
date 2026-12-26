@@ -490,10 +490,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             let a: Vec<Value> = args.into_iter().collect();
             let Some(t) = set_transform_args(lua, &a)? else { return Ok(None) };
             let target = match t.target_name {
-                Some(name) => {
-                    let name = String::from_utf8(name).map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("Object.SetTransformToObject: target name: {e}")))?;
-                    h.borrow_mut().guid_by_name(&name)
-                }
+                // The exe hashes the name's bytes. Every name the host holds came from a UTF-8 string, so one that
+                // is not is a name that is not found: 0.
+                Some(name) => std::str::from_utf8(&name).map_or(0, |name| h.borrow_mut().guid_by_name(name)),
                 None => t.target,
             };
             Ok(h.borrow_mut().object_set_transform_to_object(t.object, target, t.hardpoint).then_some(true))
