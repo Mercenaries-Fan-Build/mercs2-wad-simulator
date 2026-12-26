@@ -8758,7 +8758,7 @@ mod tests {
     #[test]
     fn a_hero_switched_off_and_on_again_has_his_model_pose_place_and_health() {
         use crate::combat::components::{InventoryFlags, RuntimeInventory};
-        use crate::game_world::{join_bound, release_human, HavokOp};
+        use crate::game_world::{activation_place, join_hero_visual, release_human, HavokOp, HeroVisual};
         use crate::locomotion::{apply_human_ops, Riding};
         use mercs2_core::{AnimState, Health, ModelRef, SkinPalette, Transform};
         use mercs2_physics::hkp::character::HumanPhysicsActor;
@@ -8797,8 +8797,8 @@ mod tests {
         crate::combat::inventory::equipment_link_complete(&mut r.ecs, e).unwrap_or_else(|err| panic!("{err}"));
         *r.ecs.get::<&mut RuntimeInventory>(e).unwrap() = locked.clone();
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
-        let visual = r.ecs.spawn((Transform::from_translation(start), ModelRef { model: MODEL }, AnimState::playing(0x42), SkinPalette { mats: vec![identity] }, Health::new(120.0)));
-        assert_eq!(join_bound(&guids, &mut r.ecs, KEY, visual), Ok(e));
+        let hero = HeroVisual { model: MODEL, anim: AnimState::playing(0x42), mats: vec![identity] };
+        assert_eq!(join_hero_visual(&mut r.ecs, &guids, KEY, Transform::from_translation(start), &hero, Some(120.0)), Ok(e));
         apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, start, mercs2_core::glam::Quat::IDENTITY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
         assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "activated");
@@ -8813,11 +8813,17 @@ mod tests {
         assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked, "his records stay on the entity");
         assert!(r.ecs.get::<&ModelRef>(e).is_err() && r.ecs.get::<&Transform>(e).is_err(), "the switch-off took his model and place");
 
-        // Switched on again by his activation at the place the car's exit gives him, facing another way.
+        // Switched on again by his activation at the place the car's exit gives him, facing another way. The game's drain reads
+        // that place before it takes the op, then puts his visual back on him when he has no model (`world.rs` `restore_hero`).
         let exit = Vec3::new(-7.0, 0.5, 11.0);
         let turn = mercs2_core::glam::Quat::from_rotation_y(0.7);
-        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, exit, turn)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+        let ops = vec![activate(e, exit, turn)];
+        let place = activation_place(&ops, KEY).expect("the activation gives him a place");
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, ops, &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
+        if r.ecs.get::<&ModelRef>(e).is_err() {
+            assert_eq!(join_hero_visual(&mut r.ecs, &guids, KEY, place, &hero, Some(120.0)), Ok(e));
+        }
         assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "the activation gives him his actor");
         assert_eq!(r.ecs.get::<&Transform>(e).map(|t| (t.translation, t.rotation)).ok(), Some((exit, turn)), "his place is the activation's");
         assert_eq!(r.ecs.get::<&ModelRef>(e).map(|m| m.model).ok(), Some(MODEL), "his model is on him again");
