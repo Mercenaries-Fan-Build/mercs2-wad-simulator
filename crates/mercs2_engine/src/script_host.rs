@@ -336,6 +336,8 @@ pub struct GameScriptHost {
     /// The Havok world lent for the Lua pump in progress ([`Self::lend_havok`]), which the winch bindings change and the
     /// ground reads read; `None` outside it.
     havok_lent: Option<*mut LentHavok<'static>>,
+    /// The per-class owner lists of the game side ([`Self::attach_class_lists`]); `None` without a physics world.
+    class_lists: Option<crate::havok::SharedClassLists>,
     /// The camera message ring (`0x11C2B68`) as the posts of the scripts and other systems fill it, until the
     /// camera pump takes them ([`Self::take_camera_posts`]).
     camera_posts: Vec<crate::camera_shake::CameraPost>,
@@ -1407,6 +1409,7 @@ impl GameScriptHost {
             camera_poses: [None; CAMERA_OWNERS],
             ground_lent: None,
             havok_lent: None,
+            class_lists: None,
             camera_posts: Vec::new(),
             tiny_inits: 0,
             pending_game_states: Vec::new(),
@@ -1534,6 +1537,12 @@ impl GameScriptHost {
         stream.borrow_mut().attach_rng(self.game_rng.clone());
         self.ai.borrow_mut().seed_relations(stream.borrow().relationships().iter().copied());
         self.stream = Some(stream);
+    }
+
+    /// Attach the per-class physics-owner lists `Pg.FastCollect*` walks ([`crate::havok::Links::class_lists`]). The
+    /// exe's are globals (`0x198D764`…), read from any script.
+    pub fn attach_class_lists(&mut self, lists: crate::havok::SharedClassLists) {
+        self.class_lists = Some(lists);
     }
 
     /// The `Net` session state (`[0xDFBD77]` a client, `[0xDFBD74]` enabled), shared with the streaming world.
@@ -3375,12 +3384,25 @@ impl GameScriptHost {
     /// object with no label at all (`0x5F8E50`), and for an expression the evaluator rejects; no expression passes.
     fn passes_label_filter(&self, g: u64, filter: Option<&str>) -> bool {
         let Some(expr) = filter else { return true };
+        self.label_total(g) > 0 && mercs2_core::object_filter::eval_label_expr(expr, &|l: &str| self.object_has_label(g, l)).unwrap_or(false)
+    }
+    /// How many `Label` rows `g` has, its own and its template's (`0x5F8E50`).
+    fn label_total(&self, g: u64) -> usize {
         let own = self.object_labels.get(&g).map_or(0, |s| s.len());
         let template = match (self.stream.as_ref(), u32::try_from(g)) {
             (Some(stream), Ok(key)) => stream.borrow().label_count(key),
             _ => 0,
         };
-        own + template > 0 && mercs2_core::object_filter::eval_label_expr(expr, &|l: &str| self.object_has_label(g, l)).unwrap_or(false)
+        own + template
+    }
+    /// The ObjectFilter `handle` on `g` as `0x5F8390` evaluates it: the object set, else the label expression, which
+    /// also answers false for an object with no label at all (`0x5F8E50`).
+    fn passes_object_filter(&self, handle: u64, g: u64) -> bool {
+        let by_set = self.object_filters.get(handle).is_some_and(|f| {
+            f.use_players || f.include.contains(&g) || f.include.contains(&mercs2_player::roster::ANY_CHARACTER_SENTINEL)
+        });
+        let unlabelled = self.object_filters.get(handle).is_some_and(|f| !f.expr.is_empty()) && !by_set && self.label_total(g) == 0;
+        !unlabelled && self.object_filter_eval(handle, g)
     }
 }
 
@@ -3906,38 +3928,37 @@ impl EngineHost for GameScriptHost {
             .filter(|&g| self.passes_label_filter(g, filter))
             .collect()
     }
-    /// `Pg.FastCollectBuildings` (`0x5D45A0` → `0x5D3950`, class 6): every object of the class (the exe walks its
-    /// per-class list `0x198D7CC`; here the physics owners of that class, `LinkOwner.type_id`) whose `GetTransform`
-    /// position is within `radius` of `centre` (squared distance `<= r*r`, tested only when `r > 0`, `0xB9B690` = 0.0),
-    /// that passes the filter.
-    fn objects_of_class_in_sphere(&mut self, class: i32, centre: [f32; 3], radius: f32, filter: Option<&str>) -> Vec<u64> {
-        static LENT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let Some(lent) = self.ground() else {
-            if !LENT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] 0x005D45A0 Pg.FastCollectBuildings: the physics owners (0x17BF888) are not lent to this pump; no class list is read, nothing is answered");
-            }
+    /// `Pg.FastCollect*` → `0x5D3950`, once for each class in order: the class's list (`0x5D3820`; the owners whose
+    /// physics is on, [`crate::havok::ClassLists`]) walked from the head. With a radius above 0 (`0xB9B690` = 0.0) an
+    /// owner is left out when `GetTransform` (`0x665AF0`) answers nothing or the squared distance, summed z, x, y in
+    /// single precision, is above `r*r` (`0x5D39F2` `comiss` / `ja`, so the edge and an unordered compare pass). Then
+    /// the filter (`0x5F8390`). The lists are read through the handle of [`Self::attach_class_lists`], so no pump has
+    /// to lend the Havok world.
+    fn objects_of_class_in_sphere(&mut self, classes: &[i32], centre: [f32; 3], radius: f32, filter: Option<u64>) -> Vec<u64> {
+        static NOT_ATTACHED: std::sync::Once = std::sync::Once::new();
+        static NO_CLASS_8: std::sync::Once = std::sync::Once::new();
+        let Some(lists) = self.class_lists.as_ref() else {
+            NOT_ATTACHED.call_once(|| println!("[unported] 0x005D3820 Pg.FastCollect*: this host has no class lists attached; nothing is answered"));
             return Vec::new();
         };
-        let reach = if radius > 0.0 { radius } else { 8192.0 };
-        let owners = match lent.owners_in_box(centre.map(|c| c - reach), centre.map(|c| c + reach)) {
-            Ok(o) => o,
-            Err(e) => {
-                println!("[unported] 0x00404480 Pg.FastCollectBuildings: the broadphase box query 0x404480 failed: {e}; nothing is answered");
-                return Vec::new();
-            }
+        if classes.contains(&8) {
+            NO_CLASS_8.call_once(|| println!("[unported] 0x005D3CA0 Pg.FastCollectFlying: the port builds no physics owner of class 8 (owner vtable 0x00BA9880); its list is empty here"));
+        }
+        let members: Vec<u64> = {
+            let lists = lists.borrow();
+            classes.iter().flat_map(|&c| lists.members(c)).map(|&g| u64::from(g)).collect()
         };
-        owners
+        let reach = radius * radius;
+        members
             .into_iter()
-            .filter(|&(_, c)| c == class)
-            .map(|(key, _)| u64::from(key))
             .filter(|&g| {
-                radius <= 0.0
+                radius.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
                     || self.position_of(g).is_some_and(|p| {
-                        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
-                        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= radius * radius
+                        let (dx, dy, dz) = (centre[0] - p[0], centre[1] - p[1], centre[2] - p[2]);
+                        ((dz * dz + dx * dx) + dy * dy).partial_cmp(&reach) != Some(std::cmp::Ordering::Greater)
                     })
             })
-            .filter(|&g| self.passes_label_filter(g, filter))
+            .filter(|&g| filter.is_none_or(|f| self.passes_object_filter(f, g)))
             .collect()
     }
     /// The region entity's placed `LineRegion` (the streaming world's record of it). `None` without an attached
@@ -11884,6 +11905,187 @@ end
             }
             failures
         }
+    }
+
+    /// A host with a `HavokGame`'s class lists attached, and the lists' handle.
+    fn fast_collect_host() -> (GameScriptHost, crate::havok::SharedClassLists) {
+        let game = crate::havok::HavokGame::default();
+        let lists = game.links.class_lists();
+        let mut host = GameScriptHost::new("vz");
+        host.attach_class_lists(lists.clone());
+        (host, lists)
+    }
+
+    /// The physics owner `guid` of class `class`, turned on in `lists` (`0x4301A0`: at the tail unless it is there).
+    fn fast_collect_on(lists: &crate::havok::SharedClassLists, guid: u32, class: i32) {
+        lists.borrow_mut().on(&fast_collect_owner(guid, class));
+    }
+
+    fn fast_collect_owner(guid: u32, class: i32) -> mercs2_physics::hkp::buoyancy::LinkOwner {
+        mercs2_physics::hkp::buoyancy::LinkOwner { guid, type_id: class, flag_15: false, uncrushable: None }
+    }
+
+    /// Gives `guid` a place: the RuntimeSceneObject record `position_of` reads when no entity is bound to it.
+    fn fast_collect_place(host: &GameScriptHost, guid: u32, pos: [f32; 3]) {
+        let record = mercs2_core::RuntimeSceneObject {
+            pos,
+            stamp: 0,
+            quat: [0.0, 0.0, 0.0, 1.0],
+            wake_radius: 0,
+            model_instance: 0,
+            render_object: 0,
+            render_countdown: 0,
+        };
+        host.guids.borrow_mut().insert_runtime_scene(guid, record);
+    }
+
+    /// `Pg.FastCollect*`'s search from the origin: the host's `objects_of_class_in_sphere`.
+    fn fast_collect_search(host: &mut GameScriptHost, classes: &[i32], radius: f32, filter: Option<u64>) -> Vec<u64> {
+        EngineHost::objects_of_class_in_sphere(host, classes, [0.0; 3], radius, filter)
+    }
+
+    /// `0x5D3820`: a class's list is the owners whose physics is on, the oldest "on" first. An "on" for an owner already
+    /// on changes nothing, and an "off" then "on" puts the owner at the tail. The other classes' owners are not walked.
+    #[test]
+    fn fast_collect_walks_each_class_list_oldest_on_first() {
+        let (mut host, lists) = fast_collect_host();
+        for guid in [0x4000_0010, 0x4000_0011, 0x4000_0012] {
+            fast_collect_on(&lists, guid, 1);
+        }
+        fast_collect_on(&lists, 0x4000_0013, 6);
+        fast_collect_on(&lists, 0x4000_0010, 1);
+        assert_eq!(fast_collect_search(&mut host, &[1], -1.0, None), vec![0x4000_0010, 0x4000_0011, 0x4000_0012]);
+        lists.borrow_mut().off(&fast_collect_owner(0x4000_0011, 1));
+        assert_eq!(fast_collect_search(&mut host, &[1], -1.0, None), vec![0x4000_0010, 0x4000_0012], "off leaves the others in order");
+        fast_collect_on(&lists, 0x4000_0011, 1);
+        assert_eq!(fast_collect_search(&mut host, &[1], -1.0, None), vec![0x4000_0010, 0x4000_0012, 0x4000_0011], "on again at the tail");
+        assert_eq!(fast_collect_search(&mut host, &[6], -1.0, None), vec![0x4000_0013], "Buildings is its own list");
+    }
+
+    /// A row of two classes is walked one class after the other (`0x5D3950`): GroundVehicles is [3, 2], so the tanks
+    /// (class 3) come before the cars (class 2) whatever order they were turned on in; the reverse row reverses it.
+    #[test]
+    fn fast_collect_appends_the_second_class_after_the_first() {
+        let (mut host, lists) = fast_collect_host();
+        fast_collect_on(&lists, 0x4000_0020, 2);
+        fast_collect_on(&lists, 0x4000_0021, 3);
+        fast_collect_on(&lists, 0x4000_0022, 2);
+        fast_collect_on(&lists, 0x4000_0023, 3);
+        fast_collect_on(&lists, 0x4000_0024, 6);
+        assert_eq!(
+            fast_collect_search(&mut host, &[3, 2], -1.0, None),
+            vec![0x4000_0021, 0x4000_0023, 0x4000_0020, 0x4000_0022],
+            "tanks first, then cars"
+        );
+        assert_eq!(
+            fast_collect_search(&mut host, &[2, 3], -1.0, None),
+            vec![0x4000_0020, 0x4000_0022, 0x4000_0021, 0x4000_0023],
+            "the reverse row"
+        );
+        fast_collect_on(&lists, 0x4000_0025, 4);
+        fast_collect_on(&lists, 0x4000_0026, 8);
+        assert_eq!(fast_collect_search(&mut host, &[8, 4], -1.0, None), vec![0x4000_0026, 0x4000_0025], "Flying: class 8, then 4");
+    }
+
+    /// `0x5D39F2`: with a radius above 0 an owner is kept when its squared distance is at most `r*r`, so the edge is in
+    /// and the next float past it is out, on each axis and on a diagonal.
+    #[test]
+    fn fast_collect_radius_edge_is_in_and_just_past_it_is_out() {
+        let (mut host, lists) = fast_collect_host();
+        let just_past = f32::from_bits(10.0f32.to_bits() + 1);
+        let placed: [(u32, [f32; 3], bool); 10] = [
+            (0x4000_0030, [10.0, 0.0, 0.0], true),
+            (0x4000_0031, [-10.0, 0.0, 0.0], true),
+            (0x4000_0032, [0.0, 10.0, 0.0], true),
+            (0x4000_0033, [0.0, -10.0, 0.0], true),
+            (0x4000_0034, [0.0, 0.0, 10.0], true),
+            (0x4000_0035, [6.0, 0.0, 8.0], true),
+            (0x4000_0036, [just_past, 0.0, 0.0], false),
+            (0x4000_0037, [0.0, just_past, 0.0], false),
+            (0x4000_0038, [0.0, 0.0, -just_past], false),
+            (0x4000_0039, [0.0, 0.0, -10.0], true),
+        ];
+        for (guid, pos, _) in placed {
+            fast_collect_place(&host, guid, pos);
+            fast_collect_on(&lists, guid, 1);
+        }
+        let want: Vec<u64> = placed.iter().filter(|p| p.2).map(|p| u64::from(p.0)).collect();
+        assert_eq!(fast_collect_search(&mut host, &[1], 10.0, None), want, "in: the edge on each axis and the diagonal 6,0,8");
+        assert_eq!(fast_collect_search(&mut host, &[1], 9.999, None), Vec::<u64>::new(), "a smaller radius takes the edge out");
+    }
+
+    /// `0x5D3950` reads distance only for a radius above 0: 0 and -1 keep every owner, the far one and the one with no
+    /// transform too (`0x5D39F2` is not reached); above 0 an owner with no transform is left out.
+    #[test]
+    fn fast_collect_radius_zero_and_minus_one_test_no_distance() {
+        let (mut host, lists) = fast_collect_host();
+        fast_collect_on(&lists, 0x4000_0040, 1);
+        fast_collect_place(&host, 0x4000_0040, [1.0e6, 0.0, 0.0]);
+        fast_collect_on(&lists, 0x4000_0041, 1);
+        fast_collect_on(&lists, 0x4000_0042, 1);
+        fast_collect_place(&host, 0x4000_0042, [3.0, 4.0, 0.0]);
+        let all = vec![0x4000_0040, 0x4000_0041, 0x4000_0042];
+        assert_eq!(fast_collect_search(&mut host, &[1], 0.0, None), all, "radius 0 tests no distance");
+        assert_eq!(fast_collect_search(&mut host, &[1], -1.0, None), all, "radius -1 tests no distance");
+        assert_eq!(fast_collect_search(&mut host, &[1], 5.0, None), vec![0x4000_0042], "5 reaches (3,4,0) on the edge; the far one and the unplaced one are out");
+    }
+
+    /// A label expression is false for an object with no label at all, also under a `!` (`0x5F8E50`); an object with
+    /// labels is tested by the expression.
+    #[test]
+    fn fast_collect_label_filter_rejects_an_unlabelled_object_even_when_negated() {
+        let (mut host, lists) = fast_collect_host();
+        for guid in [0x4000_0050, 0x4000_0051, 0x4000_0052] {
+            fast_collect_on(&lists, guid, 1);
+        }
+        EngineHost::object_add_label(&mut host, 0x4000_0050, "Vehicle");
+        EngineHost::object_add_label(&mut host, 0x4000_0051, "Tank");
+        EngineHost::object_add_label(&mut host, 0x4000_0051, "Vehicle");
+        let f = EngineHost::object_filter_create(&mut host);
+        let rows: [(&str, Vec<u64>); 4] = [
+            ("Vehicle", vec![0x4000_0050, 0x4000_0051]),
+            ("!Tank", vec![0x4000_0050]),
+            ("!Vehicle", vec![]),
+            ("Tank||Human", vec![0x4000_0051]),
+        ];
+        for (expr, want) in rows {
+            EngineHost::object_filter_set_expr(&mut host, f, expr);
+            assert_eq!(fast_collect_search(&mut host, &[1], -1.0, Some(f)), want, "{expr}");
+        }
+    }
+
+    /// A guid in a filter's object set answers the set, not the label: an unlabelled member passes, and an excluded
+    /// member is out even when the expression would take it.
+    #[test]
+    fn fast_collect_filter_set_holds_an_unlabelled_member_and_drops_an_excluded_one() {
+        let (mut host, lists) = fast_collect_host();
+        for guid in [0x4000_0060, 0x4000_0061, 0x4000_0062] {
+            fast_collect_on(&lists, guid, 1);
+        }
+        EngineHost::object_add_label(&mut host, 0x4000_0061, "Tank");
+        EngineHost::object_add_label(&mut host, 0x4000_0062, "Vehicle");
+        let f = EngineHost::object_filter_create(&mut host);
+        EngineHost::object_filter_set_expr(&mut host, f, "Tank");
+        assert_eq!(fast_collect_search(&mut host, &[1], -1.0, Some(f)), vec![0x4000_0061], "the expression alone");
+        EngineHost::object_filter_add(&mut host, f, 0x4000_0060, false);
+        assert_eq!(fast_collect_search(&mut host, &[1], -1.0, Some(f)), vec![0x4000_0060, 0x4000_0061], "an unlabelled member of the set passes");
+        EngineHost::object_filter_add(&mut host, f, 0x4000_0061, true);
+        assert_eq!(fast_collect_search(&mut host, &[1], -1.0, Some(f)), vec![0x4000_0060], "an excluded member is out though labelled Tank");
+    }
+
+    /// With no class lists attached the host answers nothing, whatever the radius and the filter; so does an attached
+    /// set of lists with no owner on.
+    #[test]
+    fn fast_collect_without_attached_lists_answers_nothing() {
+        let mut host = GameScriptHost::new("vz");
+        fast_collect_place(&host, 0x4000_0070, [0.0; 3]);
+        let f = EngineHost::object_filter_create(&mut host);
+        EngineHost::object_filter_add(&mut host, f, 0x4000_0070, false);
+        for (radius, filter) in [(-1.0, None), (0.0, None), (50.0, None), (-1.0, Some(f))] {
+            assert_eq!(fast_collect_search(&mut host, &[1, 2, 3], radius, filter), Vec::<u64>::new(), "radius {radius}");
+        }
+        let (mut empty, _lists) = fast_collect_host();
+        assert_eq!(fast_collect_search(&mut empty, &[1], -1.0, None), Vec::<u64>::new(), "attached lists with no owner on");
     }
 }
 
