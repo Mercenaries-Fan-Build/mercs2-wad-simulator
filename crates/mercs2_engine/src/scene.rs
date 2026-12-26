@@ -1968,6 +1968,9 @@ pub struct Scene {
     /// The objects marked do-not-draw, the render object's flag bit 0 ([`Scene::set_entity_hidden`]): left out of the
     /// item snapshot, so neither the view nor a shadow caster draws them.
     hidden_entities: HashSet<(WorldScope, Entity)>,
+    /// The objects' instance alphas, the render object's `+0x19C` ([`Scene::set_entity_alpha`]) where it is not 1:
+    /// the record alphas of a LOD model take it, and so does the single draw of an object without one.
+    entity_alpha: HashMap<(WorldScope, Entity), f32>,
     /// The entities of a LOD model left out for want of a render object, logged once each.
     unmade_logged: HashSet<(WorldScope, Entity)>,
     /// Directional-sun intensity + ambient fill, SCENE-controlled (see `set_sun`). Exterior defaults;
@@ -2955,6 +2958,7 @@ impl Scene {
             view_record: None,
             terrain_hidden: None,
             hidden_entities: HashSet::new(),
+            entity_alpha: HashMap::new(),
             unmade_logged: HashSet::new(),
             sun_intensity: 0.9, // exterior default (matches the previous hardcoded key light)
             ambient: 0.35,
@@ -3720,6 +3724,7 @@ impl Scene {
         self.tiny_models.retain(|(s, _), _| *s != scope);
         self.hidden_draws.retain(|(s, _), _| *s != scope);
         self.hidden_entities.retain(|(s, _)| *s != scope);
+        self.entity_alpha.retain(|(s, _), _| *s != scope);
         self.terrain_views.retain(|(s, _), _| *s != scope);
         self.scrub_packs.retain(|(s, _), _| *s != scope);
         self.scrub_placed.retain(|(s, _), _| *s != scope);
@@ -4152,8 +4157,8 @@ impl Scene {
     /// a LOD model in `items`, the first `in_view` of which the colour pass draws: the box metric of the
     /// model's posed box through the entity's world matrix and `view`, the rung and view state for the
     /// slot's `k`, the fade on the entity's range (every model-class object has `ro+0x10` bit 7, the
-    /// smooth fade), the three record alphas with `ro+0x19C` = 1 (the base ctor's; no writer is
-    /// modelled). The steady-state writer (`FUN_00466A00`, `0x466AC7`–`0x466B03`) rebuilds the range from
+    /// smooth fade), the three record alphas with the object's instance alpha `ro+0x19C` ([`Self::set_entity_alpha`]).
+    /// The steady-state writer (`FUN_00466A00`, `0x466AC7`–`0x466B03`) rebuilds the range from
     /// the wake radius the frame after the copy changed and passed 0.9999.
     fn select_lods(&mut self, scope: WorldScope, items: &[DrawItem], in_view: usize, view: glam::Mat4, k: f32) {
         use crate::render_state as rs;
@@ -4180,7 +4185,9 @@ impl Scene {
                 f.changed = f.copy.to_bits() != fade.to_bits();
                 f.copy = fade;
             }
-            let alphas = rs::record_alphas(sel.frac, lod.sharpness, 1.0, fade);
+            // The object's instance alpha (`+0x19C`) is the alpha the three record alphas scale by.
+            let instance = self.entity_alpha.get(&(scope, *e)).copied().unwrap_or(1.0);
+            let alphas = rs::record_alphas(sel.frac, lod.sharpness, instance, fade);
             let colour = i < in_view && sel.view_state != 0 && fade >= FADE_FLOOR;
             let state = self.entity_state.entry((scope, *e)).or_default();
             state.view_state = sel.view_state as u8;
@@ -4428,6 +4435,7 @@ impl Scene {
             self.terrain_hidden = None;
         }
         self.hidden_entities.retain(|k| k.0 != scope);
+        self.entity_alpha.retain(|k, _| k.0 != scope);
         self.unmade_logged.retain(|k| k.0 != scope);
         self.scrub_packs.retain(|k, _| k.0 != scope);
         self.scrub_placed.retain(|k, _| k.0 != scope);
@@ -4454,6 +4462,22 @@ impl Scene {
         } else {
             self.hidden_entities.remove(&(scope, e));
         }
+    }
+
+    /// Set entity `e`'s instance alpha: the render object's `+0x19C` ([`crate::render_state`] takes it as the alpha of
+    /// the record alphas, `0x469200` writes it). 1 is the constructor's value and is not held. The game sets it each
+    /// frame, so a faded object draws at its alpha and a person whose alpha reaches 0 is not drawn.
+    pub fn set_entity_alpha(&mut self, scope: WorldScope, e: Entity, alpha: f32) {
+        if alpha == 1.0 {
+            self.entity_alpha.remove(&(scope, e));
+        } else {
+            self.entity_alpha.insert((scope, e), alpha);
+        }
+    }
+
+    /// Entity `e`'s instance alpha ([`Self::set_entity_alpha`]), 1 when it has none.
+    fn instance_alpha(&self, scope: WorldScope, e: Entity) -> f32 {
+        self.entity_alpha.get(&(scope, e)).copied().unwrap_or(1.0)
     }
 
     /// Create per-entity GPU resources (MVP + bone palette) sized to the model, once.
@@ -4826,7 +4850,8 @@ impl Scene {
                                 let r = crate::render_state::row_record(&l.lod, dc.lod_mask);
                                 (r, l.alphas.array()[r as usize])
                             }
-                            None => (crate::render_state::RECORD_SHARED, 1.0),
+                            // An object without a LOD model has no record alphas: its one record is drawn at its instance alpha.
+                            None => (crate::render_state::RECORD_SHARED, self.instance_alpha(scope, *e)),
                         };
                         if !(alpha >= RECORD_ALPHA_FLOOR) {
                             continue;
@@ -5498,8 +5523,12 @@ impl Scene {
             let model = *entity_model * fit; // model -> world (fit=identity in the streaming/world path)
             // Entity transform placed in fitted world space, + handedness flip.
             let mut uni = self.camera_uniform(view_proj * model, model, cam_world);
-            if let Some(l) = self.entity_lod.get(&(scope, *e)) {
-                uni[CAMERA_OVERLAY + 1..CAMERA_OVERLAY + 4].copy_from_slice(&l.alphas.array());
+            match self.entity_lod.get(&(scope, *e)) {
+                Some(l) => uni[CAMERA_OVERLAY + 1..CAMERA_OVERLAY + 4].copy_from_slice(&l.alphas.array()),
+                None => {
+                    let a = self.instance_alpha(scope, *e);
+                    uni[CAMERA_OVERLAY + 1..CAMERA_OVERLAY + 4].copy_from_slice(&[a, a, a]);
+                }
             }
             let eg = self.entities.get_mut(&(scope, *e)).expect("ensure_entity made it");
             // Out of view only the shadow pass reads this entity, and it reads the model matrix alone.
