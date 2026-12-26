@@ -11,6 +11,7 @@
 
 use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 
+use super::event::HostWorld;
 use super::{Installed, NsBuilder, Required};
 use crate::{Guid, SharedHost};
 
@@ -20,6 +21,15 @@ fn object_arg(v: Option<&Value>) -> Option<u64> {
         Some(v @ Value::LightUserData(_)) => Some(Guid::from_value(v).raw()),
         _ => None,
     }
+}
+
+/// `Object.InsideBoundary` (`0x005CF790`) on its arguments: the object is argument 1 and the region argument 2, both
+/// guids (`FUN_0059FF50`); nil when either is missing or not a guid, or has no transform. Later arguments are not read.
+fn boundary_inside(host: &SharedHost, a: &[Value]) -> Option<bool> {
+    let object = object_arg(a.first())?;
+    let region = object_arg(a.get(1))?;
+    let h = host.borrow();
+    crate::boundary::inside_query(&HostWorld(&*h), object, region)
 }
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
@@ -357,6 +367,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         }
         Ok(Some(h.borrow().object_node_health(guid, node)))
     })?)?;
+    // `0x005CF790` (`Object.InsideBoundary`) and `0x005CF880` (`Object.OutsideBoundary`): the containment of the object
+    // (argument 1) in the region (argument 2), `FUN_005CF6C0`; nil for a missing argument or a guid with no transform.
+    // OutsideBoundary is the negation of InsideBoundary's boolean (`0x5CF880`: `FUN_004B86E0` of `cVar1 == 0`). Argument
+    // 3 (the corpus passes `true` in `oilcon001.lua:2215`) is not read.
+    let h = host.clone();
+    b.real("InsideBoundary", lua.create_function(move |_, args: MultiValue| {
+        let a: Vec<Value> = args.into_iter().collect();
+        Ok(boundary_inside(&h, &a))
+    })?)?;
+    let h = host.clone();
+    b.real("OutsideBoundary", lua.create_function(move |_, args: MultiValue| {
+        let a: Vec<Value> = args.into_iter().collect();
+        Ok(boundary_inside(&h, &a).map(|inside| !inside))
+    })?)?;
     // --- const-default getters (faithful: unmodelled → neutral, so Lua never hits nil) ---
     // `InSeat` (`0x5CD9F0`) answers the key of the seat of the character's `RiderLink`, nil without one. `InVehicle` is
     // answered from the same state; what else the exe's gives is not read (`vz/oilcon001.lua` takes a vehicle from it).
@@ -364,8 +388,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("InSeat", lua.create_function(move |_, guid: Guid| Ok(Guid::from(h.borrow().object_seat(guid.raw()))))?)?;
     let h = host.clone();
     b.real("InVehicle", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_in_seat(guid.raw())))?)?;
-    b.real("InsideBoundary", lua.create_function(|_, _: MultiValue| Ok(true))?)?;
-    b.real("OutsideBoundary", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
     b.real("GetHeightAboveTerrain", lua.create_function(|_, _: MultiValue| Ok(0.0f32))?)?;
     // The winch owner (pool `0x17BF8D8`, by the helicopter's guid; `mercs2_vehicle::winch`).
     // `0x5D1D30`: whether the guid has a winch owner (a boolean, false for none).
