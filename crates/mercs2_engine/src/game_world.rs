@@ -5223,14 +5223,15 @@ impl StreamingWorld {
     /// model of an adopted human, so the controller pass then reads a human with no model (`spawn::instance_pose_records`).
     /// Remove this check when the hero's model is rebuilt on the deactivate and on the reload.
     fn ridden_by_a_player(&self, key: u32) -> Result<bool, String> {
-        const MAX_DEPTH: usize = 8;
         let at = format!("the ridden-vehicle check (0x{key:08X})");
         let roster_cell = self.players.as_ref().ok_or_else(|| format!("{at}: the roster is not attached to the streaming world"))?;
         let roster = roster_cell.try_borrow().map_err(|_| format!("{at}: the roster is mutably borrowed"))?;
         let links_cell = self.links.as_ref().ok_or_else(|| format!("{at}: the RuntimePhysicalLink relation is not attached to the streaming world"))?;
         let links = links_cell.try_borrow().map_err(|_| format!("{at}: the RuntimePhysicalLink relation is borrowed"))?;
+        // The keys the walk has visited: a parent already among them closes a cycle in the links, and the walk ends there.
+        let mut visited = vec![key];
         let mut current = key;
-        for _ in 0..MAX_DEPTH {
+        loop {
             // `current` is a vehicle (its seats) or a seat (its riders).
             let mut seats = self.seat_links.attached_under(current);
             seats.push(current);
@@ -5247,12 +5248,14 @@ impl StreamingWorld {
                 .or_else(|| self.rider_links.owner_of(current))
                 .or_else(|| links.owner_of(current))
                 .filter(|&p| p != 0);
-            match parent {
-                Some(p) => current = p,
-                None => return Ok(false),
+            let Some(p) = parent else { return Ok(false) };
+            if visited.contains(&p) {
+                eprintln!("[stream] {at}: the link ancestry of 0x{current:08X} leads back to 0x{p:08X}, already walked; no player rides the cycle");
+                return Ok(false);
             }
+            visited.push(p);
+            current = p;
         }
-        Err(format!("{at}: the link ancestry is deeper than {MAX_DEPTH}"))
     }
 
     /// The delete consumer's id row test (`0x6496B0` on the Flags container `0xDF6D08`, `0x004F2AD3..0x004F2B14`): the
@@ -13517,6 +13520,18 @@ mod terrain_texture_tests {
             assert!(players.borrow().roster.by_character(u64::from(hero)).is_some(), "he is still the player's character");
             let queued = sw.take_human_ops();
             assert!(queued.iter().any(|op| matches!(op, HavokOp::RemoveHuman { entity } if *entity == e)), "a RemoveHuman op for his actor waits for the drain that takes the body out of the Havok world");
+        }
+
+        /// Round 9 (finding 3): a link cycle ends the ridden-vehicle walk. Each key is the other's owner in the RuntimePhysicalLink
+        /// relation, so the walk from `a` reaches `b`, then `a` again. The walk ends there with no player riding (Ok(false)) and a
+        /// log line; it does not answer an error for its depth.
+        #[test]
+        fn a_link_cycle_ends_the_ridden_vehicle_walk_without_an_error() {
+            let (_guids, sw, _, _, links, _) = vz_world_handles(0x50B3_FC92);
+            let (a, b) = (0x4000_9001u32, 0x4000_9002u32);
+            assert!(links.borrow_mut().insert(a, b, 0, mercs2_core::LinkRecord::attached_at(0, b)), "a's link to b");
+            assert!(links.borrow_mut().insert(b, a, 0, mercs2_core::LinkRecord::attached_at(0, a)), "b's link to a");
+            assert_eq!(sw.ridden_by_a_player(a), Ok(false), "the cycle ends the walk with no player riding");
         }
 
         /// Round 6 (F2, second half): a placed key through the delete queue's consumer (`consume_deletes`, `0x4F2BB0`). The
