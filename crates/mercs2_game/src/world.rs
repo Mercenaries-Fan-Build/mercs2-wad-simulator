@@ -5216,6 +5216,23 @@ impl Mercs2Game {
                 self.runtime.gameplay.physics_mut().insert_unit(unit, &tris);
             }
         }
+        // A SetTransform also moves fixed bodies (`0x41DE30`), which no entity follows: the copy goes where the
+        // entity was put.
+        for unit in self.runtime.havok_game.placed_fixed_units(&self.runtime.havok, &placed) {
+            let sw = self.stream.as_ref().unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} has a body in the Havok world and there is no streamer"));
+            let e = sw.borrow().entity_of_unit(unit).unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} was placed by a SetTransform and has no entity"));
+            let (translation, rotation) = {
+                let w = ctx.world.borrow();
+                let t = w.get::<&Transform>(e).unwrap_or_else(|_| panic!("[havok] the entity of unit 0x{unit:X} has no Transform"));
+                (t.translation, t.rotation)
+            };
+            let key = u32::try_from(unit).unwrap_or_else(|_| panic!("[havok] unit 0x{unit:X} has an entity and no entity key"));
+            if let Some(tris) = sw.borrow_mut().moved_collision(key, translation, rotation).unwrap_or_else(|e| panic!("[havok] {e}")) {
+                self.moved_units.0 += 1;
+                self.moved_units.1 += tris.len();
+                self.runtime.gameplay.physics_mut().insert_unit(unit, &tris);
+            }
+        }
         // The vehicles the tick moved take their SceneObject rows with them. Their SetTransforms go to the
         // container's listeners now (the physics push `0x434EA0`, the link tree's `0x4FD400`), and the
         // link-tree pass places every posted root's children (`0x4FD190`, `0x4FC470`): a rider at its seat.
