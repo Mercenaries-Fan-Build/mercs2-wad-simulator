@@ -298,6 +298,8 @@ pub struct Street<'a> {
     pub damage_handle: u32,
     pub damage: Vec<[u8; 0x40]>,
     pub delete_queue: &'a RefCell<mercs2_core::delete_queue::DeleteQueue>,
+    /// The RtAlphaAnimation list the run-out of a person puts its record on ([`mercs2_engine::alpha_anim::run_out`]).
+    pub fades: &'a RefCell<mercs2_engine::alpha_anim::FadeList>,
     pub reports: &'a Reports,
     /// The orders given to bodies, for `order_bodies`.
     pub orders: Vec<(u32, Vec<Command>)>,
@@ -395,6 +397,13 @@ impl Bystander for Street<'_> {
         match self.delete_queue.try_borrow_mut() {
             Ok(mut q) => q.push(mercs2_core::delete_queue::DeleteRecord { guid, bytes: [0; 4] }),
             Err(_) => println!("[population] 0x4F30D0 (0x{guid:08X}): the delete queue 0x016E9778 is borrowed"),
+        }
+    }
+    fn run_out(&mut self, guid: u32) {
+        let mut render = mercs2_engine::alpha_anim::RenderFades { guids: self.guids, queue: self.delete_queue };
+        match self.fades.try_borrow_mut() {
+            Ok(mut list) => mercs2_engine::alpha_anim::run_out(&mut list, &mut render, guid),
+            Err(_) => println!("[population] 0x596BD0 (0x{guid:08X}): the RtAlphaAnimation list 0x17BFD38 is borrowed"),
         }
     }
     fn command(&mut self, guid: u32, command: Command) {
