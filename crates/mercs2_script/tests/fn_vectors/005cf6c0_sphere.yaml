@@ -1,0 +1,76 @@
+# FUN_005CF6C0 (pc-v10, 0x5CF6C0..0x5CF786, 198 bytes), "is an object inside a region": the helper of Object.InsideBoundary
+# (0x5CF790, call at 0x5CF86A) and Object.OutsideBoundary (0x5CF880, call at 0x5CF95A). Scenario 1: the SPHERE pool answers.
+#
+# Convention: custom. eax = the region's position (3 f32), esi = the object's position (3 f32), ecx = the region key; no stack
+# argument; result in al. `ret` pops 0. SSE only.
+#
+# PROVEN from the instructions (dump-disasm, capture mattias-nilson-jacket-skin):
+#   0x5CF6C3..0x5CF6F8  d = [eax] - [esi] per axis (subss); d2 = (dx*dx + dy*dy) + dz*dz (mulss/addss), kept at [esp+8]
+#   0x5CF6FE  ecx = 0x17BDA38 (sphere pool), eax = key; call 0x5857E0
+#   0x5CF712  row found: r = [row]; comiss r*r, d2; jbe -> al = 0 (so al = 1 only when r*r > d2, ordered)
+#   0x5CF72B  else the circle pool 0x17BDC18, the same test
+#   0x5CF73B  else the line-region pool 0x17BDC68: no row -> al = 0; word = [row]; class lookup 0x45F050 with {word, 0x6310807F};
+#             0 -> al = 0; 0x441810 (eax = record) 0 -> al = 0; else al = 0x45EBB0(eax = record, ecx = the object position)
+#
+# Stubs: 0x5857E0 (ecx = pool, eax = key), 0x45F050, 0x441810, 0x45EBB0. The pool row is the word at 0x17BDA38 (any image
+# address: the lookup is a stub), written per case. Branches: s1 sphere, s2 circle, s3 no row at all, s4 no asset, s5 wrong
+# kind, s6 polygon inside, s7 polygon outside.
+function: 0x005cf6c0
+name: fn_005cf6c0_sphere
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: row
+    convention: cdecl
+    args: [{name: pool, reg: ecx}, {name: key, reg: eax}]
+    returns: [0x017bda38]
+    at: 0x005857e0
+  - name: rec
+    convention: cdecl
+    args: [{name: q, reg: eax, bytes: 8}]
+    returns: [0]
+    at: 0x0045f050
+  - name: kind
+    convention: cdecl
+    args: [{name: r, reg: eax}]
+    returns: [0]
+    at: 0x00441810
+  - name: poly
+    convention: cdecl
+    args: [{name: r, reg: eax}, {name: p, reg: ecx, bytes: 12}]
+    returns: [0]
+    at: 0x0045ebb0
+args:
+  - {name: key, kind: int, reg: ecx, default: 0x00140126, edges: none}
+  - name: region
+    kind: in
+    reg: eax
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -40, max: 40, default: 0}
+      - {name: y, offset: 4, kind: f32, min: -40, max: 40, default: 0}
+      - {name: z, offset: 8, kind: f32, min: -40, max: 40, default: 0}
+  - name: object
+    kind: in
+    reg: esi
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -40, max: 40, default: 3}
+      - {name: y, offset: 4, kind: f32, min: -40, max: 40, default: 0}
+      - {name: z, offset: 8, kind: f32, min: -40, max: 40, default: 4}
+  - name: word
+    kind: global
+    address: 0x017bda38
+    size: 4
+    fields:
+      - {name: r, offset: 0, kind: f32, min: 0, max: 60, default: 10}
+capture: [eax, calls]
+cases:
+  - {}
+  - {object: {x: 10, z: 0}}
+  - {object: {x: 0, y: 9, z: 0}}
+  - {object: {x: 0, y: 11, z: 0}}
+  - {word: {r: "nan"}}
+  - {word: {r: -10}}
+  - {word: {r: 5}}
+generate: {seed: 3, count: 300, edges: true}
