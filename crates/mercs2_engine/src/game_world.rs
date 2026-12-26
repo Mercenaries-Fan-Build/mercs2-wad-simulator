@@ -2387,12 +2387,13 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             // destroys it (`FUN_0066A3C0` inside `FUN_004F6AB0`): its removal is queued for the drain ([`release_human`]), which
             // takes the body out of the Havok world. The presented path releases it in `despawn_visual` below.
             if self.present.is_none() {
-                self.sw
-                    .headless_ecs(&format!("0x{key:08X}: the human's actor"), |sw, world| {
-                        sw.release_human_actor(key, world);
-                        Ok(())
-                    })
-                    .unwrap_or_else(|e| panic!("[stream] {e}"));
+                let released = self.sw.headless_ecs(&format!("0x{key:08X}: the human's actor"), |sw, world| {
+                    sw.release_human_actor(key, world);
+                    Ok(())
+                });
+                if let Err(e) = released {
+                    eprintln!("[stream] 0x{key:08X}: the human's actor is not released, the deactivate goes on: {e}");
+                }
             }
             if let Some((scene, world)) = &mut self.present {
                 self.sw.despawn_visual(key, scene, world);
