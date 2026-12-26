@@ -184,7 +184,7 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
     let pos = [2305.8, -33.7, 1516.1];
     // A viewer at the spawn, so the spawn is in range and activates inside the call.
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let soldier = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(soldier), Some(2), "activated inside the call");
     assert!(guids.borrow().runtime_scene(soldier).is_some(), "the ModelName complete made its record");
@@ -285,7 +285,7 @@ fn a_placed_guard_activates_as_a_human_and_stays_dead_across_a_sleep() {
     let far = [2305.8, -33.7, 1516.1];
     let mut ops = Vec::new();
     for _ in 0..200 {
-        sw.step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(at).unwrap_or_else(|e| panic!("{e}"));
         ops.extend(sw.take_human_ops());
         if guids.borrow().state(GUARD) == Some(2) && guids.borrow().state(LIVE_GUARD) == Some(2) {
             break;
@@ -328,7 +328,7 @@ fn a_placed_guard_activates_as_a_human_and_stays_dead_across_a_sleep() {
     let live = guids.borrow().entity_of(LIVE_GUARD).expect("the comrade's entity");
     ecs.borrow_mut().insert_one(live, mercs2_core::Health::new(75.0)).expect("the comrade's RuntimeHealth");
     for _ in 0..200 {
-        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(far).unwrap_or_else(|e| panic!("{e}"));
         drop(sw.take_human_ops());
         if guids.borrow().state(GUARD) == Some(0) && guids.borrow().state(LIVE_GUARD) == Some(0) {
             break;
@@ -341,7 +341,7 @@ fn a_placed_guard_activates_as_a_human_and_stays_dead_across_a_sleep() {
     assert_eq!(sw.runtime_health(LIVE_GUARD, 75.0), mercs2_core::Health::new(75.0));
     let mut again = Vec::new();
     for _ in 0..200 {
-        sw.step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(at).unwrap_or_else(|e| panic!("{e}"));
         again.extend(sw.take_human_ops());
         if guids.borrow().state(GUARD) == Some(2) {
             break;
@@ -444,7 +444,7 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
     // the rider's kit model's load draws its mixer's lists from the game LCG (0x02F90000)
     sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
     let pos = [2694.94, -31.72, -86.02];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let car = sw.spawn(CAR, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(car), Some(2), "activated inside the call");
     let ops = sw.take_human_ops();
@@ -567,7 +567,7 @@ fn the_heros_complete_finds_no_inventory_at_idx42() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(hero), Some(2), "activated inside the call");
     let ops = sw.take_human_ops();
@@ -631,7 +631,7 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     // TYPE and the hand attach's +0x0C / +0x10 (the Carbine: 0, bone_attach_rhand 0xF450ED0D; worldentity,
     // docs/data/weapon_fields.tsv 8261..8265; the NG capture's Carbine row, ws-weapons33 explore.txt).
     for (template, class, remote) in
@@ -689,7 +689,7 @@ fn a_spawned_weapon_has_its_runtime_weapon_until_it_deactivates() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let mut keys = Vec::new();
     for (template, row) in weapons {
         let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
@@ -704,7 +704,7 @@ fn a_spawned_weapon_has_its_runtime_weapon_until_it_deactivates() {
     assert_eq!(child_row, None, "the link child has no WeaponTrigger");
     let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
     for _ in 0..4 {
-        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(far).unwrap_or_else(|e| panic!("{e}"));
     }
     for (key, e, equipped) in keys {
         assert_eq!(guids.borrow().state(key), Some(0));
@@ -758,7 +758,7 @@ fn the_model_name_complete_makes_the_records_the_new_game_capture_holds() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let mut made = Vec::new();
     for (template, model, _) in units {
         let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
@@ -782,7 +782,7 @@ fn the_model_name_complete_makes_the_records_the_new_game_capture_holds() {
     }
     let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
     for _ in 0..4 {
-        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(far).unwrap_or_else(|e| panic!("{e}"));
     }
     for (key, r) in made {
         assert_eq!(guids.borrow().state(key), Some(0));
@@ -829,7 +829,7 @@ fn pending_owner_at_a_later_activation(
     let owner = owner();
     let pos = [2305.8, -33.7, 1516.1];
     let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
-    sw.borrow_mut().step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(far).unwrap_or_else(|e| panic!("{e}"));
     let key = sw
         .borrow_mut()
         .spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1)
@@ -841,7 +841,7 @@ fn pending_owner_at_a_later_activation(
     // What FUN_0051FEE0 leaves on a weapon without a row (the give's 0x0052749D).
     ecs.borrow_mut().insert_one(e, RuntimeOwnerGuid(owner)).expect("the entity is in the world");
     for _ in 0..4 {
-        sw.borrow_mut().step_headless(pos, &|_| false)?;
+        sw.borrow_mut().step_headless(pos)?;
     }
     assert_eq!(guids.borrow().state(key), Some(2), "in range: awake");
     let w = ecs.borrow();
@@ -934,7 +934,7 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let held = |sw: &mut mercs2_engine::game_world::StreamingWorld| {
         sw.physics_headless().unwrap_or_else(|e| panic!("{e}"));
         sw.collision_headless().unwrap_or_else(|e| panic!("{e}"));
@@ -954,13 +954,13 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
     // An asleep weapon has no PhysicsActor: the notify does nothing, and its bodies go in when it wakes.
     let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
     for _ in 0..4 {
-        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(far).unwrap_or_else(|e| panic!("{e}"));
     }
     let asleep = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(asleep), Some(0));
     sw.physics_actor_given(asleep).unwrap_or_else(|e| panic!("{e}"));
     for _ in 0..4 {
-        sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     }
     let _ = unit_ops(&mut sw, asleep);
     held(&mut sw);
@@ -1002,7 +1002,7 @@ fn set_all_weapons_gives_an_awake_carbine_and_hangs_it_at_hardpoint_0() {
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let pos = [2305.8, -33.7, 1516.1];
-    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let carbine = sw.borrow_mut().spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     {
         let mut s = sw.borrow_mut();
@@ -1060,7 +1060,7 @@ fn set_all_weapons_spawns_a_template_key_at_the_characters_transform() {
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let pos = [2305.8, -33.7, 1516.1];
-    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = host.borrow().hero_key();
     let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
     host.borrow().bind_entity(hero, ch);
@@ -1112,7 +1112,7 @@ fn the_equipped_hud_push_reads_the_spawned_weapons_template_rows() {
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let pos = [2305.8, -33.7, 1516.1];
-    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = host.borrow().hero_key();
     let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
     host.borrow().bind_entity(hero, ch);
@@ -1179,7 +1179,7 @@ fn set_all_weapons_hangs_a_dockless_grenade_at_hardpoint_0_and_marks_its_render_
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let pos = [2305.8, -33.7, 1516.1];
-    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let grenade = sw.borrow_mut().spawn_unit(GRENADE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let hero = host.borrow().hero_key();
     // The hero's SceneObject row, awake (the RuntimePhysicalLink add listener 0x5182C0 reads the link root's row).
@@ -1232,7 +1232,7 @@ fn a_spawned_carbine_links_its_template_child_as_the_exe_does() {
     sw.attach_links(links.clone());
     let pos = [2305.8, -33.7, 1516.1];
     let quat = [0.0, 0.38268343, 0.0, 0.9238795];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let key = sw.spawn_unit(CARBINE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let child = key + 1;
     assert_eq!(links.borrow().attached_under(key), vec![child], "the child is the next key");
@@ -1248,7 +1248,7 @@ fn a_spawned_carbine_links_its_template_child_as_the_exe_does() {
     assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(2), Some(2)), "the child woke with the Carbine");
     let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
     for _ in 0..4 {
-        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(far).unwrap_or_else(|e| panic!("{e}"));
     }
     assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(0), Some(0)), "the deactivate walked the child");
 }
@@ -1285,7 +1285,7 @@ fn a_stowed_long_gun_hangs_at_its_local_hardpoint_frame() {
     let links = host.borrow().physical_links();
     let pos = [2305.8, -33.7, 1516.1];
     let quat = [0.0, 0.0, 0.0, 1.0];
-    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let man = sw.borrow_mut().spawn_unit(SOLDIER, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let rifle = sw.borrow_mut().spawn_unit(RIFLE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let carbine = sw.borrow_mut().spawn_unit(CARBINE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
@@ -1374,7 +1374,7 @@ fn object_attach_runs_the_link_add_listeners() {
     host.borrow_mut().attach_stream(sw.clone());
     let pos = [2305.8, -33.7, 1516.1];
     let quat = [0.0, 0.0, 0.0, 1.0];
-    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let parent = sw.borrow_mut().spawn_unit(CARBINE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key in range");
     let far = [pos[0] + 3000.0, pos[1], pos[2] + 3000.0];
     let child = sw.borrow_mut().spawn_unit(CARBINE, far, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key out of range");
@@ -1922,7 +1922,7 @@ fn aim_bit_through_the_per_frame_pass() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
     // One game for the drain and every pass: idx42's setter record waits in its transition queue for the first pass.
@@ -2052,7 +2052,7 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
     let mut game = mercs2_engine::havok::HavokGame::default();
@@ -2185,7 +2185,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
         let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
         sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
         let pos = [2305.8, -33.7, 1516.1];
-        sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
         let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         let ops = sw.take_human_ops();
         let mut game = mercs2_engine::havok::HavokGame::default();
@@ -2415,7 +2415,7 @@ fn the_gun_fires_through_the_runtime_tick() {
         let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
         sw.attach_links(links.clone());
         let pos = [2305.8, -33.7, 1516.1];
-        sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
         let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         let ops = sw.take_human_ops();
         let mut game = mercs2_engine::havok::HavokGame::default();
@@ -2653,7 +2653,7 @@ fn a_crouched_person_gets_the_crouched_node_through_the_per_frame_pass() {
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let soldier = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
     let mut game = mercs2_engine::havok::HavokGame::default();
