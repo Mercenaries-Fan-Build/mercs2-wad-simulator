@@ -3863,8 +3863,9 @@ impl StreamingWorld {
     /// The removals among the queued human ops ([`HavokOp::RemoveHuman`]), taken in order; the activations stay queued
     /// for [`Self::take_human_ops`]. The exe destroys a deactivated human's actor inside the deactivate that the delete
     /// consumer runs before its destroy (`FUN_0066A3C0` from `FUN_004F6AB0`, called at `0x4F2B68`; the destroy
-    /// `FUN_006748C0` takes the key at `0x4F2B94`), so the streaming step, which queues the removal, drains it at once:
-    /// no later pass reads the actor of a key the destroy took.
+    /// `FUN_006748C0` takes the key at `0x4F2B94`). The port queues that removal (`release_human_actor`) and
+    /// `mercs2_game`'s per-frame drain takes it (`world.rs`, before the animation pass, `apply_human_ops`), so the
+    /// removal reaches the Havok world, not the streaming step.
     pub fn take_removed_human_ops(&mut self) -> Vec<HavokOp> {
         let (removed, kept): (Vec<HavokOp>, Vec<HavokOp>) =
             std::mem::take(&mut self.human_ops).into_iter().partition(|op| matches!(op, HavokOp::RemoveHuman { .. }));
@@ -5153,6 +5154,15 @@ impl StreamingWorld {
         Self::delete_check(&players, self.placed_nibble(key), key, b4, b6, u8::from(b5))
     }
 
+    /// Whether a layer's unload (and so its dynamic reload) spares `key`: the exe's rule ([`Self::exe_unload_spares`], arms 1
+    /// to 3), then the port's own fourth check ([`Self::ridden_by_a_player`]), which is not the exe's rule.
+    pub(crate) fn layer_unload_spares(&mut self, key: u32) -> Result<bool, String> {
+        if self.exe_unload_spares(key)? {
+            return Ok(true);
+        }
+        self.ridden_by_a_player(key)
+    }
+
     /// `FUN_0069FD30` (`jmp [0x245F380]`, plain code at `0x24657E0`, read in the flying-winch, mid-mission and jacket-skin
     /// dumps): whether a dynamic layer's unload spares `key`. The unload asks it for each key it places, before the key's
     /// destroy request (`0x246D942`, [`Self::unload_layer`]). `W` is the key's physical link owner (`0x648D80` on
@@ -5165,7 +5175,7 @@ impl StreamingWorld {
     ///   `0x17BEC58` keyed by `W`, `0x2465902..0x2465924`; `cmp ebp,[eax+0x4C]` at `0x246592F`), the weapon's linked magazine
     ///   prop (the `magazine` word of `mercs2_combat`'s RuntimeWeaponProjectile).
     /// Needs the roster and the RuntimePhysicalLink relation attached, and the ECS world for (2) and (3).
-    pub(crate) fn layer_unload_spares(&mut self, key: u32) -> Result<bool, String> {
+    fn exe_unload_spares(&mut self, key: u32) -> Result<bool, String> {
         let players = self.players.clone().ok_or_else(|| format!("0x00069FD30 (0x{key:08X}): the roster is not attached to the streaming world"))?;
         let links = self.links.clone().ok_or_else(|| format!("0x00069FD30 (0x{key:08X}): the RuntimePhysicalLink relation is not attached to the streaming world"))?;
         let (w, w_is_player, o_is_player) = {
@@ -5199,6 +5209,49 @@ impl StreamingWorld {
             let bound = sw.guids.borrow().entity_of(w);
             Ok(bound.and_then(|e| world.get::<&crate::combat::components::RuntimeWeaponProjectile>(e).ok().map(|r| r.magazine == key)).unwrap_or(false))
         })
+    }
+
+    /// **STAND-IN** (the port's own protection, not the exe's rule; the fourth check of [`Self::layer_unload_spares`]): whether
+    /// `key` is a vehicle a player's character sits in, or is one of its link children. The walk reads the streaming world's
+    /// own links: from `key` up through its SeatLink owner (the vehicle, `vehicle` owns its seats), its RiderLink owner (the
+    /// seat, which owns its riders) and its RuntimePhysicalLink owner, and at each step asks whether that key's seats hold
+    /// a player's character ("a player" is the Players test `0x6CD880`, as in arm 1 of [`Self::exe_unload_spares`]). So the
+    /// vehicle, its seats, its riders and its parts all stay together. The original destroys such a vehicle and leaves the
+    /// hero on foot (`script/reload_ridden`, run `1226_153413`). The port keeps it instead, because destroying it deactivates
+    /// the hero, the ModelName deactivate takes his model instance ([`Self::model_name_deactivate`]), and nothing rebuilds the
+    /// model of an adopted human, so the controller pass then reads a human with no model (`spawn::instance_pose_records`).
+    /// Remove this check when the hero's model is rebuilt on the deactivate and on the reload.
+    fn ridden_by_a_player(&self, key: u32) -> Result<bool, String> {
+        const MAX_DEPTH: usize = 8;
+        let at = format!("the ridden-vehicle check (0x{key:08X})");
+        let roster_cell = self.players.as_ref().ok_or_else(|| format!("{at}: the roster is not attached to the streaming world"))?;
+        let roster = roster_cell.try_borrow().map_err(|_| format!("{at}: the roster is mutably borrowed"))?;
+        let links_cell = self.links.as_ref().ok_or_else(|| format!("{at}: the RuntimePhysicalLink relation is not attached to the streaming world"))?;
+        let links = links_cell.try_borrow().map_err(|_| format!("{at}: the RuntimePhysicalLink relation is borrowed"))?;
+        let mut current = key;
+        for _ in 0..MAX_DEPTH {
+            // `current` is a vehicle (its seats) or a seat (its riders).
+            let mut seats = self.seat_links.attached_under(current);
+            seats.push(current);
+            for seat in seats {
+                for rider in self.rider_links.attached_under(seat).into_iter().filter(|&r| r != 0) {
+                    if crate::script_host::players_relation_owner(&roster, rider)? != 0 {
+                        return Ok(true);
+                    }
+                }
+            }
+            let parent = self
+                .seat_links
+                .owner_of(current)
+                .or_else(|| self.rider_links.owner_of(current))
+                .or_else(|| links.owner_of(current))
+                .filter(|&p| p != 0);
+            match parent {
+                Some(p) => current = p,
+                None => return Ok(false),
+            }
+        }
+        Err(format!("{at}: the link ancestry is deeper than {MAX_DEPTH}"))
     }
 
     /// The delete consumer's id row test (`0x6496B0` on the Flags container `0xDF6D08`, `0x004F2AD3..0x004F2B14`): the
@@ -13377,15 +13430,17 @@ mod terrain_texture_tests {
             assert!(sw.pending_visuals.contains(&key), "his visual goes at the next presented step");
         }
 
-        /// Round 8 (the layer unload of a vehicle with a player seated in it): the vehicle goes with its layer, and the seat walk
-        /// (`0x674CD3..0x674FCA`) erases the hero's RiderLink row. The walk lists the hero as a doomed rider, and the delete gate
-        /// (`0x471D40`, `0x674BBC`) refuses him, so he keeps his name, his row and his place: he is on foot. Without the gate in
-        /// `destroy_entity`'s child loop his row goes with the vehicle. The reloaded vehicle does not seat him.
+        /// Round 8, the port's fourth check (`reload_ridden`; [`StreamingWorld::layer_unload_spares`]): a dirty reload of a layer
+        /// whose vehicle a player's character sits in keeps the vehicle with every link child of it, the hero's seat and rider
+        /// rows, his row and his model record. The original destroys that vehicle and leaves him on foot (run `1226_153413`);
+        /// the port keeps it, because it cannot yet rebuild the model of an adopted human. Without the check the unload
+        /// destroys the vehicle and his seat row with it, which is what the assertions below catch.
         #[test]
-        fn the_hero_in_a_layer_vehicle_stays_on_foot_when_the_vehicle_is_unloaded() {
+        fn a_dirty_reload_keeps_the_vehicle_a_player_rides_with_his_seat_and_model() {
             let (guids, mut sw, layer, _, links, players) = vz_world_handles(0x50B3_FC92);
             let vehicle = 0x0012_2502u32;
-            let first = links.borrow().attached_under(vehicle).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
+            let children: Vec<u32> = links.borrow().attached_under(vehicle).into_iter().filter(|&k| k >= 0x4000_0000).collect();
+            let first = *children.iter().min().expect("a runtime child");
             let (seat, rider) = (first + 2, first + 3);
             assert_eq!(sw.rider_links().attached_under(seat), vec![rider], "the seat is taken by its default rider");
             let pos = [2349.77, -33.96, 1492.03];
@@ -13393,20 +13448,40 @@ mod terrain_texture_tests {
             players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(hero);
             assert!(sw.immediate_seat(hero, seat).unwrap_or_else(|e| panic!("{e}")), "the hero, with a Players row, takes the seat");
             assert_eq!(sw.seat_of_rider(hero), Some(seat), "he sits in it");
+            let model = guids.borrow_mut().new_model_instance(mercs2_core::ModelInstance { model: 0x8000_4381, pose: vec![], root_node: 0 });
+            guids.borrow_mut().set_model_instance(hero, model, || Ok(0)).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(guids.borrow().runtime_scene(hero).map(|r| r.model_instance), Some(model), "he has his model record");
 
-            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            // A script changed a key of the layer, so the reload re-reads it (a clean layer's reload is skipped).
+            guids.borrow_mut().mark_layer_dirty_of(vehicle);
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false), "the dirty reload is accepted");
             sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
-            assert!(guids.borrow().scene(vehicle).is_none(), "the vehicle goes with its layer");
-            assert_eq!(sw.seat_of_rider(hero), None, "his seat row is erased by the seat walk");
-            assert!(guids.borrow().scene(hero).is_some(), "the hero keeps his row: the delete gate refuses him");
+            assert_eq!(guids.borrow().layer_request_status(mercs2_core::LayerOp::Reload, layer), Some(true), "the reload ran and completed");
+            assert!(guids.borrow().scene(vehicle).is_some(), "the vehicle is kept: a player's character sits in it");
+            for k in &children {
+                assert!(guids.borrow().scene(*k).is_some(), "0x{k:08X}: a link child of the vehicle keeps its row");
+            }
+            assert_eq!(sw.seat_of_rider(hero), Some(seat), "he keeps his seat");
+            assert_eq!(sw.seat_vehicle(seat), vehicle, "the seat is still the vehicle's");
+            assert!(guids.borrow().scene(hero).is_some(), "he keeps his row");
             assert!(players.borrow().roster.by_character(u64::from(hero)).is_some(), "he is still the player's character");
-
-            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true), "the layer loads again");
-            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
-            assert_eq!(sw.seat_of_rider(hero), None, "the rebuilt vehicle does not seat him");
+            assert_eq!(guids.borrow().runtime_scene(hero).map(|r| r.model_instance), Some(model), "his model record is still his");
+            assert!(guids.borrow().model_instance(model).is_some(), "the model instance is not destroyed");
         }
 
-        /// Round 8 (`reload_ridden`): a layer unload deactivates the vehicle a player rides. The deactivate is the full
+        /// Control for the fourth check: a vehicle no player's character sits in (its seat's default rider is not a player) goes
+        /// with its layer on unload, as the exe's rule has it.
+        #[test]
+        fn an_unoccupied_vehicle_goes_with_its_layer_when_the_layer_unloads() {
+            let (guids, mut sw, layer, _, _, _) = vz_world_handles(0x50B3_FC92);
+            let vehicle = 0x0012_2502u32;
+            assert!(guids.borrow().scene(vehicle).is_some(), "the vehicle is placed");
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(vehicle).is_none(), "no player sits in it: the vehicle goes with its layer");
+        }
+
+        /// Round 8 (`reload_ridden`): destroying the vehicle a player rides deactivates it. The deactivate is the full
         /// `FUN_004F6AB0`, which reaches the rider as a link child and runs the human's actor release (`FUN_0066A3C0`): the
         /// actor's removal is queued as a `RemoveHuman` op for the activation window's drain, as [`release_human`] does. The
         /// hero keeps his row and his character. Without the release his actor stays bound and a later activation of him
@@ -13414,7 +13489,7 @@ mod terrain_texture_tests {
         /// `reload_ridden` run, not read from the exe).
         #[test]
         fn a_riding_hero_actor_is_queued_for_removal_when_the_layer_unload_deactivates_his_vehicle() {
-            let (guids, mut sw, layer, world, links, players) = vz_world_handles(0x50B3_FC92);
+            let (guids, mut sw, _, world, links, players) = vz_world_handles(0x50B3_FC92);
             let vehicle = 0x0012_2502u32;
             let first = links.borrow().attached_under(vehicle).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
             let seat = first + 2;
@@ -13435,9 +13510,8 @@ mod terrain_texture_tests {
             assert!(sw.link_children(vehicle).contains(&seat), "the vehicle's child is its seat");
             assert!(sw.link_children(seat).contains(&hero), "the seat's child is the hero");
 
-            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
-            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
-            assert!(guids.borrow().scene(vehicle).is_none(), "the vehicle goes with its layer");
+            sw.destroy(vehicle).unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(vehicle).is_none(), "the vehicle is destroyed");
             assert!(guids.borrow().scene(hero).is_some(), "the hero keeps his row");
             assert!(players.borrow().roster.by_character(u64::from(hero)).is_some(), "he is still the player's character");
             let queued = sw.take_human_ops();
