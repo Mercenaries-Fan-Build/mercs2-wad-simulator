@@ -882,15 +882,29 @@ impl GuidMap {
         self.key_of.get(&e).copied()
     }
 
-    /// Remove `key` entirely: its row, its names, its layer link and its entity link. The SceneObject row goes
-    /// first, and its remove listener `0x671B20` marks the layer its RuntimeLayerId row names dirty
-    /// ([`LayerRecord::dirty`]) for a key without bit `0x40000000`, before that row goes (`0x67580F`, then
-    /// `0x675814..0x675866`).
-    pub fn remove(&mut self, key: u32) {
-        if self.scene.remove(&key).is_some() && key & 0x4000_0000 == 0 {
+    /// Mark the layer that `key`'s RuntimeLayerId row names dirty ([`LayerRecord::dirty`]), for a key without bit
+    /// `0x40000000`. Two exe paths do this with the same lookup sequence: the SceneObject row's remove listener
+    /// `0x671B20` ([`Self::remove`], `0x67580F`, then `0x675814..0x675866`), and `0x248ABD0` part 2 for a switched-off
+    /// placed key (`0x248AC04..0x248AC74`, [`crate::game_world::StreamingWorld::run_placed_removals`]). Part 2 reaches
+    /// the container through the thunk `0x1A54030`, a SecuROM VM thunk that cannot be read, so reading the container as
+    /// RuntimeLayerId is INFERRED from the lookup it feeds (`0x5857E0`, the row lookup, as in `0x671B20`). The mark is
+    /// what makes `Pg.ReloadLayer` rebuild the layer: the original's `script/object_remove_placed_reload` scene shows the
+    /// soldier back and walking after the reload, and the control without the reload does not move him.
+    pub fn mark_layer_dirty_of(&mut self, key: u32) {
+        if key & 0x4000_0000 == 0 {
             if let Some(r) = self.runtime_layer.get(&key).and_then(|l| self.layers.get_mut(l)) {
                 r.dirty = true;
             }
+        }
+    }
+
+    /// Remove `key` entirely: its row, its names, its layer link and its entity link. The SceneObject row goes
+    /// first, and its remove listener `0x671B20` marks the layer its RuntimeLayerId row names dirty
+    /// ([`Self::mark_layer_dirty_of`]) for a key without bit `0x40000000`, before that row goes (`0x67580F`, then
+    /// `0x675814..0x675866`).
+    pub fn remove(&mut self, key: u32) {
+        if self.scene.remove(&key).is_some() {
+            self.mark_layer_dirty_of(key);
         }
         self.rot.remove(&key);
         self.bits.remove(&key);
