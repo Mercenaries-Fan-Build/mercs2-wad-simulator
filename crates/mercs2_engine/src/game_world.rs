@@ -2360,28 +2360,20 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             }
             let latched = match &mut self.present {
                 Some((_, world)) => self.sw.model_name_health_latch(key, world),
-                None => match self.sw.world.clone() {
-                    Some(world) => match world.try_borrow_mut() {
-                        Ok(mut world) => self.sw.model_name_health_latch(key, &mut world),
-                        Err(_) => Err(format!("0x{key:08X}: the ModelName deactivate's RuntimeHealth part ran while the ECS world is borrowed")),
-                    },
-                    None => Ok(()),
-                },
+                None => self.sw.headless_ecs(&format!("0x{key:08X}: the ModelName deactivate's RuntimeHealth part"), |sw, world| sw.model_name_health_latch(key, world)),
             };
             latched.unwrap_or_else(|e| panic!("[stream] {e}"));
             self.sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             if !self.sw.weapon_listeners(key).is_empty() {
                 match &mut self.present {
                     Some((_, world)) => self.sw.weapon_listeners_deactivate(key, world),
-                    None => {
-                        let Some(world) = self.sw.world.clone() else {
-                            panic!("0x{key:08X}: the weapon listeners' deactivates ran headless with no ECS world attached")
-                        };
-                        let Ok(mut world) = world.try_borrow_mut() else {
-                            panic!("0x{key:08X}: the weapon listeners' deactivates ran while the ECS world is borrowed")
-                        };
-                        self.sw.weapon_listeners_deactivate(key, &mut world);
-                    }
+                    None => self
+                        .sw
+                        .with_ecs(&format!("0x{key:08X}: the weapon listeners' deactivates"), |sw, world| {
+                            sw.weapon_listeners_deactivate(key, world);
+                            Ok(())
+                        })
+                        .unwrap_or_else(|e| panic!("[stream] {e}")),
                 }
             }
             self.sw.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
@@ -2391,6 +2383,17 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             // the key do (`despawn_visual`); a later activation's actor starts in the world (INFERRED: the
             // `_PropPhysics` deactivate destroying the actor is not read).
             self.sw.actors_out.remove(&key);
+            // A headless deactivate reaches no `despawn_visual`, so a human's actor is released here, as the exe's deactivate
+            // destroys it (`FUN_0066A3C0` inside `FUN_004F6AB0`): its removal is queued for the drain ([`release_human`]), which
+            // takes the body out of the Havok world. The presented path releases it in `despawn_visual` below.
+            if self.present.is_none() {
+                self.sw
+                    .headless_ecs(&format!("0x{key:08X}: the human's actor"), |sw, world| {
+                        sw.release_human_actor(key, world);
+                        Ok(())
+                    })
+                    .unwrap_or_else(|e| panic!("[stream] {e}"));
+            }
             if let Some((scene, world)) = &mut self.present {
                 self.sw.despawn_visual(key, scene, world);
             }
@@ -5060,6 +5063,15 @@ impl StreamingWorld {
     /// each one, since none is awake any more. The key leaves the pending queue first, as `0x4F6AB0` does on a pending
     /// entity ([`mercs2_core::activation::ActivationQueue::deactivate`]).
     fn switch_off(&mut self, key: u32) {
+        let dequeue = self.deactivate_full(key);
+        self.pending_visuals.push(key);
+        self.pending_visuals.extend(dequeue);
+    }
+
+    /// `FUN_004F6AB0(key)` through the activation queue ([`mercs2_core::activation::ActivationQueue::deactivate`]): the key
+    /// leaves the pending queue first, then [`Activator::deactivate`] runs its listeners' deactivates and each link child's.
+    /// The children that were not asleep leave the pending queue too; they are answered.
+    fn deactivate_full(&mut self, key: u32) -> Vec<u32> {
         let mut queue = std::mem::take(&mut self.queue);
         let mut host = Activator { sw: &mut *self, present: None, dequeue: Vec::new() };
         queue.deactivate(&mut host, key);
@@ -5068,8 +5080,7 @@ impl StreamingWorld {
             queue.remove(c);
         }
         self.queue = queue;
-        self.pending_visuals.push(key);
-        self.pending_visuals.extend(dequeue);
+        dequeue
     }
 
     /// `FUN_004F2A90({key, 0, b5, 0, 0})`: [`Self::destroy`] with the request's `+5` as given (the SeatLink loop's
@@ -5082,7 +5093,8 @@ impl StreamingWorld {
         if !self.delete_id_row(key) {
             return Ok(());
         }
-        self.delete_deactivate(key);
+        self.delete_drop_notes(key);
+        self.deactivate_full(key);
         self.destroy_entity(key, 0, 0, b5)
     }
 
@@ -5195,28 +5207,31 @@ impl StreamingWorld {
         self.guids.borrow().scene(key).is_some()
     }
 
-    /// `FUN_004F6AB0(key)` as the port holds it (`0x004F2B68`, the record's `+7` bit 7 clear): an entity that is not
-    /// asleep goes to state 0 and leaves its population region. Answers the ids its sweep (`0x004F6B92..0x004F6BF2`)
-    /// removes: those of `key`'s `Flags` bits among `[0x01176060]` .. + `[0x01176064]` (215..235 in both captures).
-    pub(crate) fn delete_deactivate(&mut self, key: u32) -> Vec<i16> {
+    /// `FUN_004F6AB0(key)` on a delete (`0x004F2B68`, the record's `+7` bit 7 clear): the full deactivation with the ECS
+    /// world `world` lent ([`Self::deactivate_full`]: the listeners' deactivates, then each link child's, a rocket back in
+    /// the pool taking its light and its smoke with it, a seat's rider going to state 0 with its seat before the destroy
+    /// takes the rows). Answers the ids its sweep (`0x004F6B92..0x004F6BF2`) removes: those of `key`'s `Flags` bits among
+    /// `[0x01176060]` .. + `[0x01176064]` (215..235 in both captures).
+    pub(crate) fn delete_deactivate(&mut self, world: &mut mercs2_core::World, key: u32) -> Result<Vec<i16>, String> {
         let ids = self.flag_ids(key, 215..=235);
-        // Its link children go first, all four containers (`0x004F6ACA` calls itself on them, `0x004F6C8F`..; the
-        // RiderLink walk `0x004F6E59`): a rocket back in the pool takes its light and its smoke with it, a seat's rider
-        // goes to state 0 with its seat before the destroy takes the rows.
+        self.delete_drop_notes(key);
+        self.lend(world, |sw| {
+            sw.deactivate_full(key);
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
+    /// What a delete's deactivate leaves of the key and its link children: a death's note on the object (`death_owners`,
+    /// `pieces`), taken as the delete's walk reaches each child that is not asleep.
+    fn delete_drop_notes(&mut self, key: u32) {
         for c in self.link_children(key) {
             if c as i32 > 0 && self.state(c) != 0 {
-                self.delete_deactivate(c);
+                self.delete_drop_notes(c);
             }
         }
-        // What a death spawned that was no blast leaves its owner's note with the object.
         self.death_owners.remove(&key);
         self.pieces.remove(&key);
-        if self.state(key) != 0 {
-            self.guids.borrow_mut().set_state(key, 0);
-            self.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
-            self.population_density_deactivate(key);
-        }
-        ids
     }
 
     /// `FUN_006748C0` on `[0x01176108]` with the delete record (`0x004F2B8A`): the record's `+7` low nibble 0 is
@@ -5611,6 +5626,24 @@ impl StreamingWorld {
         let world = self.world.clone().ok_or_else(|| format!("{at}: no ECS world is attached to the streaming world"))?;
         let mut w = world.try_borrow_mut().map_err(|_| format!("{at}: the ECS world is borrowed"))?;
         f(self, &mut w)
+    }
+
+    /// `f` on the ECS world a headless deactivate reads ([`Self::with_ecs`]). With no world lent or attached there is
+    /// nothing to read, so `f` does not run and the answer is Ok.
+    fn headless_ecs(&mut self, at: &str, f: impl FnOnce(&mut Self, &mut mercs2_core::World) -> Result<(), String>) -> Result<(), String> {
+        if self.lent.is_none() && self.world.is_none() {
+            return Ok(());
+        }
+        self.with_ecs(at, f)
+    }
+
+    /// The headless half of a deactivate's human part: the key's actor leaves the Havok world through [`release_human`],
+    /// as [`Self::despawn_visual`] releases a presented one. A key with no bound entity, or with no actor, has none to release.
+    fn release_human_actor(&mut self, key: u32, world: &mut mercs2_core::World) {
+        let Some(e) = self.guids.borrow().entity_of(key) else { return };
+        if let Ok(actor) = world.remove_one::<mercs2_physics::hkp::character::HumanPhysicsActor>(e) {
+            release_human(&mut self.human_ops, &mut self.guids.borrow_mut(), world, key, e, actor);
+        }
     }
 
     /// The entity `key` is bound to in `world`, or a new one bound to it here (the records a listener's complete or a
@@ -13371,6 +13404,44 @@ mod terrain_texture_tests {
             assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true), "the layer loads again");
             sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(sw.seat_of_rider(hero), None, "the rebuilt vehicle does not seat him");
+        }
+
+        /// Round 8 (`reload_ridden`): a layer unload deactivates the vehicle a player rides. The deactivate is the full
+        /// `FUN_004F6AB0`, which reaches the rider as a link child and runs the human's actor release (`FUN_0066A3C0`): the
+        /// actor's removal is queued as a `RemoveHuman` op for the activation window's drain, as [`release_human`] does. The
+        /// hero keeps his row and his character. Without the release his actor stays bound and a later activation of him
+        /// panics "human 0x... is activated twice" (`locomotion.rs`; the link from this test to the panic is INFERRED from the
+        /// `reload_ridden` run, not read from the exe).
+        #[test]
+        fn a_riding_hero_actor_is_queued_for_removal_when_the_layer_unload_deactivates_his_vehicle() {
+            let (guids, mut sw, layer, world, links, players) = vz_world_handles(0x50B3_FC92);
+            let vehicle = 0x0012_2502u32;
+            let first = links.borrow().attached_under(vehicle).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
+            let seat = first + 2;
+            let pos = [2349.77, -33.96, 1492.03];
+            let hero = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(hero);
+            assert!(sw.immediate_seat(hero, seat).unwrap_or_else(|e| panic!("{e}")), "the hero, with a Players row, takes the seat");
+            let physics = sw.human_physics(hero).unwrap_or_else(|e| panic!("{e}"));
+            let mut havok = mercs2_physics::hkp::HavokWorld::default();
+            let mut counter = 0u16;
+            let actor = mercs2_physics::hkp::character::HumanPhysicsActor::activate(&mut havok, &physics, mercs2_core::glam::Vec3::from_array(pos), &mut counter);
+            let e = guids.borrow().entity_of(hero).expect("the hero's entity");
+            world.borrow_mut().insert_one(e, actor).expect("the actor goes on the hero's entity");
+            // An actor exists only on an activated human, so the hero is awake (state 2, as the placed tests set it): the
+            // exe's deactivate listeners, the actor's among them, run only for a key whose state is not 0.
+            guids.borrow_mut().set_state(hero, 2);
+            assert!(world.borrow().get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok(), "he has his actor");
+            assert!(sw.link_children(vehicle).contains(&seat), "the vehicle's child is its seat");
+            assert!(sw.link_children(seat).contains(&hero), "the seat's child is the hero");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(vehicle).is_none(), "the vehicle goes with its layer");
+            assert!(guids.borrow().scene(hero).is_some(), "the hero keeps his row");
+            assert!(players.borrow().roster.by_character(u64::from(hero)).is_some(), "he is still the player's character");
+            let queued = sw.take_human_ops();
+            assert!(queued.iter().any(|op| matches!(op, HavokOp::RemoveHuman { entity } if *entity == e)), "a RemoveHuman op for his actor waits for the drain that takes the body out of the Havok world");
         }
 
         /// Round 6 (F2, second half): a placed key through the delete queue's consumer (`consume_deletes`, `0x4F2BB0`). The
