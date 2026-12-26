@@ -32,6 +32,53 @@ fn boundary_inside(host: &SharedHost, a: &[Value]) -> Option<bool> {
     crate::boundary::inside_query(&HostWorld(&*h), object, region)
 }
 
+/// A name as `0x0059FB00` reads one: a string, or a number as its `%.14g` text (`luaV_tostring`, through
+/// [`Lua::coerce_string`]); the bytes up to the first NUL, when their `pandemic_hash_m2` is not 0 (an empty name does
+/// not read). `None` for any other value.
+fn name_arg(lua: &Lua, v: Option<&Value>) -> LuaResult<Option<Vec<u8>>> {
+    let Some(v) = v else { return Ok(None) };
+    let Some(s) = lua.coerce_string(v.clone())? else { return Ok(None) };
+    let all = s.as_bytes();
+    let text = all.split(|&b| b == 0).next().unwrap_or(&[]).to_vec();
+    Ok((mercs2_formats::hash::pandemic_hash_m2_bytes(&text) != 0).then_some(text))
+}
+
+/// What `0x005CD1F0` reads from its arguments, before the name at argument 2 replaces the target.
+struct SetTransformArgs {
+    /// Argument 1: the object that moves.
+    object: u64,
+    /// Argument 2 when it is a name: its bytes up to the first NUL. The target is that object's guid.
+    target_name: Option<Vec<u8>>,
+    /// The guid read at the index after the name (or at argument 2 when there is none); 0 when none reads.
+    target: u64,
+    /// The hardpoint name's hash (`pandemic_hash_m2`), 0 when no name reads.
+    hardpoint: u32,
+}
+
+/// The arguments of `Object.SetTransformToObject` as `0x005CD1F0` reads them, 1-based and in its order: argument 1 a
+/// guid (`0x0059FF50`), else nothing is read (`None`). Argument 2 a name (`0x0059FB00`); the guid at the next index is
+/// the target (`+1` on a read), else the target is 0. The name at the index after that is the hardpoint.
+fn set_transform_args(lua: &Lua, args: &[Value]) -> LuaResult<Option<SetTransformArgs>> {
+    let Some(object) = object_arg(args.first()) else { return Ok(None) };
+    let mut index = 1;
+    let target_name = name_arg(lua, args.get(index))?;
+    if target_name.is_some() {
+        index += 1;
+    }
+    let target = match object_arg(args.get(index)) {
+        Some(guid) => {
+            index += 1;
+            guid
+        }
+        None => 0,
+    };
+    let hardpoint = match name_arg(lua, args.get(index))? {
+        Some(name) => mercs2_formats::hash::pandemic_hash_m2_bytes(&name),
+        None => 0,
+    };
+    Ok(Some(SetTransformArgs { object, target_name, target, hardpoint }))
+}
+
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
 pub const NAMESPACE: &str = "Object";
 /// The Lua global table this namespace installs as.
@@ -129,9 +176,8 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "RemoveFromDisposer", corpus_calls: 0 },
 ];
 
-/// Boot slice: the transform/name mutators the `MrxUtil.SpawnActor` recipe uses. `SetTransformToObject`
-/// / `Attach` / `DisablePhysics` are accepted as no-ops so the full `SpawnActor` + `_SpawnActorComplete`
-/// body runs without erroring (wired to real behavior by a later system). The other ~79 `Object.*` cfuncs
+/// Boot slice: the transform/name mutators the `MrxUtil.SpawnActor` recipe uses. `Attach` / `DisablePhysics` are accepted as no-ops so the full `SpawnActor` +
+/// `_SpawnActorComplete` body runs without erroring (wired to real behavior by a later system). The other ~79 `Object.*` cfuncs
 /// (health, physics impulses, animation, winch, hibernation) are for later systems.
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
@@ -431,10 +477,27 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("TransformLocalToWorld", lua.create_function(|_, (_guid, x, y, z): (Guid, f32, f32, f32)| Ok((x, y, z)))?)?;
 
     // Anchor/attachment: Attach/Detach drive the real host attachment graph (GetParent/IsAttached/
-    // GetAttachedObjects read it). SetTransformToObject (snap-to-anchor) has no per-object basis yet.
-    b.stub(
+    // GetAttachedObjects read it).
+    // `0x005CD1F0`: argument 1 is the object; argument 2 a name (`0x0059FB00`), when one reads it replaces the target
+    // with that object's guid (`0x00648D80`: 0 when no name holds it), else the target is the guid read at that index
+    // (`0x0059FF50`); then a hardpoint name. The hardpoint's matrix (`0x006886A0`) or else the target's own transform
+    // (`0x00665AF0`) takes the object's position and rotation, and the call returns true. Nil when there is no
+    // target to read, or no transform to take.
+    let h = host.clone();
+    b.real(
         "SetTransformToObject",
-        lua.create_function(|_, _: MultiValue| Ok(()))?,
+        lua.create_function(move |lua, args: MultiValue| {
+            let a: Vec<Value> = args.into_iter().collect();
+            let Some(t) = set_transform_args(lua, &a)? else { return Ok(None) };
+            let target = match t.target_name {
+                Some(name) => {
+                    let name = String::from_utf8(name).map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("Object.SetTransformToObject: target name: {e}")))?;
+                    h.borrow_mut().guid_by_name(&name)
+                }
+                None => t.target,
+            };
+            Ok(h.borrow_mut().object_set_transform_to_object(t.object, target, t.hardpoint).then_some(true))
+        })?,
     )?;
     let h = host.clone();
     // `0x005D1060`: the parent (link owner +0x44), then a hardpoint name when argument 2 is a string
