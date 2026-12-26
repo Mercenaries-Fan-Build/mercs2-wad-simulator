@@ -5100,6 +5100,45 @@ pub struct Link {
     pub physics_on: bool,
 }
 
+/// The per-class lists of the physics owners whose physics is on: `0x198D764` humans, `0x198D7DC` cars,
+/// `0x198D838` tanks, `0x198D7EC` aircraft, `0x198D7CC` static. Each class is keyed by `LinkOwner.type_id` (the
+/// owner vtable's slot `+0xE0`) and holds owners by guid. The owner's "physics on" (`0x4301A0`) returns at once when
+/// it is on already (`+0x130`), else appends the owner at the tail of its class's list (`0x430228`–`0x43027F`); its
+/// "physics off" (`0x430280`) unlinks it from that list (`0x407860`, body `0x601660`), keeping the others' order. So
+/// each list holds exactly the owners whose physics is on, the oldest "on" first.
+#[derive(Default)]
+pub struct ClassLists {
+    lists: std::collections::BTreeMap<i32, Vec<u32>>,
+}
+
+/// The shared [`ClassLists`]: the port's game side holds one handle and the script host keeps a clone of it.
+pub type SharedClassLists = std::rc::Rc<std::cell::RefCell<ClassLists>>;
+
+impl ClassLists {
+    /// The owner's "physics on" (`0x4301A0`): the owner at the tail of its class's list, unless it is there already.
+    pub fn on(&mut self, owner: &LinkOwner) {
+        let list = self.lists.entry(owner.type_id).or_default();
+        if !list.contains(&owner.guid) {
+            list.push(owner.guid);
+        }
+    }
+
+    /// The owner's "physics off" (`0x430280`): the owner out of its class's list; the others keep their order.
+    pub fn off(&mut self, owner: &LinkOwner) {
+        if let Some(list) = self.lists.get_mut(&owner.type_id) {
+            list.retain(|&g| g != owner.guid);
+            if list.is_empty() {
+                self.lists.remove(&owner.type_id);
+            }
+        }
+    }
+
+    /// The guids of the owners of class `class` whose physics is on, the oldest "on" first.
+    pub fn members(&self, class: i32) -> &[u32] {
+        self.lists.get(&class).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Every link by its body's handle, and what its two callbacks need: the world's listener.
 ///
 /// - **Entity added** (`0x41C190`, the link's `+4` vtable `0xBA8CC4` slot 1, called by
@@ -5180,6 +5219,8 @@ pub struct Links {
     serials: HashMap<BroadphaseHandle, u32>,
     /// The serial counter `[0x1179764]` the link ctor `0x41C530` draws from.
     serial_counter: u32,
+    /// The per-class lists of the owners whose physics is on ([`ClassLists`]), kept in step by the physics on and off.
+    classes: SharedClassLists,
 }
 
 impl Links {
@@ -5254,6 +5295,11 @@ impl Links {
     /// The owner list `[0x117504C] + 0x38AC` by the owners' guids, head first.
     pub fn owners(&self) -> &[u32] {
         &self.owners
+    }
+
+    /// The shared per-class lists ([`ClassLists`]): a clone of the handle, so the holder reads the same lists.
+    pub fn class_lists(&self) -> SharedClassLists {
+        Rc::clone(&self.classes)
     }
 
     /// Byte `+0x40` of the owner whose guid is `guid` (vtable `+0x30` = `0x42C090`: `mov al, [ecx + 0x40]`);
@@ -5348,6 +5394,7 @@ impl Links {
             self.by_owner.remove(&guid);
             self.flags_40.remove(&guid);
             self.owners.retain(|&g| g != guid);
+            self.classes.borrow_mut().off(owner);
         }
     }
 
@@ -6048,7 +6095,10 @@ impl HavokGame {
             return Ok(());
         }
         world.add_phantom(p, &mut self.links);
-        self.links.by_phantom.get_mut(&p).expect("the link was read above").physics_on = true;
+        let link = self.links.by_phantom.get_mut(&p).expect("the link was read above");
+        link.physics_on = true;
+        let owner = link.owner;
+        self.links.classes.borrow_mut().on(&owner);
         Ok(())
     }
 
@@ -6062,7 +6112,10 @@ impl HavokGame {
             return Ok(());
         }
         world.remove_phantom(p, &mut self.links);
-        self.links.by_phantom.get_mut(&p).expect("the link was read above").physics_on = false;
+        let link = self.links.by_phantom.get_mut(&p).expect("the link was read above");
+        link.physics_on = false;
+        let owner = link.owner;
+        self.links.classes.borrow_mut().off(&owner);
         Ok(())
     }
 
@@ -6407,7 +6460,10 @@ impl HavokGame {
             return;
         }
         self.enqueue(world, body);
-        self.links.by_body.get_mut(&body).expect("the link was read above").physics_on = true;
+        let link = self.links.by_body.get_mut(&body).expect("the link was read above");
+        link.physics_on = true;
+        let owner = link.owner;
+        self.links.classes.borrow_mut().on(&owner);
     }
 
     /// The owner's "physics off" (slot 8, `0x430280`) for one link (`0x41D630`, body `0x51DA80`):
@@ -6415,14 +6471,17 @@ impl HavokGame {
     /// also drops the queue's reference) and `+0x64` cleared; else a body whose `+0x64` is set is
     /// removed from the world at once (`FUN_008D75D0`) and `+0x64` cleared.
     pub fn physics_off(&mut self, world: &mut HavokWorld, body: usize) {
+        let was_on = self.links.by_body.get(&body).filter(|l| l.physics_on).map(|l| l.owner);
         if self.cancel_add(world, body) {
             self.links.by_body.get_mut(&body).unwrap_or_else(|| panic!("0x247EC40: the queued entity {body} has no game link")).physics_on = false;
         }
-        if !self.links.of(body, "taken out").physics_on {
-            return;
+        if self.links.of(body, "taken out").physics_on {
+            world.remove_entity(body, &mut self.links);
+            self.links.by_body.get_mut(&body).expect("the link was read above").physics_on = false;
         }
-        world.remove_entity(body, &mut self.links);
-        self.links.by_body.get_mut(&body).expect("the link was read above").physics_on = false;
+        if let Some(owner) = was_on {
+            self.links.classes.borrow_mut().off(&owner);
+        }
     }
 
     /// `0x413190(queue, entity)`: a pending add of `body` is taken off the queue by swap-with-last
@@ -7938,6 +7997,57 @@ mod tests {
         assert_eq!(r.world.inactive_islands(), [r.island_of(c)]);
         assert!(r.game.remove_unit(&mut r.world, 2).unwrap_err().contains("0x2"));
         assert!(r.game.insert_unit(&mut r.world, 3, rig_owner(3, STATIC_OWNER), vec![cube(Vec3::ZERO, Vec3::ZERO)], ORIGIN).unwrap_err().contains("twice"));
+    }
+
+    /// The per-class lists ([`ClassLists`]): an owner's physics on appends it at its class's tail (`0x4301A0`), a
+    /// second on changes nothing, an off then on moves it to the tail, and an owner with two bodies is listed once
+    /// and is gone when its bodies are off (`0x430280`). A phantom is listed the same way; the owner whose last
+    /// link leaves its record is taken off too (`leave_owner`); a unit taken out is off first. The shared handle
+    /// ([`Links::class_lists`]) reads the same lists. No retail gate: the port's own bookkeeping.
+    #[test]
+    fn class_lists_hold_the_owners_whose_physics_is_on_in_on_order() {
+        use mercs2_physics::hkp::phantom::CachingShapePhantom;
+        use mercs2_physics::hkp::shape::CapsuleShape;
+        let mut r = Rig::default();
+        let lists = r.game.links.class_lists();
+        let members = |class: i32| lists.borrow().members(class).to_vec();
+        let human = |guid: u32| LinkOwner { guid, type_id: HUMAN_TYPE, flag_15: false, uncrushable: None };
+        let car = |guid: u32| LinkOwner { guid, type_id: 2, flag_15: false, uncrushable: None };
+        let at = |x: f32| cube(Vec3::new(x, 5.0, 0.0), Vec3::ZERO);
+
+        r.game.insert_unit(&mut r.world, 0x1001, human(0x1001), vec![at(0.0)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        r.game.insert_unit(&mut r.world, 0x1002, human(0x1002), vec![at(3.0)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(members(HUMAN_TYPE), [0x1001, 0x1002], "each body put on in the order of the calls");
+        let a = r.game.unit_bodies(0x1001).expect("unit A is in")[0];
+        r.game.physics_on(&mut r.world, a);
+        assert_eq!(members(HUMAN_TYPE), [0x1001, 0x1002], "on twice: listed once");
+        r.game.physics_off(&mut r.world, a);
+        assert_eq!(members(HUMAN_TYPE), [0x1002], "off takes it out");
+        r.game.physics_on(&mut r.world, a);
+        assert_eq!(members(HUMAN_TYPE), [0x1002, 0x1001], "off then on moves it to the tail");
+
+        let capsule = RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] }));
+        let p = r.world.create_phantom(CachingShapePhantom::new(capsule, &IDENTITY_TRANSFORM, 0));
+        r.game.links.insert_phantom(p, Link { owner: human(0x1003), actions: Vec::new(), wake_on_add: false, physics_on: false }).unwrap_or_else(|e| panic!("{e}"));
+        r.game.phantom_physics_on(&mut r.world, p).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(members(HUMAN_TYPE), [0x1002, 0x1001, 0x1003], "the phantom goes on at the tail");
+        r.game.phantom_physics_off(&mut r.world, p).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(members(HUMAN_TYPE), [0x1002, 0x1001], "the phantom's physics off takes it out");
+
+        r.game.insert_unit(&mut r.world, 0x2001, car(0x2001), vec![at(6.0), at(9.0)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        let c = r.game.unit_bodies(0x2001).expect("the car is in").to_vec();
+        assert_eq!(members(2), [0x2001], "two bodies, listed once");
+        r.game.physics_off(&mut r.world, c[0]);
+        r.game.physics_off(&mut r.world, c[1]);
+        assert!(members(2).is_empty(), "gone once its bodies are off");
+
+        r.game.insert_unit(&mut r.world, 0x1005, human(0x1005), vec![at(12.0)], ORIGIN).unwrap_or_else(|e| panic!("{e}"));
+        let d = r.game.unit_bodies(0x1005).expect("unit D is in")[0];
+        assert_eq!(members(HUMAN_TYPE), [0x1002, 0x1001, 0x1005]);
+        assert!(r.game.links.remove_body(d).is_some(), "D's link is taken off");
+        assert_eq!(members(HUMAN_TYPE), [0x1002, 0x1001], "the owner's last link taken off takes it out of the list");
+        r.game.remove_unit(&mut r.world, 0x1002).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(members(HUMAN_TYPE), [0x1001], "a unit taken out is off first");
     }
 
     /// Every link carries its owner record: the guid it was made for and its class's kind (static 6,
