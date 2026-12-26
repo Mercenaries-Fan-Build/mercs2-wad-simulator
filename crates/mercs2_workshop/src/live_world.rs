@@ -106,6 +106,16 @@ fn placed_key(guid: &str) -> Option<u32> {
     (k < 0x4000_0000).then_some(k)
 }
 
+/// Attaches the roster and the RuntimePhysicalLink relation to the mirror's stream, both empty. The game's script host attaches
+/// the live ones (`script_host.rs`, `attach_links` and `attach_players`). The mirror has no script host and no player: the empty
+/// roster makes no player ride a vehicle, so a layer's unload spares nothing, and the empty relation takes the links the
+/// mirror's own layer loads record. The stream refuses to run a layer's records without them, so the mirror attaches them here
+/// rather than the engine taking a missing one.
+fn attach_mirror_roster_and_links(stream: &mut StreamingWorld) {
+    stream.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    stream.attach_players(Rc::new(RefCell::new(mercs2_engine::player::PlayerWorld::default())));
+}
+
 fn load(wad: String, progress: Arc<LoadProgress>) -> Result<Box<Loaded>, String> {
     let mut assets = mercs2_engine::asset::AssetSource::discover(&wad, &[])?;
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets)?;
@@ -181,6 +191,7 @@ impl Mirror {
         // The mirror has no script host: a kit model's load draws its mixer's lists (`0x02F90000`) from a game LCG
         // of its own.
         stream.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+        attach_mirror_roster_and_links(&mut stream);
         self.terrain = Some(terrain.hash);
         scene.load_model(self.scope, terrain.hash, &terrain.verts, &terrain.indices, &terrain.draws, &terrain.textures, &terrain.skin);
         self.world.spawn((
@@ -411,5 +422,31 @@ mod tests {
         let d = Mirror::default().drawn(&live);
         assert_eq!(d.vehicles, (0, 1));
         assert!(!d.hero);
+    }
+
+    /// The mirror's stream, built the way [`Mirror::finish`] builds it, unloads a dynamic layer with runtime keys without an
+    /// error. A layer unload asks each key whether a player spares it, which needs the roster and the RuntimePhysicalLink
+    /// relation attached; the mirror has neither a player nor a script host, so both are attached empty. Reads the retail
+    /// `vz.wad` named by the repo-root `.mercs2-local.toml`, as the engine's retail tests do, and panics when it is missing.
+    #[test]
+    fn a_mirror_stream_unloads_a_dynamic_layer_without_error() {
+        let path = mercs2_formats::game_paths::local_config_vz_wad(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let wad = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+        let Loaded { data, .. } = *load(wad, Arc::new(LoadProgress::new(LOAD_STAGES))).unwrap_or_else(|e| panic!("{e}"));
+        let guids = Rc::new(RefCell::new(GuidMap::new()));
+        // The mirror lends its ECS world to each step; a test has no `Scene` to step with, so the world is attached here,
+        // as the engine's own layer tests attach theirs. Its layer loads need it for the placed Equipment rows.
+        let world = Rc::new(RefCell::new(mercs2_core::World::new()));
+        let (_, mut stream) = data.into_streaming_world(guids.clone(), Some(world), Rc::new(RefCell::new(0)), WorldScope::new());
+        stream.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+        attach_mirror_roster_and_links(&mut stream);
+        let layer = pandemic_hash_m2("Vz_State_OilJob008_H_Staging");
+        assert!(guids.borrow_mut().request_layer(LayerOp::Load, layer, true), "the layer loads");
+        stream.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+        assert!(guids.borrow().scene(0x0013_CEAF).is_some(), "the layer's placed soldier has a row once it loads");
+        assert!(guids.borrow_mut().request_layer(LayerOp::Unload, layer, false), "the unload is accepted");
+        stream.apply_layer_ops().unwrap_or_else(|e| panic!("the layer unload failed: {e}"));
+        assert_eq!(guids.borrow().layer_request_status(LayerOp::Unload, layer), Some(true), "the unload completed");
     }
 }
