@@ -377,6 +377,12 @@ pub struct TemplateRecords {
     /// `ModelMixerProfile` (container `0x017BE708`): word 0, the profile hash a kit model's selector takes
     /// (`FUN_004CFED0` `0x4D039C..0x4D03B2`).
     pub mixer_profiles: std::collections::BTreeMap<u32, u32>,
+    /// `SphereRegion` (the pool `0x17BDA38`): a template's one word, the radius's f32 bits (`game_world::StreamingWorld::sphere_radius`).
+    pub sphere_regions: std::collections::BTreeMap<u32, u32>,
+    /// `CircleRegion` (the pool `0x17BDC18`): a template's one word, the radius's f32 bits.
+    pub circle_regions: std::collections::BTreeMap<u32, u32>,
+    /// `LineRegion` (the pool `0x17BDC68`): a template's one word, the `lineregion` asset's name hash.
+    pub line_region_rows: std::collections::BTreeMap<u32, u32>,
     /// Templates with a `TerrainObject` or `LowResTerrainObject` record.
     pub terrain: std::collections::BTreeSet<u32>,
     /// `TerrainFade`: the fade distances of a template's terrain patches.
@@ -615,6 +621,9 @@ impl TemplateRecords {
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut object_scripts: BTreeMap<u32, ObjectScriptRecord> = BTreeMap::new();
         let mut terrain_fade = BTreeMap::new();
+        let mut sphere_regions = BTreeMap::new();
+        let mut circle_regions = BTreeMap::new();
+        let mut line_region_rows = BTreeMap::new();
         let mut classes: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
         for c in &we.components {
             for r in &c.records {
@@ -643,6 +652,15 @@ impl TemplateRecords {
                                 detail_size: word(16),
                             };
                             terrain_fade.insert(k, fade).is_some()
+                        }
+                        ("SphereRegion", Payload::Fixed(b)) if b.len() == 4 => {
+                            sphere_regions.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some()
+                        }
+                        ("CircleRegion", Payload::Fixed(b)) if b.len() == 4 => {
+                            circle_regions.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some()
+                        }
+                        ("LineRegion", Payload::Fixed(b)) if b.len() == 4 => {
+                            line_region_rows.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some()
                         }
                         ("Ai", Payload::Fixed(b)) if b.len() == 48 => {
                             let (word, speeds) = ai_record(b);
@@ -690,7 +708,7 @@ impl TemplateRecords {
                             labels.entry(k).or_default().push(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
                             false
                         }
-                        ("Name" | "NetCategoryInfo" | "Association" | "ModelMixerProfile" | "TerrainFade" | "Ai" | "Anchor" | "Label" | "ObjectScript", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
+                        ("Name" | "NetCategoryInfo" | "Association" | "ModelMixerProfile" | "TerrainFade" | "SphereRegion" | "CircleRegion" | "LineRegion" | "Ai" | "Anchor" | "Label" | "ObjectScript", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
                         _ => false,
                     };
                     if dup {
@@ -770,6 +788,9 @@ impl TemplateRecords {
             factions,
             localized_names,
             mixer_profiles,
+            sphere_regions,
+            circle_regions,
+            line_region_rows,
             terrain,
             terrain_fade,
             seats: mercs2_formats::seat_link::template_seats(we)?,
