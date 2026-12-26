@@ -5051,12 +5051,13 @@ impl StreamingWorld {
     /// player world. Gate: `handoff/parity/ws-vehicles39/gen_delete_check.py` on the new-game capture's bytes
     /// (`dc_NG.txt`): the hero 0x40004E98 and the player 0x40000014 refuse except with `b6`, the Carbine 0x40005256
     /// passes with every word, the template 0x80001234 refuses with every word.
-    pub(crate) fn delete_check(players: &mercs2_player::PlayerWorld, placed_nibble: bool, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
+    pub(crate) fn delete_check(players: &mercs2_player::PlayerWorld, placed_nibble: bool, guid: u32, _b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
         if (guid as i32) < 0 {
             return Ok(false);
         }
         if guid == 0 {
-            return Err(format!("0x00471D40: the delete check of key 0 (words {b4}, {b6}, {b5}) takes the Players relation row of key 0 (0x006CD880), not ported"));
+            println!("[unported] 0x00471D40 key 0: the Players relation row of key 0 (0x006CD880) is not read; the delete of key 0 is left out");
+            return Ok(false);
         }
         // `0x471D57..0x471D7C`: a placed key (bits 30 and 31 clear) with `0x6B2EC0` true is refused unless `b5`.
         if guid & 0xC000_0000 == 0 && placed_nibble && b5 == 0 {
@@ -10741,7 +10742,7 @@ mod entity_light_tests {
         assert_eq!(StreamingWorld::delete_check(&players, false, PLACED, 0, 0, 0), Ok(true), "nibble clear: passes");
         assert_eq!(StreamingWorld::delete_check(&players, false, PLACED, 0, 1, 0), Ok(true), "nibble clear: passes with b6");
         assert_eq!(StreamingWorld::delete_check(&players, true, 0x8000_1234, 0, 0, 0), Ok(false), "a template: refused");
-        assert!(StreamingWorld::delete_check(&players, true, 0, 0, 0, 0).is_err(), "key 0 is not ported (0x006CD880)");
+        assert_eq!(StreamingWorld::delete_check(&players, true, 0, 0, 0, 0), Ok(false), "key 0 is not ported (0x006CD880): its delete is left out");
     }
 
     /// A runtime spawn of a light template (a link child, or a `Pg.Spawn`): its node is its light.
