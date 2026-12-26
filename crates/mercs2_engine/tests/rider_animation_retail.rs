@@ -167,7 +167,7 @@ fn the_seat_row_comes_and_goes_with_the_seat() {
     host.borrow_mut().attach_stream(sw.clone());
     let links = host.borrow().physical_links();
     let at = [100.0f32, 0.0, 100.0];
-    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
     let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
     sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
 
@@ -246,7 +246,7 @@ fn the_exit_posts_exit_vehicle_complete_as_the_seat_posts_enter() {
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let at = [100.0f32, 0.0, 100.0];
-    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
     let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
     sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
     let spawn = |name: &str, x: f32| {
@@ -295,7 +295,7 @@ fn the_use_exit_leaves_the_hero_where_it_places_him() {
     host.borrow_mut().attach_stream(sw.clone());
     let links = host.borrow().physical_links();
     let at = [100.0f32, 0.0, 100.0];
-    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
     let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
     sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
     let spawn = |name: &str, x: f32| {
