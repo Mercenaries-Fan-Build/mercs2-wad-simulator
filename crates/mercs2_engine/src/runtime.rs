@@ -818,6 +818,15 @@ impl GameRuntime {
                 crate::game_world::HavokOp::Insert(unit, owner, bodies, at) => self.havok_game.insert_unit(&mut self.havok, unit, owner, bodies, at)?,
                 crate::game_world::HavokOp::InsertOwner(unit, build, at) => self.havok_game.insert_owner(&mut self.havok, unit, build, at)?,
                 crate::game_world::HavokOp::Remove(unit) => self.havok_game.remove_unit(&mut self.havok, unit)?,
+                crate::game_world::HavokOp::Rebuild(unit, guid, insert) => self.havok_game.rebuild_owner(&mut self.havok, guid, unit, |game, havok| {
+                    game.remove_unit(havok, unit)?;
+                    match insert.map(|op| *op) {
+                        None => Ok(()),
+                        Some(crate::game_world::HavokOp::Insert(u, owner, bodies, at)) => game.insert_unit(havok, u, owner, bodies, at),
+                        Some(crate::game_world::HavokOp::InsertOwner(u, build, at)) => game.insert_owner(havok, u, build, at),
+                        Some(_) => Err(format!("unit 0x{unit:X}: a rebuild holds something other than an insert")),
+                    }
+                })?,
                 crate::game_world::HavokOp::LinkEvent(event) => {
                     self.havok_game.post_link_event(&event);
                 }
@@ -845,11 +854,13 @@ impl GameRuntime {
                 sw.rebuild_owner(world, guid, &|unit| game.owner_motion(havok, guid, unit))?
             };
             if let Some((e, built)) = rebuilt {
-                if self.havok_game.car(guid).is_some() {
-                    self.havok_game.remove_car(&mut self.havok, guid)?;
-                }
-                world.insert_one(e, built).map_err(|err| format!("rebuild of 0x{guid:08X}: {err}"))?;
-                self.havok_game.sync_cars(world, &mut self.havok)?;
+                self.havok_game.rebuild_owner(&mut self.havok, guid, crate::game_world::prop_key(guid), |game, havok| {
+                    if game.car(guid).is_some() {
+                        game.remove_car(havok, guid)?;
+                    }
+                    world.insert_one(e, built).map_err(|err| format!("rebuild of 0x{guid:08X}: {err}"))?;
+                    game.sync_cars(world, havok)
+                })?;
             }
             self.apply_havok_ops(sw.take_havok_ops())?;
             self.havok_game.flush(&mut self.havok);
