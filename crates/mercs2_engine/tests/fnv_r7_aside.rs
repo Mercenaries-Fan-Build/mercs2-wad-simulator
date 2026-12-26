@@ -6,8 +6,10 @@
 //! (the render object's `set_alpha`, the delete queue, the list's removal), the render object's alpha and the record's
 //! bytes after the step are the exe's. The delete chain (`0x6B2EC0`..`0x6CF4E0`) is not ported: its stubs are not compared.
 //! `00596BD0`: the run-out record, its step with dt 0 and its insert into the list.
+//! `005CDD40`: Object.FadeOut. Its three Lua readers are replaced in the image by the spec's code (the spec says so): what
+//! the vectors pin is FadeOut's own code after the reads, its record, its step and its insert.
 
-use mercs2_engine::alpha_anim::{run_out, step_record, FadeHost, FadeList, FadeRecord};
+use mercs2_engine::alpha_anim::{fade_out, run_out, step_record, FadeHost, FadeList, FadeRecord};
 use mercs2_formats::fn_vectors::{Case, End, Vectors};
 
 /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -148,5 +150,55 @@ fn fn_00596bd0_run_out() {
         assert_eq!(list.len(), 1, "case {}: one record", c.index);
         assert_eq!(host.alpha, None, "case {}: no render object in this spec's case", c.index);
         assert_eq!(host.events, vec![Ev::Render(guid)], "case {}: the step's render call", c.index);
+    }
+}
+
+/// `005CDD40` (Object.FadeOut): every returned case. The guid, the duration and the flag are the spec's reader answers. A
+/// case whose guid and duration reads answer makes the record the exe makes ({`1/duration` above 1e-4 else 0, 0.0, 1.0,
+/// duration, flag}), one step with dt 0 and the insert under the guid, and the Lua result `true`. A case whose read fails
+/// makes no record and writes the result's value 0 (the exe's error path). The Lua top moves up one value in every case.
+#[test]
+fn fn_005cdd40_fade_out() {
+    let v = load(include_str!("fn_vectors/005cdd40.vec"), "0x005cdd40");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (38, 0));
+    for c in ok {
+        let guid = c.input_u32(3);
+        let duration = c.input_f32(5);
+        let guid_read = c.input_u32(4) != 0;
+        let duration_read = c.input_u32(6) != 0;
+        // The flag reader writes a byte (0 or 1) and answers with its success; FadeOut reads the byte only on a positive answer.
+        let flag_read = c.input_u32(8) != 0;
+        let flag = flag_read && (c.input_u32(7) as u8) != 0;
+
+        let calls = v.calls(c.index as usize, 0).expect("calls decode");
+        let stub = |name: &str| calls.iter().filter(|x| x.stub == name).collect::<Vec<_>>();
+        let (stack, l) = (&c.outputs[2], &c.outputs[3]);
+        assert_eq!(c.output_u32(1), 1, "case {}: FadeOut returns 1", c.index);
+        assert_eq!(word(&l[8..]), 0x011A_5410, "case {}: the Lua top moved up one value", c.index);
+        assert_eq!(stub("lua_result").len(), 1, "case {}: the result is made once", c.index);
+
+        if !(guid_read && duration_read) {
+            assert!(stub("step").is_empty() && stub("insert").is_empty(), "case {}: a failed read makes no record", c.index);
+            assert_eq!(word(&stack[12..]), 0, "case {}: the failed read's result value is 0", c.index);
+            continue;
+        }
+        assert_eq!((word(&stack[8..]), word(&stack[12..])), (1, 1), "case {}: the result is true", c.index);
+
+        let mut list = FadeList::new();
+        let mut host = Host::default();
+        fade_out(&mut list, &mut host, guid, duration, flag);
+
+        let step = stub("step");
+        let insert = stub("insert");
+        assert_eq!((step.len(), insert.len()), (1, 1), "case {}: one step and one insert", c.index);
+        assert_eq!(step[0].args[1].word, guid, "case {}: the step's key", c.index);
+        assert_eq!(step[0].args[2].word, 0.0f32.to_bits(), "case {}: the step's dt", c.index);
+        assert_eq!(insert[0].args[2].word, guid, "case {}: the insert's key", c.index);
+
+        let rec = list.get(guid).expect("the list holds the key");
+        assert_eq!(step[0].args[0].bytes.as_slice(), rec.to_bytes().as_slice(), "case {}: the record the step sees", c.index);
+        assert_eq!(insert[0].args[0].bytes.as_slice(), rec.to_bytes().as_slice(), "case {}: the record the list takes", c.index);
+        assert_eq!(list.len(), 1, "case {}: one record", c.index);
     }
 }
