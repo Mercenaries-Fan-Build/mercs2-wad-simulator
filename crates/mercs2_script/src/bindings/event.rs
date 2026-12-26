@@ -1202,12 +1202,12 @@ enum Rec {
 
 /// One filter slot of an `Event.ObjectDeath` registration (the exe's `+0x20`, `+0x24`, `+0x28`).
 #[derive(Debug, Clone, Copy)]
-struct DeathFilter {
+pub(crate) struct DeathFilter {
     /// The ObjectFilter handle in the host's registry; `ObjectFilter.Eval` tests it.
-    handle: u64,
+    pub(crate) handle: u64,
     /// True when the registration made the filter (a guid, `"players"`, a label string): it is freed with the
     /// registration. A filter the script passed is shared by reference and stays the script's.
-    owned: bool,
+    pub(crate) owned: bool,
 }
 
 /// The ObjectFilter a registration's guid or string argument makes, owned by the registration. Retail's coercion
@@ -1230,7 +1230,7 @@ fn owned_death_filter(host: &SharedHost, guid: Option<u64>, label: Option<&str>)
 /// a filter handle the script holds is the same filter (by reference, `0x005F79F0`'s userdata arm); nil or a zero
 /// guid is absent. Any other value type is not modelled: the registration gets an empty filter (matches nothing,
 /// as retail's empty filter does), logged once per registration.
-fn death_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Option<DeathFilter>> {
+pub(crate) fn death_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Option<DeathFilter>> {
     match params.get::<Value>(index)? {
         Value::Nil => Ok(None),
         Value::String(_) => {
