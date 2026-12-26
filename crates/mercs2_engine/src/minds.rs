@@ -538,7 +538,7 @@ pub fn think(
             weapon_of(world, guids, stream, me.entity, unseen)
         };
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
-        let heli = (agent.kind() == crate::ai::heli::PILOT_KIND).then(|| heli_facts(world, guids, asks, me.pos, agent.vehicle)).flatten();
+        let heli = (agent.kind() == crate::ai::heli::PILOT_KIND).then(|| heli_facts(world, guids, asks, agent.vehicle)).flatten();
         let own = Own {
             guid,
             pos: me.pos,
@@ -617,9 +617,11 @@ pub fn think(
 }
 
 /// What the pilot of `vehicle` reads of it ([`crate::ai::heli::HeliFacts`]); `None` when it is no helicopter in the Havok
-/// world. INFERRED: the seated agent's turn (`inner + 0x290`) is the helicopter's. His box is the helicopter's
-/// (`0x433EB0` at `0x55527F`, [`WayWorld::object`]) and his radius half its larger flat side (`0x5552FD`).
-fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec3, vehicle: u32) -> Option<crate::ai::heli::HeliFacts> {
+/// world. A pilot's place and turn (`inner + 0x280`, `+0x290`) are the helicopter's, not his seat's: the agent's update
+/// asks `0x665AF0` for the key of his vehicle (`0x55507B`..`0x555098`: seated, of a kind other than 0, 6 and 7) and
+/// stores what it answers (`0x55518C`..`0x5551DB`). His box is the helicopter's (`0x433EB0` at `0x55527F`,
+/// [`WayWorld::object`]) and his radius half its larger flat side (`0x5552FD`).
+fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, vehicle: u32) -> Option<crate::ai::heli::HeliFacts> {
     let h = asks.game.heli(vehicle)?;
     let records = *h.records();
     // `0x5564F2`..`0x55651E`: in the air unless the owner's actor (`+0x140`) has been on the ground over 0.5 s
@@ -627,7 +629,7 @@ fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec
     let b = WayWorld::object(asks, vehicle)?;
     let radius = (b.max.x - b.min.x).max(b.max.z - b.min.z) * 0.5;
     let e = guids.borrow().entity_of(vehicle)?;
-    let rotation = world.get::<&Transform>(e).ok()?.rotation;
+    let (pos, rotation) = world.get::<&Transform>(e).ok().map(|t| (t.translation, t.rotation))?;
     let velocity = world.get::<&crate::havok::BodyVelocity>(e).map_or(Vec3::ZERO, |v| v.0);
     // `0x5851B0`: the ground under him, from 1000 m above to 1000 m below (`0xDFDDC8`, `0xBEAAF4`)
     let ground = WayWorld::ray(asks, Vec3::new(pos.x, 1000.0, pos.z), Vec3::new(pos.x, -1000.0, pos.z), crate::ai::heli::RAY_LAYERS, vehicle).map(|s| s.point.y);
