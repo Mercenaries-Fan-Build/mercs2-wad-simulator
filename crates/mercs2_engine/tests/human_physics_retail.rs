@@ -109,7 +109,7 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let at = [100.0f32, 0.0, 100.0];
-    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
     let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
     sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
 
