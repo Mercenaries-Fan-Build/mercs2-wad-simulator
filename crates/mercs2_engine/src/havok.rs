@@ -6794,9 +6794,9 @@ impl HavokGame {
     /// `[0xB97EEC]` of its target is left (`0x41DE82`); a fixed body whose link has `+0x59` set is first made
     /// keyframed; a keyframed body is driven there by velocity (`0x944FB0`, not ported), any other, a fixed one too,
     /// takes setPositionAndRotation (`0x8D5C30`, [`HavokWorld::set_entity_position_and_rotation`]). The port's links
-    /// carry none of the three fields, which is taken as 0, 0 and set (INFERRED). No velocity is cleared and the body
-    /// is not woken, so a resting car stays where it is put (recording `script/object_physics`). Answers whether a
-    /// body was moved.
+    /// carry none of the three fields; every link is taken to have `+0x5C` = 0, `+0x34` not 0 and `+0x59` = 0
+    /// (INFERRED). No velocity is cleared and the body is not woken, so a resting car stays where it is put (recording
+    /// `script/object_physics`). Answers whether a body was moved.
     fn place_owner_bodies(&mut self, world: &mut HavokWorld, bodies: &[usize], offset: Vec3, turn: Quat, pos: [f32; 3], quat: [f32; 4]) -> bool {
         use mercs2_core::d3dx;
         let Some(&root) = bodies.first() else { return false };
