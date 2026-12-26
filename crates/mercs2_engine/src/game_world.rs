@@ -13298,6 +13298,28 @@ mod terrain_texture_tests {
             assert_eq!(gm.scene(key).map(|r| r.pos), Some(pos), "with his row and position");
         }
 
+        /// Round 10 (`BRIEF_hero_comes_back.md`, the coordinator's addition to round 9): a switch-off whose ECS world is borrowed
+        /// cannot reach it, so the ModelName health latch and the human's actor release, which both need the world, each log a
+        /// `[stream]` line and the deactivate goes on (run with `--nocapture` to see both). The key is asleep and its ModelName
+        /// record goes. Before this round the latch's error panicked the deactivate.
+        #[test]
+        fn a_switch_off_with_the_ecs_world_borrowed_logs_the_latch_and_the_release_and_goes_on() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(mercs2_formats::hash::pandemic_hash_m2("Vz_State_OilJob008_H_Staging"));
+            let key = 0x0013_CEAF;
+            assert!(activate_headless(&mut sw, key), "the soldier activates headless");
+            assert!(guids.borrow().runtime_scene(key).is_some(), "awake: his ModelName record is made");
+            assert!(sw.weapon_listeners(key).is_empty(), "no weapon listener: the weapon deactivate needs no world here");
+
+            let held = world.borrow_mut();
+            sw.remove_placed(key);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            drop(held);
+
+            let gm = guids.borrow();
+            assert!(gm.runtime_scene(key).is_none(), "the ModelName deactivate removed his record");
+            assert_eq!(gm.state(key), Some(0), "asleep");
+        }
+
         /// Round 7 (`script/object_remove_placed_reload`, run `1226_142549`): `Pg.ReloadLayer` of the dirty layer unloads it, then
         /// re-reads it. The switched-off soldier is rebuilt, and the grid wakes him beside the hero (state 1 or 2 after the
         /// step). This outcome holds with or without the unload (the re-read clears his removed mark and the grid wakes him);
