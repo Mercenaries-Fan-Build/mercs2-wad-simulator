@@ -510,7 +510,7 @@ pub trait RoundHost: SceneHost {
     /// through the table `0x00EDBAC8` (vtable `+0x1C`, `0x00645C80` = `0x005E0580`). Returns those ids; 217 is
     /// RuntimeOwnerGuid, whose row is this crate's. With no `0x00DF6D08` row the exe reads through a null row
     /// pointer (`0x004F6BC6`, retail defect catalog 37): the host must refuse that with an error naming it.
-    fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String>;
+    fn deactivate(&mut self, world: &mut World, guid: u32) -> Result<Vec<i16>, String>;
     /// `FUN_006656D0(guid, id)` (`0x005E05BE`) when `[0x00CFB58A]` is set (both captures): a container's remove
     /// `0x005E0580` clears the id's bit in `guid`'s `0x00DF6D08` row whether or not a row went. A negative id
     /// returns at once (`0x006656E0`).
@@ -599,7 +599,7 @@ pub fn delete_record(
     }
     if b7 & 0x80 == 0 {
         host.set_deleting(true);
-        let ids = host.deactivate(guid);
+        let ids = host.deactivate(world, guid);
         host.set_deleting(false);
         if ids?.contains(&RUNTIME_OWNER_GUID_ID) {
             if let Some(e) = round_entity(table, spawn, guid) {
@@ -1314,7 +1314,7 @@ pub fn destroy_round<H: RoundHost + ?Sized>(
     host.row_removed(guid, RUNTIME_FLIGHT_NOISE_ID)?;
     host.row_removed(guid, RUNTIME_HOMING_PROJECTILE_ID)?;
     if spawn.pool.release(host, guid)? {
-        if host.deactivate(guid)?.contains(&RUNTIME_OWNER_GUID_ID) {
+        if host.deactivate(world, guid)?.contains(&RUNTIME_OWNER_GUID_ID) {
             remove_row::<RuntimeOwnerGuid>(world, e, guid)?;
         }
         world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("round 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?.flags &= !PF_LAUNCHED;
@@ -1706,7 +1706,7 @@ mod tests {
         fn delete_queue(&mut self) -> &mut DeleteQueue {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
+        fn deactivate(&mut self, _world: &mut World, _guid: u32) -> Result<Vec<i16>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn row_removed(&mut self, _guid: u32, _id: i16) -> Result<(), String> {
@@ -2250,7 +2250,7 @@ mod tests {
         fn delete_queue(&mut self) -> &mut DeleteQueue {
             panic!("G23 runs FUN_00531CC0 only")
         }
-        fn deactivate(&mut self, _guid: u32) -> Result<Vec<i16>, String> {
+        fn deactivate(&mut self, _world: &mut World, _guid: u32) -> Result<Vec<i16>, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
         fn row_removed(&mut self, _guid: u32, _id: i16) -> Result<(), String> {
@@ -2677,7 +2677,7 @@ mod tests {
         fn delete_queue(&mut self) -> &mut DeleteQueue {
             &mut self.queue
         }
-        fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String> {
+        fn deactivate(&mut self, _world: &mut World, guid: u32) -> Result<Vec<i16>, String> {
             match self.g27 {
                 Some(_) => self.calls.push(format!("V:0x{guid:08X}:{}", u8::from(self.deleting))),
                 None => self.calls.push(format!("V:0x{guid:08X}")),
