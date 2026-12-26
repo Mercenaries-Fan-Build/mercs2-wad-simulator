@@ -1,0 +1,51 @@
+# 0x469200: one step of an RtAlphaAnimation record (`mercs2_engine::alpha_anim`). ECX = the record, EAX = the key, the stack
+# dt; `ret 4`. While +0x0C >= 0 (not below, NaN included) the render object of the key (0x649C60, stubbed: it returns the
+# address in `returns:`) gets +0x19C = +0x0C * +0x00 + +0x04, and +0x0C falls by +0x08 * dt. Below 0: with the byte +0x10
+# clear, the object (if any) gets +0x19C = 1.0 and the key leaves the list (0x5E0580, stubbed); with it set, the delete
+# chain (0x6B2EC0, 0x6B2E80, 0x6CD820, 0x6CD880, 0x6CF4A0, 0x6CF4E0: stubbed; their answers are the `returns:` below) and the
+# queue push (0x4F30D0, stubbed: it takes the record in ESI), then the list removal.
+# The render object is the address 0x0117E000 (the record's alpha is captured at 0x0117E19C); the answers of the chain are 0, so
+# the queue push follows the chain's last test, and the chain's stubs are logged but not compared by the port's test. The record
+# is at the scratch address 0x0E000100 (captured after the call: its `rem` falls by `scale * dt`). The flag bit at 0x0198E180 is
+# not read. The byte at 0xDFBD77 is varied only by the last case; the port does not read it (the chain is not ported).
+function: 0x00469200
+name: fn_00469200
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: rec, kind: ptr, reg: ecx, to: r}
+  - {name: key, kind: int, reg: eax, edges: none, min: 1, max: 1000, default: 7}
+  - {name: dt, kind: f32, min: 0, max: 1, edges: none, default: 0.1}
+  - name: r
+    kind: inout
+    size: 0x14
+    fields:
+      - {name: a, offset: 0x00, kind: f32, min: 0, max: 4, default: 2}
+      - {name: b, offset: 0x04, kind: f32, min: -1, max: 1, default: 0}
+      - {name: c, offset: 0x08, kind: f32, min: 0, max: 2, default: 1}
+      - {name: rem, offset: 0x0C, kind: f32, min: -1, max: 1, default: 0.5}
+      - {name: flag, offset: 0x10, kind: u8, min: 0, max: 1, default: 0}
+  - {name: delete_byte, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, edges: none, min: 0, max: 1, default: 0}]}
+stubs:
+  - {name: render, convention: fastcall, args: [{name: key, reg: eax}], returns: [0x0117E000], at: 0x00649C60}
+  - {name: chain_6b2ec0, convention: fastcall, args: [{name: key, reg: eax}], returns: [0], at: 0x006B2EC0}
+  - {name: chain_6b2e80, convention: fastcall, args: [{name: key, reg: ecx}], returns: [0], at: 0x006B2E80}
+  - {name: chain_6cd820, convention: fastcall, args: [{name: key, reg: eax}], returns: [0], at: 0x006CD820}
+  - {name: chain_6cd880, convention: fastcall, args: [{name: key, reg: eax}], returns: [0], at: 0x006CD880}
+  - {name: chain_6cf4a0, convention: fastcall, args: [{name: key, reg: eax}], returns: [0], at: 0x006CF4A0}
+  - {name: chain_6cf4e0, convention: cdecl, args: [{name: key}], returns: [0], at: 0x006CF4E0}
+  - {name: queue, convention: fastcall, args: [{name: rec, reg: esi, bytes: 8}], returns: [0], at: 0x004F30D0}
+  - {name: list_remove, convention: stdcall, args: [{name: key, reg: eax}, {name: list}], returns: [0], at: 0x005E0580}
+capture: [calls, "mem:0x0117E19C:0x4", "mem:0x0E000100:0x14"]
+cases:
+  - {}
+  - {r: {rem: 0.25}}
+  - {r: {rem: -0.5}}
+  - {r: {rem: 0}}
+  - {r: {flag: 1}}
+  - {r: {flag: 1, rem: -0.5}}
+  - {r: {flag: 1, rem: -0.5}, key: 0}
+  - {r: {flag: 1, rem: -0.5}, key: 0x40000007}
+  - {r: {flag: 1, rem: -0.5}, delete_byte: {v: 1}, key: 0x40000007}
+generate: {seed: 61, count: 40, edges: true}
