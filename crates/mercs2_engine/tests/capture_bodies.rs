@@ -117,7 +117,7 @@ pub fn run(name: &str) -> CaptureRun {
     let viewer = table.viewer.map(f32::from_bits);
     let mut settled = false;
     for _ in 0..MAX_STEPS {
-        world.step_headless(viewer, &|_| false).unwrap_or_else(|e| panic!("{name}: {e}"));
+        world.step_headless(viewer).unwrap_or_else(|e| panic!("{name}: {e}"));
         if world.settled() {
             settled = true;
             break;
