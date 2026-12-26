@@ -143,6 +143,8 @@ pub trait Tree {
     fn bars_cower(&mut self, guid: u32) -> bool;
     /// `0x4F30D0`: queues the entity for deletion.
     fn delete(&mut self, guid: u32);
+    /// `0x596BD0`: the run-out of the person `guid` (its fade, then its delete), called when his run or his flight is over.
+    fn run_out(&mut self, guid: u32);
     /// [`Reactor::flee_within`].
     fn flee_within(&mut self, at: [f32; 3], radius: f32, force: bool);
     /// [`Reactor::watch_panic`].
@@ -478,7 +480,7 @@ pub enum GivenUp {
     No,
     /// Out of view too long: deleted (`0x4F30D0`).
     Delete,
-    /// Fled long enough: `0x596BD0` is called for him (what that does is not read).
+    /// Fled long enough: `0x596BD0` is called for him ([`Tree::run_out`]).
     Call596BD0,
 }
 
@@ -528,7 +530,7 @@ pub fn flee_body<T: Tree + ?Sized>(tree: &mut T, node: usize, dt: f32) -> u32 {
     match flee_timers(&mut actor.behaviours.all[node], near_view, lod, clock, dt) {
         GivenUp::No => {}
         GivenUp::Delete => tree.delete(guid),
-        GivenUp::Call596BD0 => tree.unported(0x0059_6BD0, "the call for a person whose flight is over"),
+        GivenUp::Call596BD0 => tree.run_out(guid),
     }
     let at = tree.position(guid).unwrap_or([0.0; 3]);
     tree.flee_within(at, RUN_REACH, false);
@@ -570,7 +572,8 @@ pub fn run_in_dir_body<T: Tree + ?Sized>(tree: &mut T, node: usize) -> u32 {
     tree.unported(0x0059_6C70, "the crowd sound of a runner");
     let clock = tree.clock();
     if clock - node_of(tree, node).since > RUN_SECONDS {
-        tree.unported(0x0059_6BD0, "the call for a person whose run is over");
+        let guid = tree.actor().guid;
+        tree.run_out(guid);
         1
     } else {
         0
@@ -1011,6 +1014,8 @@ pub trait Bystander {
     fn bars_cower(&self, guid: u32) -> bool;
     /// `0x4F30D0`.
     fn delete(&mut self, guid: u32);
+    /// `0x596BD0` ([`Tree::run_out`]): the run-out of the person `guid`.
+    fn run_out(&mut self, guid: u32);
     /// An order for the body of `guid`, for the same taker as the minds' orders (`order_bodies`).
     fn command(&mut self, guid: u32, command: Command);
 }
@@ -1168,6 +1173,10 @@ impl Tree for Running<'_> {
 
     fn delete(&mut self, guid: u32) {
         self.world.delete(guid);
+    }
+
+    fn run_out(&mut self, guid: u32) {
+        self.world.run_out(guid);
     }
 
     fn flee_within(&mut self, at: [f32; 3], radius: f32, force: bool) {
