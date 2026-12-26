@@ -3643,8 +3643,8 @@ impl Mercs2Game {
                                 stick_look(&mut self.tp_yaw, &mut self.tp_pitch, inp, look, (gp_yaw, gp_pitch));
                             }
                             // The stand-in presets run the real collision with their class's mask: the tank's
-                            // and the car's `0x2230051A`, the helicopter's `0x2234651A` (its vtable `0xBD20B0`
-                            // holds `0x69F260`; which class a helicopter seat rides is not read), the human's
+                            // and the car's `0x2230051A`, the helicopter's `0x2234651A` (which class a helicopter
+                            // seat rides is not read), the human's
                             // when no vehicle is built; the vehicle followed with its rider.
                             use mercs2_engine::camera::{MASK_HUMAN, MASK_VEHICLE};
                             let ridden_class = other.as_ref().map(|(_, v, _, _)| v.class);
