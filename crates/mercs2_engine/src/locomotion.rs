@@ -773,7 +773,9 @@ pub fn seated_humans_follow_rows(
 /// [`mercs2_core::hibernation::scene_object_rotation`]) through its SetTransform
 /// ([`crate::havok::HavokGame::transform_human`], slot `+0x84` `0x430540(transform, −1)`, which has no
 /// physics-on test): a human's phantom follows every SetTransform of its key, seated or on foot,
-/// except its own actor's commit ([`mercs2_core::GuidMap::set_transform_skipping_physics`]).
+/// except its own actor's commit ([`mercs2_core::GuidMap::set_transform_skipping_physics`]). A prop's
+/// bodies ([`crate::havok::HavokGame::transform_unit`]) and a car's, tank's or helicopter's
+/// ([`crate::havok::HavokGame::transform_vehicle`]) take it the same way.
 ///
 /// Departure: the exe pushes inside each write (`0x63D9C0` calls `0x434EA0` synchronously); the port
 /// pushes here, at the drain, in write order, so the phantom takes the same sequence of setTransforms
@@ -792,12 +794,16 @@ pub fn humans_take_row_writes(
     use mercs2_physics::hkp::character::HumanPhysicsActor;
     let mut writes = guids.take_transform_writes();
     for w in &writes {
+        let rotation = mercs2_core::hibernation::scene_object_rotation(w.quat);
+        if game.transform_unit(world, w.key, w.pos, rotation) {
+            continue;
+        }
         let Some(e) = guids.entity_of(w.key) else { continue };
-        if game.transform_car(world, e, w.pos, mercs2_core::hibernation::scene_object_rotation(w.quat)) {
+        if game.transform_vehicle(world, e, w.pos, rotation) {
             continue;
         }
         let Ok(actor) = ecs.get::<&HumanPhysicsActor>(e) else { continue };
-        game.transform_human(world, &actor, w.pos, mercs2_core::hibernation::scene_object_rotation(w.quat));
+        game.transform_human(world, &actor, w.pos, rotation);
     }
     writes.extend(guids.take_actor_commits());
     writes
