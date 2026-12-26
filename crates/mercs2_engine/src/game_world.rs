@@ -2624,7 +2624,7 @@ pub(crate) struct PieceDress {
 }
 
 /// A placed entity's unit key in the collision and Havok maps: its entity key.
-fn prop_key(k: u32) -> u64 {
+pub(crate) fn prop_key(k: u32) -> u64 {
     k as u64
 }
 
@@ -2666,6 +2666,9 @@ pub enum HavokOp {
     /// (`crate::havok::HavokGame::insert_owner`).
     InsertOwner(u64, crate::havok::UnitBuild, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
     Remove(u64),
+    /// An owner's rebuild (`0x431760`): the unit's old bodies out and the new ones in (the insert, `None` when no body
+    /// remains), the owner keeping its place on its class list (`crate::havok::HavokGame::rebuild_owner`).
+    Rebuild(u64, u32, Option<Box<HavokOp>>),
     /// A human's complete from its `_HumanPhysics` listener on ([`StreamingWorld`]'s complete ran the listeners before
     /// it): `listeners`, the rest of the human's signature in the array's order ([`ACTIVATION_LISTENERS`]), each run in
     /// turn by [`crate::locomotion::apply_human_ops`]: `_HumanPhysics`' (`0x66A2C0` -> `HumanPhysics::Activate`
@@ -4633,14 +4636,20 @@ impl StreamingWorld {
         if self.state(key) != 2 || self.actors_out.contains(&key) || !self.havok_held.contains(&unit) || o.archetype != crate::spawn::Archetype::Prop {
             return Ok(None);
         }
-        self.havok_remove(unit);
         self.collision_ops.push(CollisionOp::Remove(unit));
-        self.havok_insert_prop(key, model, &o.physics, at.0, at.1, rebuilt.linear, None, Some(&rebuilt))?;
-        let bodies = match self.havok_ops.last() {
+        // The insert the build queues goes inside one Rebuild op, so that the owner is not taken off its class list.
+        self.havok_held.remove(&unit);
+        let mark = self.havok_ops.len();
+        let queued = self.havok_insert_prop(key, model, &o.physics, at.0, at.1, rebuilt.linear, None, Some(&rebuilt));
+        let insert = self.havok_ops.split_off(mark).pop();
+        let bodies = match &insert {
             Some(HavokOp::Insert(u, _, bodies, _)) if *u == unit => bodies.len(),
             Some(HavokOp::InsertOwner(u, build, _)) if *u == unit => build.bodies.len(),
             _ => 0,
         };
+        self.havok_held.insert(unit);
+        self.havok_ops.push(HavokOp::Rebuild(unit, key, insert.map(Box::new)));
+        queued?;
         println!("[rebuild] prop 0x{key:08X}: {bodies} body(ies) from {} enabled node(s), dead {}, speeds {:?}", rebuilt.table.iter().filter(|&&b| b).count(), rebuilt.dead, speeds);
         if bodies > 0 && Self::takes_static_collision(&o) {
             self.insert_collision(key, model, mercs2_core::glam::Vec3::from(at.0), mercs2_core::glam::Quat::from_array(at.1))?;
