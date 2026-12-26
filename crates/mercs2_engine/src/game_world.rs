@@ -5096,8 +5096,18 @@ impl StreamingWorld {
             return Ok(());
         }
         self.delete_drop_notes(key);
+        // The delete listeners (`0xDCEB80`, `0x4F2B16..0x4F2B56`) run before the deactivate and are not ported: one line
+        // names them and says none run, as the delete queue's consumer does (`round_host.rs`, `delete_listeners`).
+        eprintln!("[delete] LOG: FUN_004F2A90 0x004F2B44 the delete listeners 0x00DCEB80 0x006B7720, 0x006C4EB0, 0x00540460 (not ported, owner unassigned) of 0x{key:08X}: none run");
         self.deactivate_full(key);
-        self.destroy_entity(key, 0, 0, b5)
+        self.destroy_entity(key, 0, 0, b5)?;
+        // The request's record goes to the second-stage queue `0x017117E0` at `0x4F2B9F` (`FUN_004F2C70`), whose consumer is not
+        // read and not ported: the record is logged, as the delete queue's `queue_freed` logs it (`round_host.rs`).
+        eprintln!(
+            "[delete] LOG: FUN_004F2A90 0x004F2B9F FUN_004F2C70 the second-stage queue 0x017117E0 (0x006B1C90; consumer not read, not ported, owner unassigned): record {{0x{key:08X}, {:02X?}}} not queued",
+            [0u8, u8::from(b5), 0u8, 0u8]
+        );
+        Ok(())
     }
 
     /// `FUN_004F2980` (`jmp [0x0245DC54]`, `0x00471D40` in both captures; `eax` = `guid`, the delete record's bytes `+4`,
