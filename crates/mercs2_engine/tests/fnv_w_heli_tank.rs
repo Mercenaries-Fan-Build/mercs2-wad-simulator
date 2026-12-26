@@ -510,6 +510,46 @@ fn a_helicopter_left_over_the_ground_lands_and_goes_silent() {
     assert_eq!((rig.cues(), rig.voices()), (Vec::new(), 0));
 }
 
+/// `Object.SetTransformToObject` of a shipped tank, helicopter and car (the listener `0x434EA0` → `0x430540`): every
+/// link's body goes over rigidly with the entity, at once, and the entity's row stays where the call put it through the
+/// frames after.
+#[test]
+fn a_scripted_transform_moves_a_tanks_a_helicopters_and_a_cars_bodies() {
+    use mercs2_core::glam::{Quat, Vec3};
+    for template in [TANK, HELI, CAR] {
+        let mut rig = Rig::new(template, false);
+        let guids = rig.host.borrow().guids();
+        let row = |guids: &mercs2_core::GuidMap, key| -> ([f32; 3], [f32; 4]) {
+            let row = guids.scene(key).expect("a row");
+            (row.pos, row.quat)
+        };
+        let before = row(&guids.borrow(), rig.vehicle);
+        let bodies = rig.bodies();
+        assert!(!bodies.is_empty(), "{template:08X}");
+        let old: Vec<(Vec3, Quat)> = bodies.iter().map(|&b| rig.havok.motion(b).transform()).collect();
+
+        let at = [POS[0] + 40.0, POS[1] + 25.0, POS[2] - 30.0];
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        guids.borrow_mut().set_scene(SOMEONE_ELSE, mercs2_core::SceneRow { pos: at, quat: turn.to_array(), template: 0, state: 2 });
+        rig.lua.exec("Object.SetTransformToObject(uVehicle, uOther)", "@move").unwrap_or_else(|e| panic!("{e}"));
+        mercs2_engine::locomotion::humans_take_row_writes(&rig.ecs.borrow(), &mut guids.borrow_mut(), &mut rig.game, &mut rig.havok);
+
+        let after = row(&guids.borrow(), rig.vehicle);
+        assert!((Vec3::from(after.0) - Vec3::from(at)).length() < 1e-3, "{template:08X}: {:?}", after.0);
+        let delta = Quat::from_array(after.1) * Quat::from_array(before.1).inverse();
+        for (&b, &(p, q)) in bodies.iter().zip(&old) {
+            let (np, nq) = rig.havok.motion(b).transform();
+            let expected = Vec3::from(at) + delta * (p - Vec3::from(before.0));
+            assert!((np - expected).length() < 0.02 && nq.dot(delta * q).abs() > 1.0 - 1e-4, "{template:08X}: body {b} at {np:?}, {expected:?} expected");
+        }
+
+        rig.steps = true;
+        rig.frames(5);
+        let later = row(&guids.borrow(), rig.vehicle);
+        assert!((Vec3::from(later.0) - Vec3::from(at)).length() < 0.05, "{template:08X}: {:?}", later.0);
+    }
+}
+
 /// A car whose body is turned a quarter against its entity and goes along the entity's forward: the share of the top speed
 /// is the whole velocity's (slot `0x430950` takes the entity's axis), where the body's axis would give none.
 #[test]
