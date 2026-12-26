@@ -5453,7 +5453,8 @@ impl EngineHost for GameScriptHost {
         let resolved = self.resolve_guid(guid);
         let Ok(key) = u32::try_from(resolved) else { return };
         let list = self.fade_list.clone();
-        let mut render = crate::alpha_anim::RenderFades { guids: &self.guids, queue: &self.delete_queue };
+        let players = self.player.borrow();
+        let mut render = crate::alpha_anim::RenderFades { guids: &self.guids, queue: &self.delete_queue, stream: self.stream.as_deref(), players: &players };
         match list.try_borrow_mut() {
             Ok(mut l) => crate::alpha_anim::fade_out(&mut l, &mut render, key, duration, flag),
             Err(_) => println!("[unported] 0x005CDD40 Object.FadeOut: the RtAlphaAnimation list 0x17BFD38 is borrowed; 0x{key:08X} does not fade"),
