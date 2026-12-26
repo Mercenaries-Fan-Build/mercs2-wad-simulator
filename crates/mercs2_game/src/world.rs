@@ -4277,6 +4277,15 @@ impl Mercs2Game {
                 if let Some(car) = game.car(key) {
                     return Some(havok.motion(car.bodies[0]).linear_velocity().to_array());
                 }
+                // The tank's and the helicopter's owners answer their vtable `+0x4C` with `0x430400` (PROVEN by disassembly): the
+                // velocity vector at `+0x1A0` of the body at `+0x38` of the owner's link, zero with no link. The port takes the
+                // body as the owner's `bodies[0]` (INFERRED: the link's body is that body, not read).
+                if let Some(tank) = game.tank(key) {
+                    return Some(tank.bodies.first().map_or([0.0; 3], |&b| havok.motion(b).linear_velocity().to_array()));
+                }
+                if let Some(heli) = game.heli(key) {
+                    return Some(heli.bodies.first().map_or([0.0; 3], |&b| havok.motion(b).linear_velocity().to_array()));
+                }
                 world.get::<&mercs2_engine::vehicle::ChassisBody>(e).ok().map(|c| c.linvel.to_array())
             };
             let healths = |key: u32| -> Option<f32> {
