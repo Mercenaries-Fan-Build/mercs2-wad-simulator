@@ -23,6 +23,69 @@ pub(super) fn lua_number(v: Option<&Value>) -> Option<f32> {
     }
 }
 
+/// The `Pg.FastCollect*` functions and the classes each asks `0x005D3950` for, in its order: Humans (`0x005D4180`),
+/// Buildings (`0x005D45A0`), Tanks (`0x005D3DF0`), Helicopters (`0x005D3A60`), GroundVehicles (`0x005D4030`: 3 then 2),
+/// Flying (`0x005D3CA0`: 8 then 4).
+const FAST_COLLECT: [(&str, &[i32]); 6] = [
+    ("FastCollectHumans", &[1]),
+    ("FastCollectBuildings", &[6]),
+    ("FastCollectTanks", &[3]),
+    ("FastCollectHelicopters", &[4]),
+    ("FastCollectGroundVehicles", &[3, 2]),
+    ("FastCollectFlying", &[8, 4]),
+];
+
+/// One `Pg.FastCollect*` call. `0x0059FC30` reads three numbers from the first argument, else the point is the origin
+/// and the next read is still the first argument. `0x0059F780` then reads a number as the radius, else -1.0
+/// (`[0x00DFDB5C]`) and the argument stays for the filter.
+fn fast_collect(lua: &Lua, host: &SharedHost, classes: &[i32], args: MultiValue) -> LuaResult<Table> {
+    let args: Vec<Value> = args.into_iter().collect();
+    let num = |i: usize| lua_number(args.get(i));
+    let (centre, mut next) = match (num(0), num(1), num(2)) {
+        (Some(x), Some(y), Some(z)) => ([x, y, z], 3),
+        _ => ([0.0; 3], 0),
+    };
+    let radius = match num(next) {
+        Some(r) => {
+            next += 1;
+            r
+        }
+        None => -1.0,
+    };
+    let filter = match args.get(next) {
+        Some(v) => fast_collect_filter(lua, host, v)?,
+        None => None,
+    };
+    let found = host.borrow_mut().objects_of_class_in_sphere(classes, centre, radius, filter.map(|(handle, _)| handle));
+    if let Some((handle, true)) = filter {
+        host.borrow_mut().object_filter_gc(handle);
+    }
+    let t = lua.create_table()?;
+    for (i, g) in found.into_iter().enumerate() {
+        t.set(i + 1, crate::Guid(g))?;
+    }
+    Ok(t)
+}
+
+/// A present fifth argument as `0x02920000` → `0x005F79F0` turns it into an ObjectFilter: `(handle, made here)`, or
+/// `None` for a filter that passes everything (the number 0 sets the constant-true override, `+0x22 |= 0xC0`). A filter
+/// handle is the script's own; a string, table or guid makes a filter; every other value, and every other number, makes
+/// a filter with nothing in it, which matches nothing.
+fn fast_collect_filter(lua: &Lua, host: &SharedHost, value: &Value) -> LuaResult<Option<(u64, bool)>> {
+    match value {
+        Value::Number(n) if *n == 0.0 => return Ok(None),
+        Value::String(_) | Value::Table(_) | Value::LightUserData(_) => {
+            let params = lua.create_table()?;
+            params.set(1, value.clone())?;
+            if let Some(f) = super::event::death_filter(&params, 1, host)? {
+                return Ok(Some((f.handle, f.owned)));
+            }
+        }
+        _ => {}
+    }
+    Ok(Some((host.borrow_mut().object_filter_create(), true)))
+}
+
 /// A guid argument as `FUN_0059FF50` reads it: a lightuserdata; a full userdata is not modelled.
 fn guid_arg(v: Option<&Value>) -> LuaResult<Option<u64>> {
     match v {
@@ -384,14 +447,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for name in [
         "GetAllGuidsByName",
         "GetAwakeObjects",
-        "FastCollectHelicopters",
         "FastCollectJets",
-        "FastCollectFlying",
-        "FastCollectTanks",
         "FastCollectCars",
-        "FastCollectGroundVehicles",
         "FastCollectGroundVehiclesExceptTanks",
-        "FastCollectHumans",
         "FastCollectBoats",
         "FastCollectUsables",
         "FastCollectProps",
@@ -436,36 +494,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         })?,
     )?;
 
-    // Pg.FastCollectBuildings(x, y, z, radius, [filter]) -> { guid, ... } (`0x005D45A0` → `0x005D3950`, class 6): the
-    // class's objects within the radius that pass the filter (a label expression string, as `Pg.GetObjectsInArea`).
-    let h = host.clone();
-    b.real(
-        "FastCollectBuildings",
-        lua.create_function(move |lua, args: MultiValue| {
-            let args: Vec<Value> = args.into_iter().collect();
-            let num = |i: usize| match args.get(i) {
-                Some(Value::Number(n)) => Some(*n as f32),
-                _ => None,
-            };
-            let t = lua.create_table()?;
-            let (Some(x), Some(y), Some(z), Some(r)) = (num(0), num(1), num(2), num(3)) else { return Ok::<Table, mercs2_luac::rt::Error>(t) };
-            let expr = match args.get(4) {
-                Some(Value::String(s)) => Some(s.to_string_lossy().to_string()),
-                None => None,
-                Some(_) => {
-                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        eprintln!("[unported] 0x005F8390 Pg.FastCollectBuildings: a fifth argument that is not a string (an ObjectFilter handle, nil, false) is not read (0x5F8390); it matches nothing");
-                    }
-                    Some(String::new())
-                }
-            };
-            for (i, g) in h.borrow_mut().objects_of_class_in_sphere(6, [x, y, z], r, expr.as_deref()).into_iter().enumerate() {
-                t.set(i + 1, crate::Guid(g))?;
-            }
-            Ok(t)
-        })?,
-    )?;
+    // Pg.FastCollect*([x, y, z], [radius], [filter]) -> { guid, ... }: each wrapper reads the same arguments and calls
+    // `0x005D3950` once for each class of its row, all into one table.
+    for (name, classes) in FAST_COLLECT {
+        let h = host.clone();
+        b.real(name, lua.create_function(move |lua, args: MultiValue| fast_collect(lua, &h, classes, args))?)?;
+    }
 
     // ===== Scalar radius/tether getters (read as numbers). =====
     for name in [
