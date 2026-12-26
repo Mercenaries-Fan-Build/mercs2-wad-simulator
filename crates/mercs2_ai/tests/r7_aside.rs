@@ -17,18 +17,33 @@ struct Street {
     order: Vec3,
     walled: bool,
     orders: usize,
-    /// Each run-out (`0x596BD0`): the person, the orders he had been given and the frame it came on.
-    run_outs: Vec<(u32, usize, usize)>,
+    /// Each run-out (`0x596BD0`).
+    run_outs: Vec<RunOut>,
     /// The frame counter, one per `Scene::pass` frame.
     frame: usize,
-    /// The frame of his first walking order: the run's start.
+    /// The frame of his first walking order.
     first_order: Option<usize>,
     /// Removed by the game at the end of the fade (`0x4F30D0`'s queue): gone from the street, given no more orders.
     deleted: bool,
+    /// The reactor's clock at the start of the frame being run.
+    clock: f32,
+    /// The `since` of his "RunInDir" node as the last frame before the run-out left it (`0x597680` times from it).
+    run_since: Option<f32>,
+}
+
+/// One run-out: the orders he had been given, the frame and clock it came on, and the `since` of his "RunInDir" node.
+struct RunOut {
+    guid: u32,
+    orders: usize,
+    frame: usize,
+    clock: f32,
+    since: Option<f32>,
 }
 
 /// The fade after a run-out: `0.5` s (`0xBBB99C`) at 30 frames a second.
 const FADE_FRAMES: usize = 15;
+/// One tick of his tree at level of detail 3: "HighLevel"'s period there, 0.2 s.
+const TREE_TICK: f32 = 0.2;
 
 impl Bystander for Street {
     fn position(&self, guid: u32) -> Option<[f32; 3]> {
@@ -55,7 +70,7 @@ impl Bystander for Street {
     }
     fn delete(&mut self, _: u32) {}
     fn run_out(&mut self, guid: u32) {
-        self.run_outs.push((guid, self.orders, self.frame));
+        self.run_outs.push(RunOut { guid, orders: self.orders, frame: self.frame, clock: self.clock, since: self.run_since });
     }
     fn command(&mut self, _: u32, command: Command) {
         if self.deleted {
@@ -77,7 +92,7 @@ struct Scene {
 
 impl Scene {
     fn new(walled: bool) -> Scene {
-        let street = Street { at: [0.0; 3], order: Vec3::ZERO, walled, orders: 0, run_outs: Vec::new(), frame: 0, first_order: None, deleted: false };
+        let street = Street { at: [0.0; 3], order: Vec3::ZERO, walled, orders: 0, run_outs: Vec::new(), frame: 0, first_order: None, deleted: false, clock: 0.0, run_since: None };
         let mut s = Scene { reactor: Reactor::default(), street, rng: Lcg::new(7) };
         let street = &mut s.street;
         s.reactor.enter(PERSON, &mut s.rng, |r, who, rng| run(r, who, 0.0, rng, street));
@@ -89,12 +104,17 @@ impl Scene {
         for _ in 0..(seconds / DT) as usize {
             self.reactor.clock += DT;
             self.street.frame += 1;
+            self.street.clock = self.reactor.clock;
+            let actor = &self.reactor.actors[0];
+            if let Some(node) = actor.behaviours.of(mercs2_formats::hash::pandemic_hash_m2("RunInDir")) {
+                self.street.run_since = Some(actor.behaviours.all[node].since);
+            }
             run(&mut self.reactor, 0, DT, &mut self.rng, &mut self.street);
             if !self.street.walled && !self.street.deleted {
                 self.street.at[0] += self.street.order.x * 5.0 * DT;
                 self.street.at[2] += self.street.order.z * 5.0 * DT;
             }
-            if let Some(&(_, _, run_out)) = self.street.run_outs.first() {
+            if let Some(run_out) = self.street.run_outs.first().map(|r| r.frame) {
                 if self.street.frame >= run_out + FADE_FRAMES {
                     self.street.deleted = true;
                 }
@@ -126,14 +146,16 @@ fn a_person_told_to_run_out_of_a_car_is_faded_once_at_the_end_of_his_run() {
     s.car(1.5);
     s.pass(5.0);
     assert_eq!(s.street.run_outs.len(), 1, "one run-out");
-    let (guid, orders_then, frame) = s.street.run_outs[0];
-    assert_eq!(guid, PERSON, "the run-out is for him");
-    assert!(orders_then > 0, "he ran before the run-out: {orders_then} orders");
-    // The exe's run is 2.0 s (0xB92874) from the node's start, which the port does not time from the same tick: the
-    // first walking order comes some frames after the start, so the run-out falls at least 2.0 s and within 0.5 s after.
-    let start = s.street.first_order.expect("he was walked");
-    let ran = (frame - start) as f32 * DT;
-    assert!((2.0 - DT..=2.5).contains(&ran), "the run-out comes 2.0 s into his run (0xB92874), from his first step: {ran} s");
+    let run_out = &s.street.run_outs[0];
+    assert_eq!(run_out.guid, PERSON, "the run-out is for him");
+    assert!(run_out.orders > 0, "he ran before the run-out: {} orders", run_out.orders);
+    assert!(s.street.at[0] > 5.0, "he stepped off to the side, away from the car: {}", s.street.at[0]);
+    // `0x597680` runs him while the clock is more than 2.0 s (0xB92874) past the node's `since` (set when the node is
+    // entered). His tree ticks its body at the root's period, "HighLevel"'s `[1.0, 0.5, 0.25, 0.2]` at level of detail 3
+    // (`0x592600`'s `due`), so the run-out is the first tick of the root after 2.0 s: at most one such tick later.
+    let since = run_out.since.expect("his RunInDir node was entered");
+    let ran = run_out.clock - since;
+    assert!(ran > 2.0 && ran <= 2.0 + TREE_TICK + DT, "the run-out comes at the first tick of his tree after 2.0 s from the node's since: {ran} s");
     assert!(s.street.deleted, "the fade ends in his deletion");
     let before = s.street.orders;
     s.car(1.5);
@@ -163,7 +185,8 @@ fn a_person_who_cannot_get_through_fades_at_the_end_of_his_run() {
     s.car(1.5);
     s.pass(8.0);
     assert_eq!(s.street.run_outs.len(), 1, "one run-out, however far he got");
-    let (_, orders_then, _) = s.street.run_outs[0];
+    let orders_then = s.street.run_outs[0].orders;
+    assert_eq!(s.reactor.actors[0].path.count, 2, "the run's two points: 0x597680 does not clear the path, so he keeps walking it");
     assert!(s.street.deleted, "removed at the end of the fade");
     // The run-out's own frame and the fade's frames: the game removes him at the end of the fade, so no order comes after.
     assert!(s.street.orders - orders_then <= FADE_FRAMES + 1, "orders only during the fade: {} after the run-out", s.street.orders - orders_then);
