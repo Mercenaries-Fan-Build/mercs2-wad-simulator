@@ -1,0 +1,55 @@
+# 0x5CDD40: Object.FadeOut(guid, duration, flag) (Lua, `ret`, one argument: the lua_State). It reads the guid (`0x59FF50`), the
+# duration (`0x59F780`) and the flag (`0x59F6D0`) from the Lua stack through the readers, then (on success) makes the record
+# {rate, 0.0, 1.0, duration, flag} with rate = 1/duration (0 when |duration| is not above 1e-4, NaN included), takes one step
+# of it with dt 0 (`0x469200`, stubbed) and inserts it into the RtAlphaAnimation list (`0x532DE0`, stubbed) under the guid.
+# On a failed read it calls `0x85D5D0` (stubbed: answers 1) and returns 1 with the Lua result nil; on success `0x85D5D0`
+# answers 1 and the result is true.
+#
+# The three readers are replaced in the image by the code below (`poke`): they hand the spec's globals to FadeOut as the Lua
+# stack would (the guid, the duration and the flag, each with its own ok answer). The readers' own bodies are not run; what
+# this spec pins is FadeOut's code after them, which the port's `alpha_anim::fade_out` and the Lua glue in `script_host`
+# make. The stack slot at 0x011A5400 is where the results go (the lua_State's base and top point into it).
+#
+# Replacement code (assembled with i686-w64-mingw32-as, the stdcall returns of the readers kept):
+#   0x59FF50  8B4C2404 A100581A01 8901 A104581A01 C20400   guid: out at [esp+4], answer = guid_ok
+#   0x59F780  8B4C240C A108581A01 8901 A10C581A01 C20C00   duration: out float at [esp+0xC], answer = dur_ok
+#   0x59F6D0  8B4C2404 A010581A01 8801 A114581A01 C20400   flag: out byte at [esp+4], answer = flag_ok
+function: 0x005CDD40
+name: fn_005cdd40
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0059FF50, bytes: "8b4c2404a100581a018901a104581a01c20400"}
+  - {address: 0x0059F780, bytes: "8b4c240ca108581a018901a10c581a01c20c00"}
+  - {address: 0x0059F6D0, bytes: "8b4c2404a010581a018801a114581a01c20400"}
+args:
+  - {name: lstate, kind: ptr, to: l}
+  - name: l
+    kind: inout
+    size: 0x10
+    fields:
+      - {name: top, offset: 0x08, kind: u32, edges: none, min: 0x011A5408, max: 0x011A5408, default: 0x011A5408}
+      - {name: base, offset: 0x0C, kind: u32, edges: none, min: 0x011A5400, max: 0x011A5400, default: 0x011A5400}
+  - {name: stack, kind: global, address: 0x011A5400, size: 0x10, fields: [{name: v, offset: 0, kind: u32, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: guid_v, kind: global, address: 0x011A5800, size: 4, fields: [{name: v, offset: 0, kind: u32, edges: none, min: 1, max: 1000, default: 7}]}
+  - {name: guid_ok, kind: global, address: 0x011A5804, size: 4, fields: [{name: v, offset: 0, kind: u32, edges: none, min: 0, max: 1, default: 1}]}
+  - {name: dur_v, kind: global, address: 0x011A5808, size: 4, fields: [{name: v, offset: 0, kind: f32, edges: none, min: -2, max: 2, default: 0.5}]}
+  - {name: dur_ok, kind: global, address: 0x011A580C, size: 4, fields: [{name: v, offset: 0, kind: u32, edges: none, min: 0, max: 1, default: 1}]}
+  - {name: flag_v, kind: global, address: 0x011A5810, size: 4, fields: [{name: v, offset: 0, kind: u32, edges: none, min: 0, max: 1, default: 1}]}
+  - {name: flag_ok, kind: global, address: 0x011A5814, size: 4, fields: [{name: v, offset: 0, kind: u32, edges: none, min: 0, max: 1, default: 1}]}
+stubs:
+  - {name: step, convention: stdcall, args: [{name: rec, reg: ecx, bytes: 20}, {name: key, reg: eax}, {name: dt}], returns: [0], at: 0x00469200}
+  - {name: insert, convention: stdcall, args: [{name: rec, reg: eax, bytes: 20}, {name: list, reg: esi}, {name: key}], returns: [0], at: 0x00532DE0}
+  - {name: lua_result, convention: fastcall, args: [{name: one, reg: eax}, {name: l, reg: ecx}], returns: [1], at: 0x0085D5D0}
+capture: [calls, eax, "mem:0x011A5400:0x10", "mem:0x0E000100:0x10"]
+cases:
+  - {}
+  - {dur_v: {v: 0.0}}
+  - {dur_v: {v: -2.0}}
+  - {dur_v: {v: 0.00001}}
+  - {flag_v: {v: 0}}
+  - {guid_ok: {v: 0}}
+  - {dur_ok: {v: 0}}
+  - {flag_ok: {v: 0}, flag_v: {v: 1}}
+generate: {seed: 67, count: 30, edges: true}
