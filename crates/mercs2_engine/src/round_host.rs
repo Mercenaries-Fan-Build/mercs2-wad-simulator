@@ -502,8 +502,8 @@ impl RoundHost for EngineRoundHost<'_> {
         self.deleting = on;
     }
     /// `FUN_006748C0` on `[0x01176108]` ([`StreamingWorld::delete_notify`]).
-    fn delete_notify(&mut self, world: &mut mercs2_core::World, guid: u32, b7: u8, _b4: u8, _b6: u8, b5: u8) -> Result<Vec<i16>, String> {
-        self.stream(guid, "FUN_006748C0 on [0x01176108]")?.delete_notify(world, guid, b7, b5)
+    fn delete_notify(&mut self, world: &mut mercs2_core::World, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String> {
+        self.stream(guid, "FUN_006748C0 on [0x01176108]")?.delete_notify(world, guid, b7, b4, b6, b5)
     }
     /// `FUN_004F2C70` (`0x006B1C90` in both captures): the second-stage queue `0x017117E0`, whose consumer is not read
     /// or ported: one line naming it and the record, and the consumer goes on as if the record were queued.
