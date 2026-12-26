@@ -1,0 +1,28 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x005cf6c0
+# name: fn_005cf6c0_none
+# spec_sha256: c84a6dc845d7a13e6d7ffdf61d093723db331320e47fc38a0410984f8661165d
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: key:int,region:in12,object:in12,word:global4@0x017bda38
+# captures: eax,calls
+# cases: 5
+# stub: 0 row at=0x005857e0 args=pool:word,key:word
+# stub: 1 rec at=0x0045f050 args=q:8
+# stub: 2 kind at=0x00441810 args=r:word
+# stub: 3 poly at=0x0045ebb0 args=r:word,p:12
+# stub_args: 0 row unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x005857e0 does not say how many arguments its callers push
+# stub_args: 1 rec unchecked the exe's code at 0x0045f050 does not settle it: an indirect jump at 0x0045f050: where it goes is not in the code
+# stub_args: 2 kind unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00441810 does not say how many arguments its callers push
+# stub_args: 3 poly unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0045ebb0 does not say how many arguments its callers push
+# via: 0-4 | stub rowx3
+0	returned	-	26011400,000000000000000000000000,000040400000000000008040,7eb637f5	00000000,03000000000000000ef75c0038da7b01260114000000000037f75c0018dc7b01260114000000000047f75c0068dc7b0126011400
+1	returned	-	00000000,000000000000000000000000,000040400000000000008040,7eb637f5	00000000,03000000000000000ef75c0038da7b01000000000000000037f75c0018dc7b01000000000000000047f75c0068dc7b0100000000
+2	returned	-	ffffffff,000000000000000000000000,000040400000000000008040,7eb637f5	00000000,03000000000000000ef75c0038da7b01ffffffff0000000037f75c0018dc7b01ffffffff0000000047f75c0068dc7b01ffffffff
+3	returned	-	26011400,000000000000000000000000,000096430000fac300008cc2,7eb637f5	00000000,03000000000000000ef75c0038da7b01260114000000000037f75c0018dc7b01260114000000000047f75c0068dc7b0126011400
+4	returned	-	26011400,000000000000000000000000,000040400000000000008040,00000000	00000000,03000000000000000ef75c0038da7b01260114000000000037f75c0018dc7b01260114000000000047f75c0068dc7b0126011400
