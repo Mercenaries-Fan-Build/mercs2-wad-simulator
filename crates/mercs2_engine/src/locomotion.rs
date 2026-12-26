@@ -470,7 +470,7 @@ pub fn apply_human_ops(
                 }
                 n.removed += 1;
             }
-            HavokOp::Insert(unit, ..) | HavokOp::InsertOwner(unit, ..) | HavokOp::Remove(unit) => {
+            HavokOp::Insert(unit, ..) | HavokOp::InsertOwner(unit, ..) | HavokOp::Remove(unit) | HavokOp::Rebuild(unit, ..) => {
                 return Err(format!("unit 0x{unit:X}: a body op reached the human drain; body ops are drained with take_havok_ops"));
             }
             HavokOp::LinkEvent(event) => {
