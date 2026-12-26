@@ -216,7 +216,7 @@ impl Mirror {
         self.hide_piles(live);
         self.sync_actors(scene, w, live);
         let State::Ready(stream, _) = &mut self.state else { return };
-        if let Err(e) = stream.step(scene, &mut self.world, viewer.to_array(), &|_| false) {
+        if let Err(e) = stream.step(scene, &mut self.world, viewer.to_array()) {
             self.state = State::Failed(e);
             return;
         }
