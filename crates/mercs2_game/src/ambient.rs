@@ -300,6 +300,10 @@ pub struct Street<'a> {
     pub delete_queue: &'a RefCell<mercs2_core::delete_queue::DeleteQueue>,
     /// The RtAlphaAnimation list the run-out of a person puts its record on ([`mercs2_engine::alpha_anim::run_out`]).
     pub fades: &'a RefCell<mercs2_engine::alpha_anim::FadeList>,
+    /// The streaming world the fade chain reads its placed rows from (`0x6B2EC0`, `0x6CF4A0`): the cell `sw` borrows.
+    pub stream: &'a RefCell<mercs2_engine::game_world::StreamingWorld>,
+    /// The Players container the fade chain reads its player rows from (`0x6CD820`, `0x6CD880`).
+    pub players_world: &'a mercs2_engine::player::PlayerWorld,
     pub reports: &'a Reports,
     /// The orders given to bodies, for `order_bodies`.
     pub orders: Vec<(u32, Vec<Command>)>,
@@ -400,7 +404,12 @@ impl Bystander for Street<'_> {
         }
     }
     fn run_out(&mut self, guid: u32) {
-        let mut render = mercs2_engine::alpha_anim::RenderFades { guids: self.guids, queue: self.delete_queue };
+        let mut render = mercs2_engine::alpha_anim::RenderFades {
+            guids: self.guids,
+            queue: self.delete_queue,
+            stream: Some(self.stream),
+            players: self.players_world,
+        };
         match self.fades.try_borrow_mut() {
             Ok(mut list) => mercs2_engine::alpha_anim::run_out(&mut list, &mut render, guid),
             Err(_) => println!("[population] 0x596BD0 (0x{guid:08X}): the RtAlphaAnimation list 0x17BFD38 is borrowed"),
