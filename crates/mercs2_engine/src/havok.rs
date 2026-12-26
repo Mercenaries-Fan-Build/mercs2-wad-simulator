@@ -8749,6 +8749,83 @@ mod tests {
         assert!(!r.ecs.contains(bare));
     }
 
+    /// Round 10 step 1 (`BRIEF_hero_comes_back.md`, `ANSWER_remove_ridden_trace.md`): the car the hero sits in is removed, so he
+    /// is switched off (`release_human`) and switched on again by his activation. The original then has him on foot, with his
+    /// model, his pose, his health and the place his activation gives him, and he walks on input (`script/remove_ridden`). The
+    /// switch-off takes his model, pose, place and health, since they are not records (`take_records` keeps the inventory,
+    /// equipment, carrier and weapon rows only); the activation brings back his actor and controller. Nothing puts the rest
+    /// back, so the check on his model below fails on the start tip.
+    #[test]
+    fn a_hero_switched_off_and_on_again_has_his_model_pose_place_and_health() {
+        use crate::combat::components::{InventoryFlags, RuntimeInventory};
+        use crate::game_world::{join_bound, release_human, HavokOp};
+        use crate::locomotion::{apply_human_ops, Riding};
+        use mercs2_core::{AnimState, Health, ModelRef, SkinPalette, Transform};
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        const KEY: u32 = 0x4000_0012;
+        const MODEL: u32 = 0x1234_5678;
+        let mut r = Rig::default();
+        let mut ai = crate::ai::AiWorld::new();
+        let mut guids = mercs2_core::GuidMap::new();
+        let mut rng = mercs2_core::random::Lcg::game();
+        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None });
+        let mut pool = mercs2_anim::soldier::SoldierPool::new().unwrap_or_else(|e| panic!("{e}"));
+        let mut soldier = |_: &mercs2_core::World, _: crate::spawn::SoldierAt, _: &mut mercs2_core::random::Lcg, _: &mut u16| pool.fetch();
+        let no_row = |_: u32| Ok(crate::spawn::hsm_creation(None, &|_| false, crate::spawn::CARRIED, false));
+        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(&mut soldier), hsm_of: Some(&no_row), equipment: None };
+        let no_seat = |_: u32| Ok(None);
+        let activate = |entity, position: Vec3, rotation: mercs2_core::glam::Quat| HavokOp::ActivateHuman {
+            entity,
+            guid: KEY,
+            template: 0,
+            physics: mattias(),
+            position,
+            rotation,
+            ai_record: None,
+            dead: false,
+            listeners: vec![16, 42],
+            controller: Some(Box::new(crate::spawn::HumanAnimationControllerNEW::spawned(KEY, false, None))),
+            state_table: None,
+        };
+        let locked = RuntimeInventory { flags: InventoryFlags(InventoryFlags::LOCKED), ..RuntimeInventory::default() };
+
+        // The hero as the game builds him: his EquipmentLink record entity, then his visual joined onto it with his model,
+        // his pose, his place and his health (`world.rs` hero setup).
+        let start = Vec3::new(2.0, 0.5, 3.0);
+        let e = r.ecs.spawn(());
+        guids.bind(KEY, e);
+        crate::combat::inventory::equipment_link_complete(&mut r.ecs, e).unwrap_or_else(|err| panic!("{err}"));
+        *r.ecs.get::<&mut RuntimeInventory>(e).unwrap() = locked.clone();
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let visual = r.ecs.spawn((Transform::from_translation(start), ModelRef { model: MODEL }, AnimState::playing(0x42), SkinPalette { mats: vec![identity] }, Health::new(120.0)));
+        assert_eq!(join_bound(&guids, &mut r.ecs, KEY, visual), Ok(e));
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, start, mercs2_core::glam::Quat::IDENTITY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "activated");
+
+        // Switched off: the car is removed with him in it, and the drain takes his actor. His records stay bound.
+        let mut ops = Vec::new();
+        let actor = r.ecs.remove_one::<HumanPhysicsActor>(e).expect("activated");
+        release_human(&mut ops, &mut guids, &mut r.ecs, KEY, e, actor);
+        let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, std::mem::take(&mut ops), &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(n.removed, 1);
+        assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked, "his records stay on the entity");
+        assert!(r.ecs.get::<&ModelRef>(e).is_err() && r.ecs.get::<&Transform>(e).is_err(), "the switch-off took his model and place");
+
+        // Switched on again by his activation at the place the car's exit gives him, facing another way.
+        let exit = Vec3::new(-7.0, 0.5, 11.0);
+        let turn = mercs2_core::glam::Quat::from_rotation_y(0.7);
+        apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, exit, turn)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "the activation gives him his actor");
+        assert_eq!(r.ecs.get::<&Transform>(e).map(|t| (t.translation, t.rotation)).ok(), Some((exit, turn)), "his place is the activation's");
+        assert_eq!(r.ecs.get::<&ModelRef>(e).map(|m| m.model).ok(), Some(MODEL), "his model is on him again");
+        assert!(r.ecs.get::<&AnimState>(e).is_ok() && r.ecs.get::<&SkinPalette>(e).is_ok(), "his pose is on him again");
+        assert!(r.ecs.get::<&Health>(e).is_ok(), "his health is on him again");
+        assert_eq!(*r.ecs.get::<&RuntimeInventory>(e).unwrap(), locked);
+    }
+
     /// The seat rule (`bIsRiderVulnerable`, bit 8 of SeatParameters): a human made in a seat without
     /// it (the opening boat's driver seat `0x8000A01D`, word 0x1021) has its phantom out of the world
     /// with three references (the new-game capture: phantom `+0x08` = 0, no cached agents) and is
