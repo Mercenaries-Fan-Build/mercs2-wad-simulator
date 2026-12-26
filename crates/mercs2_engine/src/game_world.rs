@@ -4728,11 +4728,11 @@ impl StreamingWorld {
 
     /// Perform the layer requests queued on the registry since the last call
     /// ([`docs/reverse_engineer/layer_load_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/layer_load_code_map.md) §2–3). A load of a layer that is already loaded
-    /// or has failed does nothing. `exempt` names the entities a dynamic layer's unload must not
-    /// destroy: the player-controlled entity and what is linked to it (`FUN_82437CF8`). Needs no scene:
+    /// or has failed does nothing. A dynamic layer's unload asks [`Self::layer_unload_spares`] for each key it
+    /// places (`0x69FD30`, the original's `0x246D860`). Needs no scene:
     /// the visuals of destroyed entities and the scene's light set follow in the next
     /// [`step`](Self::step).
-    pub fn apply_layer_ops(&mut self, exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
+    pub fn apply_layer_ops(&mut self) -> Result<(), String> {
         use mercs2_core::LayerOp;
         let ops = self.guids.borrow_mut().take_layer_ops();
         for (op, layer) in ops {
@@ -4749,10 +4749,10 @@ impl StreamingWorld {
                 // untouched Path both drop out for two frames and come back at their placed positions). Both happen
                 // in this step; the original's re-read takes two frames more (INFERRED: its container read is asynchronous).
                 LayerOp::Reload => {
-                    self.unload_layer(layer, exempt)?;
+                    self.unload_layer(layer)?;
                     self.load_layer(layer)?;
                 }
-                LayerOp::Unload => self.unload_layer(layer, exempt)?,
+                LayerOp::Unload => self.unload_layer(layer)?,
             }
         }
         Ok(())
@@ -4976,14 +4976,20 @@ impl StreamingWorld {
     }
 
     /// A layer's `Unload` (`0x45E4E0`, Xbox `FUN_821AE540`): a dynamic layer destroys every entity whose
-    /// RuntimeLayerId is this layer, except `exempt` ones, and drops its lights; then status 0. A
-    /// static layer's entities stay.
-    fn unload_layer(&mut self, layer: u32, exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
+    /// RuntimeLayerId is this layer, except the ones [`Self::layer_unload_spares`] names, and drops its lights; then
+    /// status 0. A static layer's entities stay.
+    fn unload_layer(&mut self, layer: u32) -> Result<(), String> {
         let dynamic = self.guids.borrow().layer(layer).is_some_and(|r| r.dynamic);
         if dynamic {
             let mut keys = self.guids.borrow().keys_of_runtime_layer(layer);
             keys.sort_unstable();
-            for k in keys.into_iter().filter(|&k| !exempt(k)) {
+            for k in keys {
+                // `0x64A0D0` (`0x246D92C..0x246D939`): the key's RuntimeLayerId row goes before the rule is asked, so a
+                // spared key leaves the layer too.
+                self.guids.borrow_mut().clear_runtime_layer(k);
+                if self.layer_unload_spares(k)? {
+                    continue;
+                }
                 self.destroy(k)?;
             }
             if self.layer_lights.remove(&layer).is_some() {
@@ -5051,11 +5057,12 @@ impl StreamingWorld {
     /// switch-off runs (`0x4F6B1D..`, the listeners in the activation array's order, then the link children). The
     /// link children it took out of a state other than 0 leave the pending queue; the visuals of the key and of
     /// those children go to the next presented step ([`Self::pending_visuals`]), where [`Self::sync_visual`] despawns
-    /// each one, since none is awake any more. The exe's `0x4F6AB0` does not take the key itself out of the queue.
+    /// each one, since none is awake any more. The key leaves the pending queue first, as `0x4F6AB0` does on a pending
+    /// entity ([`mercs2_core::activation::ActivationQueue::deactivate`]).
     fn switch_off(&mut self, key: u32) {
         let mut queue = std::mem::take(&mut self.queue);
         let mut host = Activator { sw: &mut *self, present: None, dequeue: Vec::new() };
-        mercs2_core::activation::ActivationHost::deactivate(&mut host, key);
+        queue.deactivate(&mut host, key);
         let dequeue = std::mem::take(&mut host.dequeue);
         for &c in &dequeue {
             queue.remove(c);
@@ -5069,11 +5076,14 @@ impl StreamingWorld {
     /// destroy of a seat's rider passes `{rider, 0, 0, 0, 0}`, `0x674422..0x674436`), so `FUN_006748C0(key, 0, 0, 0,
     /// b5)` ([`Self::destroy_entity`]).
     fn destroy_request(&mut self, key: u32, b5: bool) -> Result<(), String> {
+        if !self.delete_gate(key, 0, 0, b5)? {
+            return Ok(());
+        }
         if !self.delete_id_row(key) {
             return Ok(());
         }
         self.delete_deactivate(key);
-        self.destroy_entity(key, b5)
+        self.destroy_entity(key, 0, 0, b5)
     }
 
     /// `FUN_004F2980` (`jmp [0x0245DC54]`, `0x00471D40` in both captures; `eax` = `guid`, the delete record's bytes `+4`,
@@ -5121,6 +5131,64 @@ impl StreamingWorld {
         self.catalog.placed_bit4(key)
     }
 
+    /// The delete gate `FUN_004F2980` (`0x471D40`, [`Self::delete_check`]) on `key` with the record's words `+4` (`b4`), `+6`
+    /// (`b6`) and `+5` (`b5`): the destroy request's own gate ([`Self::destroy_request`], `{key, +4 0, +5 b5, +6 0, +7 0}`)
+    /// and each doomed child's, which the destroy makes with its parent's words (`0x674BBC`, [`Self::destroy_entity`]).
+    /// Needs the roster attached.
+    fn delete_gate(&self, key: u32, b4: u8, b6: u8, b5: bool) -> Result<bool, String> {
+        let players = self.players.as_ref().ok_or_else(|| format!("0x00471D40 (0x{key:08X}): the roster is not attached to the streaming world"))?;
+        let players = players.try_borrow().map_err(|_| format!("0x00471D40 (0x{key:08X}): the roster is mutably borrowed"))?;
+        Self::delete_check(&players, self.placed_nibble(key), key, b4, b6, u8::from(b5))
+    }
+
+    /// `FUN_0069FD30` (`jmp [0x245F380]`, plain code at `0x24657E0`, read in the flying-winch, mid-mission and jacket-skin
+    /// dumps): whether a dynamic layer's unload spares `key`. The unload asks it for each key it places, before the key's
+    /// destroy request (`0x246D942`, [`Self::unload_layer`]). `W` is the key's physical link owner (`0x648D80` on
+    /// `0xDF9160`, `0x2465845..0x246585D`), and "a player" is the Players test `0x6CD880`:
+    /// - (1) a player's character: the Players relation row names `key` (`0x24657EE..0x2465835`);
+    /// - (2) `W` is a player's character (`0x2465886`): the key has a RuntimeEquipmentLink row (`0x649440` on `0xDF9510`,
+    ///   its `CarriedBy` edge), the weapon a player holds (`0x2465894..0x24658AD`);
+    /// - (3) `W` is not a player's character, and `O`, `W`'s own owner, is one (`0x24658B8..0x24658F4`: the same table
+    ///   searched for `W`, `0x24658C5`): the key is the `+0x4C` magazine of `W`'s RuntimeWeaponProjectile (`0x5857E0` on
+    ///   `0x17BEC58` keyed by `W`, `0x2465902..0x2465924`; `cmp ebp,[eax+0x4C]` at `0x246592F`), the weapon's linked magazine
+    ///   prop (the `magazine` word of `mercs2_combat`'s RuntimeWeaponProjectile).
+    /// Needs the roster and the RuntimePhysicalLink relation attached, and the ECS world for (2) and (3).
+    pub(crate) fn layer_unload_spares(&mut self, key: u32) -> Result<bool, String> {
+        let players = self.players.clone().ok_or_else(|| format!("0x00069FD30 (0x{key:08X}): the roster is not attached to the streaming world"))?;
+        let links = self.links.clone().ok_or_else(|| format!("0x00069FD30 (0x{key:08X}): the RuntimePhysicalLink relation is not attached to the streaming world"))?;
+        let (w, w_is_player, o_is_player) = {
+            let players = players.try_borrow().map_err(|_| format!("0x00069FD30 (0x{key:08X}): the roster is mutably borrowed"))?;
+            if crate::script_host::players_relation_owner(&players, key)? != 0 {
+                return Ok(true);
+            }
+            let links = links.try_borrow().map_err(|_| format!("0x00069FD30 (0x{key:08X}): the RuntimePhysicalLink relation is borrowed"))?;
+            let w = match links.owner_of(key) {
+                Some(w) if w != 0 => w,
+                _ => return Ok(false),
+            };
+            if crate::script_host::players_relation_owner(&players, w)? != 0 {
+                (w, true, false)
+            } else {
+                let o = links.owner_of(w).unwrap_or(0);
+                let o_is_player = o != 0 && crate::script_host::players_relation_owner(&players, o)? != 0;
+                (w, false, o_is_player)
+            }
+        };
+        if w_is_player {
+            return self.with_ecs(&format!("0x00069FD30 (0x{key:08X})"), |sw, world| {
+                let bound = sw.guids.borrow().entity_of(key);
+                Ok(bound.is_some_and(|e| world.get::<&crate::combat::components::CarriedBy>(e).is_ok()))
+            });
+        }
+        if !o_is_player {
+            return Ok(false);
+        }
+        self.with_ecs(&format!("0x00069FD30 (0x{key:08X})"), |sw, world| {
+            let bound = sw.guids.borrow().entity_of(w);
+            Ok(bound.and_then(|e| world.get::<&crate::combat::components::RuntimeWeaponProjectile>(e).ok().map(|r| r.magazine == key)).unwrap_or(false))
+        })
+    }
+
     /// The delete consumer's id row test (`0x6496B0` on the Flags container `0xDF6D08`, `0x004F2AD3..0x004F2B14`): the
     /// port stands the key's SceneObject row in for it, as [`Self::destroy`] does.
     pub(crate) fn delete_id_row(&self, key: u32) -> bool {
@@ -5156,12 +5224,12 @@ impl StreamingWorld {
     /// any other low nibble (`0x006748E5`) is not ported, an error. Answers the ids its second sweep
     /// (`0x0067588F..0x006758EE`) removes: those of `key`'s `Flags` bits among 236..250 (`[0x01176060]` + 21, for
     /// `[0x01176068]` ids, in the mid-mission capture), read before the destroy takes the row.
-    pub(crate) fn delete_notify(&mut self, world: &mut mercs2_core::World, key: u32, b7: u8, b5: u8) -> Result<Vec<i16>, String> {
+    pub(crate) fn delete_notify(&mut self, world: &mut mercs2_core::World, key: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String> {
         if b7 & 0xF != 0 {
             return Err(format!("0x006748E5: FUN_006748C0(0x{key:08X}) with the record's +7 = 0x{b7:02X}, whose low nibble path is not ported"));
         }
         let ids = self.flag_ids(key, 236..=250);
-        self.lend(world, |sw| sw.destroy_entity(key, b5 != 0))?;
+        self.lend(world, |sw| sw.destroy_entity(key, b4, b6, b5 != 0))?;
         Ok(ids)
     }
 
@@ -5206,7 +5274,8 @@ impl StreamingWorld {
     ///   count 0 in both captures);
     /// - link-event kind 7 for each player rider the SeatLink walk kept (`0x6751E0..0x67523E`; [`Self::post_kind_7`]);
     /// - each listed child destroyed the same way, `FUN_006748C0(child, 0, b4, b6, b5)` (`0x675276`), in list order: no
-    ///   deactivation and no `0x4F2980` gate of its own (the gate is not ported). A weapon the spawn worker gave its
+    ///   deactivation, but the delete gate `0x4F2980` first with the parent's words (`0x674BBC` is the nibble-0 entry's
+    ///   gate; a refused child keeps its rows and the walk goes on). A weapon the spawn worker gave its
     ///   holder is listed twice (its RuntimePhysicalLink row and its edge; the equipment walk does not look for it in
     ///   the list, `0x67508B`), so its second destroy finds none of its rows;
     /// - the key's own rows ([`Self::remove_entity_rows`]; the SceneObject erase is `0x67580F`);
@@ -5218,7 +5287,7 @@ impl StreamingWorld {
     ///
     /// So a destroyed vehicle takes its seats and their riders with it, and a destroyed holder its weapons, and no link
     /// row names any of them after.
-    fn destroy_entity(&mut self, key: u32, erase_as_attached: bool) -> Result<(), String> {
+    fn destroy_entity(&mut self, key: u32, b4: u8, b6: u8, erase_as_attached: bool) -> Result<(), String> {
         let bound = self.guids.borrow().entity_of(key);
         let mut doomed = Vec::new();
         if let Some(links) = self.links.clone() {
@@ -5251,7 +5320,13 @@ impl StreamingWorld {
             self.post_kind_7(rider);
         }
         for child in doomed {
-            self.destroy_entity(child, erase_as_attached)?;
+            // `0x674BBC` (`0x471D40` on the child with the parent's `+4`, `+6`, `+5`, `0x675250` pushes them as its args
+            // 3..5): a refused child returns from its call with its rows kept, so a player rider the seat walk listed keeps
+            // his name, his rows and his weapons; the walk has already erased his seat's row.
+            if !self.delete_gate(child, b4, b6, erase_as_attached)? {
+                continue;
+            }
+            self.destroy_entity(child, b4, b6, erase_as_attached)?;
         }
         self.remove_entity_rows(key);
         self.erase_physical_rows_naming(key)?;
@@ -5493,8 +5568,7 @@ impl StreamingWorld {
     }
 
     /// One streaming step with `viewer` — the local player's camera target (the character on foot, the
-    /// vehicle when riding): the queued layer requests ([`apply_layer_ops`](Self::apply_layer_ops), with
-    /// `exempt` as there), then one frame of the hibernation grid and its
+    /// vehicle when riding): the queued layer requests ([`apply_layer_ops`](Self::apply_layer_ops)), then one frame of the hibernation grid and its
     /// event consumer (`FUN_004F8460`): deactivate entities whose viewer mask cleared, activate those
     /// whose mask was set (largest own `HibernationControl.Distance` first, deferred), pump the pending
     /// activations, and follow each ring-tier change with the entity's model residency.
@@ -5503,8 +5577,8 @@ impl StreamingWorld {
     /// grid (`FUN_004F8460`) and the trees (`FUN_004A4060`) are each called once from the frame's world
     /// update `FUN_004C9740`; the TINY registry's per-frame
     /// writer is the render pass `FUN_00466A00`, which `FUN_004C9740` does not call.
-    pub fn step(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3], exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
-        self.step_requests(scene, world, exempt)?;
+    pub fn step(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, viewer: [f32; 3]) -> Result<(), String> {
+        self.step_requests(scene, world)?;
         self.step_grid(Some((scene, world)), viewer)?;
         self.step_tiny(scene, world)?;
         self.lend(world, |sw| sw.step_trees(scene, viewer))
@@ -5558,8 +5632,8 @@ impl StreamingWorld {
     /// visuals waiting on them. A caller that runs several script rounds inside one frame calls this
     /// for each round and [`step`](Self::step) once: the activation queue's stall breaker counts grid
     /// passes (`0x4F8CF8` / `0x4F8D2E`), which retail makes once a frame.
-    pub fn step_requests(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
-        self.lend(world, |sw| sw.apply_layer_ops(exempt))?;
+    pub fn step_requests(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
+        self.lend(world, |sw| sw.apply_layer_ops())?;
         self.apply_moved()?;
         self.sync_layer_scene(scene, world);
         self.receive_assets(scene)?;
@@ -5696,8 +5770,8 @@ impl StreamingWorld {
     /// [`step`](Self::step) without presentation: the layer requests, the grid and the activations run
     /// as in a presented step, but nothing is loaded, drawn or collided — the world-state simulation a
     /// headless run of the scripts drives (`mercs2_autoplay`, the boot tests).
-    pub fn step_headless(&mut self, viewer: [f32; 3], exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
-        self.apply_layer_ops(exempt)?;
+    pub fn step_headless(&mut self, viewer: [f32; 3]) -> Result<(), String> {
+        self.apply_layer_ops()?;
         self.apply_moved()?;
         self.pending_visuals.clear();
         self.step_grid(None, viewer)
@@ -10630,7 +10704,7 @@ where
         if let Some(sw) = self.stream.as_mut() {
             let pos = [self.free_pos.x, self.free_pos.y, self.free_pos.z];
             let mut w = ctx.world.borrow_mut();
-            sw.step(&mut *ctx.scene, &mut w, pos, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
+            sw.step(&mut *ctx.scene, &mut w, pos).unwrap_or_else(|e| panic!("[stream] {e}"));
             drop(w);
             // The free-fly world steps no boats: its Havok deltas have no world to go to.
             sw.take_havok_ops();
@@ -11485,7 +11559,7 @@ mod stream_collision_tests {
             let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
             sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
             let pos = [2305.8, -33.7, 1516.1];
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             let key = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
             let child = key + 1;
             assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(2), Some(2)));
@@ -11565,7 +11639,7 @@ mod stream_collision_tests {
             sw.attach_links(links.clone());
             let mut spawned = Vec::new();
             for (capture, template, pos) in [("MM", 0x8000_63D8u32, [2349.77f32, -33.96, 1492.03]), ("NG", 0x8000_6A22, [-1726.97, -36.36, 2068.79])] {
-                sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
                 let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
                 assert!(sw.in_grid(key), "{capture}: the vehicle itself stays in the grid");
                 let mine: Vec<&Row> = rows.iter().filter(|r| r.capture == capture).collect();
@@ -11713,7 +11787,7 @@ mod stream_collision_tests {
             let static_layer = *sw.static_block_layers.first().expect("a layers_static layer");
             for layer in [static_layer, 0x43DC_30EE, 0x63A1_9C9F] {
                 guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, false);
-                sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
                 assert_eq!(guids.borrow().layer(layer).map(|r| r.status), Some(2), "layer 0x{layer:08X} loaded");
                 // The flush `0x4FD080` left the table as every capture holds it: count 0 (`[0x1175D58]`).
                 assert!(sw.link_tree.posted().is_empty(), "layer 0x{layer:08X}: the level load left posted roots");
@@ -11831,7 +11905,7 @@ mod stream_collision_tests {
             let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
             sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
             let pos = [2349.77, -33.96, 1492.03];
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             let mut spawned = Vec::new();
             for t in [0x8000_6EB4u32, 0x8000_844A, 0x8000_7212] {
                 let key = sw.spawn_unit(t, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
@@ -11839,7 +11913,7 @@ mod stream_collision_tests {
                 spawned.push((t, key));
             }
             for _ in 0..8 {
-                sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             }
             sw.physics_headless().unwrap_or_else(|e| panic!("{e}"));
             let ops = sw.take_havok_ops();
@@ -11873,8 +11947,10 @@ mod stream_collision_tests {
             let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
             let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
             sw.attach_links(links.clone());
+            // The delete gate `0x471D40` reads the roster on every destroy (`0x4F2980`, `0x674BBC`).
+            sw.attach_players(Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001))));
             let pos = [2349.77, -33.96, 1492.03];
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             let spawn = |sw: &mut StreamingWorld, t: u32| sw.spawn_unit(t, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
             let carbine = spawn(&mut sw, 0x8000_7212);
             let car = spawn(&mut sw, 0x8000_63D8);
@@ -11897,10 +11973,10 @@ mod stream_collision_tests {
             // as attached.
             let other = spawn(&mut sw, 0x8000_63D8);
             let (first, second) = (sw.entrance_links().attached_under(other)[0], sw.entrance_links().attached_under(other)[1]);
-            sw.destroy_entity(first, false).unwrap_or_else(|e| panic!("{e}"));
+            sw.destroy_entity(first, 0, 0, false).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(sw.entrance_links().owner_of(first), Some(other), "+5 clear: 0x675D52 skips the RuntimeEntranceLink erase");
             assert_eq!(links.borrow().owner_of(first), None, "0x675D2F erases the RuntimePhysicalLink row naming it");
-            sw.destroy_entity(second, true).unwrap_or_else(|e| panic!("{e}"));
+            sw.destroy_entity(second, 0, 0, true).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(sw.entrance_links().owner_of(second), None, "+5 set: 0x675D6B erases it");
 
             sw.destroy(car).unwrap_or_else(|e| panic!("{e}"));
@@ -12024,7 +12100,7 @@ mod stream_collision_tests {
 
             // The mid-mission car, spawned.
             let pos = [2349.77, -33.96, 1492.03];
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             let car = sw.spawn_unit(0x8000_63D8, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
             let want = seat_rows(&sl_mm, 0x4004_9FBC, 0x4004_9FBC);
             assert_eq!(want.iter().map(|r| r.0).collect::<Vec<_>>(), vec![7, 8, 9, 10, 11]);
@@ -12041,7 +12117,7 @@ mod stream_collision_tests {
             // The placed 0x00122502 and the new-game boat, with their layers.
             for layer in [0x50B3_FC92u32, 0x43DC_30EE] {
                 guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
-                sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
                 assert_eq!(guids.borrow().layer(layer).map(|r| r.status), Some(2), "layer 0x{layer:08X} loaded");
             }
             let first_child = |o: u32| links.borrow().attached_under(o).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
@@ -12129,7 +12205,7 @@ mod stream_collision_tests {
             sw.attach_links(links.clone());
             sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
             let pos = [2349.77, -33.96, 1492.03];
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             // Each weapon `owner` carries as (offset from owner, its template, edge hardpoint, edge flags, RPL serial).
             let carried = |owner: u32| -> Vec<(u32, u32, u32, u32, u32)> {
                 let holder = guids.borrow().entity_of(owner).expect("the holder's entity");
@@ -12175,9 +12251,11 @@ mod stream_collision_tests {
         }
 
         /// The destroy `FUN_006748C0` takes a vehicle's seats and riders and a holder's weapons with it:
-        /// - the placed `0x00122502` (layer `0x50B3FC92`): its seat (its first runtime child + 2) and the seat's rider
-        ///   (+ 3) lose every row, the SeatLink and RiderLink rows go, the rider is destroyed through the child list
-        ///   (`0x675276`); a rider the Players relation names gets one link event, kind 7, at the zero vector;
+        /// - the placed `0x00122502` (layer `0x50B3FC92`): its seat (its first runtime child + 2) loses every row, and the
+        ///   SeatLink and RiderLink rows go; the seat's rider (+ 3) is listed for the child destroy (`0x675276`), where the
+        ///   delete gate `0x674BBC` refuses a player's character (`+6` 0): he keeps his SceneObject row, and his RiderLink
+        ///   row is gone since the walk erased it first. A rider the Players relation names gets one link event, kind 7,
+        ///   at the zero vector;
         /// - a spawned soldier (`0x80004381`): its three keys (two weapons and the first one's child) go with it, and no
         ///   edge names it; a weapon destroyed alone loses its own edge (`0x675D45`) and leaves its holder's other one.
         ///
@@ -12217,7 +12295,7 @@ mod stream_collision_tests {
             };
 
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x50B3_FC92, true);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let placed = 0x0012_2502u32;
             let first = links.borrow().attached_under(placed).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
             let (seat, rider) = (first + 2, first + 3);
@@ -12226,9 +12304,13 @@ mod stream_collision_tests {
             let _ = posts(&mut sw);
             players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(rider);
             sw.destroy(placed).unwrap_or_else(|e| panic!("{e}"));
-            for k in [placed, first, seat, rider] {
+            for k in [placed, first, seat] {
                 assert!(gone(&sw, k), "0x{k:08X} keeps a row");
             }
+            // The delete gate refuses the player's character (`0x674BBC`, `+6` 0): he is on foot with his row (the hero
+            // survives a destroyed vehicle in the original, `reload_ridden` run 1226_153413).
+            assert!(guids.borrow().scene(rider).is_some(), "the player rider is refused: his SceneObject row stays");
+            assert!(sw.rider_links().owner_of(rider).is_none(), "his RiderLink row went in the seat walk (0x674EAD), before the gate");
             assert!(sw.seat_links().attached_under(placed).is_empty());
             let want = crate::subscriber_queue::LinkEvent { kind: 7, object: rider, ..Default::default() };
             assert_eq!(posts(&mut sw), vec![want], "the player rider's kind 7");
@@ -12236,7 +12318,7 @@ mod stream_collision_tests {
             // Control: the same vehicle again, its rider no player's: no post.
             players.borrow_mut().roster.get_mut(0).expect("slot 0").character = 0;
             let pos = [2349.77, -33.96, 1492.03];
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             let car = sw.spawn_unit(0x8000_83E8, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
             let car_seats = sw.seat_links().attached_under(car);
             let car_riders: Vec<u32> = car_seats.iter().flat_map(|&s| sw.rider_links().attached_under(s)).collect();
@@ -12294,9 +12376,9 @@ mod stream_collision_tests {
             let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001)));
             sw.attach_players(players.clone());
             let pos = [2349.77, -33.96, 1492.03];
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             let soldier = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
             sw.physics_headless().unwrap_or_else(|e| panic!("{e}"));
             let _ = sw.take_havok_ops();
             let (w1, child, w3) = (soldier + 1, soldier + 2, soldier + 3);
@@ -12403,14 +12485,14 @@ mod stream_collision_tests {
             let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001)));
             sw.attach_players(players.clone());
             let focus = [2349.77f32, -33.96, 1492.03];
-            sw.step_headless(focus, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(focus).unwrap_or_else(|e| panic!("{e}"));
             // two "Civ Casual (female)" people and a car, as the creator spawns them (0x50ACA3, flags 5)
             let spawned: Vec<u32> = [(0x8000_6E45u32, [3.0f32, 0.0, 2.0]), (0x8000_6E45, [5.0, 0.0, -2.0]), (0x8000_AC49, [-12.0, 0.0, 6.0])]
                 .into_iter()
                 .map(|(t, d)| sw.spawn_ambient(t, [focus[0] + d[0], focus[1] + d[1], focus[2] + d[2]], [0.0, 0.0, 0.0, 1.0], 5).unwrap_or_else(|e| panic!("{e}")))
                 .collect();
             for _ in 0..4 {
-                sw.step_headless(focus, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.step_headless(focus).unwrap_or_else(|e| panic!("{e}"));
             }
             for &k in &spawned {
                 assert_ne!(sw.state(k), 0, "0x{k:08X} woke at the focus");
@@ -12537,10 +12619,10 @@ mod stream_collision_tests {
             let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
             sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, mercs2_formats::hash::pandemic_hash_m2("vz_amazon_base"), false);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let first = sw.catalog.iter().find(|o| !o.runtime && o.model.is_some() && o.terrain_mesh.is_none() && o.scrub.is_none()).copied().expect("a placed model");
             for _ in 0..8 {
-                sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+                sw.step_headless(first.pos).unwrap_or_else(|e| panic!("{e}"));
             }
             let placed = sw
                 .catalog
@@ -12556,14 +12638,14 @@ mod stream_collision_tests {
             // The new root has no ring tier until the grid's next pass: the child follows that, as retail's ring
             // record maps the child's level from the root's ring byte.
             assert_eq!(sw.ringed(placed).unwrap_or_else(|e| panic!("{e}")), sw.ringed(parent).unwrap_or_else(|e| panic!("{e}")));
-            sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(first.pos).unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.ringed(parent).unwrap_or_else(|e| panic!("{e}")), "the root is ringed after a grid pass");
             assert!(sw.wants_visual(placed).unwrap_or_else(|e| panic!("{e}")), "0x{placed:08X} keeps its visual under its awake root");
 
             // `Object.Detach`: the remove listener `0x5181E0` puts it back into the grid, where its own ring decides.
             assert!(sw.physical_link_remove(parent, placed).unwrap_or_else(|e| panic!("{e}")));
             assert!(sw.in_grid(placed), "0x5181E0 put it back into the grid");
-            sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(first.pos).unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.wants_visual(placed).unwrap_or_else(|e| panic!("{e}")), "0x{placed:08X} keeps its visual once detached");
             assert!(!sw.physical_link_remove(parent, placed).unwrap_or_else(|e| panic!("{e}")), "no row left");
         }
@@ -12821,7 +12903,7 @@ mod terrain_texture_tests {
             // other blocks has none of it.
             let low_res = |sw: &StreamingWorld| sw.catalog.iter().filter(|o| o.low_res_mesh.is_some()).map(|o| o.key).collect::<std::collections::BTreeSet<u32>>();
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, pandemic_hash_m2("vz_base"), false);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(guids.borrow().layer(pandemic_hash_m2("vz_base")).map(|r| r.status), Some(2), "vz_base loaded");
             assert!(!sw.static_block_loaded());
             assert!(low_res(&sw).is_empty());
@@ -12829,7 +12911,7 @@ mod terrain_texture_tests {
             let requested = pandemic_hash_m2("vz_amazon_base");
             assert_eq!(requested, 0x0D15_77C0);
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, requested, false);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.static_block_loaded());
             let tiles = low_res(&sw);
             assert_eq!(tiles.len(), 400);
@@ -12878,14 +12960,14 @@ mod terrain_texture_tests {
 
             let layer = pandemic_hash_m2("vz_state_pmccon001");
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let keys = guids.borrow().layer(layer).expect("loaded").keys.clone();
             assert!(!keys.is_empty(), "the layer places entities");
             let (rpl, rel) = (links.borrow().clone(), sw.entrance_links.clone());
             let next = guids.borrow_mut().mint_runtime();
 
             assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false));
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(guids.borrow_mut().mint_runtime(), next + 1, "a clean reload mints no key");
             assert!(*links.borrow() == rpl && sw.entrance_links == rel, "a clean reload leaves every link row as it was");
             assert_eq!(guids.borrow().layer_request_status(mercs2_core::LayerOp::Reload, layer), Some(true));
@@ -12895,30 +12977,48 @@ mod terrain_texture_tests {
             sw.destroy(victim).unwrap_or_else(|e| panic!("{e}"));
             assert!(guids.borrow().layer(layer).unwrap().dirty, "0x671B20 marked the layer");
             assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false));
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let after = guids.borrow_mut().mint_runtime();
             assert!(after > next + 2, "the dirty reload re-ran the link loops (next key 0x{after:08X} after 0x{next:08X})");
             let r = guids.borrow().layer(layer).cloned().unwrap();
             assert_eq!((r.status, r.reloading, r.dirty), (2, false, false), "OnLoad cleared bits 1 and 3");
         }
 
-        /// The vz world with `layer` requested dynamic and applied, for the placed-removal tests.
-        fn vz_world_with_layer(layer: &str) -> (std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>, StreamingWorld, u32) {
-            use mercs2_formats::hash::pandemic_hash_m2;
+        /// The handles [`vz_world_handles`] returns: the GuidMap, the streaming world, the layer's hash, the ECS world, the
+        /// RuntimePhysicalLinks and the roster.
+        type VzHandles = (
+            std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+            StreamingWorld,
+            u32,
+            std::rc::Rc<std::cell::RefCell<mercs2_core::World>>,
+            std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>,
+            std::rc::Rc<std::cell::RefCell<mercs2_player::PlayerWorld>>,
+        );
+
+        /// The vz world with the layer `layer` (its hash) requested dynamic and applied, for the placed-removal and unload
+        /// tests. The roster's one player is slot 0; its character is set by the test that needs one.
+        fn vz_world_handles(layer: u32) -> VzHandles {
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
             let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
             let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
             let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
             let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
-            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
-            sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world.clone()), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            let links = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
             // The script host's shares: a kit model's MIXR draws the game LCG, a destroyed rider reads the roster.
             sw.attach_rng(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::random::Lcg::game())));
-            sw.attach_players(std::rc::Rc::new(std::cell::RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001))));
-            let hash = pandemic_hash_m2(layer);
-            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, hash, true);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let players = std::rc::Rc::new(std::cell::RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001)));
+            sw.attach_players(players.clone());
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            (guids, sw, layer, world, links, players)
+        }
+
+        /// [`vz_world_handles`] by the layer's name, without the handles the placed-removal tests do not read.
+        fn vz_world_with_layer(layer: &str) -> (std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>, StreamingWorld, u32) {
+            let (guids, sw, hash, _, _, _) = vz_world_handles(mercs2_formats::hash::pandemic_hash_m2(layer));
             (guids, sw, hash)
         }
 
@@ -12981,9 +13081,9 @@ mod terrain_texture_tests {
             assert!(sw.removed.contains(&key), "switched off before the layer goes");
 
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
 
             assert_eq!(guids.borrow().key_by_name_hash(name), Some(key), "the layer's records bring the soldier back");
             assert!(guids.borrow().scene(key).is_some(), "with a row");
@@ -13009,7 +13109,7 @@ mod terrain_texture_tests {
             assert!(guids.borrow().layer(layer).is_some_and(|r| r.dirty), "0x248AC04..0x248AC74 marks the key's layer dirty");
 
             assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false), "Pg.ReloadLayer is accepted");
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
 
             let gm = guids.borrow();
             assert_eq!(gm.key_by_name_hash(name), Some(key), "the reload brings the name back");
@@ -13067,7 +13167,7 @@ mod terrain_texture_tests {
             let pos = guids.borrow().scene(key).expect("a SceneObject row").pos;
 
             assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false), "Pg.ReloadLayer is accepted");
-            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
 
             let state = guids.borrow().state(key);
             assert!(matches!(state, Some(1) | Some(2)), "awake again beside the hero: state {state:?}");
@@ -13089,12 +13189,162 @@ mod terrain_texture_tests {
             sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
 
             assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false));
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
 
             let gm = guids.borrow();
             assert_eq!(gm.key_by_name_hash(name), Some(path), "the Path's name is back");
             assert_eq!(gm.scene(path).map(|r| r.pos), Some(pos), "at its placed position");
             assert_eq!(gm.state(path), Some(0), "rebuilt, not kept awake");
+        }
+
+        /// Round 8 (`0x69FD30`, arm 1: `0x24657EE..0x2465835`): a key that a Players relation row names is a player's character,
+        /// and a dynamic layer's unload spares it. A placed key no player has is not spared, and is destroyed.
+        #[test]
+        fn a_player_character_is_spared_by_a_dynamic_layer_unload() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, layer, _, _, players) = vz_world_handles(pandemic_hash_m2("Vz_State_OilJob008_H_Staging"));
+            let character = 0x0013_CEAF;
+            let path = 0x0013_CEAE;
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(character);
+            assert!(sw.layer_unload_spares(character).unwrap_or_else(|e| panic!("{e}")), "a player's character is spared");
+            assert!(!sw.layer_unload_spares(path).unwrap_or_else(|e| panic!("{e}")), "a key no player has is not spared");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(character).is_some(), "the unload leaves the character's row");
+            assert!(guids.borrow().scene(path).is_none(), "and destroys the path");
+        }
+
+        /// Round 8 (`0x69FD30`, arm 2: `0x2465839..0x24658FD`): a key whose physical link owner is a player's character and
+        /// which has a carry edge (`CarriedBy`, the RuntimeEquipmentLink row of `0xDF9510`) is a weapon the player holds, and
+        /// the layer's unload spares it. Without arm 2 the unload destroys it: its row goes and the edge goes with it.
+        #[test]
+        fn a_weapon_a_player_holds_from_the_layer_survives_the_layer_unload() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, layer, ecs, links, players) = vz_world_handles(pandemic_hash_m2("Vz_State_OilJob008_H_Staging"));
+            let weapon = 0x0013_CEAF;
+            let hero = 0x4FFF_0002;
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(hero);
+            guids.borrow_mut().set_scene(hero, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+            assert!(activate_headless(&mut sw, weapon), "the weapon activates headless: it has an entity");
+            let e = guids.borrow().entity_of(weapon).expect("the weapon's entity");
+            let holder = ecs.borrow_mut().spawn(());
+            ecs.borrow_mut()
+                .insert_one(e, crate::combat::components::CarriedBy { holder, flags: crate::combat::components::CarriedBy::EQUIPPED, seq: 3, hardpoint: 0xF450_ED0D })
+                .expect("the weapon's entity is in the world");
+            assert!(links.borrow_mut().insert(hero, weapon, 0, mercs2_core::LinkRecord::attached_at(0xF450_ED0D, weapon)), "the hero's link to the weapon");
+            assert_eq!(links.borrow().owner_of(weapon), Some(hero), "its physical link owner is the hero");
+
+            assert!(sw.layer_unload_spares(weapon).unwrap_or_else(|e| panic!("{e}")), "a weapon a player holds is spared");
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(weapon).is_some(), "the unload leaves the weapon's row");
+            assert!(ecs.borrow().get::<&crate::combat::components::CarriedBy>(e).is_ok(), "and its carry edge");
+            assert_eq!(links.borrow().owner_of(weapon), Some(hero), "and its link to the hero");
+        }
+
+        /// Round 8 (`0x69FD30`, arm 3: `0x24658B8..0x2465924`): a key linked under a weapon `W` that is not a player's character is
+        /// spared when `W`'s owner `O` is a player's character and `W`'s RuntimeWeaponProjectile names the key as its `+0x4C`
+        /// magazine. The control: the same chain with the magazine word naming another key is not spared.
+        #[test]
+        fn a_magazine_of_a_weapon_a_player_holds_survives_the_layer_unload() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, layer, ecs, links, players) = vz_world_handles(pandemic_hash_m2("Vz_State_OilJob008_H_Staging"));
+            let magazine = 0x0013_CEAF;
+            let other = 0x0013_CEAE;
+            let weapon = 0x4000_1111;
+            let hero = 0x4FFF_0002;
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(hero);
+            guids.borrow_mut().set_scene(hero, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+            // The weapon: a RuntimeWeaponProjectile on its own entity, whose magazine word is the placed soldier.
+            let rwp = crate::combat::components::RuntimeWeaponProjectile { magazine, ..Default::default() };
+            let e = ecs.borrow_mut().spawn((rwp,));
+            guids.borrow_mut().bind(weapon, e);
+            // The owner chain: the magazine is linked under the weapon, the weapon under the hero.
+            assert!(links.borrow_mut().insert(weapon, magazine, 0, mercs2_core::LinkRecord::attached_at(0, magazine)), "the magazine's link");
+            assert!(links.borrow_mut().insert(hero, weapon, 0, mercs2_core::LinkRecord::attached_at(0, weapon)), "the weapon's link to the hero");
+
+            assert!(sw.layer_unload_spares(magazine).unwrap_or_else(|e| panic!("{e}")), "the magazine of a weapon a player holds is spared");
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(magazine).is_some(), "the unload leaves the magazine's row");
+
+            // Control: the weapon's magazine word names another key, so the magazine is not spared.
+            ecs.borrow_mut().get::<&mut crate::combat::components::RuntimeWeaponProjectile>(e).expect("the weapon's row").magazine = other;
+            assert!(!sw.layer_unload_spares(magazine).unwrap_or_else(|e| panic!("{e}")), "a magazine another key names is not spared");
+        }
+
+        /// Round 8 (review c): a key the unload spares, and that was switched off, loses its removed mark when its layer
+        /// reloads: `load_layer` rebuilds its rows and clears the mark, as for a key the unload destroyed. A destroyed key's
+        /// mark is cleared by the destroy itself (`remove_entity_rows`), so only a spared key pins the line in `load_layer`.
+        #[test]
+        fn a_spared_switched_off_key_loses_its_removed_mark_on_reload() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let (guids, mut sw, layer, ecs, links, players) = vz_world_handles(pandemic_hash_m2("Vz_State_OilJob008_H_Staging"));
+            let weapon = 0x0013_CEAF;
+            let hero = 0x4FFF_0002;
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(hero);
+            // The hero is a link root of the reload's link pass, which reads his SceneObject row.
+            guids.borrow_mut().set_scene(hero, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+            assert!(activate_headless(&mut sw, weapon), "the weapon activates headless");
+            let e = guids.borrow().entity_of(weapon).expect("the weapon's entity");
+            let holder = ecs.borrow_mut().spawn(());
+            ecs.borrow_mut()
+                .insert_one(e, crate::combat::components::CarriedBy { holder, flags: crate::combat::components::CarriedBy::EQUIPPED, seq: 3, hardpoint: 0xF450_ED0D })
+                .expect("the weapon's entity is in the world");
+            assert!(links.borrow_mut().insert(hero, weapon, 0, mercs2_core::LinkRecord::attached_at(0xF450_ED0D, weapon)), "the hero's link to the weapon");
+
+            sw.remove_placed(weapon);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.removed.contains(&weapon), "switched off: marked removed");
+            assert!(sw.layer_unload_spares(weapon).unwrap_or_else(|e| panic!("{e}")), "still held: the unload spares it");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false), "Pg.ReloadLayer is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(weapon).is_some(), "spared: it kept its row through the reload");
+            assert!(!sw.removed.contains(&weapon), "the reload's rebuild clears its removed mark");
+        }
+
+        /// Round 8 (review b): `switch_off` queues the key's visual for the next presented step (`pending_visuals`), since the
+        /// key is asleep from then on.
+        #[test]
+        fn a_switched_off_placed_key_queues_its_visual_for_the_next_step() {
+            let (guids, mut sw, _) = vz_world_with_layer("Vz_State_OilJob008_H_Staging");
+            let key = 0x0013_CEAF;
+            assert!(activate_headless(&mut sw, key), "the soldier activates headless");
+            assert!(guids.borrow().runtime_scene(key).is_some(), "awake: he has a visual record");
+            sw.remove_placed(key);
+            sw.run_placed_removals().unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.pending_visuals.contains(&key), "his visual goes at the next presented step");
+        }
+
+        /// Round 8 (the layer unload of a vehicle with a player seated in it): the vehicle goes with its layer, and the seat walk
+        /// (`0x674CD3..0x674FCA`) erases the hero's RiderLink row. The walk lists the hero as a doomed rider, and the delete gate
+        /// (`0x471D40`, `0x674BBC`) refuses him, so he keeps his name, his row and his place: he is on foot. Without the gate in
+        /// `destroy_entity`'s child loop his row goes with the vehicle. The reloaded vehicle does not seat him.
+        #[test]
+        fn the_hero_in_a_layer_vehicle_stays_on_foot_when_the_vehicle_is_unloaded() {
+            let (guids, mut sw, layer, _, links, players) = vz_world_handles(0x50B3_FC92);
+            let vehicle = 0x0012_2502u32;
+            let first = links.borrow().attached_under(vehicle).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
+            let (seat, rider) = (first + 2, first + 3);
+            assert_eq!(sw.rider_links().attached_under(seat), vec![rider], "the seat is taken by its default rider");
+            let pos = [2349.77, -33.96, 1492.03];
+            let hero = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(hero);
+            assert!(sw.immediate_seat(hero, seat).unwrap_or_else(|e| panic!("{e}")), "the hero, with a Players row, takes the seat");
+            assert_eq!(sw.seat_of_rider(hero), Some(seat), "he sits in it");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, layer, false), "the unload is accepted");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().scene(vehicle).is_none(), "the vehicle goes with its layer");
+            assert_eq!(sw.seat_of_rider(hero), None, "his seat row is erased by the seat walk");
+            assert!(guids.borrow().scene(hero).is_some(), "the hero keeps his row: the delete gate refuses him");
+            assert!(players.borrow().roster.by_character(u64::from(hero)).is_some(), "he is still the player's character");
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true), "the layer loads again");
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(sw.seat_of_rider(hero), None, "the rebuilt vehicle does not seat him");
         }
 
         /// Round 6 (F2, second half): a placed key through the delete queue's consumer (`consume_deletes`, `0x4F2BB0`). The
@@ -13155,7 +13405,7 @@ mod terrain_texture_tests {
             sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
             assert_eq!(sw.boundary_region(0x0013_69F4).unwrap_or_else(|e| panic!("{e}")), None, "no layer, no record");
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x3904_6850, false);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let (shape, row) = sw.boundary_region(0x0013_69F4).unwrap_or_else(|e| panic!("{e}")).expect("BoundaryIntro's LineRegion");
             assert_eq!(row, None, "no BoundaryData row");
             assert_eq!((shape.kind, shape.placed), (2, true));
@@ -13228,7 +13478,7 @@ mod terrain_texture_tests {
             sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
 
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, pandemic_hash_m2("vz_state_staging_oildepot"), false);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.catalog.get(OWNER).is_some(), "the layer places 0x{OWNER:08X}");
             assert_eq!(sw.line_records.get(&OWNER), Some(&LINE), "its LineRegion");
             assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (128, 0, 0), "a layer load adds no region");
@@ -13408,7 +13658,7 @@ mod seat_taken_tests {
             let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001)));
             sw.attach_players(players.clone());
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x50B3_FC92, true);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let placed = 0x0012_2502u32;
             let first = links.borrow().attached_under(placed).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
             let (seat, rider) = (first + 2, first + 3);
@@ -13457,7 +13707,7 @@ mod seat_taken_tests {
             let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001)));
             sw.attach_players(players.clone());
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x50B3_FC92, true);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let placed = 0x0012_2502u32;
             let first = links.borrow().attached_under(placed).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
             let (seat, rider) = (first + 2, first + 3);
