@@ -462,6 +462,11 @@ impl HeliHavok {
     pub fn records(&self) -> &HeliRecords {
         &self.records
     }
+
+    /// The entity the owner's tick writes, and the first body's place and turn in that entity's frame.
+    pub(super) fn frame(&self) -> (Entity, Vec3, Quat) {
+        (self.entity, self.offset, self.turn)
+    }
 }
 
 /// The world's step's arm for a helicopter action: applyAction `0x453760` on link 0's body with the frame taken
