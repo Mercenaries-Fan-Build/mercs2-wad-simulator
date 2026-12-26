@@ -1,0 +1,55 @@
+# FUN_005CD1F0 (pc-v10, the body of Object.SetTransformToObject) with NO argument: L->top = L->base (count 0), so the exe
+# takes its first branch (`(top - base) >> 3 < 1`): checkstack, push nil, return 1, with no call. The same stubs and stack
+# layout as `005cd1f0.yaml` (read its header); here the stack is empty, so the case has no slot values.
+function: 0x005cd1f0
+name: fn_005cd1f0_n0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: name_lookup, convention: stdcall, args: [{name: hash}, {name: index, reg: eax}, {name: table, reg: esi}], returns: -1, at: 0x00648d80}
+  - {name: hardpoint, convention: cdecl, args: [{name: hash}, {name: target, reg: eax}, {name: out, reg: edi}], returns: 1, at: 0x006886a0}
+  - {name: get_transform, convention: cdecl, args: [{name: target, reg: edi}, {name: out, reg: esi}], returns: 1, at: 0x00665af0}
+  - {name: set_transform, convention: cdecl, args: [{name: object}, {name: transform, reg: edi}], returns: 0, at: 0x006658b0}
+  - {name: matrix_to_transform, convention: stdcall, args: [{name: out, bytes: 16}, {name: source, reg: esi}], returns: 0, at: 0x008231d0}
+args:
+  - {name: tstr1, kind: heap, size: 0x20}
+  - {name: tstr2, kind: heap, size: 0x20}
+  - {name: tstr3, kind: heap, size: 0x20}
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 0x10, kind: ptr, to: gs}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0, edges: none}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 0, edges: none}
+  - name: hb
+    kind: heap
+    size: 0x10
+  - name: gs
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: strt_hash, offset: 0, kind: ptr, to: hb}
+      - {name: strt_nuse, offset: 4, kind: int, default: 0, edges: none}
+      - {name: strt_size, offset: 8, kind: int, default: 4, edges: none}
+      - {name: frealloc, offset: 0xC, kind: int, default: 0x0084AC20, edges: none}
+      - {name: white, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: thr, offset: 0x40, kind: int, default: 0x100000, edges: none}
+      - {name: used, offset: 0x44, kind: int, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
