@@ -4265,6 +4265,7 @@ impl Mercs2Game {
             let links = host.physical_links();
             let sw = stream.borrow();
             let delete_queue = host.delete_queue();
+            let fades = host.fade_list();
             let rng = host.game_rng();
             self.ambient.reactor.client = host.net().borrow().mode == mercs2_engine::script_host::NetMode::Client;
             let (havok, game) = (&self.runtime.havok, &self.runtime.havok_game);
@@ -4293,6 +4294,7 @@ impl Mercs2Game {
                 damage_handle,
                 damage,
                 delete_queue: &delete_queue,
+                fades: &fades,
                 reports: &self.population_reports,
                 orders: Vec::new(),
             };
