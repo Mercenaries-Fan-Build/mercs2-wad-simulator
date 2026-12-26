@@ -2483,6 +2483,48 @@ pub(crate) fn join_bound(guids: &mercs2_core::GuidMap, world: &mut mercs2_core::
     Ok(bound)
 }
 
+/// The hero's visual as `mercs2_game`'s setup builds it (`world.rs`): his model, his animation state and his skin palette.
+/// The game keeps it, so his switch-on puts it back ([`join_hero_visual`]).
+#[derive(Clone, Debug)]
+pub struct HeroVisual {
+    pub model: u32,
+    pub anim: mercs2_core::AnimState,
+    pub mats: Vec<[[f32; 4]; 4]>,
+}
+
+/// The place an activation of `key` in `ops` gives him: the `ActivateHuman` position and rotation, the last one when the
+/// drain takes several. `None` when the ops activate no `key`.
+pub fn activation_place(ops: &[HavokOp], key: u32) -> Option<mercs2_core::Transform> {
+    ops.iter().rev().find_map(|op| match op {
+        HavokOp::ActivateHuman { guid, position, rotation, .. } if *guid == key => {
+            Some(mercs2_core::Transform { translation: *position, rotation: *rotation, ..mercs2_core::Transform::IDENTITY })
+        }
+        _ => None,
+    })
+}
+
+/// Puts the hero's visual `visual` on `key`'s entity at `place`: on the entity `key` is bound to (the record entity his
+/// activation made), else on a new one. `Health` comes from the row `health` when the entity has none. The hero's setup and
+/// his switch-on both build it here. The switch-off ([`release_human`]) takes the visual's components, since they are not
+/// records, and the activation brings back only the actor and the controller.
+pub fn join_hero_visual(
+    world: &mut mercs2_core::World,
+    guids: &mercs2_core::GuidMap,
+    key: u32,
+    place: mercs2_core::Transform,
+    visual: &HeroVisual,
+    health: Option<f32>,
+) -> Result<mercs2_core::Entity, String> {
+    let built = world.spawn((place, mercs2_core::ModelRef { model: visual.model }, visual.anim, mercs2_core::SkinPalette { mats: visual.mats.clone() }));
+    let e = join_bound(guids, world, key, built)?;
+    if world.get::<&mercs2_core::Health>(e).is_err() {
+        if let Some(h) = health {
+            world.insert_one(e, mercs2_core::Health::new(h)).map_err(|err| format!("0x{key:08X}: its health: {err}"))?;
+        }
+    }
+    Ok(e)
+}
+
 /// `key`'s visual entity `built` joined onto its bound entity ([`join_bound`]), which then carries the
 /// `Equipment` row `object` answers ([`crate::worldutil::PlacedObject::equipment`], own row else the
 /// template's): an entity a layer placed answers it from its first visual on and keeps it past the visual
