@@ -5219,18 +5219,23 @@ impl Mercs2Game {
         // A SetTransform also moves fixed bodies (`0x41DE30`), which no entity follows: the copy goes where the
         // entity was put.
         for unit in self.runtime.havok_game.placed_fixed_units(&self.runtime.havok, &placed) {
-            let sw = self.stream.as_ref().unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} has a body in the Havok world and there is no streamer"));
-            let e = sw.borrow().entity_of_unit(unit).unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} was placed by a SetTransform and has no entity"));
-            let (translation, rotation) = {
-                let w = ctx.world.borrow();
-                let t = w.get::<&Transform>(e).unwrap_or_else(|_| panic!("[havok] the entity of unit 0x{unit:X} has no Transform"));
-                (t.translation, t.rotation)
+            let placed = self.stream.as_ref().and_then(|sw| {
+                let e = sw.borrow().entity_of_unit(unit)?;
+                let (translation, rotation) = ctx.world.borrow().get::<&Transform>(e).ok().map(|t| (t.translation, t.rotation))?;
+                Some((sw, u32::try_from(unit).ok()?, translation, rotation))
+            });
+            let Some((sw, key, translation, rotation)) = placed else {
+                eprintln!("[havok] unit 0x{unit:X} was placed by a SetTransform and has no streamed entity with a Transform: its geometry copy stays");
+                continue;
             };
-            let key = u32::try_from(unit).unwrap_or_else(|_| panic!("[havok] unit 0x{unit:X} has an entity and no entity key"));
-            if let Some(tris) = sw.borrow_mut().moved_collision(key, translation, rotation).unwrap_or_else(|e| panic!("[havok] {e}")) {
-                self.moved_units.0 += 1;
-                self.moved_units.1 += tris.len();
-                self.runtime.gameplay.physics_mut().insert_unit(unit, &tris);
+            match sw.borrow_mut().moved_collision(key, translation, rotation) {
+                Ok(Some(tris)) => {
+                    self.moved_units.0 += 1;
+                    self.moved_units.1 += tris.len();
+                    self.runtime.gameplay.physics_mut().insert_unit(unit, &tris);
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("[havok] unit 0x{unit:X} was placed by a SetTransform: its geometry copy stays: {e}"),
             }
         }
         // The vehicles the tick moved take their SceneObject rows with them. Their SetTransforms go to the
