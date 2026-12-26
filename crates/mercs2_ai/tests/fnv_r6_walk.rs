@@ -81,6 +81,9 @@ impl Bystander for World {
     fn delete(&mut self, _guid: u32) {
         unreachable!()
     }
+    fn run_out(&mut self, _guid: u32) {
+        unreachable!()
+    }
     fn command(&mut self, _guid: u32, _command: Command) {
         unreachable!("the walker takes the orders itself")
     }
@@ -169,6 +172,9 @@ impl Tree for Walker {
         unreachable!()
     }
     fn delete(&mut self, _guid: u32) {
+        unreachable!()
+    }
+    fn run_out(&mut self, _guid: u32) {
         unreachable!()
     }
     fn flee_within(&mut self, _at: [f32; 3], _radius: f32, _force: bool) {
