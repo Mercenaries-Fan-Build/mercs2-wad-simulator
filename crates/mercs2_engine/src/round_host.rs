@@ -451,8 +451,8 @@ impl RoundHost for EngineRoundHost<'_> {
         Ok(())
     }
     /// `FUN_004F6AB0` on a streamed key ([`StreamingWorld::delete_deactivate`]).
-    fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String> {
-        Ok(self.stream(guid, "the deactivation FUN_004F6AB0")?.delete_deactivate(guid))
+    fn deactivate(&mut self, world: &mut mercs2_core::World, guid: u32) -> Result<Vec<i16>, String> {
+        self.stream(guid, "the deactivation FUN_004F6AB0")?.delete_deactivate(world, guid)
     }
     /// `FUN_006656D0`: a negative id returns at once (`0x006656E0`); any other clears its bit in `guid`'s `Flags` row
     /// `0x00DF6D08` ([`GuidMap::signature_remove`]).
