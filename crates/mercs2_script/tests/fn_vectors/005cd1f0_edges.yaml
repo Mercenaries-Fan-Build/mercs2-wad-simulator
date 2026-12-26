@@ -1,0 +1,74 @@
+# FUN_005CD1F0 (pc-v10, the body of Object.SetTransformToObject): the same spec as `005cd1f0.yaml` (read its header for the
+# convention, the stubs, the stack layout and the string buffers), with the same stub answers (hardpoint 1, GetTransform 1).
+# These rows are the edges of the argument readers, each chosen to tell an exe reading from a port reading apart:
+#   0x59FB00 (name): the name's index advances only when its hash is nonzero (`setne` of the hash): an empty name
+#     (hash 0) does not advance it, so the next index is read as the target.
+#   0x59FF50 (object): a light userdata is a guid whatever its value, so guid 0 reads as an object.
+# Numbers as names are not in this spec: 0x59F990 formats a number through the C runtime (MSVCR80 sprintf), which the
+# harness does not model; the run stops there (`left` at 0x7043775D, see the evidence file B_run_number_left_sprintf.err).
+# Row comments say what each reaches. Light tag 2; string tag 4 (buffers as in `005cd1f0.yaml`).
+function: 0x005cd1f0
+name: fn_005cd1f0_edges
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: name_lookup, convention: stdcall, args: [{name: hash}, {name: index, reg: eax}, {name: table, reg: esi}], returns: -1, at: 0x00648d80}
+  - {name: hardpoint, convention: cdecl, args: [{name: hash}, {name: target, reg: eax}, {name: out, reg: edi}], returns: 1, at: 0x006886a0}
+  - {name: get_transform, convention: cdecl, args: [{name: target, reg: edi}, {name: out, reg: esi}], returns: 1, at: 0x00665af0}
+  - {name: set_transform, convention: cdecl, args: [{name: object}, {name: transform, reg: edi}], returns: 0, at: 0x006658b0}
+  - {name: matrix_to_transform, convention: stdcall, args: [{name: out, bytes: 16}, {name: source, reg: esi}], returns: 0, at: 0x008231d0}
+args:
+  - {name: tstr1, kind: heap, size: 0x20}
+  - {name: tstr2, kind: heap, size: 0x20}
+  - {name: tstr3, kind: heap, size: 0x20}
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x20}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 0x10, kind: ptr, to: gs}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0, edges: none}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 0, edges: none}
+      - {name: v1, offset: 8, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 12, kind: int, default: 0, edges: none}
+      - {name: v2, offset: 16, kind: int, default: 0, edges: none}
+      - {name: t2, offset: 20, kind: int, default: 0, edges: none}
+      - {name: v3, offset: 24, kind: int, default: 0, edges: none}
+      - {name: t3, offset: 28, kind: int, default: 0, edges: none}
+  - name: hb
+    kind: heap
+    size: 0x10
+  - name: gs
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: strt_hash, offset: 0, kind: ptr, to: hb}
+      - {name: strt_nuse, offset: 4, kind: int, default: 0, edges: none}
+      - {name: strt_size, offset: 8, kind: int, default: 4, edges: none}
+      - {name: frealloc, offset: 0xC, kind: int, default: 0x0084AC20, edges: none}
+      - {name: white, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: thr, offset: 0x40, kind: int, default: 0x100000, edges: none}
+      - {name: used, offset: 0x44, kind: int, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  # (g, "", g2): the empty name does not advance the index, so g2 is never read: target 0, GetTransform(0)
+  - {tstr3: "0000000000000000000000000000000000000000000000000000000000000000", stk: {v0: 0x1000AAA1, t0: 2, v1: 0x0E000340, t1: 4, v2: 0x1000AAA2, t2: 2}}
+  # (g, "", g2, "hp"): the same, and "hp" at index 4 is never read either
+  - {tstr2: "0000000000000000000000000000000068700000000000000000000000000000", tstr3: "0000000000000000000000000000000000000000000000000000000000000000", stk: {v0: 0x1000AAA1, t0: 2, v1: 0x0E000340, t1: 4, v2: 0x1000AAA2, t2: 2, v3: 0x0E000220, t3: 4}}
+  # (light 0, g2): guid 0 is an object (0x59FF50 copies the value whatever it is); g2 is the target
+  - {stk: {v0: 0, t0: 2, v1: 0x1000AAA2, t1: 2}}
+  # (g, light 0, "hp"): guid 0 is the target; "hp" is the hardpoint
+  - {tstr2: "0000000000000000000000000000000068700000000000000000000000000000", stk: {v0: 0x1000AAA1, t0: 2, v1: 0, t1: 2, v2: 0x0E000220, t2: 4}}
