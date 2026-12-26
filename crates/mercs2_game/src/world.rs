@@ -5193,19 +5193,23 @@ impl Mercs2Game {
         // and the triangle copy the hero, the camera, wheel rays and bullets collide with is placed
         // again where the unit is now (the port's bookkeeping beside the Havok world, not a rule of
         // the executable): the unit's triangles are replaced under its key, O(the unit's triangles).
+        // The write-back is the owner's own (`0x432CD0`): the physics listener skips it (`0x434EAF`), so a unit is
+        // not pushed back into its own body by the row's 16-bit rotation.
+        let placed = self.runtime.havok_game.take_placed_units();
         for (unit, translation, rotation) in self.runtime.havok_game.unit_transforms(&self.runtime.havok) {
             let sw = self.stream.as_ref().unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} has a body in the Havok world and there is no streamer"));
             let e = sw.borrow().entity_of_unit(unit).unwrap_or_else(|| panic!("[havok] unit 0x{unit:X} has a moving body in the Havok world and no entity"));
             {
                 let w = ctx.world.borrow_mut();
                 let mut t = w.get::<&mut Transform>(e).unwrap_or_else(|_| panic!("[havok] the entity of unit 0x{unit:X} has no Transform"));
-                if (t.translation, t.rotation) == (translation, rotation) {
+                // A unit a SetTransform placed may already read where its body is; its triangles still have to follow.
+                if (t.translation, t.rotation) == (translation, rotation) && !placed.contains(&unit) {
                     continue;
                 }
                 (t.translation, t.rotation) = (translation, rotation);
             }
             let key = u32::try_from(unit).unwrap_or_else(|_| panic!("[havok] unit 0x{unit:X} has an entity and no entity key"));
-            self.guids.borrow_mut().set_transform(key, translation.to_array(), rotation.to_array());
+            self.guids.borrow_mut().commit_actor_transform(key, translation.to_array(), rotation.to_array());
             if let Some(tris) = sw.borrow_mut().moved_collision(key, translation, rotation).unwrap_or_else(|e| panic!("[havok] {e}")) {
                 self.moved_units.0 += 1;
                 self.moved_units.1 += tris.len();
