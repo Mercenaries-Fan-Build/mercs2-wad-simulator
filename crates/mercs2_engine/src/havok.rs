@@ -6483,7 +6483,7 @@ impl HavokGame {
         self.links.classes.borrow_mut().rebuilding = None;
         // A unit that was in stays in, also when the swap put nothing back or failed: its holder still takes it out.
         if had && !self.cars.contains_key(&guid) {
-            let kept = self.units.entry(unit).or_insert(Unit { bodies: Vec::new(), follows: None, terrain: false, group: None });
+            let kept = self.units.entry(unit).or_insert(Unit { bodies: Vec::new(), follows: None, place: (Vec3::ZERO, Quat::IDENTITY), terrain: false, group: None });
             if let (true, Some(owner)) = (kept.bodies.is_empty(), owner) {
                 self.bare_units.insert(unit, owner);
             }
@@ -6762,12 +6762,9 @@ impl HavokGame {
     /// the owner's SetTransform slot `+0x84` is `0x430540`, which does not reach it.
     pub fn transform_unit(&mut self, world: &mut HavokWorld, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
         let Some(u) = self.units.get(&u64::from(key)) else { return false };
-        let (bodies, (offset, turn), terrain) = (u.bodies.clone(), u.place, u.terrain);
+        let (bodies, (offset, turn)) = (u.bodies.clone(), u.place);
         if self.place_owner_bodies(world, &bodies, offset, turn, pos, quat) {
             self.placed_units.insert(u64::from(key));
-            if terrain {
-                self.unported_once("0x00441EB0: SetTransform moved a terrain unit: its entries of the cell table 0x00E793A0 stay where the build stored them, so the ground query does not find it at its new place".to_string());
-            }
         }
         true
     }
