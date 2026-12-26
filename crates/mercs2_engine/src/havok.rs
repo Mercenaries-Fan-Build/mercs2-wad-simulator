@@ -14182,7 +14182,7 @@ mod retail {
             hb.audio().borrow_mut().set_listener(0, crate::audio::Listener::from_record(start.into(), [0.0, 0.0, 0.0, 1.0], start.into(), 0.0));
             hb.audio().borrow_mut().set_rng_seed(1);
         }
-        stream.borrow_mut().step_headless(start, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        stream.borrow_mut().step_headless(start).unwrap_or_else(|e| panic!("{e}"));
         let hero = u32::try_from(host.borrow().hero_key()).expect("a 32-bit key");
         let someone = 0x4001_2345u32;
         for character in [hero, someone] {
@@ -16278,7 +16278,7 @@ mod retail {
         let sw = Rc::new(RefCell::new(data.into_streaming_world(guids.clone(), Some(world.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new()).1));
         host.borrow_mut().attach_stream(sw.clone());
         let at = [100.0f32, 0.0, 100.0];
-        sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
         let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
         sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
         sh.lua().globals().set("uTemplate", Guid(u64::from(TEMPLATE))).unwrap_or_else(|e| panic!("{e}"));
