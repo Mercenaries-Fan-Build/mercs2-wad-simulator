@@ -1809,7 +1809,7 @@ pub(crate) mod tests {
         fn delete_queue(&mut self) -> &mut DeleteQueue {
             panic!("{NO_ROUND_CALL}")
         }
-        fn deactivate(&mut self, _: u32) -> Result<Vec<i16>, String> {
+        fn deactivate(&mut self, _: &mut World, _: u32) -> Result<Vec<i16>, String> {
             panic!("{NO_ROUND_CALL}")
         }
         fn row_removed(&mut self, _: u32, _: i16) -> Result<(), String> {
