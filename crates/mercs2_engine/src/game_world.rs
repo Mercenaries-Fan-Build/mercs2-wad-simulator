@@ -13566,7 +13566,7 @@ mod terrain_texture_tests {
             assert_eq!(sw.seat_of_rider(hero), None, "the rebuilt vehicle does not seat him");
         }
 
-        /// Control for the fourth check: a vehicle no player's character sits in (its seat's default rider is not a player) goes
+        /// Control for the layer-unload rule: a vehicle no player's character sits in (its seat's default rider is not a player) goes
         /// with its layer on unload, as the exe's rule has it.
         #[test]
         fn an_unoccupied_vehicle_goes_with_its_layer_when_the_layer_unloads() {
