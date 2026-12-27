@@ -5148,16 +5148,30 @@ impl EngineHost for GameScriptHost {
         let e = self.health.entry(guid).or_insert((DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH));
         e.0 = 0.0;
     }
-    /// `Object.Revive` (`0x005CE170`): the RuntimeHealth row's `cur` becomes `max * fraction` clamped to `0..=max`, where
-    /// `fraction` is the second Lua argument as a float (the binding passes 1.0 when it is not a number: `DAT_00B9B664` =
-    /// 1.0f). A key with a SceneObject row loses its dead latch (`+0x1A` bit 0, `and 0xFE`); a key without a RuntimeHealth
-    /// row gets none made. Not ported, logged once: `FUN_004CF150` (called first: its `FUN_005E0580` removal and two
-    /// SecuROM thunks), `FUN_00423D10` (the ModelName row's call) and the flag branch's `thunk_FUN_024EC770`.
+    /// `FUN_004CF150` (`0x004CF150`), called by `Vehicle.RestoreHealth` (`0x005E99A0`) and first by `Object.Revive`: a live
+    /// RuntimeHealth row gets `cur` = `max` (`0x004CF16D`–`0x004CF16F`, `FLD [EAX]` / `FSTP [EAX+4]`); a key without one gets
+    /// none made. It reads and clears no SceneObject dead latch. Not ported, logged once: `FUN_005E0580` on `0x017BFBF8`
+    /// (called first), `0x004D5AB0` (a SecuROM thunk, run when the row at `0x017BEFC8` has a nonzero first word, `0x004CF182`–
+    /// `0x004CF18A`) and `0x004D4630` (a SecuROM thunk, run when the bucket test on the table at `0x00DF9310` passes,
+    /// `0x004CF19A`–`0x004CF1CF`). Their effects are not read.
+    fn restore_runtime_health(&mut self, guid: u64) {
+        static UNPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !UNPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x005E0580 (on 0x017BFBF8, called first by 0x004CF150), 0x004D5AB0 (on 0x017BEFC8) and 0x004D4630 (on 0x00DF9310) are not ported; their effects are not read");
+        }
+        self.with_health(guid, |h| h.cur = h.max);
+    }
+    /// `Object.Revive` (`0x005CE170`): `FUN_004CF150` runs first ([`Self::restore_runtime_health`]); then the RuntimeHealth
+    /// row's `cur` becomes `max * fraction` clamped to `0..=max`, where `fraction` is the second Lua argument as a float (the
+    /// binding passes 1.0 when it is not a number: `DAT_00B9B664` = 1.0f). A key with a SceneObject row loses its dead latch
+    /// (`+0x1A` bit 0, `and 0xFE`); a key without a RuntimeHealth row gets none made. Not ported, logged once: `FUN_00423D10`
+    /// (called when the bucket test on the table at `0x00DF99D8` passes) and the flag branch's `thunk_FUN_024EC770`.
     fn object_revive(&mut self, guid: u64, fraction: f32) {
         static UNPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !UNPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] 0x004CF150 (called by Object.Revive 0x005CE170): its FUN_005E0580 removal and two thunks, FUN_00423D10 and thunk_FUN_024EC770 are not ported");
+            println!("[unported] 0x00423D10 (called by Object.Revive 0x005CE170 when the bucket test on 0x00DF99D8 passes) and thunk_FUN_024EC770 (when the flags at 0x00DFBD75 and 0x00DFBD78 are set) are not ported");
         }
+        self.restore_runtime_health(guid);
         self.with_health(guid, |h| h.cur = clamped_cur(h.max * fraction, h.max));
         if let Ok(key) = u32::try_from(self.resolve_guid(guid)) {
             self.guids.borrow_mut().set_dead_latch(key, false);
