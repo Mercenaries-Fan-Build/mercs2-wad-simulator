@@ -161,6 +161,17 @@ pub struct VoStart {
 /// [`corpus::skip_notice`].
 pub mod corpus;
 
+/// The arguments of `0x5BD450` after the guid and the name, an absent one already at the exe's value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HumanEmoteArgs {
+    pub raw: bool,
+    pub full_body: bool,
+    pub looping: bool,
+    pub keep_blend: bool,
+    pub blend: f32,
+    pub driven: bool,
+}
+
 /// The engine services the script bindings call. The engine (`mercs2_engine`) implements this; the
 /// script host only ever talks to the engine through it. [`AiPriority`] goes with `ai_goal`. Every method here corresponds to an original
 /// engine C-binding (or a small cluster of them) that Mercenaries Lua invokes.
@@ -1590,6 +1601,11 @@ pub trait EngineHost {
     /// `Human.DoAction(guid, action)` — trigger a one-shot humanoid action (Cower/Stand/…).
     fn human_do_action(&mut self, guid: u64, action: &str) {
         let _ = (guid, action);
+    }
+    /// `Human.Emote` (`args.raw` false) / `Human.PlayRawAnimation` (`0x5BD450`). True when the request was posted.
+    fn human_emote(&mut self, guid: u64, name: &str, args: HumanEmoteArgs) -> bool {
+        let _ = (guid, name, args);
+        false
     }
     /// `Human.IsSwimming(guid)`.
     fn human_is_swimming(&self, guid: u64) -> bool {
