@@ -5034,24 +5034,26 @@ impl EngineHost for GameScriptHost {
     /// `Object.GetHealth`: RuntimeHealth's `cur`; for a key without one (asleep), its `Health` record (own else template),
     /// 0 when that is at or below `[0xB97EEC]` = 0.01 (`0x5CBE7D`) or when the SceneObject row's dead latch is set
     /// (`0x5CBEAE`).
-    fn object_health(&self, guid: u64) -> f32 {
+    /// Nil (`None`) for a key with neither a RuntimeHealth, a `Health` record nor a shadow entry: the exe pushes nil there
+    /// (`FUN_004B2A50`), where the port answered 100 before.
+    fn object_health(&self, guid: u64) -> Option<f32> {
         if let Some(h) = self.health_of(guid) {
-            return h.cur;
+            return Some(h.cur);
         }
         if let Some(&(c, _)) = self.health.get(&guid) {
-            return c;
+            return Some(c);
         }
         if let (Ok(key), Some(stream)) = (u32::try_from(self.resolve_guid(guid)), self.stream.as_ref()) {
             let stream = stream.borrow();
             let record = stream.health_record(key);
             if record.is_some_and(|hp| hp <= crate::game_world::DEAD_BELOW) || stream.dead_latch(key) == Some(true) {
-                return 0.0;
+                return Some(0.0);
             }
             if let Some(hp) = record {
-                return hp;
+                return Some(hp);
             }
         }
-        DEFAULT_MAX_HEALTH
+        None
     }
     /// `Object.GetNodeHealth` (`0x5CC120`): the `cur` (`u16` at `+6`, `0x5CC1FF`) of `node` in the object's RuntimeNodeHealth
     /// row ([`Self::node_health_row`]: the one it holds, else one made from the declared `NodeHealth` rows; none for an
@@ -5096,18 +5098,18 @@ impl EngineHost for GameScriptHost {
         });
     }
     /// `Object.GetMaxHealth` (`0x005CC030`): the RuntimeHealth row's `max`; for a key without one, its `Health` record
-    /// (`FUN_006654B0`, own else template, [`crate::game_world::StreamingWorld::health_record`]). A key with neither still
-    /// answers [`DEFAULT_MAX_HEALTH`], where the exe answers nil (`FUN_004B2A50`): kept as it was, open.
-    fn object_max_health(&self, guid: u64) -> f32 {
+    /// (`FUN_006654B0`, own else template, [`crate::game_world::StreamingWorld::health_record`]); nil (`None`, `FUN_004B2A50`)
+    /// for a key with neither.
+    fn object_max_health(&self, guid: u64) -> Option<f32> {
         if let Some(h) = self.health_of(guid) {
-            return h.max;
+            return Some(h.max);
         }
         if let (Ok(key), Some(stream)) = (u32::try_from(self.resolve_guid(guid)), self.stream.as_ref()) {
             if let Some(hp) = stream.borrow().health_record(key) {
-                return hp;
+                return Some(hp);
             }
         }
-        DEFAULT_MAX_HEALTH
+        None
     }
     /// `0x5CD8C0`: a key with RuntimeHealth is alive when its `cur` is above `[0xB97EEC]` = 0.01 (`0x5CD941`); one without,
     /// asleep, by its SceneObject row: a `Health` record (own else template) at or below 0.01 answers nil (`0x5CD989`),
@@ -8505,9 +8507,9 @@ mod tests {
         // answers nil and leaves the health alone; with the three good reads the exe damages a node, not the object.
         let bad: Option<bool> = sh.eval("return ObjectState.SendDamage(__guid(0x800), 40, 1)").unwrap();
         assert_eq!(bad, None);
-        assert_eq!(host.borrow().object_health(0x800), 100.0);
+        assert_eq!(host.borrow().object_health(0x800), None, "a key with no health answers nil and gets none made");
         sh.exec("ObjectState.SendDamage(__guid(0x800), String.GetHash('Slice00'), 100)", "@sd").unwrap();
-        assert_eq!(host.borrow().object_health(0x800), 100.0);
+        assert_eq!(host.borrow().object_health(0x800), None, "the damage makes no health for a key with none");
     }
 
     /// `Pg` regions/alarms + `Airstrike` designators/ordnance drive real host state through Lua.
@@ -8678,7 +8680,7 @@ mod tests {
         host.borrow_mut().attach_world(world.clone());
         let e = world.borrow_mut().spawn((Transform::IDENTITY, mercs2_core::Health::new(5000.0)));
         host.borrow().bind_entity(0x10, e);
-        let before = host.borrow().object_health(0x10);
+        let before = host.borrow().object_health(0x10).expect("the bound entity has its Health");
         let out = sh
             .eval::<(bool, bool)>(
                 r#"
@@ -8693,9 +8695,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(out, (true, false), "a good SendDamage answers nothing (zero results, not nil); a node without health is not damaged");
-        assert_eq!(host.borrow().object_health(0x10).to_bits(), before.to_bits(), "the object's whole health is untouched");
+        assert_eq!(host.borrow().object_health(0x10).map(f32::to_bits), Some(before.to_bits()), "the object's whole health is untouched");
         assert_eq!(sh.eval::<Option<bool>>(r#"return ObjectState.SendDamage(__guid(0x10), 1, 5000)"#).unwrap(), None, "an old (guid, amount) call is a bad read: nil");
-        assert_eq!(host.borrow().object_health(0x10).to_bits(), before.to_bits());
+        assert_eq!(host.borrow().object_health(0x10).map(f32::to_bits), Some(before.to_bits()));
     }
 
     /// ObjectState emitters/state, Face expression, and Report lifecycle drive real host state.
@@ -9946,10 +9948,10 @@ mod tests {
         let g = host.borrow_mut().mint_runtime_key();
         host.borrow().bind_entity(g, e);
 
-        assert_eq!(host.borrow().object_health(g), 100.0);
+        assert_eq!(host.borrow().object_health(g), Some(100.0));
         // Lua damage writes the SAME component the combat system reads.
         assert!(!host.borrow_mut().object_send_damage(g, 30.0));
-        assert_eq!(host.borrow().object_health(g), 70.0);
+        assert_eq!(host.borrow().object_health(g), Some(70.0));
         assert_eq!(world.borrow().get::<&mercs2_core::Health>(e).unwrap().cur, 70.0, "combat sees the Lua damage");
         // Kill via Lua → the record goes to the kill queue (`0x005CDEC0`); the health is the kill handler's to write.
         host.borrow_mut().object_kill(g);
