@@ -5171,6 +5171,9 @@ impl EngineHost for GameScriptHost {
         if !UNPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             println!("[unported] 0x00423D10 (called by Object.Revive 0x005CE170 when the bucket test on 0x00DF99D8 passes) and thunk_FUN_024EC770 (when the flags at 0x00DFBD75 and 0x00DFBD78 are set) are not ported");
         }
+        // The shadow a Kill left for a key with no entity goes: the exe's reads after a revive are the Health row's
+        // (`0x005CBDB0`), so a key with no row answers nil, not the shadow's 0.
+        self.health.remove(&guid);
         self.restore_runtime_health(guid);
         self.with_health(guid, |h| h.cur = clamped_cur(h.max * fraction, h.max));
         if let Ok(key) = u32::try_from(self.resolve_guid(guid)) {
