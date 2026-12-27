@@ -457,10 +457,11 @@ pub trait EngineHost {
     }
 
     // ===== Object: health / life / labels (the highest-traffic `Object` cfuncs). =====
-    /// `Object.GetHealth`.
-    fn object_health(&self, guid: u64) -> f32 {
+    /// `Object.GetHealth` (`0x005CBDB0`): the RuntimeHealth `cur`, else the `Health` record, 0 when the record or the
+    /// SceneObject latch says dead, and `None` (nil) for a key with neither (the exe pushes nil, `FUN_004B2A50`).
+    fn object_health(&self, guid: u64) -> Option<f32> {
         let _ = guid;
-        0.0
+        None
     }
     /// `Object.GetNodeHealth` (`0x5CC120`): the current health (`u16` at `+6` of the node's 12-byte record, as a float) of
     /// `node` (a hash) in `guid`'s RuntimeNodeHealth row (`0x5857E0` on `0x17BEFC8`, then the node lookup `0x435140`).
@@ -534,10 +535,11 @@ pub trait EngineHost {
     fn object_set_health(&mut self, guid: u64, hp: f32) {
         let _ = (guid, hp);
     }
-    /// `Object.GetMaxHealth`.
-    fn object_max_health(&self, guid: u64) -> f32 {
+    /// `Object.GetMaxHealth` (`0x005CC030`): the RuntimeHealth `max`, else the `Health` record's `+0`, and `None` (nil,
+    /// `FUN_004B2A50`) for a key with neither.
+    fn object_max_health(&self, guid: u64) -> Option<f32> {
         let _ = guid;
-        0.0
+        None
     }
     /// `Object.IsAlive`.
     fn object_is_alive(&self, guid: u64) -> bool {
