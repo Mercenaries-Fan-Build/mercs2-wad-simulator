@@ -232,7 +232,8 @@ pub struct GameScriptHost {
     loadout_fire_reported: RefCell<std::collections::BTreeSet<u32>>,
     /// Objects currently on fire (`Graphics.FuelTrail.Ignite`/`Extinguish`).
     burning: std::collections::HashSet<u64>,
-    /// Per-object health `(current, max)` (`Object.*Health`, `SendDamage`, `Kill`/`Revive`).
+    /// Per-object health `(current, max)` for a key with no live entity: written only by `Object.Kill` (no RuntimeHealth
+    /// row is made for it). `SetHealth`, `Revive` and the damage call write a live entity's `Health` alone.
     health: HashMap<u64, (f32, f32)>,
     /// `Junk.CreateRegion` trigger regions: handle → `(center, radius)`; `region_names` maps name→handle.
     regions: HashMap<u64, ([f32; 3], f32)>,
@@ -441,6 +442,16 @@ impl Default for CameraFxState {
 
 /// Default object health when an object is first touched by a health op (no per-object stats DB yet).
 const DEFAULT_MAX_HEALTH: f32 = 100.0;
+
+/// The `cur` a write of `v` leaves in a RuntimeHealth row of `max` (`Object.SetHealth` `0x005CBEE0`, `Object.Revive`
+/// `0x005CE170`): `v` clamped to `0..=max`, with the exe's order of tests (`0 <= v`, else 0; `max < v`, then `max`).
+fn clamped_cur(v: f32, max: f32) -> f32 {
+    if 0.0 <= v {
+        if max < v { max } else { v }
+    } else {
+        0.0
+    }
+}
 
 /// Designator charges granted by `Airstrike.EquipDesignator`/`RefillDesignator`.
 const DESIGNATOR_CHARGES: i32 = 3;
@@ -1668,16 +1679,15 @@ impl GameScriptHost {
         world.get::<&mercs2_core::Health>(e).ok().map(|h| *h)
     }
 
-    /// Read-or-init (`max = default_max`) and mutate `guid`'s live `Health`, writing it back. Returns
-    /// whether it was applied (false if no live entity → the caller keeps the shadow fallback).
-    fn with_health(&self, guid: u64, default_max: f32, f: impl FnOnce(&mut mercs2_core::Health)) -> bool {
+    /// Mutate `guid`'s live `Health` (the component the combat system reads and writes), writing it back. Returns whether
+    /// it was applied: false when the key has no live entity or the entity holds no `Health`. Nothing is made here: the
+    /// exe's `Object.SetHealth` (`0x005CBEE0`), `Object.Revive` (`0x005CE170`) and the damage call (`0x005D2BE0`) write only
+    /// into a RuntimeHealth row they find, and a key without one is left as it is.
+    fn with_health(&self, guid: u64, f: impl FnOnce(&mut mercs2_core::Health)) -> bool {
         let Some(e) = self.entity_of(guid) else { return false };
         let Some(world_rc) = self.world.as_ref() else { return false };
         let mut world = world_rc.borrow_mut();
-        let mut h = world
-            .get::<&mercs2_core::Health>(e)
-            .map(|h| *h)
-            .unwrap_or_else(|_| mercs2_core::Health::new(default_max));
+        let Ok(mut h) = world.get::<&mercs2_core::Health>(e).map(|h| *h) else { return false };
         f(&mut h);
         world.insert_one(e, h).is_ok()
     }
@@ -5073,18 +5083,31 @@ impl EngineHost for GameScriptHost {
         let declared = self.node_health_rows.get(&key).or_else(|| template.and_then(|t| self.node_health_rows.get(&t)));
         declared.is_some_and(|rows| rows.iter().any(|p| p.node == node))
     }
+    /// `Object.SetHealth` (`0x005CBEE0`): a key with a RuntimeHealth row gets `cur` = `hp` clamped to `0..=max`; a key without
+    /// one gets nothing (the exe answers nil at `FUN_004B2A50`). At full health with `hp` below it the exe calls
+    /// `thunk_FUN_028D1000`, a SecuROM split stub whose effect is not read: logged once.
     fn object_set_health(&mut self, guid: u64, hp: f32) {
-        if self.with_health(guid, DEFAULT_MAX_HEALTH, |h| h.cur = hp.clamp(0.0, h.max)) {
-            return;
-        }
-        let e = self.health.entry(guid).or_insert((DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH));
-        e.0 = hp.clamp(0.0, e.1);
+        static FULL_HEALTH_THUNK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        self.with_health(guid, |h| {
+            if h.cur == h.max && hp < h.cur && !FULL_HEALTH_THUNK.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] 0x028D1000 (thunk, called from Object.SetHealth 0x005CBEE0): at full health with a lower hp the exe runs it; its effect is not read");
+            }
+            h.cur = clamped_cur(hp, h.max);
+        });
     }
+    /// `Object.GetMaxHealth` (`0x005CC030`): the RuntimeHealth row's `max`; for a key without one, its `Health` record
+    /// (`FUN_006654B0`, own else template, [`crate::game_world::StreamingWorld::health_record`]). A key with neither still
+    /// answers [`DEFAULT_MAX_HEALTH`], where the exe answers nil (`FUN_004B2A50`): kept as it was, open.
     fn object_max_health(&self, guid: u64) -> f32 {
         if let Some(h) = self.health_of(guid) {
             return h.max;
         }
-        self.health.get(&guid).map(|&(_, m)| m).unwrap_or(DEFAULT_MAX_HEALTH)
+        if let (Ok(key), Some(stream)) = (u32::try_from(self.resolve_guid(guid)), self.stream.as_ref()) {
+            if let Some(hp) = stream.borrow().health_record(key) {
+                return hp;
+            }
+        }
+        DEFAULT_MAX_HEALTH
     }
     /// `0x5CD8C0`: a key with RuntimeHealth is alive when its `cur` is above `[0xB97EEC]` = 0.01 (`0x5CD941`); one without,
     /// asleep, by its SceneObject row: a `Health` record (own else template) at or below 0.01 answers nil (`0x5CD989`),
@@ -5123,12 +5146,20 @@ impl EngineHost for GameScriptHost {
         let e = self.health.entry(guid).or_insert((DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH));
         e.0 = 0.0;
     }
-    fn object_revive(&mut self, guid: u64) {
-        if self.with_health(guid, DEFAULT_MAX_HEALTH, |h| h.cur = h.max) {
-            return;
+    /// `Object.Revive` (`0x005CE170`): the RuntimeHealth row's `cur` becomes `max * fraction` clamped to `0..=max`, where
+    /// `fraction` is the second Lua argument as a float (the binding passes 1.0 when it is not a number: `DAT_00B9B664` =
+    /// 1.0f). A key with a SceneObject row loses its dead latch (`+0x1A` bit 0, `and 0xFE`); a key without a RuntimeHealth
+    /// row gets none made. Not ported, logged once: `FUN_004CF150` (called first: its `FUN_005E0580` removal and two
+    /// SecuROM thunks), `FUN_00423D10` (the ModelName row's call) and the flag branch's `thunk_FUN_024EC770`.
+    fn object_revive(&mut self, guid: u64, fraction: f32) {
+        static UNPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !UNPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x004CF150 (called by Object.Revive 0x005CE170): its FUN_005E0580 removal and two thunks, FUN_00423D10 and thunk_FUN_024EC770 are not ported");
         }
-        let e = self.health.entry(guid).or_insert((DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH));
-        e.0 = e.1;
+        self.with_health(guid, |h| h.cur = clamped_cur(h.max * fraction, h.max));
+        if let Ok(key) = u32::try_from(self.resolve_guid(guid)) {
+            self.guids.borrow_mut().set_dead_latch(key, false);
+        }
     }
     fn object_set_invincible(&mut self, guid: u64, on: bool, reason: Option<&str>) {
         self.set_damage_flag(guid, 1, on, reason);
@@ -5179,16 +5210,21 @@ impl EngineHost for GameScriptHost {
         let owned = w.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok() || w.get::<&mercs2_vehicle::components::Vehicle>(e).is_ok();
         owned && w.insert_one(e, crate::havok::ScriptPhysics(on)).is_ok()
     }
+    /// The damage call (`0x005D2BE0`, `FUN_004D2580`): the exe hands the damage to the key's physics owner through a SecuROM
+    /// slot (`_DAT_02455328`, after `FUN_00432740`), which is not ported, so a key without a `Health` row takes nothing
+    /// here and the exe's path answers 0 (not killed). A live entity's `Health` takes the damage as the port has always
+    /// done it; the exe's writes for that case are in the slot's target and are not read.
     fn object_send_damage(&mut self, target: u64, amount: f32) -> bool {
-        // Live entity: subtract from the shared Health; report whether it died.
+        static OWNER_SLOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if let Some(h) = self.health_of(target) {
             let died = (h.cur - amount) <= 0.0;
-            self.with_health(target, DEFAULT_MAX_HEALTH, |h| h.cur = (h.cur - amount).max(0.0));
+            self.with_health(target, |h| h.cur = (h.cur - amount).max(0.0));
             return died;
         }
-        let e = self.health.entry(target).or_insert((DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH));
-        e.0 = (e.0 - amount).max(0.0);
-        e.0 <= 0.0
+        if !OWNER_SLOT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x004D2580 (called by the damage call 0x005D2BE0): the physics owner's damage slot (_DAT_02455328) is not ported; a key without Health takes no damage");
+        }
+        false
     }
 
     // ===== Pg regions + alarms. =====
@@ -8609,8 +8645,14 @@ mod tests {
         let mut rows = std::collections::BTreeMap::new();
         rows.insert(0x10, vec![crate::combat::damage::PartHealth::new(hash("Slice2B"), 100.0, 1.0, 0.0), crate::combat::damage::PartHealth::new(hash("Slice2C"), 250.0, 1.0, 0.0)]);
         host.borrow_mut().set_node_health_rows(rows);
-        host.borrow_mut().object_set_health(0x10, 100.0);
-        host.borrow_mut().object_set_health(0x12, 100.0);
+        // Each object holds a Health, as a live object does: `Object.SetHealth` writes only into a row that exists (`0x005CBEE0`),
+        // so the test gives them one instead of relying on a write that makes none.
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        for key in [0x10u64, 0x12] {
+            let e = world.borrow_mut().spawn((Transform::IDENTITY, mercs2_core::Health::new(100.0)));
+            host.borrow().bind_entity(key, e);
+        }
         assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x12), "Slice2B")"#).unwrap(), 0.0, "a health record with no NodeHealth rows: an empty row");
         assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice2B")"#).unwrap(), 100.0);
         assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice2C")"#).unwrap(), 250.0);
@@ -8632,7 +8674,10 @@ mod tests {
         let mut rows = std::collections::BTreeMap::new();
         rows.insert(0x10, vec![crate::combat::damage::PartHealth::new(hash("Slice2B"), 100.0, 1.0, 0.0)]);
         host.borrow_mut().set_node_health_rows(rows);
-        host.borrow_mut().object_set_health(0x10, 5000.0);
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let e = world.borrow_mut().spawn((Transform::IDENTITY, mercs2_core::Health::new(5000.0)));
+        host.borrow().bind_entity(0x10, e);
         let before = host.borrow().object_health(0x10);
         let out = sh
             .eval::<(bool, bool)>(
@@ -9838,6 +9883,54 @@ mod tests {
         let moved: Option<bool> = sh.eval(r#"return Object.SetTransformToObject(__guid(10), __guid(500), "hp_gun")"#).unwrap();
         assert_eq!(moved, None, "nil");
         assert_eq!(set_transform_frame(&host, 10).0, [1.0, 2.0, 3.0], "unmoved");
+    }
+
+    /// `Object.SetHealth` and `Object.Revive` write only into a RuntimeHealth row that exists (`0x005CBEE0`, `0x005CE170`): a key
+    /// without one gets none made, with or without an entity. Before this, the write made a `Health` of 100 (and a shadow record
+    /// of 100/100 for a key with no entity), which the boot's `SaveSingleton` then saved as the hero's max health.
+    #[test]
+    fn set_health_and_revive_make_no_health_for_a_key_without_one() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let e = world.borrow_mut().spawn((Transform::IDENTITY,));
+        host.borrow().bind_entity(0x20, e);
+        host.borrow_mut().object_set_health(0x20, 50.0);
+        host.borrow_mut().object_revive(0x20, 1.0);
+        assert!(world.borrow().get::<&mercs2_core::Health>(e).is_err(), "a live entity with no Health gets none");
+        host.borrow_mut().object_set_health(0x21, 50.0);
+        host.borrow_mut().object_revive(0x21, 1.0);
+        assert!(!host.borrow().object_has_health_record(0x21), "a key with no entity keeps no health record");
+    }
+
+    /// `Object.Revive`'s fraction (`0x005CE170`, the second argument as a float, 1.0 when it is not a number) scales the row's
+    /// max into its `cur`, clamped to `0..=max`; `Object.SetHealth` clamps the same way (`0x005CBEE0`).
+    #[test]
+    fn revive_takes_a_fraction_of_max_and_set_health_clamps_to_the_row() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let e = world.borrow_mut().spawn((Transform::IDENTITY, mercs2_core::Health::new(120.0)));
+        host.borrow().bind_entity(0x30, e);
+        let cur = || world.borrow().get::<&mercs2_core::Health>(e).map(|h| h.cur).unwrap();
+        host.borrow_mut().object_set_health(0x30, 0.0);
+        host.borrow_mut().object_revive(0x30, 0.5);
+        assert_eq!(cur(), 60.0, "half of max");
+        host.borrow_mut().object_revive(0x30, 2.0);
+        assert_eq!(cur(), 120.0, "clamped to max");
+        host.borrow_mut().object_revive(0x30, -1.0);
+        assert_eq!(cur(), 0.0, "clamped to 0");
+        sh.exec("Object.Revive(__guid(0x30))", "@revive").unwrap();
+        assert_eq!(cur(), 120.0, "with no second argument the fraction is 1.0");
+        host.borrow_mut().object_set_health(0x30, -5.0);
+        assert_eq!(cur(), 0.0, "SetHealth below 0 is 0");
+        host.borrow_mut().object_set_health(0x30, 500.0);
+        assert_eq!(cur(), 120.0, "SetHealth above max is max");
+        host.borrow_mut().object_set_health(0x30, 30.0);
+        assert_eq!(cur(), 30.0);
     }
 
     /// Lua `Object.*Health` and the combat system read/write the SAME `Health` component on a live entity —
@@ -11529,7 +11622,7 @@ end
                 for _ in 0..6 {
                     pump_resident(&sh, &host, 1.0 / 60.0);
                 }
-                host.borrow_mut().object_revive(boat);
+                host.borrow_mut().object_revive(boat, 1.0);
                 for _ in 0..12 {
                     pump_resident(&sh, &host, 1.0 / 60.0);
                 }
