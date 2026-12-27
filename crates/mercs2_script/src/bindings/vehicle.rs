@@ -196,11 +196,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
 
-    // Vehicle.RestoreHealth(veh) — restore the vehicle object to full health (Object health seam).
-    let h = host.clone();
-    b.real("RestoreHealth", lua.create_function(move |_, veh: Guid| {
-        let max = h.borrow().object_max_health(veh.raw());
-        h.borrow_mut().object_set_health(veh.raw(), max);
+    // Vehicle.RestoreHealth(veh) (luareg `0x005E99A0`): with an argument and `FUN_0059FF50` true it calls `FUN_004CF150`
+    // (the same call Object.Revive makes first, whose effect is unported) and answers nothing. The function reads no
+    // maximum and writes no health of its own, so the port writes none here; the `[unported]` line is said once.
+    b.real("RestoreHealth", lua.create_function(move |_, _veh: Guid| {
+        static UNPORTED: std::sync::Once = std::sync::Once::new();
+        UNPORTED.call_once(|| println!("[unported] 0x004CF150 (called by Vehicle.RestoreHealth 0x005E99A0): its vehicle restore is not ported; no health is written"));
         Ok(())
     })?)?;
 
