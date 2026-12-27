@@ -6141,9 +6141,12 @@ pub fn level_script_host(host: Rc<RefCell<GameScriptHost>>, assets: crate::asset
     let assets = Rc::new(RefCell::new(assets));
     host.borrow_mut().attach_sound_assets(assets.clone());
     let blocks = script_blocks(rows, assets.clone());
+    let holds = assets.clone();
     let sh = ScriptHost::with_module_source(move |hash| assets.borrow_mut().script(hash)).map_err(|e| format!("level script host: {e}"))?;
     sh.set_script_blocks(blocks).map_err(|e| format!("level script host: {e}"))?;
     let cov = sh.register_engine_reported(host).map_err(|e| format!("level script host: engine bindings: {e}"))?;
+    // `Pg.LoadAsset` / `Pg.UnloadAsset` hold the asset and call back ([`crate::asset_requests`]).
+    crate::asset_requests::install(sh.lua(), holds).map_err(|e| format!("level script host: asset requests: {e}"))?;
     let total: usize = cov.iter().map(|c| c.required.len()).sum();
     println!("[bind] engine binding surface installed: {total} cfuncs across {} namespaces", cov.len());
     Ok(sh)
@@ -7373,6 +7376,10 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
         }
     }
     service_required_assets(sh, host);
+    // The asset callback table's poll (`0x5A28F0`), with the layer requests and before the event pump.
+    if let Err(e) = crate::asset_requests::pump(sh.lua()) {
+        lua_error(format_args!("asset request poll: {e:?}"));
+    }
     if let Err(e) = sh.poll_layer_requests() {
         lua_error(format_args!("layer request poll: {e:?}"));
     }
