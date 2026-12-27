@@ -14235,7 +14235,7 @@ mod terrain_texture_tests {
             let links = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
             sw.attach_links(links.clone());
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, mercs2_formats::hash::pandemic_hash_m2("vz_state_staging_oildepot"), false);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             let plain: Vec<u32> = sw
                 .catalog
                 .iter()
