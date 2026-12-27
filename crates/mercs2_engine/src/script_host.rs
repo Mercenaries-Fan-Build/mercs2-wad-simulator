@@ -9995,6 +9995,32 @@ mod tests {
         assert_eq!(cur, 50.0, "a non-number hp writes no health");
     }
 
+    /// `Object.SetHealth(uGuid, Object.GetMaxHealth(uGuid))` (`mrxtaskcontract.lua:75`) on a key with neither a record nor a row:
+    /// the nil max is a quiet no-op for SetHealth (`0x005CBEE0`), so the script goes on to its next line.
+    #[test]
+    fn set_health_to_a_nil_max_health_is_a_quiet_no_op() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        sh.exec("Object.SetHealth(__guid(0x62), Object.GetMaxHealth(__guid(0x62)))", "@mrx_checkpoint").unwrap();
+        assert_eq!(host.borrow().object_health(0x62), None, "no record and no row: still nil");
+    }
+
+    /// `Object.Kill` (`0x005CDEC0`) on a key with no live entity keeps a shadow health of 0. `Object.Revive` (`0x005CE170`)
+    /// then reads the Health row, not the shadow, so the shadow goes: a key with no row answers nil, not the shadow's 0.
+    #[test]
+    fn revive_after_a_kill_with_no_entity_drops_the_shadow_health() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        sh.exec("Object.Kill(__guid(0x61))", "@kill").unwrap();
+        assert_eq!(host.borrow().object_health(0x61), Some(0.0), "killed: the shadow answers 0");
+        sh.exec("Object.Revive(__guid(0x61))", "@revive").unwrap();
+        assert_eq!(host.borrow().object_health(0x61), None, "revived with no row: nil, the row's answer");
+    }
+
     /// Lua `Object.*Health` and the combat system read/write the SAME `Health` component on a live entity —
     /// no divergence. The old shadow HashMap and the combat `Health` were disjoint; now Lua damage is
     /// visible to combat and vice-versa.
