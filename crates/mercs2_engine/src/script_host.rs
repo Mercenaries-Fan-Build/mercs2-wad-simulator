@@ -9961,6 +9961,26 @@ mod tests {
         assert!(world.borrow().get::<&mercs2_core::Health>(bare).is_err(), "a key with no Health gets none");
     }
 
+    /// `Object.SetHealth` (`0x005CBEE0`) with a second argument that `FUN_0059F780` does not read as a number takes the exe's
+    /// no-number branch: no health is written and no Lua error is raised.
+    #[test]
+    fn set_health_with_a_non_number_writes_nothing_and_raises_nothing() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let mut hurt = mercs2_core::Health::new(120.0);
+        hurt.cur = 50.0;
+        let e = world.borrow_mut().spawn((Transform::IDENTITY, hurt));
+        host.borrow().bind_entity(0x50, e);
+        sh.exec("Object.SetHealth(__guid(0x50), nil)", "@sethp_nil").unwrap();
+        sh.exec("Object.SetHealth(__guid(0x50), 'low')", "@sethp_str").unwrap();
+        let cur = world.borrow().get::<&mercs2_core::Health>(e).map(|h| h.cur).unwrap();
+        assert_eq!(cur, 50.0, "a non-number hp writes no health");
+    }
+
     /// Lua `Object.*Health` and the combat system read/write the SAME `Health` component on a live entity —
     /// no divergence. The old shadow HashMap and the combat `Health` were disjoint; now Lua damage is
     /// visible to combat and vice-versa.
