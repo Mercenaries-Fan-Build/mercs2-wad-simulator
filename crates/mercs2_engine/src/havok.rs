@@ -8798,7 +8798,7 @@ mod tests {
         *r.ecs.get::<&mut RuntimeInventory>(e).unwrap() = locked.clone();
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
         let hero = HeroVisual { model: MODEL, anim: AnimState::playing(0x42), mats: vec![identity] };
-        assert_eq!(join_hero_visual(&mut r.ecs, &guids, KEY, Transform::from_translation(start), &hero, Some(120.0)), Ok(e));
+        assert_eq!(join_hero_visual(&mut r.ecs, &guids, KEY, Transform::from_translation(start), &hero, Some(Health::new(120.0))), Ok(e));
         apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![activate(e, start, mercs2_core::glam::Quat::IDENTITY)], &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
         assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "activated");
@@ -8822,7 +8822,7 @@ mod tests {
         apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, ops, &mut |_| Ok(Riding::OnFoot), &no_seat, &mut aw)
             .unwrap_or_else(|err| panic!("{err}"));
         if r.ecs.get::<&ModelRef>(e).is_err() {
-            assert_eq!(join_hero_visual(&mut r.ecs, &guids, KEY, place, &hero, Some(120.0)), Ok(e));
+            assert_eq!(join_hero_visual(&mut r.ecs, &guids, KEY, place, &hero, Some(Health::new(120.0))), Ok(e));
         }
         assert!(r.ecs.get::<&HumanPhysicsActor>(e).is_ok(), "the activation gives him his actor");
         assert_eq!(r.ecs.get::<&Transform>(e).map(|t| (t.translation, t.rotation)).ok(), Some((exit, turn)), "his place is the activation's");
