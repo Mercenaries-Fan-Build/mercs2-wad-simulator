@@ -252,7 +252,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("Revive", lua.create_function(move |_, guid: Guid| { h.borrow_mut().object_revive(guid.raw()); Ok(()) })?)?;
+    // `0x005CE170` reads the second argument as a float; one that is not a number leaves the fraction at 1.0 (`DAT_00B9B664`).
+    b.real(
+        "Revive",
+        lua.create_function(move |_, (guid, fraction): (Guid, Value)| {
+            let fraction = match fraction {
+                Value::Number(n) => n as f32,
+                _ => 1.0,
+            };
+            h.borrow_mut().object_revive(guid.raw(), fraction);
+            Ok(())
+        })?,
+    )?;
     let h = host.clone();
     b.real("Remove", lua.create_function(move |_, guid: Guid| { h.borrow_mut().object_remove(guid.raw()); Ok(()) })?)?;
     let h = host.clone();
