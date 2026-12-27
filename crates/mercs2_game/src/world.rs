@@ -4537,15 +4537,24 @@ impl Mercs2Game {
         if commands.is_empty() {
             return;
         }
-        if self.action_logged.insert("human 0x532DE0".to_string()) {
-            eprintln!("[unported] 0x00532DE0 Human.DoAction publishes a RuntimeAnimationParams record (0x17BF428) for the animation system (stream anim); the ring message goes on");
-        }
-        let w = ctx.world.borrow();
         for c in commands {
-            let (HumanCommand::SetState { guid, .. } | HumanCommand::Knockdown { guid, .. } | HumanCommand::Action { guid, .. }) = c;
+            let (HumanCommand::SetState { guid, .. } | HumanCommand::Knockdown { guid, .. } | HumanCommand::Action { guid, .. } | HumanCommand::Emote { guid, .. }) = c;
             let Ok(key) = u32::try_from(guid) else { continue };
+            if let HumanCommand::Emote { call, .. } = c {
+                if let Some(m) = mercs2_engine::emote::human_emote(&mut ctx.world.borrow_mut(), key, &call) {
+                    if !self.runtime.havok_game.ai_ring.post(m) {
+                        eprintln!("[action] the AI message ring dropped the post {m:08X?}");
+                    }
+                }
+                continue;
+            }
+            let w = ctx.world.borrow();
             let setter = match c {
+                HumanCommand::Emote { .. } => continue,
                 HumanCommand::Action { event, .. } => {
+                    if self.action_logged.insert("human 0x532DE0".to_string()) {
+                        eprintln!("[unported] 0x00532DE0 Human.DoAction publishes a RuntimeAnimationParams record (0x17BF428) for the animation system (stream anim); the ring message goes on");
+                    }
                     if !self.runtime.havok_game.ai_ring.post([key, event, 0]) {
                         eprintln!("[action] the AI message ring dropped the post {{0x{key:08X}, 0x{event:08X}, 0}}");
                     }
