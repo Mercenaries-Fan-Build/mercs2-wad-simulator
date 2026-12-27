@@ -254,8 +254,8 @@ impl EngineHost for LabHost {
     fn object_is_alive(&self, guid: u64) -> bool {
         self.objs.get(&guid).is_some_and(|o| o.alive)
     }
-    fn object_health(&self, guid: u64) -> f32 {
-        self.objs.get(&guid).map_or(0.0, |o| o.hp)
+    fn object_health(&self, guid: u64) -> Option<f32> {
+        self.objs.get(&guid).map(|o| o.hp)
     }
     fn object_name(&self, guid: u64) -> String {
         self.objs.get(&guid).map_or_else(String::new, |o| o.name.clone())
