@@ -4010,6 +4010,14 @@ impl StreamingWorld {
                 e
             }
         };
+        // The RuntimeHealth the ModelName complete makes for a key with a catalogue health row (`FUN_004CFED0`, as
+        // [`Self::hero_health`]), made at the activation so the activated human holds it when his listeners and the script
+        // run. A key that holds one keeps it; a key with no row gets none.
+        if world.get::<&mercs2_core::Health>(entity).is_err() {
+            if let Some(h) = self.hero_health(key) {
+                world.insert_one(entity, h).map_err(|err| format!("human 0x{key:08X}: its health: {err}"))?;
+            }
+        }
         // GetTransform `0x665AF0` as the listeners read it: the RuntimeSceneObject record ModelName's complete made, else
         // the SceneObject row.
         let frame = {
@@ -13307,6 +13315,20 @@ mod terrain_texture_tests {
                 .unwrap_or_else(|err| panic!("{err}"));
             let on = world.borrow().get::<&mercs2_core::Health>(e).map(|h| h.cur).expect("his Health after the switch-on");
             on
+        }
+
+        /// A human activated with a catalogue health row holds its RuntimeHealth from the activation (`FUN_004CFED0`, made by the
+        /// ModelName complete), before the boot's script runs: the value is the row's, full. The vz boot hero's row (120 in the
+        /// original, `script/hero_start_health`) is checked by that scene, not here: this unit spawns its own hero (row 100).
+        #[test]
+        fn a_hero_activated_on_the_vz_world_holds_his_row_health_from_the_activation() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            let row = sw.health_row(hero).expect("his catalogue row has a health");
+            assert!(activate_headless(&mut sw, hero), "the hero activates headless");
+            let e = guids.borrow().entity_of(hero).expect("his entity is bound");
+            let h = world.borrow().get::<&mercs2_core::Health>(e).map(|h| *h).expect("his Health is made at the activation");
+            assert_eq!((h.cur, h.max), (row, row), "full health at his row's value");
         }
 
         /// Round 11 (finding 1): a hero dead when he is switched off comes back dead. The switch-off writes his dead latch from his
