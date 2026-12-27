@@ -560,6 +560,11 @@ pub trait EngineHost {
     fn object_revive(&mut self, guid: u64, fraction: f32) {
         let _ = (guid, fraction);
     }
+    /// `FUN_004CF150` (`0x004CF150`), called by `Vehicle.RestoreHealth` (`0x005E99A0`) and first by `Object.Revive`
+    /// (`0x005CE170`): a key with a RuntimeHealth row gets `cur` = `max`; a key without one gets none made.
+    fn restore_runtime_health(&mut self, guid: u64) {
+        let _ = guid;
+    }
     /// `Object.Remove`.
     fn object_remove(&mut self, guid: u64) {
         let _ = guid;
