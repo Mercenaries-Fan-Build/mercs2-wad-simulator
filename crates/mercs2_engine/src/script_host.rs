@@ -9664,7 +9664,9 @@ mod tests {
         pump_resident(&sh, &host, 1.0 / 60.0);
         assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "the callback runs once");
         assert_eq!(sh.eval::<f64>("return _x").unwrap(), 3.0, "the callback reads the victim's position");
-        assert!(sh.eval::<bool>("return type(_hp) == 'number'").unwrap(), "the callback reads the victim's health");
+        // The victim is placed with no Health row and no record, so `Object.GetHealth` answers nil (`0x005CBDB0`:
+        // no record, not latched). The callback still ran and read the position.
+        assert!(sh.eval::<bool>("return _hp == nil").unwrap(), "the victim has no health record, so GetHealth answers nil");
     }
 
     /// `Player.GetAnyCharacter()` is the sentinel `0xF0000000` (`FUN_005DE260` does no lookup). A death registration on it
