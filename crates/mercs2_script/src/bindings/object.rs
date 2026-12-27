@@ -235,7 +235,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("GetHealth", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_health(guid.raw())))?)?;
     let h = host.clone();
-    b.real("SetHealth", lua.create_function(move |_, (guid, hp): (Guid, f32)| { h.borrow_mut().object_set_health(guid.raw(), hp); Ok(()) })?)?;
+    // `Object.SetHealth(guid, hp)` (`0x005CBEE0`): a guid `FUN_0059FF50` reads and a number `hp` (`FUN_0059F780`) set the
+    // RuntimeHealth `cur`, clamped to `0..=max`. Any other argument takes the exe's no-number branch: nothing is written and
+    // no Lua error is raised. That branch pushes one value in the exe and the port pushes none: logged once.
+    b.real("SetHealth", lua.create_function(move |_, (guid, hp): (Guid, Value)| {
+        static NO_NUMBER: std::sync::Once = std::sync::Once::new();
+        match (guid.is_some(), hp) {
+            (true, Value::Number(n)) => h.borrow_mut().object_set_health(guid.raw(), n as f32),
+            _ => NO_NUMBER.call_once(|| println!("[unported] 0x005CBEE0 without a guid or a number pushes one result (0x0085D5D0, value word 0); the port returns none")),
+        }
+        Ok(())
+    })?)?;
     let h = host.clone();
     b.real("GetMaxHealth", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_max_health(guid.raw())))?)?;
     let h = host.clone();
@@ -252,10 +262,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    // `0x005CE170` reads the second argument as a float; one that is not a number leaves the fraction at 1.0 (`DAT_00B9B664`).
+    // `Object.Revive(guid, fraction)` (`0x005CE170`) acts only when its first argument reads as a guid (`FUN_0059FF50`);
+    // without one it does nothing and pushes one value, which the port does not push (logged once). The second argument is
+    // read as a float, and one that is not a number leaves the fraction at 1.0 (`DAT_00B9B664`).
     b.real(
         "Revive",
         lua.create_function(move |_, (guid, fraction): (Guid, Value)| {
+            static NO_GUID: std::sync::Once = std::sync::Once::new();
+            if !guid.is_some() {
+                NO_GUID.call_once(|| println!("[unported] 0x005CE170 without a guid pushes one result (0x0085D5D0, value word 0); the port returns none"));
+                return Ok(());
+            }
             let fraction = match fraction {
                 Value::Number(n) => n as f32,
                 _ => 1.0,
