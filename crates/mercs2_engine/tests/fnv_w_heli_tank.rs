@@ -106,7 +106,7 @@ impl Rig {
             h.audio().borrow_mut().set_rng_seed(1);
         }
         game.guids = Some(guids.clone());
-        stream.borrow_mut().step_headless(POS, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        stream.borrow_mut().step_headless(POS).unwrap_or_else(|e| panic!("{e}"));
         let hero = u32::try_from(host.borrow().hero_key()).expect("a 32-bit key");
         for character in [hero, SOMEONE_ELSE] {
             guids.borrow_mut().set_scene(character, mercs2_core::SceneRow { pos: POS, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
