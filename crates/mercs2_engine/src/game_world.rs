@@ -11534,6 +11534,30 @@ mod stream_collision_tests {
         assert!(!world.contains(destroyed), "a destroyed key keeps nothing");
     }
 
+    /// The RuntimeHealth row outlives the picture: a visual dropped while the object is awake keeps the Health it holds, under
+    /// the same handle and still bound. The exe drops RuntimeHealth only in the ModelName deactivate (`0x6693B0`,
+    /// `0x669522..0x66955C`), so the picture going does not touch it. The rebuilt picture joins it without a reset, and it
+    /// can be damaged afterwards.
+    #[test]
+    fn a_health_outlives_a_dropped_picture_and_is_still_damageable() {
+        use mercs2_core::{Health, ModelRef, Transform};
+        const KEY: u32 = 0x4000_6001;
+        let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
+        let e = world.spawn((Health { cur: 40.0, max: 100.0 },));
+        guids.bind(KEY, e);
+        let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+        assert_eq!(join_bound(&guids, &mut world, KEY, built), Ok(e));
+        release_visual(&mut guids, &mut world, KEY, e);
+        assert!(world.contains(e) && guids.entity_of(KEY) == Some(e), "the entity stays bound");
+        assert!(world.get::<&ModelRef>(e).is_err(), "the picture went");
+        assert_eq!(*world.get::<&Health>(e).unwrap(), Health { cur: 40.0, max: 100.0 }, "the Health is the one it held");
+        let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
+        assert_eq!(join_bound(&guids, &mut world, KEY, built), Ok(e));
+        assert_eq!(*world.get::<&Health>(e).unwrap(), Health { cur: 40.0, max: 100.0 }, "the rebuilt picture does not reset it");
+        world.get::<&mut Health>(e).unwrap().cur -= 15.0;
+        assert_eq!(*world.get::<&Health>(e).unwrap(), Health { cur: 25.0, max: 100.0 }, "it can still be damaged");
+    }
+
     /// A placed entity's unit key is its entity key, widened.
     #[test]
     fn prop_key_is_the_entity_key() {
@@ -13389,6 +13413,27 @@ mod terrain_texture_tests {
             let e = guids.borrow().entity_of(hero).expect("the complete bound his entity");
             let h = world.borrow().get::<&mercs2_core::Health>(e).map(|h| *h).expect("the state-machine branch makes his RuntimeHealth");
             assert_eq!((h.cur, h.max), (100.0, 100.0), "the default 100, with no row");
+        }
+
+        /// The ModelName deactivate is the only thing that removes RuntimeHealth (`0x6693B0`): after a switch-off the hero's
+        /// entity holds none, and his next activation makes it from his row again (full, as the latch is clear).
+        #[test]
+        fn a_deactivate_removes_the_health_and_the_next_activation_makes_the_row_health() {
+            use mercs2_core::activation::ActivationHost;
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            let row = sw.health_row(hero).expect("his catalogue row has a health");
+            assert!(activate_headless(&mut sw, hero), "the hero activates headless");
+            let e = guids.borrow().entity_of(hero).expect("his entity is bound");
+            world.borrow_mut().get::<&mut mercs2_core::Health>(e).expect("his Health").cur = row * 0.5;
+            {
+                let mut host = Activator { sw: &mut sw, present: None, dequeue: Vec::new() };
+                host.deactivate(hero);
+            }
+            assert!(world.borrow().get::<&mercs2_core::Health>(e).is_err(), "the deactivate removed his Health");
+            assert!(activate_headless(&mut sw, hero), "the hero activates again");
+            let h = *world.borrow().get::<&mercs2_core::Health>(e).expect("his Health is made again");
+            assert_eq!((h.cur, h.max), (row, row), "his row's health, full");
         }
 
         /// A rowless object whose model has no state machine gets no RuntimeHealth (`0x669961..0x669978`: the record is needed).
