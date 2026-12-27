@@ -2506,7 +2506,7 @@ pub fn activation_place(ops: &[HavokOp], key: u32) -> Option<mercs2_core::Transf
 }
 
 /// Puts the hero's visual `visual` on `key`'s entity at `place`: on the entity `key` is bound to (the record entity his
-/// activation made), else on a new one. `Health` comes from the row `health` when the entity has none. The hero's setup and
+/// activation made), else on a new one. `Health` is `health` when the entity has none. The hero's setup and
 /// his switch-on both build it here. The switch-off ([`release_human`]) takes the visual's components, since they are not
 /// records, and the activation brings back only the actor and the controller.
 pub fn join_hero_visual(
@@ -2515,13 +2515,13 @@ pub fn join_hero_visual(
     key: u32,
     place: mercs2_core::Transform,
     visual: &HeroVisual,
-    health: Option<f32>,
+    health: Option<mercs2_core::Health>,
 ) -> Result<mercs2_core::Entity, String> {
     let built = world.spawn((place, mercs2_core::ModelRef { model: visual.model }, visual.anim, mercs2_core::SkinPalette { mats: visual.mats.clone() }));
     let e = join_bound(guids, world, key, built)?;
     if world.get::<&mercs2_core::Health>(e).is_err() {
         if let Some(h) = health {
-            world.insert_one(e, mercs2_core::Health::new(h)).map_err(|err| format!("0x{key:08X}: its health: {err}"))?;
+            world.insert_one(e, h).map_err(|err| format!("0x{key:08X}: its health: {err}"))?;
         }
     }
     Ok(e)
@@ -8941,6 +8941,12 @@ impl StreamingWorld {
         h
     }
 
+    /// The Health a hero's switch-on gives him: his catalogue row's health (`FUN_006654B0`), dead when the dead latch is set
+    /// ([`Self::runtime_health`], the ModelName switch-on's `FUN_004CFED0`). `None` for a key with no catalogue row.
+    pub fn hero_health(&self, key: u32) -> Option<mercs2_core::Health> {
+        self.health_row(key).map(|hp| self.runtime_health(key, hp))
+    }
+
     /// Whether `key`'s SceneObject row carries the dead latch (`+0x1A` bit 0); `None` without a row.
     pub fn dead_latch(&self, key: u32) -> Option<bool> {
         self.guids.borrow().scene_bits(key).map(|b| b.byte_1a & mercs2_core::SCENE_1A_DEAD != 0)
@@ -13265,6 +13271,80 @@ mod terrain_texture_tests {
             drop(held);
 
             assert_eq!(guids.borrow().state(key), Some(0), "asleep: the deactivate ran");
+        }
+
+        /// A hero spawned on the vz world, as the round 8 test spawns him (his key, activated by [`switch_hero_off_and_on`]).
+        fn spawn_hero(sw: &mut StreamingWorld) -> u32 {
+            sw.spawn_unit(0x8000_4381, [2349.77, -33.96, 1492.03], [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key")
+        }
+
+        /// Round 11 (`BRIEF_r7_aside_r11.md`): the hero's switch-off and switch-on as the game makes them. He is activated headless,
+        /// his Health is set to `cur` (as `Object.SetHealth` does), and he is deactivated (the switch-off writes his dead latch from
+        /// that Health, [`StreamingWorld::model_name_health_latch`]). Then the switch-on joins his visual with
+        /// [`StreamingWorld::hero_health`]. Returns his current health after the switch-on.
+        fn switch_hero_off_and_on(
+            sw: &mut StreamingWorld,
+            guids: &std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+            world: &std::rc::Rc<std::cell::RefCell<mercs2_core::World>>,
+            hero: u32,
+            cur: f32,
+        ) -> f32 {
+            assert!(activate_headless(sw, hero), "the hero activates headless");
+            let e = guids.borrow().entity_of(hero).expect("his entity is bound");
+            {
+                let mut h = mercs2_core::Health::new(120.0);
+                h.cur = cur;
+                let mut w = world.borrow_mut();
+                let _ = w.remove_one::<mercs2_core::Health>(e);
+                w.insert_one(e, h).unwrap_or_else(|err| panic!("his Health: {err}"));
+            }
+            use mercs2_core::activation::ActivationHost;
+            let mut host = Activator { sw: &mut *sw, present: None, dequeue: Vec::new() };
+            host.deactivate(hero);
+            let visual = HeroVisual { model: 0x0BBA_3066, anim: mercs2_core::AnimState::default(), mats: Vec::new() };
+            let health = sw.hero_health(hero);
+            join_hero_visual(&mut world.borrow_mut(), &guids.borrow(), hero, mercs2_core::Transform::IDENTITY, &visual, health)
+                .unwrap_or_else(|err| panic!("{err}"));
+            let on = world.borrow().get::<&mercs2_core::Health>(e).map(|h| h.cur).expect("his Health after the switch-on");
+            on
+        }
+
+        /// Round 11 (finding 1): a hero dead when he is switched off comes back dead. The switch-off writes his dead latch from his
+        /// Health before `release_human` drops it, and the switch-on gives the Health the latch says (`FUN_004CFED0` tests SceneObject
+        /// `+0x1A` bit 0 and gives current health 0). Before this round the switch-on gave the catalogue row's health.
+        #[test]
+        fn a_hero_dead_at_switch_off_comes_back_dead() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            let on = switch_hero_off_and_on(&mut sw, &guids, &world, hero, 0.0);
+            assert_eq!(sw.dead_latch(hero), Some(true), "the switch-off wrote the dead latch from his Health of 0");
+            assert_eq!(on, 0.0, "dead at switch-off: dead at switch-on");
+        }
+
+        /// Round 11 (finding 1): a hero wounded but alive when he is switched off comes back at his row's full health (the wound is
+        /// lost on the switch-on: run `script/remove_ridden_wounded` `1226_190129`).
+        #[test]
+        fn a_hero_wounded_and_alive_at_switch_off_comes_back_at_full_health() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            let row = sw.health_row(hero).expect("his catalogue row has a health");
+            let on = switch_hero_off_and_on(&mut sw, &guids, &world, hero, 60.0);
+            assert_eq!(sw.dead_latch(hero), Some(false), "the switch-off wrote the latch clear from his Health of 60");
+            assert_eq!(on, row, "alive: his row's full health at switch-on");
+        }
+
+        /// Round 11 (finding 1): a hero dead at switch-off, then revived while on, then switched off and on again comes back at full
+        /// health. The second switch-off writes the latch from the revived Health, so the latch is not stale.
+        #[test]
+        fn a_hero_dead_then_revived_then_switched_off_and_on_comes_back_at_full_health() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            let row = sw.health_row(hero).expect("his catalogue row has a health");
+            let dead_on = switch_hero_off_and_on(&mut sw, &guids, &world, hero, 0.0);
+            assert_eq!(dead_on, 0.0, "dead at the first switch-on");
+            let revived_on = switch_hero_off_and_on(&mut sw, &guids, &world, hero, row);
+            assert_eq!(sw.dead_latch(hero), Some(false), "the second switch-off writes the latch clear from the revived Health");
+            assert_eq!(revived_on, row, "revived, switched off and on: full health");
         }
 
         /// Round 7 (`script/object_remove_placed_reload`, run `1226_142549`): `Pg.ReloadLayer` of the dirty layer unloads it, then
