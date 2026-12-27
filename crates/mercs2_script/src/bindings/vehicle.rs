@@ -196,12 +196,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
 
-    // Vehicle.RestoreHealth(veh) (luareg `0x005E99A0`): with an argument and `FUN_0059FF50` true it calls `FUN_004CF150`
-    // (the same call Object.Revive makes first, whose effect is unported) and answers nothing. The function reads no
-    // maximum and writes no health of its own, so the port writes none here; the `[unported]` line is said once.
-    b.real("RestoreHealth", lua.create_function(move |_, _veh: Guid| {
-        static UNPORTED: std::sync::Once = std::sync::Once::new();
-        UNPORTED.call_once(|| println!("[unported] 0x004CF150 (called by Vehicle.RestoreHealth 0x005E99A0): its vehicle restore is not ported; no health is written"));
+    // Vehicle.RestoreHealth(veh) (luareg `0x005E99A0`): with an argument that `FUN_0059FF50` reads as a guid it calls
+    // `FUN_004CF150` and returns no value. `FUN_004CF150` sets the vehicle's RuntimeHealth `cur` to `max`
+    // (`GameScriptHost::restore_runtime_health`); a vehicle with no row gets none made. Without a guid the exe pushes one
+    // value that the port does not push: logged once.
+    let h = host.clone();
+    b.real("RestoreHealth", lua.create_function(move |_, veh: Guid| {
+        static NO_GUID: std::sync::Once = std::sync::Once::new();
+        if veh.is_some() {
+            h.borrow_mut().restore_runtime_health(veh.raw());
+        } else {
+            NO_GUID.call_once(|| println!("[unported] 0x005E99A0 without a guid pushes one result (0x0085D5D0, value word 0); the port returns none"));
+        }
         Ok(())
     })?)?;
 
