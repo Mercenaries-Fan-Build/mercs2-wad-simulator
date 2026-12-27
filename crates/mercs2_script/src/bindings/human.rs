@@ -139,9 +139,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("StowWeapon", lua.create_function(move |_, g: Guid| { h.borrow_mut().human_set_weapon_drawn(g.raw(), false); Ok(()) })?)?;
     // Emote / raw animation → recorded as the human's current action (drives the anim selector).
     let h = host.clone();
-    b.real("Emote", lua.create_function(move |_, (g, name): (Guid, String)| { h.borrow_mut().human_do_action(g.raw(), &name); Ok(()) })?)?;
+    b.real("Emote", lua.create_function(move |_, (g, name, full, looping, keep, blend, driven): (Guid, Option<String>, Option<bool>, Option<bool>, Option<bool>, Option<f32>, Option<bool>)| {
+        let Some(name) = name else { return Ok(None) };
+        let args = crate::HumanEmoteArgs { raw: false, full_body: full.unwrap_or(false), looping: looping.unwrap_or(false), keep_blend: keep.unwrap_or(true), blend: blend.unwrap_or(-1.0), driven: driven.unwrap_or(false) };
+        Ok(h.borrow_mut().human_emote(g.raw(), &name, args).then_some(true))
+    })?)?;
     let h = host.clone();
-    b.real("PlayRawAnimation", lua.create_function(move |_, (g, anim): (Guid, String)| { h.borrow_mut().human_do_action(g.raw(), &anim); Ok(()) })?)?;
+    b.real("PlayRawAnimation", lua.create_function(move |_, (g, name, looping, keep, blend, driven): (Guid, Option<String>, Option<bool>, Option<bool>, Option<f32>, Option<bool>)| {
+        let Some(name) = name else { return Ok(None) };
+        let args = crate::HumanEmoteArgs { raw: true, full_body: false, looping: looping.unwrap_or(false), keep_blend: keep.unwrap_or(true), blend: blend.unwrap_or(-1.0), driven: driven.unwrap_or(false) };
+        Ok(h.borrow_mut().human_emote(g.raw(), &name, args).then_some(true))
+    })?)?;
 
     // ForceExitSeatNoSnap → clear the human's seat occupancy (real host state).
     let h = host.clone();
