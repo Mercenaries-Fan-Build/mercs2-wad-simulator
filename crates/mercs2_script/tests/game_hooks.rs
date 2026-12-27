@@ -293,7 +293,7 @@ impl EngineHost for HarnessHost {
             o.health = 0.0;
         }
     }
-    fn object_revive(&mut self, guid: u64) {
+    fn object_revive(&mut self, guid: u64, _fraction: f32) {
         let guid = self.resolve(guid);
         if let Some(o) = self.objs.get_mut(&guid) {
             o.alive = true;
