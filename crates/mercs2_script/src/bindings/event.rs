@@ -1524,8 +1524,8 @@ fn make(
         // params = { guid, threshold } — the parse `0x5F1410`: a guid (`0x59FF50`: a light userdata) into `+0x24`, a number
         // (`0x59F780`) into `+0x20`. The parse is also false, with "No health found" (`0xBBAF9C`, pushed at `0x5F147C`), for a
         // guid without a row in the `Health` pool `0x17BBF58`, its own or its template's (`0x5857E0`, `0x5F1464`). The host's
-        // `object_has_health_record` answers for a live record only and `object_health` answers a default for a guid without
-        // a row, so the row of an object that is not realized cannot be asked for: such a guid is registered.
+        // `object_has_health_record` answers for a live record only and `object_health` answers nil for a guid without one,
+        // so the row of an object that is not realized cannot be asked for: such a guid is registered.
         let Value::LightUserData(_) = params.get::<Value>(1)? else { return Ok(None) };
         let guid = params.get::<Guid>(1)?.raw();
         let Ok(threshold) = params.get::<f32>(2) else { return Ok(None) };
@@ -1978,7 +1978,10 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
                     if !h.object_has_health_record(c.subject) {
                         return Ok(None);
                     }
-                    h.object_health(c.subject)
+                    match h.object_health(c.subject) {
+                        Some(hp) => hp,
+                        None => return Ok(None),
+                    }
                 }
             }
         };
@@ -2934,7 +2937,7 @@ pub fn fire_object_health_less_than(lua: &Lua, guid: u32) -> LuaResult<usize> {
     fire_kind(lua, KIND_OBJECT_HEALTH_LESS_THAN, "Event.ObjectHealthLessThan", |r, host| {
         let Some(Rec::HealthLessThan { guid: g, threshold }) = r.rec else { return false };
         let h = host.borrow();
-        let health = h.object_has_health_record(u64::from(g)).then(|| h.object_health(u64::from(g)));
+        let health = h.object_has_health_record(u64::from(g)).then(|| h.object_health(u64::from(g))).flatten();
         health_less_than_matches(g, threshold, guid, health)
     })
 }
