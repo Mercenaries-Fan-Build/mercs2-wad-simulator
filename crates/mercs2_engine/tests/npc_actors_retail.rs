@@ -2824,7 +2824,7 @@ fn a_person_without_an_emote_is_posed_as_before() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
     let mut game = mercs2_engine::havok::HavokGame::default();
@@ -2887,7 +2887,7 @@ fn a_shipped_raw_animation_plays_on_a_person() {
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
     let mut game = mercs2_engine::havok::HavokGame::default();
@@ -3037,7 +3037,7 @@ fn a_shipped_raw_animation_plays_on_a_soldier() {
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let soldier = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
     let mut game = mercs2_engine::havok::HavokGame::default();
