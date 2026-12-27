@@ -554,9 +554,9 @@ pub trait EngineHost {
         let _ = guid;
         false
     }
-    /// `Object.Revive`.
-    fn object_revive(&mut self, guid: u64) {
-        let _ = guid;
+    /// `Object.Revive` (`0x005CE170`): `fraction` of the max health the object comes back with.
+    fn object_revive(&mut self, guid: u64, fraction: f32) {
+        let _ = (guid, fraction);
     }
     /// `Object.Remove`.
     fn object_remove(&mut self, guid: u64) {
