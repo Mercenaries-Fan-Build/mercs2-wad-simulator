@@ -2569,12 +2569,17 @@ fn join_visual(
 /// ([`Activator`]'s deactivate runs it before the visual goes). A pending owner (`0x17BF158`) exists only
 /// before the complete, so never beside a visual, and is not kept here (a round's `RuntimeOwnerGuid` is not a
 /// record past its visual).
+///
+/// The RuntimeHealth row (`0x017BEF78`, the entity's [`mercs2_core::Health`]) is kept too: the exe removes it only in the
+/// ModelName deactivate (`0x6693B0`, `0x669522..0x66955C`, [`StreamingWorld::model_name_health_latch`]), which runs before
+/// the picture goes on a real deactivate. A picture dropped while the object is awake (`sync_visual`) leaves its Health.
 fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Option<mercs2_core::hecs::EntityBuilder> {
     let inventory = world.remove_one::<crate::combat::components::RuntimeInventory>(e).ok();
     let equipment = world.remove_one::<crate::combat::components::Equipment>(e).ok();
     let carried = world.remove_one::<crate::combat::components::CarriedBy>(e).ok();
     let weapon = world.remove_one::<crate::combat::components::RuntimeWeapon>(e).ok();
-    if inventory.is_none() && equipment.is_none() && carried.is_none() && weapon.is_none() {
+    let health = world.remove_one::<mercs2_core::Health>(e).ok();
+    if inventory.is_none() && equipment.is_none() && carried.is_none() && weapon.is_none() && health.is_none() {
         return None;
     }
     let mut records = mercs2_core::hecs::EntityBuilder::new();
@@ -2589,6 +2594,9 @@ fn take_records(world: &mut mercs2_core::World, e: mercs2_core::Entity) -> Optio
     }
     if let Some(weapon) = weapon {
         records.add(weapon);
+    }
+    if let Some(health) = health {
+        records.add(health);
     }
     Some(records)
 }
@@ -2613,6 +2621,7 @@ pub(crate) fn carries_records(world: &mercs2_core::World, e: mercs2_core::Entity
         || world.get::<&crate::combat::components::Equipment>(e).is_ok()
         || world.get::<&crate::combat::components::CarriedBy>(e).is_ok()
         || world.get::<&crate::combat::components::RuntimeWeapon>(e).is_ok()
+        || world.get::<&mercs2_core::Health>(e).is_ok()
 }
 
 /// The visual entity `e` of an activated human `key` goes, its physics `actor` already taken off it. The
