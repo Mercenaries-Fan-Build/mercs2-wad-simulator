@@ -254,9 +254,9 @@ impl EngineHost for HarnessHost {
     }
 
     // object health/life/labels
-    fn object_health(&self, guid: u64) -> f32 {
+    fn object_health(&self, guid: u64) -> Option<f32> {
         let guid = self.resolve(guid);
-        self.objs.get(&guid).map(|o| o.health).unwrap_or(0.0)
+        self.objs.get(&guid).map(|o| o.health)
     }
     fn object_has_health_record(&self, guid: u64) -> bool {
         self.objs.contains_key(&self.resolve(guid))
@@ -278,9 +278,9 @@ impl EngineHost for HarnessHost {
             o.alive = hp > 0.0;
         }
     }
-    fn object_max_health(&self, guid: u64) -> f32 {
+    fn object_max_health(&self, guid: u64) -> Option<f32> {
         let guid = self.resolve(guid);
-        self.objs.get(&guid).map(|o| o.max_health).unwrap_or(0.0)
+        self.objs.get(&guid).map(|o| o.max_health)
     }
     fn object_is_alive(&self, guid: u64) -> bool {
         let guid = self.resolve(guid);
