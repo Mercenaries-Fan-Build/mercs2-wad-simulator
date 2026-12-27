@@ -2129,6 +2129,10 @@ pub enum ObjectScriptOp {
 /// `Object.IsAlive` `0x5CD941`; `Object.GetHealth` `0x5CBE7D`).
 pub const DEAD_BELOW: f32 = 0.01;
 
+/// The `hp` of a RuntimeHealth made for a key with no `Health` row (`FUN_004CFED0`'s local default `DAT_00B92870`, 100.0
+/// `0x0000C842`, `[0xB92870]`).
+pub const RUNTIME_HEALTH_DEFAULT: f32 = 100.0;
+
 /// The listeners' default complete `0x848E30` (`ret 4`).
 pub const DEFAULT_COMPLETE: u32 = 0x0084_8E30;
 
@@ -2268,7 +2272,14 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             }
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
-        self.sw.model_name_complete(key)?;
+        if self.sw.model_name_complete(key)? {
+            match &mut self.present {
+                Some((_, world)) => self.sw.model_name_runtime_health(key, world)?,
+                None => self.sw.headless_ecs(&format!("0x{key:08X}: the ModelName complete's RuntimeHealth"), |sw, world| {
+                    sw.model_name_runtime_health(key, world)
+                })?,
+            }
+        }
         if let Some(listeners) = self.sw.human_listeners(key) {
             let op = match &mut self.present {
                 Some((_, world)) => self.sw.human_complete(key, &listeners, world)?,
@@ -4010,14 +4021,8 @@ impl StreamingWorld {
                 e
             }
         };
-        // The RuntimeHealth the ModelName complete makes for a key with a catalogue health row (`FUN_004CFED0`, as
-        // [`Self::hero_health`]), made at the activation so the activated human holds it when his listeners and the script
-        // run. A key that holds one keeps it; a key with no row gets none.
-        if world.get::<&mercs2_core::Health>(entity).is_err() {
-            if let Some(h) = self.hero_health(key) {
-                world.insert_one(entity, h).map_err(|err| format!("human 0x{key:08X}: its health: {err}"))?;
-            }
-        }
+        // The human's RuntimeHealth is the ModelName complete's ([`Self::model_name_runtime_health`]), made before this
+        // complete and held on the entity this one binds to or made; nothing here writes it.
         // GetTransform `0x665AF0` as the listeners read it: the RuntimeSceneObject record ModelName's complete made, else
         // the SceneObject row.
         let frame = {
@@ -8643,30 +8648,33 @@ impl StreamingWorld {
     ///    `0x669754`, whose `+0x18` is the model's `INFO` `+0x1C`; [`mercs2_core::RenderNode::constructed`]).
     /// 6. `0x66983B`–`0x66984A`: with a state machine (the resource's `+0xC4`, the CHDR/NODE/STAT tree, vtable
     ///    `0xBB12B4`), `FUN_004CFED0(key)`. A STAND-IN: the port runs the machine from `InitState` at the visual
-    ///    build (`read_model_machine`); `FUN_004CFED0`'s Health-driven start (the RuntimeHealth rows, InitDestroyedState
-    ///    for a dead key) is not ported; its kit outfit `0x4D0383..0x4D0466` is, at the visual build
-    ///    ([`Self::outfit_state`]). One `[stand-in]` line per model.
+    ///    build (`read_model_machine`); `FUN_004CFED0`'s RuntimeHealth write is [`Self::model_name_runtime_health`]; its
+    ///    machine start (InitDestroyedState for a dead key) is not ported; its kit outfit `0x4D0383..0x4D0466` is, at the
+    ///    visual build ([`Self::outfit_state`]). One `[stand-in]` line per model.
     ///
     /// The setters make the record with `+0x22` = `FUN_00517590(key)` (`record_radius`). The rest of the
     /// complete runs where the port builds the visual: the bones `FUN_004737F0` ([`mercs2_formats::render_node`]),
-    /// the fade range `0x669854`–`0x66989A` (`gate_fade`), the fade-in `FUN_00500730` and RuntimeHealth
-    /// (`FUN_006654B0`, [`crate::spawn::spawn_character`]). NOT PORTED (inventory): the BlobShadow node
-    /// `FUN_004769F0`, the Health bits `FUN_005262D0`, the RuntimeHealth insert `FUN_004D5A60` / `FUN_00532DE0` and the
-    /// SeatParameters bit with `FUN_005349D0`.
+    /// the fade range `0x669854`–`0x66989A` (`gate_fade`), the fade-in `FUN_00500730` and the Health bits `FUN_005262D0`.
+    /// NOT PORTED (inventory): the BlobShadow node `FUN_004769F0`, the Health bits `FUN_005262D0` and the SeatParameters
+    /// bit with `FUN_005349D0`.
     ///
     /// The activation's complete (`Activator::complete`) calls it as listener 4, before the weapon listeners. A link
     /// child's record is then the link solve's to write ([`crate::link_tree::solve`], `0x4FCAAB`..`0x4FCAF1`).
-    pub fn model_name_complete(&mut self, key: u32) -> Result<(), String> {
+    ///
+    /// Returns whether the full node path ran (`0x6697C0`): the RuntimeHealth part of the listener
+    /// ([`Self::model_name_runtime_health`]) follows it, and no other exit makes one (round, no model, a node already
+    /// there, tiny geometry).
+    pub fn model_name_complete(&mut self, key: u32) -> Result<bool, String> {
         let o = *self.catalog.get(key).ok_or_else(|| format!("0x006696A0(0x{key:08X}): not a catalogued entity"))?;
         // `+0x24` read as 0 (catalog 101). The RuntimeProjectile row the test reads is absent at the activation a spawn worker makes
         // (the round is registered after its worker) or registered with `0x400` (`round_spawn::register`): no row is passed.
         let pp = self.templates.weapons.projectile_physics.get(&o.parent).map(|p| (p.fired_from_weapon, 0));
         if fired_round_ends_model_name(pp, None) {
-            return Ok(());
+            return Ok(false);
         }
-        let Some(model) = o.model.filter(|&m| m != 0) else { return Ok(()) };
+        let Some(model) = o.model.filter(|&m| m != 0) else { return Ok(false) };
         if self.guids.borrow().runtime_scene(key).is_some_and(|r| r.render_object != 0) {
-            return Ok(());
+            return Ok(false);
         }
         let tiny = matches!(o.node, crate::worldutil::NodeSource::Model { tiny_geometry: true, .. });
         let wake = self.record_radius(key)?;
@@ -8678,7 +8686,7 @@ impl StreamingWorld {
             let mut n = mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Tiny, model, resource_flags);
             n.flags |= hide;
             let node = guids.new_render_node(n);
-            return guids.set_render_object(key, node, || Ok(wake));
+            return guids.set_render_object(key, node, || Ok(wake)).map(|()| false);
         }
         {
             let mut guids = self.guids.borrow_mut();
@@ -8715,9 +8723,56 @@ impl StreamingWorld {
         }
         if self.read_model_machine(model)? && self.machine_stand_ins.insert((model, "FUN_004CFED0")) {
             println!(
-                "[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004CFED0, the ModelName complete's state-machine start (0x669845), is not ported but for its kit outfit (0x4D0383..0x4D0466): the machine runs from InitState at the visual build"
+                "[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004CFED0's state-machine start (0x669845, after its RuntimeHealth write) is not ported but for its kit outfit (0x4D0383..0x4D0466): the machine runs from InitState at the visual build"
             );
         }
+        Ok(true)
+    }
+
+    /// The ModelName listener's RuntimeHealth part, after its full node path ([`Self::model_name_complete`]), on the key's
+    /// entity (`world`). Two branches on the model resource's state machine (`+0xC4`, read at `0x66995D`, and at
+    /// `0x66983B` for the machine branch):
+    /// - with a machine, `FUN_004CFED0(key)` (`0x669845`) writes RuntimeHealth unconditionally (its write is before its
+    ///   machine start, with no early exit on an existing record): `{hp, hp}` alive, `{max(hp, 0), 0}` dead. `hp` is the
+    ///   `Health` row's `+0` (own, else its template's, `FUN_006654B0`), or 100.0 `[0xB92870]` (`0x0000C842`, PROVEN) when the
+    ///   key has no row, so a rowless object with a machine gets 100.
+    /// - without one (`0x669961..0x669A15`), RuntimeHealth is made only when the row exists and the key has none yet
+    ///   (`ESI` = the row, `EBX` = RuntimeHealth `0x17BEF78`, both tested at `0x66996E`..`0x669978`): a rowless object
+    ///   without a machine gets none.
+    ///
+    /// Dead is the SceneObject latch (`+0x1A` bit 0) or `hp` below 0.01 ([`Self::runtime_health`]). The third value the exe
+    /// writes from `0x17BE1B8` (`0x6699B3`, its `+4`, `+8` above 0 and the int at `+0`) has no field in
+    /// [`mercs2_core::Health`]: it is logged once as `[unported]`, and not stored. The entity is bound at the complete when it
+    /// has none, the way the human's complete binds its record entity ([`Self::human_complete`]), so its visual joins onto it
+    /// and keeps the value ([`join_bound`]).
+    pub fn model_name_runtime_health(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<(), String> {
+        let o = *self.catalog.get(key).ok_or_else(|| format!("0x006696A0(0x{key:08X}): not a catalogued entity"))?;
+        let Some(model) = o.model.filter(|&m| m != 0) else { return Ok(()) };
+        let machine = self.read_model_machine(model)?;
+        let hp = match (machine, self.health_row(key)) {
+            (true, row) => row.unwrap_or(RUNTIME_HEALTH_DEFAULT),
+            (false, Some(row)) => row,
+            (false, None) => return Ok(()),
+        };
+        let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
+        if !machine && bound.is_some_and(|e| world.get::<&mercs2_core::Health>(e).is_ok()) {
+            return Ok(());
+        }
+        if self.machine_stand_ins.insert((0x0017_BE1B8, "RuntimeHealth third value")) {
+            println!(
+                "[unported] 0x006699B3 (0x17BE1B8, RuntimeHealth's third value, model 0x{model:08X} first 0x{key:08X}): the third value is not held by mercs2_core::Health; the entity's cur and max are written, the third is not"
+            );
+        }
+        let h = self.runtime_health(key, hp);
+        let e = match bound {
+            Some(e) => e,
+            None => {
+                let e = world.spawn(());
+                self.guids.borrow_mut().bind(key, e);
+                e
+            }
+        };
+        world.insert_one(e, h).map_err(|err| format!("0x{key:08X}: its RuntimeHealth: {err}"))?;
         Ok(())
     }
 
@@ -9596,8 +9651,9 @@ impl StreamingWorld {
                 human.health = o.health.ok_or_else(|| format!("human 0x{key:08X}: no Health record"))?;
                 human.association = self.catalog.own_human(key).and_then(|r| r.association).or(human.association);
                 let e = crate::spawn::spawn_character(world, &human, model, t);
+                // The bundle's `Health` is not RuntimeHealth: the ModelName complete made it, and the join must not reset it.
+                let _ = world.remove_one::<mercs2_core::Health>(e);
                 let e = self.onto_bound(world, key, e)?;
-                let _ = world.insert_one(e, self.runtime_health(key, human.health));
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
                 self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
@@ -9630,14 +9686,8 @@ impl StreamingWorld {
             posed = Some((rt, mercs2_core::NodeMatrices { mats: p.nodes }));
         }
         let e = world.spawn((t, ModelRef { model }, anim, SkinPalette { mats: palette }));
+        // The object's RuntimeHealth is the ModelName complete's ([`Self::model_name_runtime_health`]); the join keeps it.
         let e = self.onto_bound(world, key, e)?;
-        // RuntimeHealth `{max, cur}` of an object with a model (`0x6696A0`'s listener; the producer `FUN_004CFED0`): the
-        // `Health` row of the object, else of its template (`FUN_006654B0`), dead by the latch ([`Self::runtime_health`]).
-        // An object whose rows have none gets no component here (the producer's default of 100.0 `[0xB92870]` is not
-        // applied to it).
-        if let Some(h) = o.health {
-            let _ = world.insert_one(e, self.runtime_health(key, h));
-        }
         if let Some(components) = posed {
             let _ = world.insert(e, components);
         }
@@ -9667,14 +9717,14 @@ impl StreamingWorld {
             self.model_nodes.insert(model, places);
         }
         let e = crate::spawn::spawn_default_vehicle(world, class, key, t);
-        let e = self.onto_bound(world, key, e)?;
+        // The bundle's `Health` is a placeholder, not RuntimeHealth: the ModelName complete made that, and the join keeps it.
+        let _ = world.remove_one::<mercs2_core::Health>(e);
+        // The parts are built on the entity before it joins the record, so a vehicle that is not made leaves nothing behind.
         if let Err(why) = self.vehicle_parts(key, world, e, class, model) {
-            // A vehicle that was not made leaves no entity of its own behind.
-            if self.guids.borrow().entity_of(key) != Some(e) {
-                let _ = world.despawn(e);
-            }
+            let _ = world.despawn(e);
             return Err(why);
         }
+        let e = self.onto_bound(world, key, e)?;
         self.prop_ents.insert(key, e);
         self.guids.borrow_mut().bind(key, e);
         Ok(e)
@@ -9684,11 +9734,6 @@ impl StreamingWorld {
     fn vehicle_parts(&mut self, key: u32, world: &mut mercs2_core::World, e: mercs2_core::Entity, class: crate::vehicle::VehicleClass, model: u32) -> Result<(), String> {
         let o = self.catalog.get(key).copied().ok_or_else(|| format!("vehicle 0x{key:08X} is not catalogued"))?;
         let runtime = o.runtime;
-        // RuntimeHealth is the object's `Health` row (see the model-bearing branch of [`Self::spawn_visual`]), not the vehicle bundle's
-        // placeholder pool.
-        if let Some(h) = o.health {
-        let _ = world.insert_one(e, self.runtime_health(key, h));
-        }
         // A boat's body is built by CreatePhysics from its model and its template's record. A
         // placed one whose body cannot be built stands until it is woken, which is then refused.
         if class == crate::vehicle::VehicleClass::Boat {
@@ -13329,6 +13374,101 @@ mod terrain_texture_tests {
             let e = guids.borrow().entity_of(hero).expect("his entity is bound");
             let h = world.borrow().get::<&mercs2_core::Health>(e).map(|h| *h).expect("his Health is made at the activation");
             assert_eq!((h.cur, h.max), (row, row), "full health at his row's value");
+        }
+
+        /// The ModelName complete makes a rowless object's RuntimeHealth from the default 100 when its model has a state
+        /// machine (`FUN_004CFED0`'s `DAT_00B92870`, the `0x66983B` branch). The row is cut with the test seam.
+        #[test]
+        fn a_rowless_object_with_a_state_machine_gets_the_default_100() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            sw.catalog.set_health_for_test(hero, None);
+            let model = sw.catalog.get(hero).and_then(|o| o.model).expect("the hero's model");
+            assert!(sw.read_model_machine(model).expect("the model reads"), "the hero's model has a state machine (`+0xC4`)");
+            assert!(activate_headless(&mut sw, hero), "the hero activates headless");
+            let e = guids.borrow().entity_of(hero).expect("the complete bound his entity");
+            let h = world.borrow().get::<&mercs2_core::Health>(e).map(|h| *h).expect("the state-machine branch makes his RuntimeHealth");
+            assert_eq!((h.cur, h.max), (100.0, 100.0), "the default 100, with no row");
+        }
+
+        /// A rowless object whose model has no state machine gets no RuntimeHealth (`0x669961..0x669978`: the record is needed).
+        /// The first catalogued model without a machine is the hero's model here; the producer is run on him directly.
+        #[test]
+        fn a_rowless_object_without_a_state_machine_gets_no_health() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            let mut plain = None;
+            for m in sw.catalog.models_for_test() {
+                if !sw.read_model_machine(m).expect("the model reads") {
+                    plain = Some(m);
+                    break;
+                }
+            }
+            let plain = plain.expect("the vz world catalogues a model with no state machine");
+            sw.catalog.dress(hero, plain).unwrap_or_else(|e| panic!("{e}"));
+            sw.catalog.set_health_for_test(hero, None);
+            {
+                let mut w = world.borrow_mut();
+                sw.model_name_runtime_health(hero, &mut w).unwrap_or_else(|e| panic!("{e}"));
+            }
+            let e = guids.borrow().entity_of(hero).expect("spawn_unit binds the hero's entity");
+            assert!(world.borrow().get::<&mercs2_core::Health>(e).is_err(), "no row and no machine: no RuntimeHealth is made");
+        }
+
+        /// A key dead by the latch comes back at current health 0 with its row's max (`FUN_004CFED0`'s dead branch, `{max(hp, 0), 0}`).
+        #[test]
+        fn a_latched_hero_is_activated_at_zero_health() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            assert!(guids.borrow_mut().set_dead_latch(hero, true), "the hero has a SceneObject row to latch");
+            let row = sw.health_row(hero).expect("his catalogue row has a health");
+            assert!(activate_headless(&mut sw, hero), "the hero activates headless");
+            let e = guids.borrow().entity_of(hero).expect("his entity is bound");
+            let h = world.borrow().get::<&mercs2_core::Health>(e).map(|h| *h).expect("his Health is made at the activation");
+            assert_eq!((h.cur, h.max), (0.0, row), "dead at the activation");
+        }
+
+        /// A vehicle's body is built onto the record its complete bound, and a body built again keeps the health the record holds
+        /// (a damaged boat stays damaged). The bundle's placeholder `Health` is taken off before the join.
+        #[test]
+        fn a_vehicle_body_built_onto_its_record_keeps_the_health_it_holds() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let boat = sw.spawn_unit(0x8000_6A22, [2349.77, -33.96, 1492.03], [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            assert!(activate_headless(&mut sw, boat), "the boat activates headless");
+            let e = guids.borrow().entity_of(boat).expect("its record is bound");
+            {
+                let mut w = world.borrow_mut();
+                let mut h = *w.get::<&mercs2_core::Health>(e).expect("the complete made its RuntimeHealth");
+                h.cur = 40.0;
+                w.insert_one(e, h).unwrap_or_else(|err| panic!("{err}"));
+            }
+            {
+                let mut w = world.borrow_mut();
+                sw.vehicle_body(boat, &mut w).unwrap_or_else(|err| panic!("{err}"));
+            }
+            assert_eq!(guids.borrow().entity_of(boat), Some(e), "the body joins the record it was bound to");
+            let h = *world.borrow().get::<&mercs2_core::Health>(e).expect("his Health survives the build");
+            assert_eq!(h.cur, 40.0, "the built body does not reset the damage");
+        }
+
+        /// A hero's visual built onto his record keeps the health the record holds, when a switch-on passes a row's health.
+        #[test]
+        fn a_hero_visual_built_onto_a_damaged_hero_keeps_his_health() {
+            let (guids, mut sw, _, world, _, _) = vz_world_handles(0x50B3_FC92);
+            let hero = spawn_hero(&mut sw);
+            assert!(activate_headless(&mut sw, hero), "the hero activates headless");
+            let e = guids.borrow().entity_of(hero).expect("his entity is bound");
+            {
+                let mut w = world.borrow_mut();
+                let mut h = *w.get::<&mercs2_core::Health>(e).expect("his RuntimeHealth is made at the activation");
+                h.cur = 40.0;
+                w.insert_one(e, h).unwrap_or_else(|err| panic!("{err}"));
+            }
+            let visual = HeroVisual { model: 0x0BBA_3066, anim: mercs2_core::AnimState::default(), mats: Vec::new() };
+            join_hero_visual(&mut world.borrow_mut(), &guids.borrow(), hero, mercs2_core::Transform::IDENTITY, &visual, Some(mercs2_core::Health::new(120.0)))
+                .unwrap_or_else(|err| panic!("{err}"));
+            let h = *world.borrow().get::<&mercs2_core::Health>(e).expect("his Health after the build");
+            assert_eq!(h.cur, 40.0, "the visual's row health does not reset the damage");
         }
 
         /// Round 11 (finding 1): a hero dead when he is switched off comes back dead. The switch-off writes his dead latch from his
