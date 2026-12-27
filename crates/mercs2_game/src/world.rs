@@ -1004,7 +1004,7 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
     }
 
     fn health(&self, guid: u32) -> Option<f32> {
-        Some(mercs2_engine::script::EngineHost::object_health(self.host, u64::from(guid)))
+        mercs2_engine::script::EngineHost::object_health(self.host, u64::from(guid))
     }
 }
 
