@@ -13707,7 +13707,7 @@ mod terrain_texture_tests {
             assert_eq!(sw.line_region_word(REGION), None, "no layer, no LineRegion row");
 
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, LAYER, true);
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.line_region_word(REGION).is_some_and(|w| w != 0), "the layer's LineRegion row");
             assert_eq!(sw.sphere_radius(REGION), None, "the entity has no sphere row");
 
@@ -13719,7 +13719,7 @@ mod terrain_texture_tests {
             assert_eq!(sw.sphere_radius(PLACED), Some(10.0), "the template's row, through the placed key");
 
             assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Unload, LAYER, true), "the unload is queued");
-            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.apply_layer_ops().unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(guids.borrow().layer_request_status(mercs2_core::LayerOp::Unload, LAYER), Some(true), "the layer is gone");
             assert_eq!(sw.line_region_word(REGION), None, "the unload removed the row");
         }
