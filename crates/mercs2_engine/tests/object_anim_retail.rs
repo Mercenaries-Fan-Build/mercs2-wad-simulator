@@ -98,7 +98,7 @@ impl Scene {
         host.borrow_mut().attach_stream(sw.clone());
         sw.borrow_mut().attach_links(host.borrow().physical_links());
         let at = [100.0f32, 0.0, 100.0];
-        sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        sw.borrow_mut().step_headless(at).unwrap_or_else(|e| panic!("{e}"));
         let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
         sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
         let pos = [at[0], at[1], at[2]];
