@@ -2744,7 +2744,7 @@ fn a_face_anim_moves_the_drawn_jaw_through_the_per_frame_pass_until_its_set_is_u
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let pos = [2305.8, -33.7, 1516.1];
-    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    sw.step_headless(pos).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     let ops = sw.take_human_ops();
     let mut game = mercs2_engine::havok::HavokGame::default();
