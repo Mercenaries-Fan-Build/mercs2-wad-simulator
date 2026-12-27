@@ -1051,7 +1051,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         let c = character.raw();
         let alive = {
             let g = h.borrow();
-            !g.object_has_health_record(c) || g.object_health(c) > 0.01
+            !g.object_has_health_record(c) || g.object_health(c).is_none_or(|hp| hp > 0.01)
         };
         Ok(wr(&h, None, |w| w.roster.by_character(c).map(|p| mercs2_player::boundary::is_boundary_death(p, alive))))
     })?)?;
