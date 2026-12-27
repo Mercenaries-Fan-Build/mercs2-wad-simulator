@@ -1362,6 +1362,22 @@ impl PlacedCatalog {
         Ok(ents.iter().map(|e| e.key).collect())
     }
 
+    /// Test seam: set or cut the `Health` row (`+0`) of a catalogued key, so a test can build a key with no row.
+    #[cfg(test)]
+    pub fn set_health_for_test(&mut self, key: u32, health: Option<f32>) {
+        if let Some(o) = self.objects.get_mut(&key) {
+            o.health = health;
+        }
+    }
+
+    /// Test seam: the nonzero models of the catalogued keys, in key order, so a test can find a model of a given kind.
+    #[cfg(test)]
+    pub fn models_for_test(&self) -> Vec<u32> {
+        let mut keys: Vec<u32> = self.objects.keys().copied().collect();
+        keys.sort_unstable();
+        keys.iter().filter_map(|k| self.objects.get(k).and_then(|o| o.model)).filter(|&m| m != 0).collect()
+    }
+
     /// Give the spawned `key` the model `model` in place of its template's (the spawn record's `+0x10`, `0x004B6A70`).
     pub fn dress(&mut self, key: u32, model: u32) -> Result<PlacedObject, String> {
         let o = self.objects.get_mut(&key).ok_or_else(|| format!("0x{key:08X} is to wear model 0x{model:08X}, but it is not catalogued"))?;
