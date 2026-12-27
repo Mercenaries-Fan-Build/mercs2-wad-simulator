@@ -13701,6 +13701,7 @@ mod terrain_texture_tests {
             let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
             let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
             sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            sw.attach_players(std::rc::Rc::new(std::cell::RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001))));
 
             assert_eq!(sw.sphere_radius(TEMPLATE), Some(10.0), "the template's SphereRegion row");
             assert_eq!(sw.sphere_radius(REGION), None, "no layer, no sphere row");
