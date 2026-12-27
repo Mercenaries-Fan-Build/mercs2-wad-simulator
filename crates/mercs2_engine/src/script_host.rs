@@ -9937,6 +9937,30 @@ mod tests {
         assert_eq!(cur(), 30.0);
     }
 
+    /// `Vehicle.RestoreHealth` (`0x005E99A0`) calls `FUN_004CF150` (`0x004CF150`): a live RuntimeHealth row gets `cur` = `max`
+    /// (`0x004CF16D`–`0x004CF16F`); a key with no Health record gets none made.
+    #[test]
+    fn vehicle_restore_health_puts_a_damaged_vehicle_at_full_health_and_makes_none_without_a_row() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let mut damaged = mercs2_core::Health::new(300.0);
+        damaged.cur = 40.0;
+        let veh = world.borrow_mut().spawn((Transform::IDENTITY, damaged));
+        host.borrow().bind_entity(0x40, veh);
+        let bare = world.borrow_mut().spawn((Transform::IDENTITY,));
+        host.borrow().bind_entity(0x41, bare);
+        sh.exec("Vehicle.RestoreHealth(__guid(0x40))", "@restore_damaged").unwrap();
+        let h = *world.borrow().get::<&mercs2_core::Health>(veh).unwrap();
+        assert_eq!(h.cur, 300.0, "a damaged vehicle is at full health");
+        assert_eq!(h.max, 300.0, "the max is unchanged");
+        sh.exec("Vehicle.RestoreHealth(__guid(0x41))", "@restore_bare").unwrap();
+        assert!(world.borrow().get::<&mercs2_core::Health>(bare).is_err(), "a key with no Health gets none");
+    }
+
     /// Lua `Object.*Health` and the combat system read/write the SAME `Health` component on a live entity —
     /// no divergence. The old shadow HashMap and the combat `Health` were disjoint; now Lua damage is
     /// visible to combat and vice-versa.
