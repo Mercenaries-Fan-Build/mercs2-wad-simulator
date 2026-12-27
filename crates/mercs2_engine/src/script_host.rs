@@ -5623,6 +5623,21 @@ impl EngineHost for GameScriptHost {
             self.human_commands.push(HumanCommand::Action { guid, event });
         }
     }
+    fn human_emote(&mut self, guid: u64, name: &str, a: mercs2_script::HumanEmoteArgs) -> bool {
+        let name = human_name_hash(name);
+        if name == 0 {
+            return false;
+        }
+        let guid = self.resolve_guid(guid);
+        // `0x5BD602`: a guid with no HumanStateMachine answers nil.
+        let has_machine = self.entity_of(guid).is_some_and(|e| self.world.as_ref().is_some_and(|w| w.borrow().get::<&mercs2_core::HumanState>(e).is_ok()));
+        if !has_machine {
+            return false;
+        }
+        let call = crate::emote::EmoteCall { name, raw: a.raw, full_body: a.full_body, looping: a.looping, keep_blend: a.keep_blend, blend: a.blend, driven: a.driven };
+        self.human_commands.push(HumanCommand::Emote { guid, call });
+        true
+    }
     fn human_is_swimming(&self, guid: u64) -> bool {
         Self::unported_binding(0x005BDC00, "Human.IsSwimming: nothing sets the swimming flag; answers false");
         self.human_flags.get(&guid).map(|f| f.swimming).unwrap_or(false)
@@ -7249,6 +7264,8 @@ pub enum HumanCommand {
     Knockdown { guid: u64 },
     /// The message `{guid, event, 0}` into the AI message ring (`0x5BD3F2` → `0x423D10`).
     Action { guid: u64, event: u32 },
+    /// `0x5BD450`: the params write and the post, run where the world is ([`crate::emote::human_emote`]).
+    Emote { guid: u64, call: crate::emote::EmoteCall },
 }
 
 /// The name hash an argument reader `0x59FB00` makes (`0x824270`); 0 for an absent (empty) argument, which the reader
