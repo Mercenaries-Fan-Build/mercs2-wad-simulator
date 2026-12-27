@@ -3068,7 +3068,7 @@ impl Mercs2Game {
             // His visual: the model, the pose and the place, joined onto the entity his activation made (or made here). His
             // `Health` starts at his health row (`FUN_006654B0`), as his switch-on starts it.
             let visual = HeroVisual { model: p.hash, anim, mats: bind };
-            let health = stream.borrow().health_row(key);
+            let health = stream.borrow().hero_health(key);
             let e = join_hero_visual(&mut ctx.world.borrow_mut(), &self.guids.borrow(), key, t, &visual, health).unwrap_or_else(|e| panic!("[hero] {e}"));
             self.player.entity = Some(e);
             self.hero_visual = Some(visual);
@@ -6076,16 +6076,23 @@ impl Mercs2Game {
     }
 
     /// The hero's switch-on: when his activation drained and he has no model (the switch-off took it, [`release_human`]), his
-    /// visual goes back on him at the place the activation gives him, by the join setup uses ([`join_hero_visual`]), with his
-    /// health row. Before setup there is no visual yet: the boot's activation is the one setup builds him on.
+    /// visual goes back on him at the place the activation gives him, by the join setup uses ([`join_hero_visual`]), with the
+    /// Health his switch-on gives him ([`StreamingWorld::hero_health`]). Before setup there is no visual yet: the boot's
+    /// activation is the one setup builds him on. A join that fails is logged and the game goes on without his visual.
     fn restore_hero(&mut self, world: &RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, key: u32, place: Transform) {
         let Some(visual) = self.hero_visual.clone() else { return };
         let has_model = self.guids.borrow().entity_of(key).is_some_and(|e| world.borrow().get::<&ModelRef>(e).is_ok());
         if has_model {
             return;
         }
-        let health = stream.borrow().health_row(key);
-        let e = join_hero_visual(&mut world.borrow_mut(), &self.guids.borrow(), key, place, &visual, health).unwrap_or_else(|e| panic!("[hero] {e}"));
+        let health = stream.borrow().hero_health(key);
+        let e = match join_hero_visual(&mut world.borrow_mut(), &self.guids.borrow(), key, place, &visual, health) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("[hero] 0x{key:08X} switch-on: his visual did not join, the game goes on without it: {err}");
+                return;
+            }
+        };
         self.player.entity = Some(e);
         self.player.place(&mut world.borrow_mut(), place.translation);
         println!("[hero] 0x{key:08X} switched on at {:?}: model 0x{:08X} put back on him at his activation", place.translation, visual.model);
