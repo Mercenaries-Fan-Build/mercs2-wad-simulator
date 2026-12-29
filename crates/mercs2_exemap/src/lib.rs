@@ -54,6 +54,7 @@
 //! it carries (Ghidra, rtti, luareg, imports) with its source and its agreed translation to every
 //! other image of the graph, as JSON Lines for a search corpus.
 
+pub mod accept;
 pub mod annotate;
 pub mod bindingargs;
 pub mod canonical;
