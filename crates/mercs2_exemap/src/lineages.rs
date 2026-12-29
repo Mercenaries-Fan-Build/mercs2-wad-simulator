@@ -2,7 +2,9 @@
 //! builds of the match graph.
 //!
 //! **Input.** One functions export per build (`<image_id>.functions.jsonl`, read by
-//! [`crate::annotate::read_functions`]) and the matches directory ([`crate::xmap::load_dir`]).
+//! [`crate::annotate::read_functions`]) and the matches directory ([`crate::xmap::load_dir`]). Pairs that
+//! `propose-accept` joined come in as extra pairs with the evidence `proposed` ([`crate::accept`]), so a
+//! `joined_by` word says which pairs the matcher did not accept.
 //! A functions file of an image `images.tsv` does not list is an error, and so is a pairs file
 //! whose image has no functions file, or a pair that names an address that is no function of its
 //! export. Other files of the functions directory (annotations, logs) are not read.
