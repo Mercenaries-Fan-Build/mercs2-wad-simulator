@@ -349,6 +349,7 @@ mod tests {
             va,
             name: format!("FUN_{va:08x}"),
             callees: Vec::new(),
+            call_sites: Vec::new(),
             callers: Vec::new(),
             complete: true,
             strings: BTreeSet::new(),
@@ -356,6 +357,8 @@ mod tests {
             counts: Default::default(),
             unread: None,
             shape: Default::default(),
+            size: 0,
+            thunk_target: None,
         }
     }
 
