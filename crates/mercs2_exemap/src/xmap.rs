@@ -49,6 +49,8 @@ pub struct Pairs {
     pub image_b: String,
     /// `(a, b)` function pairs.
     pub pairs: Vec<(u32, u32)>,
+    /// The evidence words of each pair, in the row's order: `evidence[i]` belongs to `pairs[i]`.
+    pub evidence: Vec<Vec<Evidence>>,
 }
 
 /// Parse a pairs file. `what` names it in errors. Fails on a malformed row, an unknown evidence
@@ -64,6 +66,7 @@ pub fn parse_pairs(text: &str, what: &str) -> Result<Pairs, Error> {
         return Err(Error::new(format!("{what}: both columns name image {}", h[0])));
     }
     let mut pairs = Vec::new();
+    let mut evidence = Vec::new();
     let (mut seen_a, mut seen_b) = (HashMap::new(), HashMap::new());
     for (i, l) in lines.enumerate() {
         let n = i + 2;
@@ -76,11 +79,14 @@ pub fn parse_pairs(text: &str, what: &str) -> Result<Pairs, Error> {
         if f[2].is_empty() {
             return Err(Error::new(format!("{what} line {n}: no evidence")));
         }
+        let mut words = Vec::new();
         for e in f[2].split(',') {
-            if Evidence::parse(e).is_none() {
-                return Err(Error::new(format!("{what} line {n}: unknown evidence {e:?}")));
+            match Evidence::parse(e) {
+                Some(w) => words.push(w),
+                None => return Err(Error::new(format!("{what} line {n}: unknown evidence {e:?}"))),
             }
         }
+        evidence.push(words);
         if let Some(prev) = seen_a.insert(a, n) {
             return Err(Error::new(format!("{what} line {n}: {} 0x{a:08x} is already paired on line {prev}", h[0])));
         }
@@ -89,7 +95,7 @@ pub fn parse_pairs(text: &str, what: &str) -> Result<Pairs, Error> {
         }
         pairs.push((a, b));
     }
-    Ok(Pairs { image_a: h[0].to_string(), image_b: h[1].to_string(), pairs })
+    Ok(Pairs { image_a: h[0].to_string(), image_b: h[1].to_string(), pairs, evidence })
 }
 
 /// The files of a matches directory, by kind.
@@ -476,7 +482,7 @@ mod tests {
     use super::*;
 
     fn pairs(a: &str, b: &str, p: &[(u32, u32)]) -> Pairs {
-        Pairs { image_a: a.into(), image_b: b.into(), pairs: p.to_vec() }
+        Pairs { image_a: a.into(), image_b: b.into(), pairs: p.to_vec(), evidence: vec![vec![Evidence::Bytes]; p.len()] }
     }
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -486,7 +492,8 @@ mod tests {
     #[test]
     fn parse_reads_the_match_output_and_rejects_what_is_not_one() {
         let p = parse_pairs("x\ty\tevidence\n0x00000001\t0x0000000b\tbytes,callee\n", "t").unwrap();
-        assert_eq!(p, pairs("x", "y", &[(1, 11)]));
+        assert_eq!(p.pairs, vec![(1, 11)]);
+        assert_eq!(p.evidence, vec![vec![Evidence::Bytes, Evidence::Callee]]);
         for bad in [
             "side\tfunction\tcandidates\n",
             "x\tx\tevidence\n",
