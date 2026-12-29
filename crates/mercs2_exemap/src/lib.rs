@@ -82,6 +82,7 @@ pub mod reach;
 pub mod reachcheck;
 pub mod reachcmp;
 pub mod reachscan;
+pub mod traces;
 pub mod rtti;
 pub mod slotmatch;
 pub mod slots;
