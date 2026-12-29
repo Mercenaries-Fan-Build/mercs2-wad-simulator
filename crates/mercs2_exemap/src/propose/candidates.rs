@@ -228,6 +228,7 @@ mod tests {
             va,
             name: String::new(),
             callees: vec![],
+            call_sites: vec![],
             callers: vec![],
             complete: true,
             strings: strings.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
@@ -235,6 +236,8 @@ mod tests {
             counts: Default::default(),
             unread: None,
             shape: Default::default(),
+            size: 0,
+            thunk_target: None,
         }
     }
 
