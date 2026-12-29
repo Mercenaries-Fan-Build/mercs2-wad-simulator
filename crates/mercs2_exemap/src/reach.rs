@@ -44,6 +44,9 @@
 //! Classes: [`Class::Reached`] (with the root and the edge kind that first reached it, breadth-first
 //! from the roots in order), [`Class::AddressTaken`] (not reached; its address sits in a vtable slot,
 //! a name table or the luareg table: unknown, not dead) and [`Class::Unreferenced`].
+//!
+//! Every edge the walk applies is kept in [`Outcome::edges`], also those to addresses already walked; the
+//! `traces` command ([`crate::traces`]) reads them. Recording changes no class, root or attribution.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -521,6 +524,66 @@ pub struct Outcome {
     pub scalar_operands: usize,
     /// Non-null entries of a declared function table that are no code address (not made starts).
     pub declared_skipped: Vec<(u32, u32)>,
+    /// Every edge the walk applied, in the order it applied them: also those to addresses already walked.
+    pub edges: Vec<Edge>,
+    /// The data objects the walk from the roots made live: start -> end (extent), the same objects as `live_objects`.
+    pub objects: BTreeMap<u32, u32>,
+}
+
+/// One edge the walk applied: `from` leads to `to` by `kind` (the first word of the attribution the walk gave it),
+/// at the instruction `site` when the edge is on one. `phase2`: the edge was made by the walk from the
+/// `lua-registered` functions, not by the walk from the roots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edge {
+    pub from: u32,
+    pub to: u32,
+    pub kind: &'static str,
+    pub site: Option<u32>,
+    pub phase2: bool,
+}
+
+/// Every edge kind the walk writes, the first word of its attribution. [`edge_kind`] maps an attribution to one of them.
+const EDGE_KINDS: [&str; 27] = [
+    "root",
+    "lua-registered",
+    "call",
+    "jmp",
+    "return",
+    "thunk",
+    "import",
+    "body",
+    "slot",
+    "slot-runtime",
+    "slot-body",
+    "vtable-ref",
+    "vtable-slot",
+    "vtable-live",
+    "table-ref",
+    "table-slot",
+    "takes-address",
+    "takes-address-code",
+    "declared-table",
+    "object",
+    "object-chain",
+    "table",
+    "data-chain",
+    "eh-funclet",
+    "table-code",
+    "data-chain-code",
+    "eh-funclet-code",
+];
+
+/// The kind of an attribution string: its first word, one of [`EDGE_KINDS`]. `None` for a first word the walk does not write.
+fn edge_kind(via: &str) -> Option<&'static str> {
+    let first = via.split(' ').next().unwrap_or("");
+    EDGE_KINDS.iter().copied().find(|k| *k == first)
+}
+
+/// The instruction an attribution names (`@0x…`), if it names one.
+fn via_site(via: &str) -> Option<u32> {
+    let i = via.find("@0x")?;
+    let d: String = via[i + 3..].chars().take_while(char::is_ascii_hexdigit).collect();
+    u32::from_str_radix(&d, 16).ok()
 }
 
 /// The strength of an edge; a function is attributed to the strongest edge that reaches it.
@@ -546,22 +609,26 @@ struct State<'a> {
     /// Reached `.text` addresses the export has no function at: code, so a start rule's "a function starts nearby"
     /// holds within 0x2000 of one as it does of an export function.
     anchors: BTreeSet<u32>,
-    /// Code addresses of the right shape that no function or anchor was near yet, with the edge that named them.
-    parked: BTreeMap<u32, (String, String, u8)>,
+    /// Code addresses of the right shape that no function or anchor was near yet: per address, every edge that
+    /// named it (`from`, root, attribution, tier). The first is the attribution; the rest only add edges.
+    parked: BTreeMap<u32, Vec<(u32, String, String, u8)>>,
     declared_skipped: Vec<(u32, u32)>,
+    edges: Vec<Edge>,
+    /// Live objects of the walk from the roots: start -> end.
+    objects: BTreeMap<u32, u32>,
 }
 
 impl State<'_> {
     /// A code address named by a table, a chain or an operand. When it has the shape of a start it is queued (an
     /// anchor or export function within 0x2000 bytes) or parked until one is; false when it has no such shape.
-    fn code_start(&mut self, sc: &Scan, v: u32, root: &str, via: String, tier: u8) -> bool {
+    fn code_start(&mut self, sc: &Scan, from: u32, v: u32, root: &str, via: String, tier: u8) -> bool {
         if !sc.start_shape(v) {
             return false;
         }
         if sc.near_start(v, &self.anchors) {
-            self.add(v, root, via, tier);
+            self.add(from, v, root, via, tier);
         } else {
-            self.parked.entry(v).or_insert((root.to_string(), via, tier));
+            self.parked.entry(v).or_default().push((from, root.to_string(), via, tier));
         }
         true
     }
@@ -571,16 +638,32 @@ impl State<'_> {
     fn unpark(&mut self, sc: &Scan) -> bool {
         let now: Vec<u32> = self.parked.keys().copied().filter(|v| sc.near_start(*v, &self.anchors)).collect();
         for v in &now {
-            if let Some((root, via, tier)) = self.parked.remove(v) {
-                self.add(*v, &root, via, tier);
+            let Some(edges) = self.parked.remove(v) else { continue };
+            for (i, (from, root, via, tier)) in edges.into_iter().enumerate() {
+                if i == 0 {
+                    self.add(from, *v, &root, via, tier);
+                } else {
+                    self.record(from, *v, &via);
+                }
             }
         }
         !now.is_empty()
     }
 
+    /// Record the edge `from` -> `to` that `via` names, whether or not `to` is new.
+    fn record(&mut self, from: u32, to: u32, via: &str) {
+        self.edges.push(Edge { from, to, kind: edge_kind(via).unwrap_or("unknown"), site: via_site(via), phase2: self.phase2 });
+    }
+
+    /// The walk saw the edge `from` -> `va`: record it, then queue `va` (see [`State::enqueue`]).
+    fn add(&mut self, from: u32, va: u32, root: &str, via: String, tier: u8) {
+        self.record(from, va, &via);
+        self.enqueue(va, root, via, tier);
+    }
+
     /// Queue `va`. A function already queued by a weaker edge is moved to the stronger one's place and
     /// attribution; one already walked is left alone.
-    fn add(&mut self, va: u32, root: &str, via: String, tier: u8) {
+    fn enqueue(&mut self, va: u32, root: &str, via: String, tier: u8) {
         if self.done.contains(&va) {
             return;
         }
@@ -611,17 +694,25 @@ impl State<'_> {
 /// The data object at `obj`, named by the instruction at `site` of function `by`, goes live: every aligned
 /// dword of its extent that is a function start is an edge, one that points into data makes that object live too.
 fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str) {
-    let mut stack: Vec<(u32, Option<u32>, bool)> = vec![(obj, None, false)];
-    while let Some((o, parent, eh_in)) = stack.pop() {
+    // Each entry: the object, the object that held its pointer (`parent`), whether a FuncInfo chain is above it, and the
+    // edge that names it (from the node that holds the pointer, the attribution). A reference is an edge even when the
+    // object is live already, so every function that names an object is recorded.
+    let mut stack: Vec<(u32, Option<u32>, bool, u32, String)> = vec![(obj, None, false, by, format!("object 0x{obj:08x} via 0x{by:08x} @0x{site:08x}"))];
+    while let Some((o, parent, eh_in, link_from, link_via)) = stack.pop() {
+        let extent = sc.data.extent(&sc.code, o);
+        st.record(link_from, extent.map_or(o, |(s, _)| s), &link_via);
         if st.live.contains_key(&o) {
             continue;
         }
-        let Some((start, end)) = sc.data.extent(&sc.code, o) else { continue };
+        let Some((start, end)) = extent else { continue };
         if start != o && st.live.contains_key(&start) {
             continue;
         }
         st.live.insert(o, by);
         st.live.insert(start, by);
+        if !st.phase2 {
+            st.objects.insert(start, end);
+        }
         let declared = st.inp.declared.iter().find(|d| d.0 == start).map(|d| d.2.clone());
         let eh = eh_in || sc.code.u32_at(start).is_some_and(|m| (0x1993_0520..=0x1993_0522).contains(&m));
         if eh && !eh_in {
@@ -635,7 +726,7 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
             if let (Some(label), true) = (&declared, v != 0) {
                 // Every non-null entry of a declared table is a start, whatever its shape.
                 if sc.code.is_exec(v) {
-                    st.add(v, root, format!("declared-table 0x{o:08x}+0x{off:x} {label} via 0x{by:08x} @0x{site:08x}"), tier);
+                    st.add(start, v, root, format!("declared-table 0x{o:08x}+0x{off:x} {label} via 0x{by:08x} @0x{site:08x}"), tier);
                 } else {
                     st.declared_skipped.push((start + off, v));
                 }
@@ -650,9 +741,9 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
                 } else {
                     "table"
                 };
-                st.add(v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
+                st.add(start, v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
             } else if sc.code.is_data(v) {
-                stack.push((v, Some(o), eh));
+                stack.push((v, Some(o), eh, start, format!("object-chain 0x{o:08x}+0x{off:x}")));
             } else if sc.code_pointers {
                 let kind = if eh {
                     "eh-funclet-code"
@@ -661,7 +752,7 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
                 } else {
                     "table-code"
                 };
-                st.code_start(sc, v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
+                st.code_start(sc, start, v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
             }
         }
     }
@@ -683,12 +774,13 @@ pub fn walk(inp: &Inputs) -> Outcome {
 /// strongest edge that reaches it (call, then takes-address, table, data-chain).
 pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> Outcome {
     let mut out = Outcome::default();
-    let mut slot_fn: HashMap<u32, (String, u32, u32)> = HashMap::new(); // slot addr -> (class, slot, fn)
+    // slot addr -> (class, slot index, fn, vtable addr)
+    let mut slot_fn: HashMap<u32, (String, u32, u32, u32)> = HashMap::new();
     let mut by_class: HashMap<&str, Vec<u32>> = HashMap::new();
     for v in inp.vtables.values() {
         by_class.entry(v.class.as_str()).or_default().push(v.addr);
         for &(s, f) in &v.slots {
-            slot_fn.insert(v.addr + 4 * s, (v.class.clone(), s, f));
+            slot_fn.insert(v.addr + 4 * s, (v.class.clone(), s, f, v.addr));
         }
     }
 
@@ -715,6 +807,8 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         anchors: BTreeSet::new(),
         parked: BTreeMap::new(),
         declared_skipped: Vec::new(),
+        edges: Vec::new(),
+        objects: BTreeMap::new(),
     };
     let scan = inp.scan.as_deref();
     // The block of the entry function is the program's own code; its functions are decoded from the image up front.
@@ -723,7 +817,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         if !inp.functions.contains_key(va) {
             out.roots_missing.push((label.clone(), *va));
         }
-        st.add(*va, label, "root".to_string(), TIER_CALL);
+        st.enqueue(*va, label, "root".to_string(), TIER_CALL);
     }
 
     let mut live_first: BTreeMap<u32, u32> = BTreeMap::new();
@@ -741,7 +835,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
             eh_first = st.eh_funcinfo;
             st.phase2 = true;
             for &f in &inp.luareg {
-                st.add(f, "lua-registered", "lua-registered".to_string(), TIER_CALL);
+                st.enqueue(f, "lua-registered", "lua-registered".to_string(), TIER_CALL);
             }
             continue;
         };
@@ -764,7 +858,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
                 Some(b) => {
                     out.bodies_read += 1;
                     for (c, site) in b.edges.into_iter().filter(|e| e.0 != va) {
-                        st.add(c, &root, format!("body 0x{va:08x} @0x{site:08x}"), TIER_CALL);
+                        st.add(va, c, &root, format!("body 0x{va:08x} @0x{site:08x}"), TIER_CALL);
                     }
                     listed = b.values;
                 }
@@ -781,30 +875,30 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
             out.switch_tables += o.switch_tables as usize;
             for &(site, t) in &o.calls {
                 if t != va && sc.code.mapped(t) {
-                    st.add(t, &root, format!("call 0x{va:08x} @0x{site:08x}"), TIER_CALL);
+                    st.add(va, t, &root, format!("call 0x{va:08x} @0x{site:08x}"), TIER_CALL);
                 }
             }
             for &(site, t) in o.jumps.iter().chain(&o.strays) {
                 if t != va && sc.code.mapped(t) {
-                    st.add(t, &root, format!("jmp 0x{va:08x} @0x{site:08x}"), TIER_CALL);
+                    st.add(va, t, &root, format!("jmp 0x{va:08x} @0x{site:08x}"), TIER_CALL);
                 }
             }
             // The code after a `push R; jmp X` call is part of this body unless the export starts a function there.
             for &(site, r) in &o.returns {
                 if r != va && sc.code.mapped(r) {
-                    st.add(r, &root, format!("return 0x{va:08x} @0x{site:08x}"), TIER_CALL);
+                    st.add(va, r, &root, format!("return 0x{va:08x} @0x{site:08x}"), TIER_CALL);
                 }
             }
             // A `jmp [slot]` (a SecuROM thunk is one): the slot's word in the image, and the words the running game wrote there.
             for &(site, slot) in &o.slots {
                 let image_word = sc.code.u32_at(slot).filter(|w| sc.code.is_exec(*w));
                 if let Some(w) = image_word {
-                    st.add(w, &root, format!("slot 0x{va:08x} [0x{slot:08x}] @0x{site:08x}"), TIER_CALL);
+                    st.add(va, w, &root, format!("slot 0x{va:08x} [0x{slot:08x}] @0x{site:08x}"), TIER_CALL);
                 }
                 let mut words: Vec<u32> = image_word.into_iter().collect();
                 for i in 0..sc.runtime.len() {
                     if let Some(w) = sc.runtime_u32(i, slot).filter(|w| sc.code.is_exec(*w) && Some(*w) != image_word) {
-                        st.add(w, &root, format!("slot-runtime 0x{va:08x} [0x{slot:08x}] @0x{site:08x}"), TIER_CALL);
+                        st.add(va, w, &root, format!("slot-runtime 0x{va:08x} [0x{slot:08x}] @0x{site:08x}"), TIER_CALL);
                         words.push(w);
                     }
                 }
@@ -823,11 +917,11 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         };
         for &(site, v) in values {
             if v != va && inp.functions.contains_key(&v) {
-                st.add(v, &root, format!("takes-address 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS);
+                st.add(va, v, &root, format!("takes-address 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS);
             } else if let Some(sc) = scan {
                 if sc.code.is_data(v) {
                     make_live(&mut st, sc, v, va, site, &root);
-                } else if v != va && sc.code_pointers && decoded.is_some_and(|o| o.imms.contains(&(site, v))) && st.code_start(sc, v, &root, format!("takes-address-code 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS) {
+                } else if v != va && sc.code_pointers && decoded.is_some_and(|o| o.imms.contains(&(site, v))) && st.code_start(sc, va, v, &root, format!("takes-address-code 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS) {
                 } else if sc.code.is_exec(v) {
                     out.code_values_not_starts += 1;
                 }
@@ -839,7 +933,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         }
         out.unresolved_calls += f.unresolved as usize;
         if let Some(t) = f.thunk_target {
-            st.add(t, &root, format!("thunk 0x{va:08x}"), TIER_CALL);
+            st.add(va, t, &root, format!("thunk 0x{va:08x}"), TIER_CALL);
         }
         for &c in &f.callees {
             // The export lists a call through a thunk as a call to the thunk's target.
@@ -850,25 +944,28 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
                     out.export_only_sample.push((va, c));
                 }
             }
-            st.add(c, &root, format!("call 0x{va:08x}"), TIER_CALL);
+            st.add(va, c, &root, format!("call 0x{va:08x}"), TIER_CALL);
         }
         for i in &f.imports {
             for &t in import_stubs.get(i.as_str()).into_iter().flatten() {
-                st.add(t, &root, format!("import {i} via 0x{va:08x}"), TIER_CALL);
+                st.add(va, t, &root, format!("import {i} via 0x{va:08x}"), TIER_CALL);
             }
         }
+        // A call through a vtable slot or a name-table slot runs through that table: the table is a node of its own.
         for &s in &f.indirect {
-            if let Some((class, slot, target)) = slot_fn.get(&s) {
-                st.add(*target, &root, format!("vtable-slot {class} {slot} via 0x{va:08x}"), TIER_CALL);
+            if let Some((class, slot, target, vtable)) = slot_fn.get(&s) {
+                st.record(va, *vtable, &format!("vtable-ref {class} 0x{vtable:08x} via 0x{va:08x}"));
+                st.add(*vtable, *target, &root, format!("vtable-slot {class} {slot} via 0x{va:08x}"), TIER_CALL);
             } else if let Some(&target) = inp.table_slots.get(&s) {
-                st.add(target, &root, format!("table-slot 0x{s:08x} via 0x{va:08x}"), TIER_CALL);
+                st.record(va, s, &format!("table-ref 0x{s:08x} via 0x{va:08x}"));
+                st.add(s, target, &root, format!("table-slot 0x{s:08x} via 0x{va:08x}"), TIER_CALL);
             } else {
                 out.unresolved_indirect += 1;
             }
         }
         if let Some(bodies) = inp.census.get(&va) {
             for &b in bodies {
-                st.add(b, &root, format!("slot-body 0x{va:08x}"), TIER_CALL);
+                st.add(va, b, &root, format!("slot-body 0x{va:08x}"), TIER_CALL);
             }
         }
         for r in &f.vtable_refs {
@@ -890,22 +987,26 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
                 }
             };
             for v in vts {
+                // Every function that refers to a vtable is an edge to it; its slots are walked once, with the first.
+                st.record(va, v, &format!("vtable-ref {} 0x{v:08x} via 0x{va:08x}", inp.vtables[&v].class));
                 if out.live_vtables.contains_key(&v) {
                     continue;
                 }
                 out.live_vtables.insert(v, va);
                 let t = &inp.vtables[&v];
                 for &(s, target) in &t.slots {
-                    st.add(target, &root, format!("vtable-live {} 0x{v:08x} slot {s} by 0x{va:08x}", t.class), TIER_TABLE);
+                    st.add(v, target, &root, format!("vtable-live {} 0x{v:08x} slot {s} by 0x{va:08x}", t.class), TIER_TABLE);
                 }
             }
         }
     }
-    let State { mut reached, ext, p2, declared_skipped: st_declared_skipped, .. } = st;
+    let State { mut reached, ext, p2, declared_skipped: st_declared_skipped, edges, objects, .. } = st;
+    out.objects = objects;
     let (below_ext, ext): (BTreeMap<u32, Reach>, BTreeMap<u32, Reach>) = ext.into_iter().partition(|(va, _)| p2.contains(va));
     out.external = ext;
     out.external_below = below_ext;
     out.declared_skipped = st_declared_skipped;
+    out.edges = edges;
     out.live_objects = live_first;
     out.eh_funcinfo = eh_first;
 
