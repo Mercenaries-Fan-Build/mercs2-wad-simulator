@@ -1,7 +1,9 @@
 //! The shape of a function as a vector: each feature of its counts ([`super::offsets`]) weighted by
 //! `(1 + ln n) * ln(N / df)` (n its count in the function, df the number of functions holding it, N the
 //! number of functions of both builds), normalised to length 1, so that a cosine is a dot product.
-//! The weights are the rough script's (`off2.py`), taken over both builds at once.
+//! The weights are a log-count (a function that reads an offset ten times weighs little more than one that
+//! reads it twice) times the inverse document frequency (a feature every function holds weighs nothing). N and
+//! df run over the functions of both builds together.
 
 use std::collections::{BTreeMap, HashMap};
 
