@@ -2,12 +2,15 @@
 //! imports; the strings and constants come from the hash-sites file (see [`super::items`]).
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde::Deserialize;
 
+use super::items::{attach, read_items};
 use super::offsets::{count, Counts};
 use super::shape::Shape;
 use crate::annotate::read_functions;
+use crate::images::Images;
 use crate::xmap::parse_address;
 use crate::Error;
 
@@ -28,6 +31,10 @@ struct RawRecord {
     /// Why the decompiler failed on the function (null when it did not).
     #[serde(default)]
     decomp_error: Option<String>,
+    #[serde(default)]
+    size: Option<u32>,
+    #[serde(default)]
+    thunk_target: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +51,8 @@ pub struct Function {
     pub name: String,
     /// Direct callees, each once, in call-list order.
     pub callees: Vec<u32>,
+    /// Every direct call site with an address, sorted with repeats: a callee called twice is listed twice.
+    pub call_sites: Vec<u32>,
     /// Direct callers, each once.
     pub callers: Vec<u32>,
     /// False when the call list holds an indirect or computed call.
@@ -58,6 +67,11 @@ pub struct Function {
     pub unread: Option<String>,
     /// The weighted shape vector under the chosen source ([`super::shape::attach`]); empty until then.
     pub shape: Shape,
+    /// The body size in bytes the functions export gives (the span of the function's address set).
+    pub size: u32,
+    /// The address a thunk jumps to. None for a function that is no thunk, and for a thunk to an import
+    /// (`ext:` or `sys:` in the export), which has no address in this image.
+    pub thunk_target: Option<u32>,
 }
 
 /// A function's counts and, when the decompiler failed on it, its error. A failed function has no text, so
@@ -84,10 +98,13 @@ pub fn parse_export(text: &str, what: &str) -> Result<Vec<Function>, Error> {
         let va_text = r.va.as_deref().ok_or_else(|| at("function record has no va".into()))?;
         let va = parse_address(va_text).map_err(|e| at(e.to_string()))?;
         let mut callees = BTreeSet::new();
+        let mut call_sites = Vec::new();
         let mut complete = true;
         for entry in &r.callees {
             if entry.starts_with("0x") {
-                callees.insert(parse_address(entry).map_err(|e| at(e.to_string()))?);
+                let va = parse_address(entry).map_err(|e| at(e.to_string()))?;
+                callees.insert(va);
+                call_sites.push(va);
             } else if entry.starts_with('*') || entry == "?" {
                 complete = false;
             } else if !entry.starts_with("ext:") && !entry.starts_with("sys:") {
@@ -101,10 +118,21 @@ pub fn parse_export(text: &str, what: &str) -> Result<Vec<Function>, Error> {
             }
         }
         let (counts, unread) = read_decomp(&r, &at)?;
+        let size = r.size.ok_or_else(|| at("function record has no size".into()))?;
+        let thunk_target = match r.thunk_target.as_deref() {
+            None => None,
+            Some(t) if t.starts_with("0x") => Some(parse_address(t).map_err(|e| at(e.to_string()))?),
+            Some(t) if t.starts_with("ext:") || t.starts_with("sys:") => None,
+            Some(t) => return Err(at(format!("thunk target {t:?} is of no known form"))),
+        };
         out.push(Function {
             va,
             name: r.name.unwrap_or_default(),
             callees: callees.into_iter().collect(),
+            call_sites: {
+                call_sites.sort_unstable();
+                call_sites
+            },
             callers: callers.into_iter().collect(),
             complete,
             strings: BTreeSet::new(),
@@ -112,9 +140,33 @@ pub fn parse_export(text: &str, what: &str) -> Result<Vec<Function>, Error> {
             counts,
             unread,
             shape: Shape::default(),
+            size,
+            thunk_target,
         });
     }
     Ok(out)
+}
+
+/// Read one build's functions with their strings and constants attached. `functions` is the build's
+/// functions export and `hashes` its hash-sites file; the export must be of `expected`, and its
+/// program sha256 must be the one `images` gives it.
+pub fn read_build(functions: &Path, hashes: &Path, expected: &str, images: &Images) -> Result<Vec<Function>, Error> {
+    let what = functions.display().to_string();
+    let text = std::fs::read_to_string(functions).map_err(|e| Error::new(format!("cannot read {what}: {e}")))?;
+    let header = read_functions(&text, &what)?;
+    if header.image_id != expected {
+        return Err(Error::new(format!("{what} is the export of {}, the known matches name {expected}", header.image_id)));
+    }
+    let image = images.image(expected).ok_or_else(|| Error::new(format!("images.tsv has no image {expected}")))?;
+    if header.program_sha256 != image.sha256 {
+        return Err(Error::new(format!("{what}: its program_sha256 is not the sha256 images.tsv gives {expected}")));
+    }
+    let mut list = parse_export(&text, &what)?;
+    let hashes_what = hashes.display().to_string();
+    let hashes_text = std::fs::read_to_string(hashes).map_err(|e| Error::new(format!("cannot read {hashes_what}: {e}")))?;
+    let items = read_items(&hashes_text, &hashes_what, expected, &image.sha256)?;
+    attach(&mut list, &items, &hashes_what)?;
+    Ok(list)
 }
 
 #[cfg(test)]
@@ -132,6 +184,7 @@ mod tests {
         );
         let f = parse_export(text, "t").unwrap();
         assert_eq!(f[0].callees, vec![2]);
+        assert_eq!(f[0].call_sites, vec![2, 2], "a callee called twice is two call sites");
         assert_eq!(f[0].callers, vec![3], "a null caller is no caller");
         assert!(f[0].complete);
         assert!(!f[1].complete, "an indirect call makes the list incomplete");
@@ -154,5 +207,17 @@ mod tests {
         let neither = one_function("\"decomp\":null,\"decomp_error\":null");
         let err = parse_export(&neither, "t").unwrap_err().to_string();
         assert!(err.contains("neither"), "{err}");
+    }
+
+    #[test]
+    fn a_thunk_reads_its_address_and_a_thunk_to_an_import_has_none() {
+        let thunk = |target: &str| one_function(&format!("\"decomp\":\"\",\"thunk_target\":{target}"));
+        let to_address = parse_export(&thunk("\"0x024e9be0\""), "t").unwrap();
+        assert_eq!(to_address[0].thunk_target, Some(0x024e_9be0));
+        assert_eq!(to_address[0].size, 4);
+        let to_import = parse_export(&thunk("\"ext:KERNEL32.DLL!Sleep\""), "t").unwrap();
+        assert_eq!(to_import[0].thunk_target, None, "an import is no address");
+        let unknown = parse_export(&thunk("\"sideways\""), "t");
+        assert!(unknown.unwrap_err().to_string().contains("no known form"));
     }
 }
