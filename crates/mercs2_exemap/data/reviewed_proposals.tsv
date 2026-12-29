@@ -1,0 +1,83 @@
+pc	x_build	x	verdict	how_known	reason
+0x00408ad0	x360-retail	0x82159220	same	read in full, both bodies	Same frame-start work on 0x20010/0x20014, 0x2d030, 0x31048/0x31050, 0x32050/0x32054 and the 0x40000 buffer; the 0x5c8xx flags sit at shifted offsets on Xbox.
+0x004202a0	x360-retail	0x821721d8	same	read in full, both bodies	Same physics setup: 0x200/0x2d8 allocations, offsets 0x2b8/0x2c8, slots 0x21-0x23 and vtable 0xa8.
+0x004508a0	x360-retail	0x821a10e8	same	read in full, both bodies	Same sweep from +0x28 to body +0x110 with masks 0x22376f6e/0x22176f6e, fields 0x34-0x40 and velocity at 0x1a0.
+0x0045b390	x360-retail	0x821a9bf8	same	read in full, both bodies	Same static table initialiser: zeroed 0x100 tables and {hash,type} entries with the same hashes.
+0x00463f10	x360-retail	0x821b3de8	same	read in full, both bodies	Same string DB loader: INFO/STRS/KEYS tags, "Wrong SDB version" check against 5 and hash-table insert.
+0x0046b590	x360-retail	0x821bb010	same	read in full, both bodies	Same post-process constructor: arrays at 0x460, name hashes into 0x886, 4-pair loop, three MonochromeLookup targets and Luminance.
+0x004a8690	x360-retail	0x821f2d38	same	read in full, both bodies	Same SDNB/IBUF/STRM/PRMT loader, with field offsets shifted consistently by 0x60.
+0x004b7340	x360-retail	0x8220bcf8	same	read in full, both bodies	Same three registrations with hashes 0xa4ea1a93, 0xc91f0739, 0x6717b12e, then one call.
+0x004c2c20	x360-retail	0x822193d8	same	read in full, both bodies	Same config reader, same key hashes and string handling in order; the gating section hash (0x67d82080 vs 0x9b62da80) and a few keys differ by platform.
+0x004cf340	x360-retail	0x8222cc90	same	read in full, both bodies	Same INFO/STAT/SWIT/NODE/CHDR/CEXE loader with hashes -0x62568f9b/-0x24befe83.
+0x004d1d20	x360-retail	0x8222efc0	same	read in full, both bodies	Same effect factory on hashes 0x51d9aa24, 0x36c9fb7, 0x8918942d and 0xb45d198e with 0x3f0 and 0x5c allocations.
+0x004d2e20	x360-retail	0x82230030	same	read in full, both bodies	Same five-value stack pop, hashes 0x15c02da4/0x3ff4f976/-0x458e3ee4 and store to +0x408.
+0x004ee850	x360-retail	0x8224f5d0	same	read in full, both bodies	Same hash-to-global getter tree, including 0x63eaf30e, 0xa147935f and 0xcbb48bbd.
+0x004eee90	x360-retail	0x8224ff18	same	read in full, both bodies	Same hash-to-global setter tree with the same hash constants.
+0x004f0490	x360-retail	0x82252bb8	same	read in full, both bodies	Same hash 0x1a266d2, flag +99, type nibble at +0x44, state hashes 0x7b855f9d/0x591fe2df and store at 0xf204.
+0x004f18b0	x360-retail	0x82254450	same	read in full, both bodies	Same condition evaluator switching on the same hashes with type tests 2 to 8 and the param==3 branch.
+0x0050c620	x360-retail	0x8226e1a0	same	read in full, both bodies	Same four hashes 0xeedc0b39/0x66928dd2/0x4a3eb66b/0xee093bde read as floats.
+0x00525930	x360-retail	0x8228bfa8	refused	read in full, both bodies	the Xbox compiler folded the PC function into a larger one
+0x00540370	x360-retail	0x822a66a0	same	read in full, both bodies	Same five class hashes (0x2318b429 etc.), vtable 0xe0 == 10 test and 0x13c call.
+0x0054d9a0	x360-retail	0x822b3de8	same	read in full, both bodies	Same flags 0x19/0x70d, 0x7f8 and hashes 0x7e4bb3fe/0x939e5ed5/0x266dedaa/0x1e5b33f7.
+0x00589a63	x360-retail	0x822f1fb0	same	read in full, both bodies	Same shape switch on type hashes 0x22314309/0x74fd1ba9/0x2b8d1fdf/0x16930afe with 0xc/8 allocations.
+0x0059ae40	x360-retail	0x823047e8	same	read in full, both bodies	Same flag branch, time accumulators, pointer-gather loop, hashes 0x6f354990/0x4d28513f and 4-bucket count by +0x74.
+0x0059cf90	x360-retail	0x82306778	same	read in full, both bodies	Same chunk tags 0x4f464e49/0x44564e49/0x4e4e4942/0x53504544 and the same header fields.
+0x005f8e50	x360-retail	0x8235a798	same	read in full, both bodies	Same recursive evaluator with NOT -0x7a3cd14e, AND 0x2817ea45, OR 0x49fe8f3d.
+0x005fb6d5	x360-retail	0x82369190	same	read in full, both bodies	Same hash switch in the same order and lazy-initialised float; Xbox has one extra case (0xffcf647e) that PC lacks.
+0x005fe340	x360-retail	0x8235fce8	same	read in full, both bodies	Same eleven-hash switch on +8 with the same case grouping and common final call.
+0x00608e40	x360-retail	0x8236d8a0	same	read in full, both bodies	Same ray-cast request with hash 0x483259bd and the handle and result at +0x44/+0x40.
+0x0060de80	x360-retail	0x82373710	same	read in full, both bodies	Same hash command dispatcher with matching constants, ending in the fallback dispatcher of pair 83.
+0x00614540	x360-retail	0x8237a520	same	read in full, both bodies	Same hash command dispatcher (0x58e77dd5 sign-in branch, 0xfa6b0e60 't' test, 0x292ad922); Xbox has more cases and other message ids.
+0x006168f0	x360-retail	0x8237d310	same	read in full, both bodies	Same hash-to-dialog table with identical constants and result codes.
+0x00616a90	x360-retail	0x8237d598	same	read in full, both bodies	Same split at ',', 0x1f-byte copies and level hashes b6d1a320/1833f446/61938dc4/e0924df9; Xbox has platform guards and a 50-entry reset loop PC lacks.
+0x0061a1b0	x360-retail	0x82381970	same	read in full, both bodies	Same creation with counter +0x10, identical descriptor with 0xc2dc97e1 and release with 0x5b724250/3.
+0x0061c250	x360-retail	0x82384348	same	read in full, both bodies	Same eight-hash switch (0xb3d66715, 0xadedef2b, 0xb0ae7455, 0xcc97306d and others) and the same fall-through to the 0x20-bit lookup.
+0x00634810	x360-retail	0x8239b190	same	read in full, both bodies	Same language hashes by +0x61 and 0x20-char copy with Player fallback; Xbox adds a platform profile-name branch first.
+0x00634a30	x360-retail	0x8239b3c0	same	read in full, both bodies	Same settings setter by hash with dirty-byte updates; Xbox has extra platform cases and different field offsets.
+0x006358d0	x360-retail	0x8239d080	same	read in full, both bodies	Same copy-or-generate name, 0x40 buffer, filename-character replacement by 0x5f and hashes 0xe03409ea/0xbd83d1e2.
+0x0067e600	x360-retail	0x82412b58	same	read in full, both bodies	Both read two hashed strings, a short, an enum from 0x1cb59f1d/0x4ff9f863/-0x6df7fe83, a dword and a hashed string into slots 0..5.
+0x0067f9d0	x360-retail	0x82414218	same	read in full, both bodies	Same bounding-box centre from 0x94-0xa8 into 0x7c-0x84, hashes 0x874aee1b/0x4a403e02 and 0x9c/0x9d.
+0x00683c40	x360-retail	0x82418ba0	same	read in full, both bodies	Same +0x14 match, message 0/1, hashes 0x381be6a4/-0x35d9e1a5 and the +0x48 flag (bit-reversed).
+0x00689ff0	x360-retail	0x8241fe38	same	read in full, both bodies	Same hash dispatch on param_2[2] with the 0x502cd7e4 branch and fields 0x98/0x15f2/0xb0/0xbc.
+0x0068a2c0	x360-retail	0x82420208	same	read in full, both bodies	Same hashes 0x6fbe1165/-0x5419a735/-0x1cf791d3 with the same lookups and null checks.
+0x0068a8c0	x360-retail	0x82420a00	same	read in full, both bodies	Same hashes 0x1e5208dd/0x2877cdde/0x238009a9/0x4ff9f863, allocation sizes 0x38/0x9c/0xb8 and fields 0xa0/0xa4/0x8c.
+0x0068e5d0	x360-retail	0x82425110	same	read in full, both bodies	Same MNAM/MINF/TRCK chunk loader with the same field offsets 0x1c-0x2c and six arrays.
+0x00693680	x360-retail	0x82429ac0	same	read in full, both bodies	Same hashes 0xe1abaad8/0xbf7f49a0/0x408fd0ae and the same six-entry loop with stride 0x3c.
+0x006937b0	x360-retail	0x82429bf0	same	read in full, both bodies	Same two registrations 0x305a13a0/0xf25ac85b, six critical sections and three entries (3,5,0x400), (3,10,0x800), (3,10,0x19d0).
+0x006a9af0	x360-retail	0x824429d8	same	read in full, both bodies	Same +0x11 byte test returning 0x6e1f6e or 0x7e1fee.
+0x006b3fb0	x360-retail	0x82447c50	same	read in full, both bodies	Same constructor with the same twenty 0x8000xxxx constants and the 0x2000 memset.
+0x006c98b0	x360-retail	0x82462300	same	read in full, both bodies	Same dialog hashes 0x9631e560/0x9a4bcede and field block around 0xda34-0xda48.
+0x006cb3c0	x360-retail	0x82464830	same	read in full, both bodies	Same +0x142/flag logic and the same hashes 0xd3aed42a and 0x939e7e5d, OpenShell event and server-error dialog constants.
+0x006f8fa0	x360-retail	0x824a0d60	same	read in full, both bodies	Same five HRESULT constants all returning 1.
+0x00721430	x360-retail	0x824c7e78	same	read in full, both bodies	Same hashes 0x2b857f34/0x19812992/0x21c9c44a/0x413827a3 with the same three branches.
+0x007ab7d0	x360-retail	0x8276b0d8	same	read in full, both bodies	Same registration from the "clone" method table followed by the same properties (name lengths 4 and 3).
+0x007b4360	x360-retail	0x8276f8f8	refused	read in full, both bodies	PC is a constructor that sets matrix/colorTransform/pixelBounds members; Xbox is a by-name member getter using the same strings.
+0x007b6f50	x360-retail	0x82767ad0	same	read in full, both bodies	Same class registration from the "concat" method table, tag 0x56471e89 and multiplier/offset properties.
+0x007ba040	x360-retail	0x82762240	same	read in full, both bodies	Same date toString: leap test, month table, weekday (/86400000+4)%7 and "GMT" format.
+0x007cc0a0	x360-retail	0x8274d2c8	same	read in full, both bodies	Same "_level" check, offsets 0x128/0x174/0xe0/0xe4 and find-or-append list.
+0x007d7cb6	x360-retail	0x82789b08	same	read in full, both bodies	Same movie loader: same error paths, format cases 10-0xe with flag 0x10000 and the 0xf8 allocation.
+0x00855420	x360-retail	0x8256bba8	same	read in full, both bodies	Same primitive submission loop: hashes 0x5e84ea6d/0x16085a8d, 0x58-byte records, offsets 0x38/0x3a/0x49/0x4a and dirty flags.
+0x00872ab0	x360-retail	0x82846220	same	read in full, both bodies	Same pool constructor offsets 0x102 and 0x202-0x211 and 0x9c4 entries of 0x1a.
+0x008739e0	x360-retail	0x82846768	same	read in full, both bodies	Same streaming queue scheduler on offsets 0x4c359/0x818/0x828/0x4c350/0x814.
+0x00888c50	x360-retail	0x825d4d90	same	read in full, both bodies	Same ragdoll-map construction: n*4, n*2 and n*0x30 arrays, parent-index search, bone +0xe0 transforms.
+0x008a4550	x360-retail	0x825f30c8	same	read in full, both bodies	Same wavelet-compression build over the same named members in order, with 0x38 and 0x17 allocator tags.
+0x009624c0	x360-retail	0x826a5018	same	read in full, both bodies	Same recursive clone through a map: vtable 0x2c, two passes and recursion.
+0x00972780	x360-retail	0x825575e0	refused	read in full, both bodies	Xbox reads name/address/type entries in a loop with allocations and settings; PC is only the one-entry read.
+0x00972e40	x360-retail	0x824dd2c8	same	read in full, both bodies	Same 29-entry tag table (AUTH to PING) and init flag.
+0x00973b50	x360-retail	0x824e4598	same	read in full, both bodies	Same 51 tags (CONN to UQUE) and init flag.
+0x009773e0	x360-retail	0x824d68e8	same	read in full, both bodies	Same socket update: -0xca, -0x1010102, 16000 timeout, vtable 4/8/0x10/0xc and offsets 0x18-0x1a.
+0x009782d0	x360-retail	0x824d9de0	same	read in full, both bodies	Same "reason" mapping 4 to -0xcf and 2 to -0xcc, "Goodbye received" format and call with 4,5.
+0x00979430	x360-retail	0x824dd868	same	read in full, both bodies	Same writes 0x55534348 and 3, the same optional-string tests, boolean choice and final integer.
+0x0097da40	x360-retail	0x824d28c0	open	read in full, both bodies	Only the message-builder skeleton matches (three fixed plus three non-empty string fields); PC writes a fourth field and tag 0x61636374, Xbox hides these behind FUN_824d2308 and its field names are unreadable.
+0x00984a70	x360-retail	0x824dcfa0	same	read in full, both bodies	Same guard, lazy inits, vtable 0x10/4 calls and errors -0x72/-0x73.
+0x00997fb0	x360-retail	0x8250b950	refused	read in full, both bodies	the Xbox compiler folded the PC function into a larger one
+0x009a2df0	x360-retail	0x82507798	same	read in full, both bodies	Same request start: vtable+0x18 check, errors -0x266/-0x265, state 7 and timeout 10000.
+0x009ab370	x360-retail	0x8250ee80	same	read in full, both bodies	Same FourCC message switch with the same +0x91 test and vtable+0xc forward; Xbox inlines a few handlers.
+0x009b13c0	x360-retail	0x82531c10	same	read in full, both bodies	Same two lookups with errors -0x3e9 and -0x3f4, else create and push into the 0x60/0x100 vector.
+0x009c2c40	x360-retail	0x82538230	same	read in full, both bodies	Same FourCC and number mapping to -0x191/-0x192 with the same pass-through ranges.
+0x009c6c70	x360-retail	0x8253a840	same	read in full, both bodies	Same BOOT/GAG/UNGAG/DUPL dispatch with the same results (-0xd0, 1, 0, -0xcc).
+0x009d1760	x360-retail	0x826c4120	same	read in full, both bodies	Same lprt/rcvs/snds/sock/vtop FourCCs with offsets shifted consistently by 0xc.
+0x009dfb62	x360-retail	0x826e56c8	same	read in full, both bodies	Same list walk then remove using +0x1c, with errors -0x2b8/-0x2b9 and the same enter/leave calls; Xbox adds a log call.
+0x009e5bc4	x360-retail	0x826ef760	same	read in full, both bodies	Same [5]==0x54 test, [9], error -0x251, +0x74 and states 0x17/0x14.
+0x01c86f95	x360-retail	0x82861940	same	read in full, both bodies	Same rand(): multiplier 0x343fd, add 0x269ec3, >>16 & 0x7fff.
+0x02462c00	x360-retail	0x82398278	refused	read in full, both bodies	Shares 0x49976e06 and 0x14c3f7b7, but PC searches the list and sets state at +0x428 while Xbox also copies two strings (+0x4d, +0x8d).
