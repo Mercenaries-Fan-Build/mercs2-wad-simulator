@@ -404,6 +404,9 @@ enum Command {
     /// function reached, address-taken or unreferenced; see `mercs2_exemap::reach`. Joins the systems and
     /// the port index, and checks the walk against the functions the rig's original runs executed.
     Reach(Box<ReachArgs>),
+    /// `reach`, and every trace a function is on: the roots each function can be reached from over the walk's edges,
+    /// written to `--traces-dir` (see `mercs2_exemap::traces`). Takes every `reach` argument; `--traces-dir` is required.
+    Traces(Box<ReachArgs>),
     /// Compare two `reach` runs through a `match` output: the reach class of every paired function, and the seeds
     /// of the two start lists paired by position (anchor function and distance).
     ReachCompare(Box<ReachCompareArgs>),
@@ -556,6 +559,15 @@ struct ReachArgs {
     /// walk can be rerun as it would be after Ghidra created them (the second run of a fixed point adds no start).
     #[arg(long)]
     assume_created: Option<PathBuf>,
+    /// Where `traces` writes `<image_id>.edges.tsv`, `.roots.tsv` and `.traces.tsv` (required by `exemap traces`).
+    #[arg(long)]
+    traces_dir: Option<PathBuf>,
+    /// How many roots the traces check against a plain walk from each alone (a fixed-seed sample).
+    #[arg(long, default_value_t = 50)]
+    sample: usize,
+    /// The seed of that sample.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
@@ -577,6 +589,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
         eprintln!("error: the embedded catalogue is invalid: {e}");
         ExitCode::from(2)
     })?;
+    let traces_mode = matches!(cli.command, Command::Traces(_));
     match cli.command {
         Command::Identify { exe } => {
             let bytes = read(&exe)?;
@@ -1583,8 +1596,8 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("functions  {} named at their start or inside", fns.len());
             println!("out        -> {}", out.display());
         }
-        Command::Reach(args) => {
-            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap, created, created_kinds, created_bad, before_functions, fragments, assume_created } = *args;
+        Command::Reach(args) | Command::Traces(args) => {
+            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap, created, created_kinds, created_bad, before_functions, fragments, assume_created, traces_dir, sample, seed } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1730,7 +1743,14 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             }
             binding_roots.sort_by_key(|r| r.1);
             inp.roots.extend(binding_roots);
+            if traces_mode && traces_dir.is_none() {
+                eprintln!("error: exemap traces needs --traces-dir");
+                return Err(ExitCode::from(2));
+            }
             let o = reach::walk(&inp);
+            if let Some(dir) = &traces_dir {
+                mercs2_exemap::traces::write(&inp, &o, &image_id, dir, sample, seed).map_err(fail)?;
+            }
 
             let (ids, module_system) = reach::parse_systems(&text(&systems)?).map_err(fail)?;
             let mut sub = reach::parse_classification(&text(&classification)?).map_err(fail)?;
