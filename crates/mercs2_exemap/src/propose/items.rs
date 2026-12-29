@@ -158,6 +158,7 @@ mod tests {
             va: 1,
             name: String::new(),
             callees: vec![],
+            call_sites: vec![],
             callers: vec![],
             complete: true,
             strings: BTreeSet::new(),
@@ -165,6 +166,8 @@ mod tests {
             counts: Default::default(),
             unread: None,
             shape: Default::default(),
+            size: 0,
+            thunk_target: None,
         }];
         let mut items = BTreeMap::new();
         items.insert(9u32, Items::default());
