@@ -1957,11 +1957,12 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 ExitCode::from(1)
             };
             let names = Names::embedded().map_err(fail)?;
-            let PcScan { scan, started, .. } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
+            let PcScan { scan, started, callers_not_read, .. } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
             let program = Program::read(&scan).map_err(fail)?;
             names.check_sites(&image_id, &program, &scan.code).map_err(fail)?;
-            let address_taken = scan.refs.iter().filter(|(_, r)| r.iter().any(|r| !matches!(r.kind, RefKind::Call | RefKind::Jump))).map(|(va, _)| *va).collect();
-            let objects = Objects::follow(&program, &names, &image_id, &address_taken);
+            let address_taken = scan.refs.iter().filter(|(_, r)| r.iter().any(|r| !matches!(r.kind, RefKind::Call | RefKind::Jump))).map(|(va, _)| *va);
+            let called_unseen = address_taken.chain(callers_not_read.keys().copied()).collect();
+            let objects = Objects::follow(&program, &names, &image_id, &called_unseen);
             let only: std::collections::BTreeSet<u32> = only
                 .iter()
                 .map(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).map_err(|e| fail(mercs2_exemap::Error::new(format!("--only {t}: {e}")))))
@@ -1969,7 +1970,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             if let Some(va) = only.iter().find(|va| !program.facts.contains_key(va)) {
                 return Err(fail(mercs2_exemap::Error::new(format!("0x{va:08x} is no function this command reads (it reads the ones of the program's own code block)"))));
             }
-            let rows = lines(&program, &names, &objects, &image_id, (!only.is_empty()).then_some(&only));
+            let rows = lines(&program, &names, &objects, &image_id, &callers_not_read, (!only.is_empty()).then_some(&only));
             let mut text = serde_json::json!({ "kind": "image", "image_id": image_id, "image_sha256": mercs2_exemap::sha256_hex(&read(&image)?), "functions": rows.len() }).to_string();
             for r in &rows {
                 text.push('\n');
@@ -1983,7 +1984,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("out        {} functions -> {}", rows.len(), out.display());
         }
         Command::Slots { image_id, image, functions, exports, object_cap, out } => {
-            let PcScan { scan, declared, starts, vtables, started } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
+            let PcScan { scan, declared, starts, vtables, started, .. } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
             let inv = mercs2_exemap::slots::inventory(&scan, &starts, &vtables);
             for d in &declared {
                 let listed = inv.tables.get(&d.0).map_or(0, |t| t.slots.iter().filter(|s| matches!(s, mercs2_exemap::slots::Slot::Fn(_))).count());
@@ -2647,6 +2648,9 @@ struct PcScan {
     declared: Vec<(u32, u32, String)>,
     starts: std::collections::BTreeSet<u32>,
     vtables: std::collections::BTreeSet<u32>,
+    /// How many calls of a function the export knows from code that is not read: it belongs to no function, or lies in
+    /// another block.
+    callers_not_read: std::collections::HashMap<u32, usize>,
     started: std::time::Instant,
 }
 
@@ -2687,9 +2691,15 @@ fn pc_scan(catalogue: &Catalogue, image_id: &str, image: &Path, functions: &Path
     let text_funcs: Vec<u32> = funcs.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
     let vtables: BTreeSet<u32> = rtti.vtables.iter().map(|v| v.vtable).collect();
     let boundaries: Vec<u32> = vtables.iter().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
+    let read: std::collections::HashSet<u32> = text_funcs.iter().copied().collect();
+    let callers_not_read = funcs
+        .values()
+        .map(|f| (f.va, f.nofunction_sites.len() + f.callers.iter().filter(|c| !read.contains(c)).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect();
     let started = std::time::Instant::now();
     let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
     let declared = mercs2_exemap::functiontables::for_image(&mercs2_exemap::functiontables::embedded().map_err(fail)?, image_id);
     scan.declare(&declared);
-    Ok(PcScan { scan, declared, starts, vtables, started })
+    Ok(PcScan { scan, declared, starts, vtables, callers_not_read, started })
 }
