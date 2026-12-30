@@ -48,8 +48,19 @@ struct Touched {
     written_at: Vec<String>,
 }
 
-/// One function. `result_used` is how many of its direct callers use what it leaves in `EAX`, `callers` how many there are.
-pub fn function(names: &Names, objects: &Objects, image_id: &str, va: u32, f: &Facts, callers: usize, result_used: usize) -> Value {
+/// The direct calls of a function.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Callers {
+    pub read: usize,
+    /// Calls from code that belongs to no function, which is not read.
+    pub not_read: usize,
+    /// Of those read, how many are seen to use what the function leaves in `EAX`, and in `XMM0`. A use can be missed.
+    pub use_eax: usize,
+    pub use_xmm0: usize,
+}
+
+/// One function.
+pub fn function(names: &Names, objects: &Objects, image_id: &str, va: u32, f: &Facts, callers: Callers) -> Value {
     let arguments: Vec<Value> = f
         .summary
         .params
@@ -103,8 +114,9 @@ pub fn function(names: &Names, objects: &Objects, image_id: &str, va: u32, f: &F
         "arguments": arguments,
         "takes_off_the_stack": f.summary.cleans,
         "returns": {
-            "eax_untouched": f.leaves_eax, "float": f.summary.fpu.map(|n| n == 1),
-            "callers": callers, "callers_using_eax": result_used, "comes_back": f.summary.returns,
+            "eax_untouched": f.leaves_eax, "xmm0_untouched": f.leaves_xmm0, "float": f.summary.fpu.map(|n| n == 1),
+            "callers": callers.read, "callers_not_read": callers.not_read, "callers_using_eax": callers.use_eax,
+            "callers_using_xmm0": if f.leaves_xmm0 { 0 } else { callers.use_xmm0 }, "comes_back": f.summary.returns,
         },
         "stack_checked": f.stack_checked,
         "changes": super::value::REGISTER_NAMES.iter().zip(f.summary.keeps).filter(|(_, keeps)| !keeps).map(|(r, _)| *r).collect::<Vec<_>>(),
@@ -114,23 +126,18 @@ pub fn function(names: &Names, objects: &Objects, image_id: &str, va: u32, f: &F
     })
 }
 
-/// Every function of `program`, a line each.
-pub fn lines(program: &Program, names: &Names, objects: &Objects, image_id: &str, only: Option<&BTreeSet<u32>>) -> Vec<Value> {
+/// Every function of `program`, a line each. `not_read` counts the calls of a function from code that belongs to none.
+pub fn lines(program: &Program, names: &Names, objects: &Objects, image_id: &str, not_read: &HashMap<u32, usize>, only: Option<&BTreeSet<u32>>) -> Vec<Value> {
     let callers = program.callers();
-    let used: HashMap<u32, usize> = callers
-        .iter()
-        .map(|(va, from)| {
-            let n = from.iter().filter(|(f, n)| {
-                let site = program.facts[f].calls[*n].site;
-                program.facts[f].results_used.contains(&site)
-            });
-            (*va, n.count())
-        })
-        .collect();
+    let calls = |va: u32| {
+        let from = callers.get(&va).map_or(&[][..], Vec::as_slice);
+        let using = |used: fn(&Facts) -> &BTreeSet<u32>| from.iter().filter(|(f, n)| used(&program.facts[f]).contains(&program.facts[f].calls[*n].site)).count();
+        Callers { read: from.len(), not_read: not_read.get(&va).copied().unwrap_or(0), use_eax: using(|f| &f.results_used), use_xmm0: using(|f| &f.xmm0_used) }
+    };
     program
         .facts
         .iter()
         .filter(|(va, _)| only.is_none_or(|o| o.contains(va)))
-        .map(|(va, f)| function(names, objects, image_id, *va, f, callers.get(va).map_or(0, Vec::len), used.get(va).copied().unwrap_or(0)))
+        .map(|(va, f)| function(names, objects, image_id, *va, f, calls(*va)))
         .collect()
 }
