@@ -118,6 +118,16 @@ pub struct Summary {
     /// Values left on the x87 stack, less those taken from it.
     pub fpu: Option<i32>,
     pub returns: bool,
+    pub frame: Option<Frame>,
+}
+
+/// How a compiler helper makes room for its caller's locals, by the count in `EAX`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// The stack pointer goes down by the count.
+    Exact,
+    /// By the count and what aligns it.
+    Aligned,
 }
 
 impl Summary {
@@ -133,6 +143,7 @@ impl Summary {
             keeps: std::array::from_fn(|n| self.keeps[n] && later.keeps[n]),
             fpu: self.fpu.filter(|_| self.fpu == later.fpu),
             returns: self.returns || later.returns,
+            frame: self.frame.or(later.frame),
         }
     }
 }
@@ -146,10 +157,14 @@ pub struct Facts {
     pub calls: Vec<Call>,
     /// The calls whose `EAX` result is used.
     pub results_used: BTreeSet<u32>,
+    /// The calls whose `XMM0` is used afterwards.
+    pub xmm0_used: BTreeSet<u32>,
     /// The calls whose `EAX` result is still in `EAX` where the function ends.
     pub results_given_back: BTreeSet<u32>,
     /// `EAX` is untouched at every end: nothing is returned in it.
     pub leaves_eax: bool,
+    /// The same of `XMM0`.
+    pub leaves_xmm0: bool,
     /// The stack is where it was on entry at every end that was reached, so the arguments counted from it are right.
     pub stack_checked: bool,
     /// Something this reading does not follow (a stack switch, SecuROM's `push; jmp`), with its site.
@@ -209,6 +224,7 @@ struct Walk<'a> {
     facts: Facts,
     /// Every end reached: stack position, bytes cleaned, the registers and the x87 stack.
     ends: Vec<(State, Option<u32>)>,
+    frame: Option<Frame>,
 }
 
 /// Read the function at `va`, whose instructions lie in `ranges` ([`crate::reachscan::decode_function`]). `known` holds
@@ -221,7 +237,10 @@ pub fn read(code: &CodeMap, va: u32, ranges: &[(u32, u32)], known: &HashMap<u32,
             pops[n] = true;
         }
     }
-    let mut w = Walk { code, known, instrs, pops, info: InstructionInfoFactory::new(), facts: Facts::default(), ends: Vec::new() };
+    let mut w = Walk { code, known, instrs, pops, info: InstructionInfoFactory::new(), facts: Facts::default(), ends: Vec::new(), frame: None };
+    if w.instrs.values().any(|i| i.mnemonic() == Mnemonic::Xchg && (0..2).any(|n| i.op_kind(n) == OpKind::Register && i.op_register(n) == Register::ESP)) {
+        w.frame = Some(Frame::Exact);
+    }
     let leaders = w.leaders(va);
     let mut settled: BTreeMap<u32, State> = BTreeMap::from([(va, State::entry())]);
     let mut work = BTreeSet::from([va]);
@@ -309,8 +328,18 @@ impl Walk<'_> {
             Base::Returned(site) => {
                 self.facts.results_used.insert(*site);
             }
+            Base::ReturnedFloat(site) => {
+                self.facts.xmm0_used.insert(*site);
+            }
             Base::Load(from) if ty == Type::Pointer && !self.facts.pointers.contains(from) => self.facts.pointers.push((**from).clone()),
             _ => {}
+        }
+    }
+
+    /// A result that is copied is wanted, also where it later meets another one and the two can no longer be told apart.
+    fn result_kept(&mut self, v: &Val) {
+        if let Val::At(Place { base: Base::Returned(site), .. }) = v {
+            self.facts.results_used.insert(*site);
         }
     }
 
@@ -462,8 +491,14 @@ impl Walk<'_> {
                 s.regs[n] = Val::Const(c as u32);
                 return;
             }
+            // `or eax, -1` is how the compiler writes -1: what was there is not read.
+            (Mnemonic::Or, Some(n), Some(-1)) | (Mnemonic::And, Some(n), Some(0)) if n != ESP => {
+                s.regs[n] = Val::Const(i.immediate(1) as u32);
+                return;
+            }
             (Mnemonic::Mov, Some(n), None) if i.op1_kind() == OpKind::Register => {
                 s.regs[n] = full(i.op1_register()).map_or(Val::Unknown, |r| s.regs[r].clone());
+                self.result_kept(&s.regs[n].clone());
                 return;
             }
             (Mnemonic::Lea, Some(n), _) => {
@@ -565,6 +600,7 @@ impl Walk<'_> {
             loaded = self.touch(i, m, s);
             if let (Some(v), true) = (&stored, writes(m.access())) {
                 if let Some(p) = self.address(m.base(), m.index(), m.displacement() as i32, s, false).place().filter(Place::is_stack) {
+                    self.result_kept(v);
                     s.write(&p, 4, v.clone());
                 }
             }
@@ -689,7 +725,11 @@ impl Walk<'_> {
             }
         }
         self.facts.calls.push(Call { site, target: target.clone(), tail, passes: passes.into_iter().map(|(q, v, _)| (q, v)).collect() });
+        let frame = known.and_then(|k| k.frame);
         if tail {
+            if frame.is_some() {
+                self.frame = Some(Frame::Aligned);
+            }
             let cleans = known.and_then(|k| k.cleans);
             let known_keeps = known.map(|k| k.keeps);
             for n in 0..8 {
@@ -712,7 +752,11 @@ impl Walk<'_> {
             _ => s.pending,
         };
         let taken = known.map_or(s.pending, |k| 4 * k.params.keys().filter(|q| matches!(q, Param::Stack(_))).count() as i32);
-        s.regs[ESP] = s.regs[ESP].plus(cleans);
+        s.regs[ESP] = match (frame, &s.regs[0]) {
+            (None, _) => s.regs[ESP].plus(cleans),
+            (Some(Frame::Exact), Val::Const(room)) => s.regs[ESP].plus((*room as i32).wrapping_neg()),
+            (Some(_), _) => Val::At(Place::new(Base::Aligned, 0)),
+        };
         s.pending = (s.pending - cleans.max(taken)).max(0);
         for n in [0usize, 1, 2, 3, 5, 6, 7] {
             if !known.map_or(kept_by_convention(n), |k| k.keeps[n]) {
@@ -723,6 +767,7 @@ impl Walk<'_> {
             s.regs[0] = Val::At(Place::new(Base::Returned(site), 0));
         }
         s.xmm = std::array::from_fn(|_| Val::Unknown);
+        s.xmm[0] = Val::At(Place::new(Base::ReturnedFloat(site), 0));
         s.fpu = match (s.fpu, known.and_then(|k| k.fpu)) {
             (Some(a), Some(b)) => Some(a + b),
             _ => None,
@@ -759,6 +804,8 @@ impl Walk<'_> {
         f.summary.returns = !self.ends.is_empty();
         f.stack_checked = !self.ends.is_empty() && f.not_followed.is_none() && self.ends.iter().all(|(s, _)| s.regs[ESP] == entry.regs[ESP]);
         f.leaves_eax = !self.ends.is_empty() && self.ends.iter().all(|(s, _)| s.regs[0] == entry.regs[0]);
+        f.leaves_xmm0 = !self.ends.is_empty() && self.ends.iter().all(|(s, _)| s.xmm[0] == entry.xmm[0]);
+        f.summary.frame = self.frame;
         // Where the stack is lost, what was put away on it cannot be found again: there the calling convention is believed.
         f.summary.keeps = std::array::from_fn(|n| self.ends.iter().all(|(s, _)| s.regs[n] == entry.regs[n] || (s.regs[ESP] != entry.regs[ESP] && kept_by_convention(n))));
         // A function takes the same off the stack at every end, so an end that is not known says nothing against the others.
