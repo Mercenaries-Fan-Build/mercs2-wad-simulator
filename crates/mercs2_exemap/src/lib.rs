@@ -61,6 +61,7 @@ pub mod canonical;
 pub mod catalogue;
 pub mod corpus;
 mod dtor;
+pub mod facts;
 pub mod functiontables;
 pub mod hashjoin;
 pub mod hashsites;
