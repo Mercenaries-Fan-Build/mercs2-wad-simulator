@@ -327,6 +327,15 @@ image about 2,790–2,800 (nearly all also confirmed through another image), PC 
 Xbox 360 images are analysed with the Xenon language (see the notes repository's
 [`docs/xbox360_ghidra_xenon.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/xbox360_ghidra_xenon.md)).
 
+`exemap facts <image_id> --image <exe> --functions <jsonl> --exports <dir> --out <jsonl>` writes one JSON
+line per function of a PC image's own code, read from its bytes: the arguments it takes (registers
+included, which the decompiler often leaves out), whether its stack checks, the places it reads and
+writes as an offset past an argument or a global with the widths used there, and every call with what it
+hands over. A pointer is named as an object (`Car`) only where `data/object_seeds.tsv` proves it or every
+caller hands that object over; `data/object_fields.tsv` names the fields, each with its source, and
+`data/call_sites.tsv` the calls through a table whose target is proven. A call row that the
+bytes contradict fails the command. `--only <function>` writes just that one.
+
 `exemap annotate <image_id> --functions <jsonl> --exports <dir> --matches <dir> --out <jsonl>`
 writes one JSON line per function of an image's Ghidra functions export
 (`<image_id>.functions.jsonl`: an image record, one record per function, an end record) for a search
