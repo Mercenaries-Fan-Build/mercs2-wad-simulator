@@ -179,3 +179,4 @@ Rigid body	0x1a8	velocity z	-	vehicle_code_map.md 4	claimed
 Rigid body	0x1b0	turning speed x	-	vehicle_code_map.md 4	claimed
 Rigid body	0x1b4	turning speed y	-	vehicle_code_map.md 4	claimed
 Rigid body	0x1b8	turning speed z	-	vehicle_code_map.md 4	claimed
+Car owner	0x158	car	pointer:Car	0x437080, which stores the car it builds there	derived
