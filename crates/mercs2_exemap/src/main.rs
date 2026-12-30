@@ -17,6 +17,7 @@
 //! exemap lua-link <index.tsv> <image.luareg.tsv> --out <tsv>
 //! exemap match <image_a> <image_b> --exports <dir> --evidence <list> --out <tsv> --conflicts <tsv>
 //! exemap slots <image_id> --image <exe> --functions <jsonl> --exports <dir> [--object-cap <bytes>] --out <tsv>
+//! exemap facts <image_id> --image <exe> --functions <jsonl> --exports <dir> [--object-cap <bytes>] [--only <function>]... --out <jsonl>
 //! exemap translate <image> <address> --to <image> --matches <dir>
 //! exemap coverage --matches <dir> --out <tsv> --contradictions <tsv>
 //! exemap lineages --functions <dir> --matches <dir> --out <tsv>
@@ -521,6 +522,29 @@ enum Command {
         #[arg(long, default_value_t = 65536)]
         object_cap: u32,
         /// Written as <image_id>.slots.tsv by convention, beside the other exports.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write what every function of a PC image takes, reads, writes and calls, read from its bytes; see
+    /// `mercs2_exemap::facts`.
+    Facts {
+        image_id: String,
+        /// The image file (sha256 checked against the functions export).
+        #[arg(long)]
+        image: PathBuf,
+        /// The image's functions export (<image_id>.functions.jsonl).
+        #[arg(long)]
+        functions: PathBuf,
+        /// The exports directory holding <image_id>.rtti.tsv.
+        #[arg(long)]
+        exports: PathBuf,
+        /// The longest an object runs when no named address follows it.
+        #[arg(long, default_value_t = 65536)]
+        object_cap: u32,
+        /// Write only this function; repeat for each. The whole image is read either way.
+        #[arg(long)]
+        only: Vec<String>,
+        /// Written as <image_id>.facts.jsonl by convention, beside the other exports.
         #[arg(long)]
         out: PathBuf,
     },
@@ -1925,47 +1949,41 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("tables     {} function pointers after {} names", rows.len(), names.len());
             println!("out        -> {}", out.display());
         }
-        Command::Slots { image_id, image, functions, exports, object_cap, out } => {
-            use std::collections::{BTreeMap, BTreeSet};
+        Command::Facts { image_id, image, functions, exports, object_cap, only, out } => {
+            use mercs2_exemap::facts::{objects::{Names, Objects}, write::lines, Program};
+            use mercs2_exemap::reachscan::RefKind;
             let fail = |e: mercs2_exemap::Error| {
                 eprintln!("error: {e}");
                 ExitCode::from(1)
             };
-            let text = std::fs::read_to_string(&functions).map_err(|e| {
-                eprintln!("error: cannot read {}: {e}", functions.display());
-                ExitCode::from(2)
-            })?;
-            let header: serde_json::Value =
-                serde_json::from_str(text.lines().next().unwrap_or("")).map_err(|e| fail(mercs2_exemap::Error::new(format!("{}: first line: {e}", functions.display()))))?;
-            let bytes = read(&image)?;
-            let sha = mercs2_exemap::sha256_hex(&bytes);
-            if header["program_sha256"].as_str() != Some(sha.as_str()) {
-                return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; {} is of {}", image.display(), functions.display(), header["program_sha256"]))));
+            let names = Names::embedded().map_err(fail)?;
+            let PcScan { scan, started, .. } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
+            let program = Program::read(&scan).map_err(fail)?;
+            names.check_sites(&image_id, &program, &scan.code).map_err(fail)?;
+            let address_taken = scan.refs.iter().filter(|(_, r)| r.iter().any(|r| !matches!(r.kind, RefKind::Call | RefKind::Jump))).map(|(va, _)| *va).collect();
+            let objects = Objects::follow(&program, &names, &image_id, &address_taken);
+            let only: std::collections::BTreeSet<u32> = only
+                .iter()
+                .map(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).map_err(|e| fail(mercs2_exemap::Error::new(format!("--only {t}: {e}")))))
+                .collect::<Result<_, _>>()?;
+            if let Some(va) = only.iter().find(|va| !program.facts.contains_key(va)) {
+                return Err(fail(mercs2_exemap::Error::new(format!("0x{va:08x} is no function this command reads (it reads the ones of the program's own code block)"))));
             }
-            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
-            let img = images.image(&image_id).ok_or_else(|| fail(mercs2_exemap::Error::new(format!("images.tsv has no image {image_id}"))))?;
-            if img.platform != mercs2_exemap::images::Platform::Pc {
-                return Err(fail(mercs2_exemap::Error::new(format!("slots reads little-endian x86 PC images; {image_id} is not one"))));
+            let rows = lines(&program, &names, &objects, &image_id, (!only.is_empty()).then_some(&only));
+            let mut text = serde_json::json!({ "kind": "image", "image_id": image_id, "image_sha256": mercs2_exemap::sha256_hex(&read(&image)?), "functions": rows.len() }).to_string();
+            for r in &rows {
+                text.push('\n');
+                text.push_str(&r.to_string());
             }
-            let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
-            let funcs = mercs2_exemap::reach::parse_functions(&text, &functions.display().to_string()).map_err(fail)?;
-            let rtti = mercs2_exemap::matcher::Exports::load(&exports, &image_id, false).map_err(fail)?;
-            // The program's own code is the block with most functions.
-            let mut per_block: BTreeMap<&str, usize> = BTreeMap::new();
-            for f in funcs.values() {
-                *per_block.entry(f.block.as_str()).or_default() += 1;
-            }
-            let text_block = per_block.iter().max_by_key(|(_, n)| **n).map(|(b, _)| b.to_string()).unwrap_or_default();
-            let entry = pe.pe.image_base + pe.pe.entry;
-            let text_probe = funcs.values().find(|f| f.block == text_block).map_or(entry, |f| f.va);
-            let starts: BTreeSet<u32> = funcs.keys().copied().collect();
-            let text_funcs: Vec<u32> = funcs.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
-            let vtables: BTreeSet<u32> = rtti.vtables.iter().map(|v| v.vtable).collect();
-            let boundaries: Vec<u32> = vtables.iter().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
-            let started = std::time::Instant::now();
-            let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
-            let declared = mercs2_exemap::functiontables::for_image(&mercs2_exemap::functiontables::embedded().map_err(fail)?, &image_id);
-            scan.declare(&declared);
+            text.push('\n');
+            write(&out, text.as_bytes())?;
+            let checked = program.facts.values().filter(|f| f.stack_checked).count();
+            println!("read       {} functions in {} rounds, {}s", program.facts.len(), program.rounds, started.elapsed().as_secs());
+            println!("stack      {checked} end with the stack where it began; {} hold something not followed", program.facts.values().filter(|f| f.not_followed.is_some()).count());
+            println!("out        {} functions -> {}", rows.len(), out.display());
+        }
+        Command::Slots { image_id, image, functions, exports, object_cap, out } => {
+            let PcScan { scan, declared, starts, vtables, started } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
             let inv = mercs2_exemap::slots::inventory(&scan, &starts, &vtables);
             for d in &declared {
                 let listed = inv.tables.get(&d.0).map_or(0, |t| t.slots.iter().filter(|s| matches!(s, mercs2_exemap::slots::Slot::Fn(_))).count());
@@ -2620,4 +2638,58 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => code,
     }
+}
+
+/// A PC image read for its functions and data, with what its exports say.
+struct PcScan {
+    scan: mercs2_exemap::reachscan::Scan,
+    /// The reviewed function tables of the image.
+    declared: Vec<(u32, u32, String)>,
+    starts: std::collections::BTreeSet<u32>,
+    vtables: std::collections::BTreeSet<u32>,
+    started: std::time::Instant,
+}
+
+fn pc_scan(catalogue: &Catalogue, image_id: &str, image: &Path, functions: &Path, exports: &Path, object_cap: u32) -> Result<PcScan, ExitCode> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let fail = |e: mercs2_exemap::Error| {
+        eprintln!("error: {e}");
+        ExitCode::from(1)
+    };
+    let text = std::fs::read_to_string(functions).map_err(|e| {
+        eprintln!("error: cannot read {}: {e}", functions.display());
+        ExitCode::from(2)
+    })?;
+    let header: serde_json::Value =
+        serde_json::from_str(text.lines().next().unwrap_or("")).map_err(|e| fail(mercs2_exemap::Error::new(format!("{}: first line: {e}", functions.display()))))?;
+    let bytes = read(image)?;
+    let sha = mercs2_exemap::sha256_hex(&bytes);
+    if header["program_sha256"].as_str() != Some(sha.as_str()) {
+        return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; {} is of {}", image.display(), functions.display(), header["program_sha256"]))));
+    }
+    let images = mercs2_exemap::images::Images::embedded(catalogue).map_err(fail)?;
+    let img = images.image(image_id).ok_or_else(|| fail(mercs2_exemap::Error::new(format!("images.tsv has no image {image_id}"))))?;
+    if img.platform != mercs2_exemap::images::Platform::Pc {
+        return Err(fail(mercs2_exemap::Error::new(format!("this command reads little-endian x86 PC images; {image_id} is not one"))));
+    }
+    let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
+    let funcs = mercs2_exemap::reach::parse_functions(&text, &functions.display().to_string()).map_err(fail)?;
+    let rtti = mercs2_exemap::matcher::Exports::load(exports, image_id, false).map_err(fail)?;
+    // The program's own code is the block with most functions.
+    let mut per_block: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in funcs.values() {
+        *per_block.entry(f.block.as_str()).or_default() += 1;
+    }
+    let text_block = per_block.iter().max_by_key(|(_, n)| **n).map(|(b, _)| b.to_string()).unwrap_or_default();
+    let entry = pe.pe.image_base + pe.pe.entry;
+    let text_probe = funcs.values().find(|f| f.block == text_block).map_or(entry, |f| f.va);
+    let starts: BTreeSet<u32> = funcs.keys().copied().collect();
+    let text_funcs: Vec<u32> = funcs.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
+    let vtables: BTreeSet<u32> = rtti.vtables.iter().map(|v| v.vtable).collect();
+    let boundaries: Vec<u32> = vtables.iter().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
+    let started = std::time::Instant::now();
+    let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
+    let declared = mercs2_exemap::functiontables::for_image(&mercs2_exemap::functiontables::embedded().map_err(fail)?, image_id);
+    scan.declare(&declared);
+    Ok(PcScan { scan, declared, starts, vtables, started })
 }
