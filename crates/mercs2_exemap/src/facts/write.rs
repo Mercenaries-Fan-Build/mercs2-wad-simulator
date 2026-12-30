@@ -16,7 +16,7 @@ fn place(names: &Names, objects: &Objects, va: u32, p: &Place) -> Value {
     let (part, fields) = only.map_or((None, Vec::new()), |o| names.at(o, p.off, p.varies));
     let fields: Vec<Value> = fields.iter().map(|f| json!({ "name": f.name, "source": f.source, "known_how": f.known_how })).collect();
     json!({
-        "of": p.base.to_string(), "offset": p.off, "varies": p.varies, "object": only, "part": part,
+        "of": p.base.to_string(), "offset": p.off, "varies": p.varies, "object": only, "part": part.map(|(object, offset)| json!({ "object": object, "offset": offset })),
         "may_be": if only.is_none() && !may.objects.is_empty() { json!({ "objects": may.objects, "something_else": may.other }) } else { Value::Null },
         "fields": fields,
     })
