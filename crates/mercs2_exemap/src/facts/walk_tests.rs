@@ -81,8 +81,46 @@ fn a_callee_that_lost_the_stack_still_keeps_the_callers_registers() {
 
 #[test]
 fn what_a_callee_uses_makes_the_register_an_argument_of_its_caller() {
-    let callee = Summary { params: BTreeMap::from([(Param::Reg(6), BTreeSet::from([Type::Pointer]))]), cleans: Some(0), keeps: [true; 8], fpu: Some(0), returns: true };
+    let callee = Summary { params: BTreeMap::from([(Param::Reg(6), BTreeSet::from([Type::Pointer]))]), cleans: Some(0), keeps: [true; 8], fpu: Some(0), returns: true, frame: None };
     // call AT+0x100; ret
     let f = read_one(&[0xe8, 0xfb, 0x00, 0x00, 0x00, 0xc3], &HashMap::from([(AT + 0x100, callee)]));
     assert_eq!(params(&f), [("ESI".to_string(), vec!["pointer"])]);
+}
+
+#[test]
+fn minus_one_written_with_or_reads_nothing() {
+    // or eax, -1; ret
+    assert_eq!(params(&read_one(&[0x83, 0xc8, 0xff, 0xc3], &HashMap::new())), []);
+}
+
+#[test]
+fn a_result_is_used_also_where_it_meets_another_one() {
+    // call AT+0x100; mov esi, eax; test ecx, ecx; je +7; call AT+0x100; mov esi, eax; mov eax, [esi]; ret
+    let f = read_one(
+        &[0xe8, 0xfb, 0, 0, 0, 0x8b, 0xf0, 0x85, 0xc9, 0x74, 0x07, 0xe8, 0xf0, 0, 0, 0, 0x8b, 0xf0, 0x8b, 0x06, 0xc3],
+        &HashMap::new(),
+    );
+    assert_eq!(f.results_used, BTreeSet::from([AT, AT + 11]));
+}
+
+#[test]
+fn a_float_left_in_xmm0_is_seen_to_be_used() {
+    // call AT+0x100; movss [esi], xmm0; call AT+0x100; ret
+    let f = read_one(&[0xe8, 0xfb, 0, 0, 0, 0xf3, 0x0f, 0x11, 0x06, 0xe8, 0xf2, 0, 0, 0, 0xc3], &HashMap::new());
+    assert_eq!(f.xmm0_used, BTreeSet::from([AT]));
+    assert!(!f.leaves_xmm0);
+}
+
+#[test]
+fn the_room_a_helper_makes_is_no_argument() {
+    // push ecx; lea ecx, [esp+4]; sub ecx, eax; mov eax, ecx; pop ecx; xchg eax, esp; mov eax, [eax]; push eax; ret
+    let helper = read_one(&[0x51, 0x8d, 0x4c, 0x24, 0x04, 0x2b, 0xc8, 0x8b, 0xc1, 0x59, 0x94, 0x8b, 0x00, 0x50, 0xc3], &HashMap::new()).summary;
+    assert_eq!(helper.frame, Some(Frame::Exact));
+    // mov eax, 0x2000; call AT+0x100; mov ecx, [esp+0x1000]; mov edx, [esp+0x2004]; add esp, 0x2000; ret
+    let f = read_one(
+        &[0xb8, 0, 0x20, 0, 0, 0xe8, 0xf6, 0, 0, 0, 0x8b, 0x8c, 0x24, 0, 0x10, 0, 0, 0x8b, 0x94, 0x24, 0x04, 0x20, 0, 0, 0x81, 0xc4, 0, 0x20, 0, 0, 0xc3],
+        &HashMap::from([(AT + 0x100, helper)]),
+    );
+    assert_eq!(params(&f), [("stack+4".to_string(), vec!["4 bytes"])]);
+    assert!(f.stack_checked);
 }
