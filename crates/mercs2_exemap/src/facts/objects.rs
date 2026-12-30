@@ -194,11 +194,13 @@ impl Names {
         })
     }
 
-    /// The names of the field at this place, and the part of `object` it belongs to. A place that varies is named only
-    /// after an array.
-    pub fn at(&self, object: &str, off: i32, varies: bool) -> (Option<&str>, Vec<&Field>) {
+    /// The names of the field at this place. When it lies in a part of `object`, that part and the offset in it, so
+    /// the field is the same one for a function that is handed only the part. A place that varies is named only after an
+    /// array.
+    pub fn at(&self, object: &str, off: i32, varies: bool) -> (Option<(&str, i32)>, Vec<&Field>) {
         if let Some((part, start)) = self.part_around(object, off) {
-            return (Some(part), self.at(part, off - start, varies).1);
+            let (inner, fields) = self.at(part, off - start, varies);
+            return (inner.or(Some((part, off - start))), fields);
         }
         let fields = self.fields.get(&(object.to_string(), off)).into_iter().flatten();
         (None, fields.filter(|f| !varies || matches!(f.holds, Holds::Each | Holds::Pointers(_))).collect())
@@ -354,13 +356,13 @@ mod tests {
     }
 
     #[test]
-    fn a_field_inside_a_part_is_named_by_the_part() {
+    fn a_field_inside_a_part_is_the_parts_own_field() {
         let n = names(&[]);
         let name = |off, varies| {
             let (part, f) = n.at("Car", off, varies);
-            (part.map(String::from), f.iter().map(|f| f.name.clone()).collect::<Vec<_>>())
+            (part.map(|(o, at)| (o.to_string(), at)), f.iter().map(|f| f.name.clone()).collect::<Vec<_>>())
         };
-        assert_eq!(name(0x98, false), (Some("Gearbox".into()), vec!["gear".into()]));
+        assert_eq!(name(0x98, false), (Some(("Gearbox".into(), 4)), vec!["gear".into()]));
         assert_eq!(name(0xa4, false), (None, vec![]), "past its end");
         assert_eq!(name(0x54, true), (None, vec!["wheels".into()]));
         assert_eq!(name(0x2c, true), (None, vec![]), "a place that varies is no single field");
