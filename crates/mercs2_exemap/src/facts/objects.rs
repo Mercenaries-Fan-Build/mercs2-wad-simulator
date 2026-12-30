@@ -239,9 +239,9 @@ pub struct Objects {
 }
 
 impl Objects {
-    /// Follow the seeds of `image_id` from caller to callee. `address_taken` are the functions something other than a
-    /// direct call can reach.
-    pub fn follow(program: &Program, names: &Names, image_id: &str, address_taken: &HashSet<u32>) -> Objects {
+    /// Follow the seeds of `image_id` from caller to callee. `called_unseen` are the functions that something other than a
+    /// call read here can reach: a stored address, or code that belongs to no function.
+    pub fn follow(program: &Program, names: &Names, image_id: &str, called_unseen: &HashSet<u32>) -> Objects {
         let callers = program.callers();
         let mut of: HashMap<(u32, Param), May> = HashMap::new();
         let mut seeded = HashSet::new();
@@ -255,7 +255,7 @@ impl Objects {
             for (va, f) in &program.facts {
                 for q in f.summary.params.keys().filter(|q| !seeded.contains(&(*va, **q))) {
                     let from = callers.get(va).map_or(&[][..], Vec::as_slice);
-                    let mut may = May { other: from.is_empty() || address_taken.contains(va), ..May::default() };
+                    let mut may = May { other: from.is_empty() || called_unseen.contains(va), ..May::default() };
                     for (caller, n) in from {
                         let given = program.facts[caller].calls[*n].passes.iter().find(|(p, _)| p == q).and_then(|(_, v)| v.place());
                         let known = given.map_or(May::unknown(), |p| Objects::pointed_at(&of, names, *caller, &p));
@@ -342,8 +342,8 @@ mod tests {
         let and_another = Objects::follow(&program(&[0x30]), &n, "pc", &HashSet::new());
         assert_eq!(object(&and_another, &n, 0x30), None);
         assert_eq!(object(&and_another, &n, 0x20), None);
-        let from_a_table_too = Objects::follow(&program(&[]), &n, "pc", &HashSet::from([0x30]));
-        assert_eq!(object(&from_a_table_too, &n, 0x30), None);
+        let from_elsewhere_too = Objects::follow(&program(&[]), &n, "pc", &HashSet::from([0x30]));
+        assert_eq!(object(&from_elsewhere_too, &n, 0x30), None);
     }
 
     #[test]
