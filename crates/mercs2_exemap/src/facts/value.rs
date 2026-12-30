@@ -36,6 +36,8 @@ pub enum Base {
     Load(Arc<Place>),
     /// What the call at this site gave back in `EAX`.
     Returned(u32),
+    /// What `XMM0` holds after the call at this site.
+    ReturnedFloat(u32),
     /// `ESP` on entry; the return address is at offset 0.
     Frame,
     /// `ESP` after the function aligned it.
@@ -98,7 +100,7 @@ impl std::fmt::Display for Base {
         match self {
             Base::Param(p) => write!(f, "{p}"),
             Base::Load(p) => write!(f, "[{p}]"),
-            Base::Returned(site) => write!(f, "result@0x{site:08x}"),
+            Base::Returned(site) | Base::ReturnedFloat(site) => write!(f, "result@0x{site:08x}"),
             Base::Frame | Base::Aligned => f.write_str("local"),
             Base::Global => f.write_str("global"),
         }
