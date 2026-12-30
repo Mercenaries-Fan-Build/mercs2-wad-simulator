@@ -1,0 +1,181 @@
+# Named fields of the objects in object_seeds.tsv, for `exemap facts`. Two rows for one offset are two names for it that disagree.
+# holds: `-`, `each` (an array of plain values), `pointer:<object>`, `pointers:<object>` (an array) or `part:<object>:<size>` (the object lies inside this one).
+object	offset	name	holds	source	known_how
+Car	0x018	body	pointer:Rigid body	CarActor (havok.rs)	claimed
+Car	0x028	steering	-	CarActor (havok.rs)	claimed
+Car	0x028	last drive direction	-	vehicle_code_map.md 4	claimed
+Car	0x02c	throttle	-	CarActor (havok.rs)	claimed
+Car	0x030	brake	-	CarActor (havok.rs)	claimed
+Car	0x034	handbrake	-	CarActor (havok.rs)	claimed
+Car	0x038	pitch input	-	CarActor (havok.rs)	claimed
+Car	0x03c	donut steering	-	CarActor (havok.rs)	claimed
+Car	0x040	donut time	-	CarActor (havok.rs)	claimed
+Car	0x040	donut heat	-	vehicle_code_map.json	claimed
+Car	0x044	donut ramp	-	CarActor (havok.rs)	claimed
+Car	0x044	donut boost	-	vehicle_code_map.json	claimed
+Car	0x048	handbrake charge	-	CarActor (havok.rs)	claimed
+Car	0x04c	low-speed steering push	-	CarActor (havok.rs)	claimed
+Car	0x050	handbrake ramp	-	CarActor (havok.rs)	claimed
+Car	0x054	wheels	pointers:Car wheel	CarActor (havok.rs)	claimed
+Car	0x094	gearbox	part:Car gearbox:0xd8	CarActor (havok.rs)	claimed
+Car	0x16c	share of top speed	-	CarActor (havok.rs)	claimed
+Car	0x170	next wheel to cast	-	CarActor (havok.rs)	claimed
+Car	0x174	speed, km/h	-	CarActor (havok.rs)	claimed
+Car	0x178	slope traction factor	-	CarActor (havok.rs)	claimed
+Car	0x178	drive-force blend	-	vehicle_code_map.json	claimed
+Car	0x180	MaxSpeed	-	CarActor (havok.rs)	claimed
+Car	0x184	ReverseMaxSpeed	-	CarActor (havok.rs)	claimed
+Car	0x188	SteerSpeed	-	CarActor (havok.rs)	claimed
+Car	0x18c	SteeringInertia	-	CarActor (havok.rs)	claimed
+Car	0x190	HighSpeedSteerLoss	-	CarActor (havok.rs)	claimed
+Car	0x194	HighSpeedSteerLoss, braking	-	CarActor (havok.rs)	claimed
+Car	0x198	HighSpeedSteerLoss, no throttle	-	CarActor (havok.rs)	claimed
+Car	0x19c	SteerNoInputInertia	-	CarActor (havok.rs)	claimed
+Car	0x1a0	SteerDiffSignInertia	-	CarActor (havok.rs)	claimed
+Car	0x1a4	SteerMaxAngle	-	CarActor (havok.rs)	claimed
+Car	0x1b0	SuspSteerSwayAmp	-	CarActor (havok.rs)	claimed
+Car	0x1b4	HiSpeedGrip	-	CarActor (havok.rs)	claimed
+Car	0x1b8	LinearDampening	-	CarActor (havok.rs)	claimed
+Car	0x1bc	AngDampeningX	-	CarActor (havok.rs)	claimed
+Car	0x1c0	AngDampeningY	-	CarActor (havok.rs)	claimed
+Car	0x1c4	AngDampeningZ	-	CarActor (havok.rs)	claimed
+Car	0x1c8	LowSpeedSteerSpeed	-	CarActor (havok.rs)	claimed
+Car	0x1cc	LowSpeedLimit, km/h	-	CarActor (havok.rs)	claimed
+Car	0x1e8	DonutSidePower	-	CarActor (havok.rs)	claimed
+Car	0x1e8	DonutBoost	-	vehicle_code_map.md 4	claimed
+Car	0x1ec	DonutBoost	-	CarActor (havok.rs)	claimed
+Car	0x1ec	DonutSidePower	-	vehicle_code_map.md 4	claimed
+Car	0x1f0	ExtraInvisibleSpringLength	-	CarActor (havok.rs)	claimed
+Car	0x1f4	HandBrakeExtraBoost	-	CarActor (havok.rs)	claimed
+Car	0x1f8	GravityFactor	-	CarActor (havok.rs)	claimed
+Car	0x1fc	LowSpeedSteerBoost	-	CarActor (havok.rs)	claimed
+Car	0x200	slope where traction ends, radians	-	CarActor (havok.rs)	claimed
+Car	0x204	slope traction range, radians	-	CarActor (havok.rs)	claimed
+Car	0x208	wheel count	-	CarActor (havok.rs)	claimed
+Car	0x20c	PitNearWheelFrictionMulit	-	CarActor (havok.rs)	claimed
+Car	0x210	PitFarWheelFrictionMulit	-	CarActor (havok.rs)	claimed
+Car	0x214	PitDefence	-	CarActor (havok.rs)	claimed
+Car	0x218	BikeRollAngVelForMaxRoll	-	CarBikeTuning (havok.rs)	claimed
+Car	0x218	gear and engine table	-	vehicle_code_map.json	claimed
+Car	0x21c	BikeRollAngleAtLoSpeed	-	CarBikeTuning (havok.rs)	claimed
+Car	0x220	BikeRollAngleAtHiSpeed	-	CarBikeTuning (havok.rs)	claimed
+Car	0x224	BikeRollAngleFromInput	-	CarBikeTuning (havok.rs)	claimed
+Car	0x228	BikeRollStabilityStrength	-	CarBikeTuning (havok.rs)	claimed
+Car	0x22c	BikeWheeliePitch	-	CarBikeTuning (havok.rs)	claimed
+Car	0x230	BikeWheeliePitchStrengthUp	-	CarBikeTuning (havok.rs)	claimed
+Car	0x234	BikeWheeliePitchStrengthDown	-	CarBikeTuning (havok.rs)	claimed
+Car	0x238	BikeWheeliePitchHiSpeedRatio	-	CarBikeTuning (havok.rs)	claimed
+Car	0x23c	BikeWheelieSteerAbility	-	CarBikeTuning (havok.rs)	claimed
+Car	0x240	BikeWheelieSideDamp	-	CarBikeTuning (havok.rs)	claimed
+Car	0x244	BikeExtraDampRoll	-	CarBikeTuning (havok.rs)	claimed
+Car	0x248	BikeExtraDampPitch	-	CarBikeTuning (havok.rs)	claimed
+Car	0x24c	BikeExtraDampYaw	-	CarBikeTuning (havok.rs)	claimed
+Car	0x250	BikeAirControlYaw	-	CarBikeTuning (havok.rs)	claimed
+Car	0x254	BikeAirControlPitch	-	CarBikeTuning (havok.rs)	claimed
+Car	0x258	CanCrush	-	CarActor (havok.rs)	claimed
+Car	0x25c	body box volume	-	CarActor (havok.rs)	claimed
+Car	0x260	body	pointer:Rigid body	CarActor (havok.rs)	claimed
+Car	0x264	contact listener	pointer:Car contact listener	CarActor (havok.rs)	claimed
+Car	0x26c	time since the last input, s	-	CarActor (havok.rs)	claimed
+Car	0x270	bike steering	-	CarActor (havok.rs)	claimed
+Car	0x274	reverse timer	-	CarActor (havok.rs)	claimed
+Car	0x278	pit blend span	-	CarActor (havok.rs)	claimed
+Car	0x27c	pit blend timer	-	CarActor (havok.rs)	claimed
+Car	0x280	moving forward	-	CarActor (havok.rs)	claimed
+Car gearbox	0x000	clutch timer	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x000	sleep budget	-	vehicle_code_map.md 4	claimed
+Car gearbox	0x004	gear	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x004	reverse flag	-	vehicle_code_map.json	claimed
+Car gearbox	0x008	engine torque, signed	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x00c	engine rpm	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x010	wheel torques	each	CarGearbox (havok.rs)	claimed
+Car gearbox	0x050	wheel count	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x054	gear ratio, reverse	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x058	GearRatio1	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x05c	GearRatio2	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x060	GearRatio3	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x064	GearRatio4	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x068	GearRatio5	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x06c	GearUpshiftRPM	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x070	GearDownshiftRPM	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x074	GearMinRPM	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x078	GearOptRPM	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x07c	GearMaxRPM	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x080	GearSlipRPM	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x084	ClutchDelayTime	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x088	GearRatioPrimary	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x08c	wheel torque shares	each	CarGearbox (havok.rs)	claimed
+Car gearbox	0x0cc	EngineTorque	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x0d0	TorqueFactorAtMinRPM	-	CarGearbox (havok.rs)	claimed
+Car gearbox	0x0d4	torqueFactorAtMaxRPM	-	CarGearbox (havok.rs)	claimed
+Car wheel	0x000	contact time	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x004	grip ramp	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x008	suspension extension	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x00c	share of the steering angle	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x010	lengthwise grip share	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x014	sideways grip share	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x018	reverse-turn blend	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x01c	ground normal x	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x020	ground normal y	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x024	ground normal z	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x028	hit point x	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x02c	hit point y	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x030	hit point z	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x034	what it stands on	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x038	surface	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x03c	surface flag	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x040	link index of the hit	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x048	suspension top x	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x04c	suspension top y	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x050	suspension top z	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x054	wheel bottom x	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x058	wheel bottom y	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x05c	wheel bottom z	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x060	forward axis x	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x064	forward axis y	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x068	forward axis z	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x06c	side axis x	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x070	side axis y	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x074	side axis z	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x078	shown position x	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x07c	shown position y	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x080	shown position z	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x084	shown steering angle	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x088	wheel turn, radians	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x08c	wheelspin	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x090	steering angle	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x094	lengthwise grip	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x098	sideways grip	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x0f0	cast length	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x0f4	SuspStrength	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x0f8	SuspDamp	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x0fc	FrictionFwd	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x100	FrictionSide	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x104	grip	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x108	Radius	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x10c	SteerMaxAngle	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x110	EmergencyBrake	-	CarActorWheel (havok.rs)	claimed
+Car wheel	0x114	Brake	-	CarActorWheel (havok.rs)	claimed
+Rigid body	0x084	gravity factor	-	vehicle_code_map.md 4	claimed
+Rigid body	0x0d0	motion	-	vehicle_code_map.md 4	claimed
+Rigid body	0x0e0	right axis x	-	vehicle_code_map.md 4	claimed
+Rigid body	0x0e4	right axis y	-	vehicle_code_map.md 4	claimed
+Rigid body	0x0e8	right axis z	-	vehicle_code_map.md 4	claimed
+Rigid body	0x0f0	up axis x	-	vehicle_code_map.md 4	claimed
+Rigid body	0x0f4	up axis y	-	vehicle_code_map.md 4	claimed
+Rigid body	0x0f8	up axis z	-	vehicle_code_map.md 4	claimed
+Rigid body	0x100	forward axis x	-	vehicle_code_map.md 4	claimed
+Rigid body	0x104	forward axis y	-	vehicle_code_map.md 4	claimed
+Rigid body	0x108	forward axis z	-	vehicle_code_map.md 4	claimed
+Rigid body	0x110	position x	-	vehicle_code_map.md 4	claimed
+Rigid body	0x114	position y	-	vehicle_code_map.md 4	claimed
+Rigid body	0x118	position z	-	vehicle_code_map.md 4	claimed
+Rigid body	0x130	centre of mass x	-	vehicle_code_map.md 4	claimed
+Rigid body	0x134	centre of mass y	-	vehicle_code_map.md 4	claimed
+Rigid body	0x138	centre of mass z	-	vehicle_code_map.md 4	claimed
+Rigid body	0x1a0	velocity x	-	vehicle_code_map.md 4	claimed
+Rigid body	0x1a4	velocity y	-	vehicle_code_map.md 4	claimed
+Rigid body	0x1a8	velocity z	-	vehicle_code_map.md 4	claimed
+Rigid body	0x1b0	turning speed x	-	vehicle_code_map.md 4	claimed
+Rigid body	0x1b4	turning speed y	-	vehicle_code_map.md 4	claimed
+Rigid body	0x1b8	turning speed z	-	vehicle_code_map.md 4	claimed
