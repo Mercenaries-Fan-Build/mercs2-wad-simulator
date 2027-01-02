@@ -333,8 +333,8 @@ fn cause(from_wrong: bool, counting: &[Support]) -> &'static str {
     }
 }
 
-/// Run `holdouts` hold-outs of one fifth of `known_pairs`, each grown with hub cap `cap`.
-/// Run `holdouts` hold-outs; each hides a fifth of `pool` (a subset of `known_pairs`) and grows from the rest.
+/// Run `holdouts` hold-outs; each hides a fifth of `pool` (a subset of `known_pairs`) and grows from the rest with
+/// hub cap `cap`.
 pub fn holdout_run(
     pc: &Build,
     x: &Build,
