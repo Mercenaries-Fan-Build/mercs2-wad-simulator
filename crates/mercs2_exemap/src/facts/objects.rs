@@ -74,7 +74,7 @@ pub struct Field {
     pub name: String,
     pub holds: Holds,
     pub source: String,
-    /// `observed`, `derived`, `claimed` or `decided`, in exops' sense: how the name is known.
+    /// How the name is known: `observed`, `derived`, `claimed` or `decided`.
     pub known_how: String,
 }
 
