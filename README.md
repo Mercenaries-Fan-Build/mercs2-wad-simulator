@@ -327,6 +327,31 @@ image about 2,790–2,800 (nearly all also confirmed through another image), PC 
 Xbox 360 images are analysed with the Xenon language (see the notes repository's
 [`docs/xbox360_ghidra_xenon.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/xbox360_ghidra_xenon.md)).
 
+`exemap propose` looks for pairs `match` does not accept, between a PC build and a console build: from the
+order of their known matches, the strings and constants only one function of each holds, telling calls, and
+the offsets a function uses. It needs two witnesses a pair, and measures its own error on known matches it
+hides from itself. `exemap propose-cross` keeps the pairs that agree across builds, `exemap
+propose-cross-check` tests them through PS3, and `exemap propose-accept` writes which pairs join and which
+are held back, each with its reason; `data/reviewed_proposals.tsv` lists the pairs read by hand.
+
+`exemap lineages --functions <dir> --matches <dir> --out <tsv>` writes one row per function of every build
+with its lineage: all the functions that accepted pairs join, over all builds. A lineage that would hold two
+functions of one build is reported and split up. `--proposed <joined.tsv>` adds the pairs of
+`propose-accept`, marked `proposed` in `joined_by`.
+
+`exemap traces` takes the arguments of `exemap reach` and `--traces-dir <dir>`. Where `reach` keeps one root
+per function, it writes every root that reaches each function, by calls alone and by every kind of edge,
+with the edges and the roots in their own tables.
+
+`exemap facts <image_id> --image <exe> --functions <jsonl> --exports <dir> --out <jsonl>` writes one JSON
+line per function of a PC image's own code, read from its bytes: the arguments it takes (registers
+included, which the decompiler often leaves out), whether its stack checks, the places it reads and
+writes as an offset past an argument or a global with the widths used there, and every call with what it
+hands over. A pointer is named as an object (`Car`) only where `data/object_seeds.tsv` proves it or every
+caller hands that object over; `data/object_fields.tsv` names the fields, each with its source, and
+`data/call_sites.tsv` the calls through a table whose target is proven. A call row that the
+bytes contradict fails the command. `--only <function>` writes just that one.
+
 `exemap annotate <image_id> --functions <jsonl> --exports <dir> --matches <dir> --out <jsonl>`
 writes one JSON line per function of an image's Ghidra functions export
 (`<image_id>.functions.jsonl`: an image record, one record per function, an end record) for a search

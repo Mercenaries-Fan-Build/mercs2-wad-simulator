@@ -494,6 +494,7 @@ fn line<T: Serialize>(record: &T) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matcher::Evidence;
     use crate::xmap::Pairs;
     use crate::Catalogue;
 
@@ -521,7 +522,7 @@ mod tests {
     }
 
     fn pairs(a: &str, b: &str, p: &[(u32, u32)]) -> Pairs {
-        Pairs { image_a: a.into(), image_b: b.into(), pairs: p.to_vec() }
+        Pairs { image_a: a.into(), image_b: b.into(), pairs: p.to_vec(), evidence: vec![vec![Evidence::Bytes]; p.len()] }
     }
 
     fn records(text: &str) -> Vec<serde_json::Value> {

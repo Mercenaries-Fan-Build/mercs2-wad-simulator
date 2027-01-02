@@ -54,18 +54,21 @@
 //! it carries (Ghidra, rtti, luareg, imports) with its source and its agreed translation to every
 //! other image of the graph, as JSON Lines for a search corpus.
 
+pub mod accept;
 pub mod annotate;
 pub mod bindingargs;
 pub mod canonical;
 pub mod catalogue;
 pub mod corpus;
 mod dtor;
+pub mod facts;
 pub mod functiontables;
 pub mod hashjoin;
 pub mod hashsites;
 pub mod image;
 pub mod images;
 pub mod iso9660;
+pub mod lineages;
 pub use mercs2_formats::luachunk;
 pub mod luacalls;
 pub mod luaindex;
@@ -78,10 +81,12 @@ mod mem;
 pub mod portdiff;
 pub mod portindex;
 pub mod prx;
+pub mod propose;
 pub mod reach;
 pub mod reachcheck;
 pub mod reachcmp;
 pub mod reachscan;
+pub mod traces;
 pub mod rtti;
 pub mod slotmatch;
 pub mod slots;

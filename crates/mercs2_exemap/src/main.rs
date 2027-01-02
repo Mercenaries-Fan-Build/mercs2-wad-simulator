@@ -17,8 +17,10 @@
 //! exemap lua-link <index.tsv> <image.luareg.tsv> --out <tsv>
 //! exemap match <image_a> <image_b> --exports <dir> --evidence <list> --out <tsv> --conflicts <tsv>
 //! exemap slots <image_id> --image <exe> --functions <jsonl> --exports <dir> [--object-cap <bytes>] --out <tsv>
+//! exemap facts <image_id> --image <exe> --functions <jsonl> --exports <dir> [--object-cap <bytes>] [--only <function>]... --out <jsonl>
 //! exemap translate <image> <address> --to <image> --matches <dir>
 //! exemap coverage --matches <dir> --out <tsv> --contradictions <tsv>
+//! exemap lineages --functions <dir> --matches <dir> --out <tsv>
 //! exemap annotate <image_id> --functions <jsonl> --exports <dir> --matches <dir> --out <jsonl>
 //! exemap seeds <image_id> --functions <jsonl> --exports <dir> --out <starts> --names <tsv>
 //! exemap hash-sites <image_id> --functions <jsonl> --image <file> --names <json>... --out <jsonl>
@@ -242,6 +244,144 @@ enum Command {
         #[arg(long)]
         matches: PathBuf,
     },
+    /// Join the functions of every build by the accepted pairs of a matches directory into lineages:
+    /// one row per function, and a contradictions file (`<out stem>.contradictions.tsv`) for each
+    /// lineage holding two functions of one build (`mercs2_exemap::lineages`).
+    Lineages {
+        /// The directory of functions exports (<image_id>.functions.jsonl), one per build.
+        #[arg(long)]
+        functions: PathBuf,
+        /// A directory of `match` outputs.
+        #[arg(long)]
+        matches: PathBuf,
+        /// A reviewed list of pairs to leave out: each names a pair whose address is no function of
+        /// its export (`image_a function_a image_b function_b evidence reason`). Every pair of the
+        /// matches that names no function must be listed, and every listed pair must be one of them.
+        #[arg(long)]
+        refused: Option<PathBuf>,
+        /// Joined pairs of `propose-accept` (its `joined.tsv`), joined with the matches; `joined_by` says `proposed`
+        /// for them. Repeat for each file.
+        #[arg(long = "proposed")]
+        proposed: Vec<PathBuf>,
+        /// The reviewed list. Fails, and writes nothing, when a pair it marks `refused` or `open` shares a lineage in the
+        /// join. Needs `--pc-image`.
+        #[arg(long)]
+        reviewed: Option<PathBuf>,
+        /// The image of the PC build the reviewed list names (`pc-v10`).
+        #[arg(long)]
+        pc_image: Option<String>,
+        /// The lineages TSV written; the contradictions beside it.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Propose matches between two builds from the order of their known matches, and measure the error
+    /// on held-out known matches, writing the tables to a directory; see `mercs2_exemap::propose`.
+    Propose {
+        /// The first build's functions export (<image_id>.functions.jsonl); its image is the known file's image_a.
+        #[arg(long)]
+        pc_functions: PathBuf,
+        /// The first build's hash-sites file (<image_id>.hashes.jsonl): its strings and constants.
+        #[arg(long)]
+        pc_hashes: PathBuf,
+        /// The second build's functions export; its image is the known file's image_b.
+        #[arg(long)]
+        x_functions: PathBuf,
+        /// The second build's hash-sites file.
+        #[arg(long)]
+        x_hashes: PathBuf,
+        /// The `match` output of the two builds (its accepted pairs are the known matches).
+        #[arg(long)]
+        known: PathBuf,
+        /// The reviewed refused list of `exemap lineages` (known pairs naming no function are left out).
+        #[arg(long)]
+        refused: Option<PathBuf>,
+        /// Hold-outs of one fifth of the known matches, each grown round by round.
+        #[arg(long, default_value_t = 10)]
+        holdouts: usize,
+        /// The offsets reading the shape witness uses: `typed` or `rough` (see `propose::offsets`).
+        #[arg(long)]
+        source: String,
+        /// Diagnostic control: switch the shape witness off (no floor passes), so the run is the round-3 rule
+        /// on the same hold-outs. Not for a result.
+        #[arg(long)]
+        no_shape: bool,
+        /// The directory the tables are written into.
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+    /// Judge the accepted pairs of several `propose` runs against each other through `lineages.tsv`: a function
+    /// accepted against two builds puts its partners in one lineage (`mercs2_exemap::propose::cross`).
+    ProposeCross {
+        /// A `propose` run folder, named `<pc>__<x>`; repeat for each run.
+        #[arg(long = "run", required = true)]
+        runs: Vec<PathBuf>,
+        /// The lineages TSV (`exemap lineages` output).
+        #[arg(long)]
+        lineages: PathBuf,
+        /// The cross-build rows written.
+        #[arg(long)]
+        out: PathBuf,
+        /// The strict pairs written: one row per PC function and Xbox build (`propose::cross::strict`).
+        #[arg(long)]
+        strict: PathBuf,
+    },
+    /// Decide which strict proposed pairs join the lineages and which are held back, each with its reason
+    /// (`mercs2_exemap::accept`). Writes `joined.tsv` (for `exemap lineages --proposed`) and `held.tsv`.
+    ProposeAccept {
+        /// The strict file of `propose-cross --strict`.
+        #[arg(long)]
+        strict: PathBuf,
+        /// The functions exports (<image_id>.functions.jsonl) of the PC build and the Xbox builds.
+        #[arg(long)]
+        functions: PathBuf,
+        /// The hash-sites files (<image_id>.hashes.jsonl) of the same builds.
+        #[arg(long)]
+        hashes: PathBuf,
+        /// The reviewed list (`crates/mercs2_exemap/data/reviewed_proposals.tsv`).
+        #[arg(long)]
+        reviewed: PathBuf,
+        /// The offsets reading the shape witness uses, as the runs used it: `typed` or `rough`.
+        #[arg(long)]
+        source: String,
+        /// A matches directory whose known pairs between the PC build and the Xbox builds get the same rules, to
+        /// measure what the rules cost on the known matches.
+        #[arg(long)]
+        known: Option<PathBuf>,
+        /// The reviewed refused list of `exemap lineages`: known pairs it holds are left out of the measure, as
+        /// the join leaves them out. Needed with `--known`.
+        #[arg(long)]
+        refused: Option<PathBuf>,
+        /// The directory the joined and held files are written into.
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+    /// Read the PS3 and Xbox partners that PC functions give each other, through the `propose` runs: the
+    /// support, contradiction and silence of each such pair (`mercs2_exemap::propose::crosscheck`).
+    ProposeCrossCheck {
+        /// The PS3 build's functions export and hash-sites file, and its image id.
+        #[arg(long)]
+        ps3_functions: PathBuf,
+        #[arg(long)]
+        ps3_hashes: PathBuf,
+        #[arg(long)]
+        ps3_build: String,
+        /// The Xbox build's functions export and hash-sites file, and its image id.
+        #[arg(long)]
+        xbox_functions: PathBuf,
+        #[arg(long)]
+        xbox_hashes: PathBuf,
+        #[arg(long)]
+        xbox_build: String,
+        /// A `propose` run folder, named `<pc>__<x>`; repeat for each run.
+        #[arg(long = "run", required = true)]
+        runs: Vec<PathBuf>,
+        /// The offsets reading the shapes are weighted under: `typed` or `rough`.
+        #[arg(long)]
+        source: String,
+        /// The rows written.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Translate every function of every image in the match graph to every other image: counts per
     /// image pair, and every contradiction; fails when there is a contradiction.
     Coverage {
@@ -385,6 +525,29 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Write what every function of a PC image takes, reads, writes and calls, read from its bytes; see
+    /// `mercs2_exemap::facts`.
+    Facts {
+        image_id: String,
+        /// The image file (sha256 checked against the functions export).
+        #[arg(long)]
+        image: PathBuf,
+        /// The image's functions export (<image_id>.functions.jsonl).
+        #[arg(long)]
+        functions: PathBuf,
+        /// The exports directory holding <image_id>.rtti.tsv.
+        #[arg(long)]
+        exports: PathBuf,
+        /// The longest an object runs when no named address follows it.
+        #[arg(long, default_value_t = 65536)]
+        object_cap: u32,
+        /// Write only this function; repeat for each. The whole image is read either way.
+        #[arg(long)]
+        only: Vec<String>,
+        /// Written as <image_id>.facts.jsonl by convention, beside the other exports.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Write one row per place the game crates' Rust names an exe address (cites, code, unported,
     /// stand-in), classed against the image's functions; see `mercs2_exemap::portindex`.
     PortIndex {
@@ -404,6 +567,9 @@ enum Command {
     /// function reached, address-taken or unreferenced; see `mercs2_exemap::reach`. Joins the systems and
     /// the port index, and checks the walk against the functions the rig's original runs executed.
     Reach(Box<ReachArgs>),
+    /// `reach`, and every trace a function is on: the roots each function can be reached from over the walk's edges,
+    /// written to `--traces-dir` (see `mercs2_exemap::traces`). Takes every `reach` argument; `--traces-dir` is required.
+    Traces(Box<ReachArgs>),
     /// Compare two `reach` runs through a `match` output: the reach class of every paired function, and the seeds
     /// of the two start lists paired by position (anchor function and distance).
     ReachCompare(Box<ReachCompareArgs>),
@@ -556,6 +722,15 @@ struct ReachArgs {
     /// walk can be rerun as it would be after Ghidra created them (the second run of a fixed point adds no start).
     #[arg(long)]
     assume_created: Option<PathBuf>,
+    /// Where `traces` writes `<image_id>.edges.tsv`, `.roots.tsv` and `.traces.tsv` (required by `exemap traces`).
+    #[arg(long)]
+    traces_dir: Option<PathBuf>,
+    /// How many roots the traces check against a plain walk from each alone (a fixed-seed sample).
+    #[arg(long, default_value_t = 50)]
+    sample: usize,
+    /// The seed of that sample.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
@@ -577,6 +752,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
         eprintln!("error: the embedded catalogue is invalid: {e}");
         ExitCode::from(2)
     })?;
+    let traces_mode = matches!(cli.command, Command::Traces(_));
     match cli.command {
         Command::Identify { exe } => {
             let bytes = read(&exe)?;
@@ -1154,6 +1330,301 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 }
             }
         }
+        Command::Lineages { functions, matches, refused, proposed, reviewed, pc_image, out } => {
+            use mercs2_exemap::accept::{parse_joined, parse_reviewed, proposed_matches, refused_joined, Verdict};
+            use mercs2_exemap::lineages::{contradictions_text, join_refusing, lineages_text, parse_refusals, read_builds};
+            use mercs2_exemap::xmap::load_dir;
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
+            let builds = read_builds(&functions, &images).map_err(fail)?;
+            let mut dir = load_dir(&matches, &images).map_err(fail)?;
+            let match_files = dir.pairs.len();
+            let mut proposed_count = 0;
+            for path in &proposed {
+                let text = std::fs::read_to_string(path).map_err(|e| {
+                    eprintln!("error: cannot read {}: {e}", path.display());
+                    ExitCode::from(2)
+                })?;
+                let pairs = parse_joined(&text, &path.display().to_string()).map_err(fail)?;
+                for p in &pairs {
+                    for id in [&p.image_a, &p.image_b] {
+                        if images.image(id).is_none() {
+                            eprintln!("error: {}: image {id} is not in images.tsv", path.display());
+                            return Err(ExitCode::from(1));
+                        }
+                    }
+                }
+                proposed_count += pairs.len();
+                dir.pairs.extend(proposed_matches(&pairs));
+            }
+            let refused_set = match &refused {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path).map_err(|e| {
+                        eprintln!("error: cannot read {}: {e}", path.display());
+                        ExitCode::from(2)
+                    })?;
+                    parse_refusals(&text, &path.display().to_string()).map_err(fail)?
+                }
+                None => Default::default(),
+            };
+            let l = join_refusing(&builds, &dir, &refused_set).map_err(fail)?;
+            if let Some(path) = &reviewed {
+                let Some(pc) = pc_image.as_deref() else {
+                    eprintln!("error: --reviewed needs --pc-image");
+                    return Err(ExitCode::from(2));
+                };
+                let text = std::fs::read_to_string(path).map_err(|e| {
+                    eprintln!("error: cannot read {}: {e}", path.display());
+                    ExitCode::from(2)
+                })?;
+                let reviewed_rows = parse_reviewed(&text, &path.display().to_string()).map_err(fail)?;
+                let joined = refused_joined(&l.rows, pc, &reviewed_rows).map_err(fail)?;
+                if !joined.is_empty() {
+                    for j in &joined {
+                        eprintln!("error: {j}");
+                    }
+                    eprintln!("error: {} reviewed refused or open pairs share a lineage; nothing was written", joined.len());
+                    return Err(ExitCode::from(1));
+                }
+                let checked = reviewed_rows.values().filter(|r| r.verdict != Verdict::Same).count();
+                println!("reviewed   {checked} refused or open pairs checked: none shares a lineage");
+            }
+            let contradictions = out.with_extension("contradictions.tsv");
+            write(&out, lineages_text(&l).as_bytes())?;
+            write(&contradictions, contradictions_text(&l).as_bytes())?;
+            println!("builds     {} functions exports, {match_files} pairs files", builds.len());
+            println!("proposed   {proposed_count} pairs joined as proposed (their joined_by says proposed)");
+            println!("refused    {} pairs left out (the reviewed list)", l.refused_pairs);
+            println!("lineages   {} rows, {} lineages by platforms:", l.rows.len(), l.by_platforms.len());
+            for (platforms, n) in &l.by_platforms {
+                println!("  {platforms:<16} {n}");
+            }
+            for b in &l.per_build {
+                println!("build      {:<22} {:>6} functions, {:>6} in a lineage with another platform", b.image_id, b.functions, b.with_other_platform);
+            }
+            println!("contradictions {} lineages -> {}", l.contradictions.len(), contradictions.display());
+            println!("lineages   -> {}", out.display());
+        }
+        Command::Propose {
+            pc_functions,
+            pc_hashes,
+            x_functions,
+            x_hashes,
+            known,
+            refused,
+            holdouts,
+            source,
+            no_shape,
+            out_dir,
+        } => {
+            use mercs2_exemap::lineages::{parse_refusals, PairKey};
+            use mercs2_exemap::propose::offsets::Source;
+            use mercs2_exemap::propose::{run, shape, summary_text, Build, SEED};
+            use mercs2_exemap::xmap::parse_pairs;
+            let source = match source.as_str() {
+                "typed" => Source::Typed,
+                "rough" => Source::Rough,
+                other => {
+                    eprintln!("error: --source is {other:?}; it must be typed or rough");
+                    return Err(ExitCode::from(2));
+                }
+            };
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
+            let known_text = std::fs::read_to_string(&known).map_err(|e| {
+                eprintln!("error: cannot read {}: {e}", known.display());
+                ExitCode::from(2)
+            })?;
+            let pairs = parse_pairs(&known_text, &known.display().to_string()).map_err(fail)?;
+            let refused_set: std::collections::BTreeSet<PairKey> = match &refused {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path).map_err(|e| {
+                        eprintln!("error: cannot read {}: {e}", path.display());
+                        ExitCode::from(2)
+                    })?;
+                    parse_refusals(&text, &path.display().to_string()).map_err(fail)?
+                }
+                None => Default::default(),
+            };
+            let mut pc_list = read_build_list(&pc_functions, &pc_hashes, &pairs.image_a, &images)?;
+            let mut x_list = read_build_list(&x_functions, &x_hashes, &pairs.image_b, &images)?;
+            shape::attach(source, &mut [&mut pc_list, &mut x_list]);
+            let pc = Build::new(&pairs.image_a, pc_list);
+            let x = Build::new(&pairs.image_b, x_list);
+            std::fs::create_dir_all(&out_dir).map_err(|e| {
+                eprintln!("error: cannot create {}: {e}", out_dir.display());
+                ExitCode::from(2)
+            })?;
+            let report = run(&pc, &x, &pairs, &refused_set, &out_dir, holdouts, no_shape).map_err(fail)?;
+            print!("{}", summary_text(&report));
+            println!("seed       {SEED}; tables -> {}", out_dir.display());
+        }
+        Command::ProposeCross { runs, lineages, out, strict: strict_out } => {
+            use mercs2_exemap::propose::cross::{cross, read_accepted, read_lineages};
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let mut loaded = Vec::new();
+            for dir in &runs {
+                let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                let Some((_, x_build)) = name.split_once("__") else {
+                    eprintln!("error: run folder {name} is not named <pc>__<x>");
+                    return Err(ExitCode::from(1));
+                };
+                let accepted = read_accepted(dir, x_build).map_err(fail)?;
+                // The label names the job round too (`proposals3/pc-v10__x360-retail`).
+                let job = dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or_default();
+                loaded.push((format!("{job}/{name}"), accepted));
+            }
+            let lin = read_lineages(&lineages).map_err(fail)?;
+            let report = cross(&loaded, &lin).map_err(fail)?;
+            write(&out, report.text.as_bytes())?;
+            for ((a, b), (agree, disagree, unjudged)) in &report.counts {
+                println!("cross      {a} / {b}: agree {agree}, disagree {disagree}, unjudged {unjudged}");
+            }
+            let strict = mercs2_exemap::propose::cross::strict(&loaded, &lin).map_err(fail)?;
+            write(&strict_out, mercs2_exemap::propose::cross::strict_text(&strict).as_bytes())?;
+            println!(
+                "strict     {} PC functions strict of {} covered by all three Xbox builds (contradicted {}, two partners in one build {}, only calls {})",
+                strict.strict, strict.covered, strict.contradicted, strict.two_in_one_build, strict.only_calls
+            );
+            println!("accepted   {} pairs over {} runs -> {}", loaded.iter().map(|(_, a)| a.len()).sum::<usize>(), loaded.len(), out.display());
+        }
+        Command::ProposeAccept { strict, functions, hashes, reviewed, source, known, refused, out_dir } => {
+            use mercs2_exemap::accept::{accept, held_text, joined_text, known_pairs, load_pair, parse_reviewed, parse_strict, pc_image, summary_text, x_builds};
+            use mercs2_exemap::lineages::{parse_refusals, PairKey};
+            use mercs2_exemap::propose::offsets::Source;
+            use mercs2_exemap::xmap::load_dir;
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let source = match source.as_str() {
+                "typed" => Source::Typed,
+                "rough" => Source::Rough,
+                other => {
+                    eprintln!("error: --source is {other:?}; it must be typed or rough");
+                    return Err(ExitCode::from(2));
+                }
+            };
+            let read = |path: &PathBuf| {
+                std::fs::read_to_string(path).map_err(|e| {
+                    eprintln!("error: cannot read {}: {e}", path.display());
+                    ExitCode::from(2)
+                })
+            };
+            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
+            let rows = parse_strict(&read(&strict)?, &strict.display().to_string()).map_err(fail)?;
+            let pc = pc_image(&rows).map_err(fail)?;
+            let reviewed_rows = parse_reviewed(&read(&reviewed)?, &reviewed.display().to_string()).map_err(fail)?;
+            let refused_set: std::collections::BTreeSet<PairKey> = match &refused {
+                Some(path) => parse_refusals(&read(path)?, &path.display().to_string()).map_err(fail)?,
+                None => Default::default(),
+            };
+            let known_list = match &known {
+                Some(dir) => {
+                    if refused.is_none() {
+                        eprintln!("error: --known needs --refused: the measure leaves out the pairs the join leaves out");
+                        return Err(ExitCode::from(2));
+                    }
+                    let matches = load_dir(dir, &images).map_err(fail)?;
+                    let (pairs, left_out) = known_pairs(&matches, &pc, &x_builds(&rows), &refused_set);
+                    println!("known      {} pairs measured, {left_out} left out (the reviewed refused list)", pairs.len());
+                    pairs
+                }
+                None => Vec::new(),
+            };
+            let acc = accept(rows, &pc, &reviewed_rows, &known_list, |x_build| {
+                load_pair(&functions, &hashes, &pc, x_build, source, &images)
+            })
+            .map_err(fail)?;
+            std::fs::create_dir_all(&out_dir).map_err(|e| {
+                eprintln!("error: cannot create {}: {e}", out_dir.display());
+                ExitCode::from(2)
+            })?;
+            let joined_path = out_dir.join("joined.tsv");
+            let held_path = out_dir.join("held.tsv");
+            write(&joined_path, joined_text(&acc).as_bytes())?;
+            write(&held_path, held_text(&acc).as_bytes())?;
+            print!("{}", summary_text(&acc));
+            println!("joined     -> {}", joined_path.display());
+            println!("held       -> {}", held_path.display());
+        }
+        Command::ProposeCrossCheck { ps3_functions, ps3_hashes, ps3_build, xbox_functions, xbox_hashes, xbox_build, runs, source, out } => {
+            use mercs2_exemap::propose::cross::read_accepted;
+            use mercs2_exemap::propose::crosscheck::{check, Pair};
+            use mercs2_exemap::propose::Build;
+            use mercs2_exemap::propose::offsets::Source as OffsetSource;
+            use mercs2_exemap::propose::shape::weigh;
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let source = match source.as_str() {
+                "typed" => OffsetSource::Typed,
+                "rough" => OffsetSource::Rough,
+                other => {
+                    eprintln!("error: --source is {other:?}; it must be typed or rough");
+                    return Err(ExitCode::from(2));
+                }
+            };
+            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
+            let mut ps3_list = read_build_list(&ps3_functions, &ps3_hashes, &ps3_build, &images)?;
+            let mut xbox_list = read_build_list(&xbox_functions, &xbox_hashes, &xbox_build, &images)?;
+            let shapes = {
+                let lists = vec![ps3_list.iter().map(|f| &f.counts).collect(), xbox_list.iter().map(|f| &f.counts).collect()];
+                weigh(source, &lists)
+            };
+            let [ps3_shapes, xbox_shapes]: [Vec<_>; 2] = shapes.try_into().map_err(|_| {
+                eprintln!("error: the joint weights are not two builds");
+                ExitCode::from(1)
+            })?;
+            let ps3 = Build::new(&ps3_build, std::mem::take(&mut ps3_list));
+            let xbox = Build::new(&xbox_build, std::mem::take(&mut xbox_list));
+            // The partner of each PC function in each of the two builds: the last run of the build wins.
+            let mut to_ps3 = std::collections::BTreeMap::new();
+            let mut to_xbox = std::collections::BTreeMap::new();
+            for dir in &runs {
+                let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                let Some((_, x_build)) = name.split_once("__") else {
+                    eprintln!("error: run folder {name} is not named <pc>__<x>");
+                    return Err(ExitCode::from(1));
+                };
+                let accepted = read_accepted(dir, x_build).map_err(fail)?;
+                for a in &accepted {
+                    if x_build == ps3_build {
+                        to_ps3.insert(a.pc, a.x);
+                    } else if x_build == xbox_build {
+                        to_xbox.insert(a.pc, a.x);
+                    }
+                }
+            }
+            let mut pairs = Vec::new();
+            let mut derived = std::collections::HashMap::new();
+            for (&pc, &s) in &to_ps3 {
+                if let Some(&x) = to_xbox.get(&pc) {
+                    pairs.push(Pair { pc, ps3: s, xbox: x });
+                    derived.insert(s, x);
+                }
+            }
+            let (tally, text) = check(&ps3, &xbox, &pairs, &derived, &ps3_shapes, &xbox_shapes).map_err(fail)?;
+            write(&out, text.as_bytes())?;
+            println!(
+                "ps3-xbox   {} PC functions have a {ps3_build} and a {xbox_build} partner: supported {}, contradicted {}, silent {} -> {}",
+                tally.pairs,
+                tally.supported,
+                tally.contradicted,
+                tally.silent,
+                out.display()
+            );
+        }
         Command::Coverage { matches, out, contradictions } => {
             use mercs2_exemap::xmap::{load_dir, Graph, CONTRADICTIONS_HEADER, COVERAGE_HEADER};
             let fail = |e: mercs2_exemap::Error| {
@@ -1478,47 +1949,42 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("tables     {} function pointers after {} names", rows.len(), names.len());
             println!("out        -> {}", out.display());
         }
-        Command::Slots { image_id, image, functions, exports, object_cap, out } => {
-            use std::collections::{BTreeMap, BTreeSet};
+        Command::Facts { image_id, image, functions, exports, object_cap, only, out } => {
+            use mercs2_exemap::facts::{objects::{Names, Objects}, write::lines, Program};
+            use mercs2_exemap::reachscan::RefKind;
             let fail = |e: mercs2_exemap::Error| {
                 eprintln!("error: {e}");
                 ExitCode::from(1)
             };
-            let text = std::fs::read_to_string(&functions).map_err(|e| {
-                eprintln!("error: cannot read {}: {e}", functions.display());
-                ExitCode::from(2)
-            })?;
-            let header: serde_json::Value =
-                serde_json::from_str(text.lines().next().unwrap_or("")).map_err(|e| fail(mercs2_exemap::Error::new(format!("{}: first line: {e}", functions.display()))))?;
-            let bytes = read(&image)?;
-            let sha = mercs2_exemap::sha256_hex(&bytes);
-            if header["program_sha256"].as_str() != Some(sha.as_str()) {
-                return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; {} is of {}", image.display(), functions.display(), header["program_sha256"]))));
+            let names = Names::embedded().map_err(fail)?;
+            let PcScan { scan, started, callers_not_read, .. } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
+            let program = Program::read(&scan).map_err(fail)?;
+            names.check_sites(&image_id, &program, &scan.code).map_err(fail)?;
+            let address_taken = scan.refs.iter().filter(|(_, r)| r.iter().any(|r| !matches!(r.kind, RefKind::Call | RefKind::Jump))).map(|(va, _)| *va);
+            let called_unseen = address_taken.chain(callers_not_read.keys().copied()).collect();
+            let objects = Objects::follow(&program, &names, &image_id, &called_unseen);
+            let only: std::collections::BTreeSet<u32> = only
+                .iter()
+                .map(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).map_err(|e| fail(mercs2_exemap::Error::new(format!("--only {t}: {e}")))))
+                .collect::<Result<_, _>>()?;
+            if let Some(va) = only.iter().find(|va| !program.facts.contains_key(va)) {
+                return Err(fail(mercs2_exemap::Error::new(format!("0x{va:08x} is no function this command reads (it reads the ones of the program's own code block)"))));
             }
-            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
-            let img = images.image(&image_id).ok_or_else(|| fail(mercs2_exemap::Error::new(format!("images.tsv has no image {image_id}"))))?;
-            if img.platform != mercs2_exemap::images::Platform::Pc {
-                return Err(fail(mercs2_exemap::Error::new(format!("slots reads little-endian x86 PC images; {image_id} is not one"))));
+            let rows = lines(&program, &names, &objects, &image_id, &callers_not_read, (!only.is_empty()).then_some(&only));
+            let mut text = serde_json::json!({ "kind": "image", "image_id": image_id, "image_sha256": mercs2_exemap::sha256_hex(&read(&image)?), "functions": rows.len() }).to_string();
+            for r in &rows {
+                text.push('\n');
+                text.push_str(&r.to_string());
             }
-            let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
-            let funcs = mercs2_exemap::reach::parse_functions(&text, &functions.display().to_string()).map_err(fail)?;
-            let rtti = mercs2_exemap::matcher::Exports::load(&exports, &image_id, false).map_err(fail)?;
-            // The program's own code is the block with most functions.
-            let mut per_block: BTreeMap<&str, usize> = BTreeMap::new();
-            for f in funcs.values() {
-                *per_block.entry(f.block.as_str()).or_default() += 1;
-            }
-            let text_block = per_block.iter().max_by_key(|(_, n)| **n).map(|(b, _)| b.to_string()).unwrap_or_default();
-            let entry = pe.pe.image_base + pe.pe.entry;
-            let text_probe = funcs.values().find(|f| f.block == text_block).map_or(entry, |f| f.va);
-            let starts: BTreeSet<u32> = funcs.keys().copied().collect();
-            let text_funcs: Vec<u32> = funcs.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
-            let vtables: BTreeSet<u32> = rtti.vtables.iter().map(|v| v.vtable).collect();
-            let boundaries: Vec<u32> = vtables.iter().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
-            let started = std::time::Instant::now();
-            let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
-            let declared = mercs2_exemap::functiontables::for_image(&mercs2_exemap::functiontables::embedded().map_err(fail)?, &image_id);
-            scan.declare(&declared);
+            text.push('\n');
+            write(&out, text.as_bytes())?;
+            let checked = program.facts.values().filter(|f| f.stack_checked).count();
+            println!("read       {} functions in {} rounds, {}s", program.facts.len(), program.rounds, started.elapsed().as_secs());
+            println!("stack      {checked} end with the stack where it began; {} hold something not followed", program.facts.values().filter(|f| f.not_followed.is_some()).count());
+            println!("out        {} functions -> {}", rows.len(), out.display());
+        }
+        Command::Slots { image_id, image, functions, exports, object_cap, out } => {
+            let PcScan { scan, declared, starts, vtables, started, .. } = pc_scan(&catalogue, &image_id, &image, &functions, &exports, object_cap)?;
             let inv = mercs2_exemap::slots::inventory(&scan, &starts, &vtables);
             for d in &declared {
                 let listed = inv.tables.get(&d.0).map_or(0, |t| t.slots.iter().filter(|s| matches!(s, mercs2_exemap::slots::Slot::Fn(_))).count());
@@ -1583,8 +2049,8 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("functions  {} named at their start or inside", fns.len());
             println!("out        -> {}", out.display());
         }
-        Command::Reach(args) => {
-            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap, created, created_kinds, created_bad, before_functions, fragments, assume_created } = *args;
+        Command::Reach(args) | Command::Traces(args) => {
+            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap, created, created_kinds, created_bad, before_functions, fragments, assume_created, traces_dir, sample, seed } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1730,7 +2196,14 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             }
             binding_roots.sort_by_key(|r| r.1);
             inp.roots.extend(binding_roots);
+            if traces_mode && traces_dir.is_none() {
+                eprintln!("error: exemap traces needs --traces-dir");
+                return Err(ExitCode::from(2));
+            }
             let o = reach::walk(&inp);
+            if let Some(dir) = &traces_dir {
+                mercs2_exemap::traces::write(&inp, &o, &image_id, dir, sample, seed).map_err(fail)?;
+            }
 
             let (ids, module_system) = reach::parse_systems(&text(&systems)?).map_err(fail)?;
             let mut sub = reach::parse_classification(&text(&classification)?).map_err(fail)?;
@@ -2147,9 +2620,86 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
     Ok(())
 }
 
+/// Read one build for `propose`: its functions export (checked against `expected` and its sha256 in
+/// `images`) and its hash-sites file, into functions with their strings and constants attached.
+fn read_build_list(
+    functions: &Path,
+    hashes: &Path,
+    expected: &str,
+    images: &mercs2_exemap::images::Images,
+) -> Result<Vec<mercs2_exemap::propose::reading::Function>, ExitCode> {
+    mercs2_exemap::propose::reading::read_build(functions, hashes, expected, images).map_err(|e| {
+        eprintln!("error: {e}");
+        ExitCode::from(1)
+    })
+}
+
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => code,
     }
+}
+
+/// A PC image read for its functions and data, with what its exports say.
+struct PcScan {
+    scan: mercs2_exemap::reachscan::Scan,
+    /// The reviewed function tables of the image.
+    declared: Vec<(u32, u32, String)>,
+    starts: std::collections::BTreeSet<u32>,
+    vtables: std::collections::BTreeSet<u32>,
+    /// How many calls of a function the export knows from code that is not read: it belongs to no function, or lies in
+    /// another block.
+    callers_not_read: std::collections::HashMap<u32, usize>,
+    started: std::time::Instant,
+}
+
+fn pc_scan(catalogue: &Catalogue, image_id: &str, image: &Path, functions: &Path, exports: &Path, object_cap: u32) -> Result<PcScan, ExitCode> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let fail = |e: mercs2_exemap::Error| {
+        eprintln!("error: {e}");
+        ExitCode::from(1)
+    };
+    let text = std::fs::read_to_string(functions).map_err(|e| {
+        eprintln!("error: cannot read {}: {e}", functions.display());
+        ExitCode::from(2)
+    })?;
+    let header: serde_json::Value =
+        serde_json::from_str(text.lines().next().unwrap_or("")).map_err(|e| fail(mercs2_exemap::Error::new(format!("{}: first line: {e}", functions.display()))))?;
+    let bytes = read(image)?;
+    let sha = mercs2_exemap::sha256_hex(&bytes);
+    if header["program_sha256"].as_str() != Some(sha.as_str()) {
+        return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; {} is of {}", image.display(), functions.display(), header["program_sha256"]))));
+    }
+    let images = mercs2_exemap::images::Images::embedded(catalogue).map_err(fail)?;
+    let img = images.image(image_id).ok_or_else(|| fail(mercs2_exemap::Error::new(format!("images.tsv has no image {image_id}"))))?;
+    if img.platform != mercs2_exemap::images::Platform::Pc {
+        return Err(fail(mercs2_exemap::Error::new(format!("this command reads little-endian x86 PC images; {image_id} is not one"))));
+    }
+    let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
+    let funcs = mercs2_exemap::reach::parse_functions(&text, &functions.display().to_string()).map_err(fail)?;
+    let rtti = mercs2_exemap::matcher::Exports::load(exports, image_id, false).map_err(fail)?;
+    // The program's own code is the block with most functions.
+    let mut per_block: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in funcs.values() {
+        *per_block.entry(f.block.as_str()).or_default() += 1;
+    }
+    let text_block = per_block.iter().max_by_key(|(_, n)| **n).map(|(b, _)| b.to_string()).unwrap_or_default();
+    let entry = pe.pe.image_base + pe.pe.entry;
+    let text_probe = funcs.values().find(|f| f.block == text_block).map_or(entry, |f| f.va);
+    let starts: BTreeSet<u32> = funcs.keys().copied().collect();
+    let text_funcs: Vec<u32> = funcs.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
+    let vtables: BTreeSet<u32> = rtti.vtables.iter().map(|v| v.vtable).collect();
+    let boundaries: Vec<u32> = vtables.iter().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
+    let read: std::collections::HashSet<u32> = text_funcs.iter().copied().collect();
+    let callers_not_read = funcs
+        .values()
+        .map(|f| (f.va, f.nofunction_sites.len() + f.callers.iter().filter(|c| !read.contains(c)).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    let started = std::time::Instant::now();
+    let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
+    let declared = mercs2_exemap::functiontables::for_image(&mercs2_exemap::functiontables::embedded().map_err(fail)?, image_id);
+    scan.declare(&declared);
+    Ok(PcScan { scan, declared, starts, vtables, callers_not_read, started })
 }

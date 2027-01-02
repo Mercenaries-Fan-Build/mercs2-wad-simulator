@@ -1,0 +1,7 @@
+# What is proven about single calls, for `exemap facts`: which function a call through a table reaches, and calls that do not
+# lead on. `goes_on` is `no` where the callee, called from this site, does not reach what it reaches from elsewhere.
+image_id	site	table	slot	callee	goes_on	note	evidence
+pc-v10	0x004c13d8	-	-	0x004c09c0	no	at shutdown	player_code_map.md 1: on this route the game-state pump skips the arm that runs the game
+pc-v10	0x004c163c	0x00bb0460	0x00c	0x004c09c0	yes	every frame, layer 4	player_code_map.md 1: 0x4c1170 stores the layer-4 object 0xd6c244, whose table is 0xbb0460
+pc-v10	0x008f2694	0x00baa360	0x00c	0x0044db60	yes	every physics step, for each car	0x437080 adds the car to the world's actions (0x43718b); vehicle_code_map.md 3
+pc-v10	0x0040f064	0x00ba94a0	0x138	0x00437300	yes	for each driving command to a car	only for an owner whose slot 0xe0 answers 2 (0x40f054); the table 0xba94a0 holds 0x646200 there, which returns 2

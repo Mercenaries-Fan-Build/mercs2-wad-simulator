@@ -91,6 +91,9 @@ pub enum Evidence {
     Anchor,
     Table,
     Slot,
+    /// A pair `propose-accept` joined from the proposals. Only that reader makes it, so `parse` does
+    /// not read it: a match output never carries it.
+    Proposed,
 }
 
 impl Evidence {
@@ -104,6 +107,7 @@ impl Evidence {
             Evidence::Anchor => "anchor",
             Evidence::Table => "table",
             Evidence::Slot => "slot",
+            Evidence::Proposed => "proposed",
         }
     }
     pub fn parse(s: &str) -> Option<Evidence> {

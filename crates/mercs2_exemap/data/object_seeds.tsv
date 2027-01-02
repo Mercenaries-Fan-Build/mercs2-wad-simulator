@@ -1,0 +1,21 @@
+# Arguments whose object is proven, for `exemap facts` (rules: the `facts` module doc). One row per function and argument.
+image_id	function	argument	object	evidence
+pc-v10	0x004493a0	ECX	Car	slot 0 of the table 0xbaa360, which only the constructor 0x449460 stores
+pc-v10	0x0044db60	ECX	Car	slot 3 of the table 0xbaa360
+pc-v10	0x00449440	ECX	Car	slot 8 of the table 0xbaa360
+pc-v10	0x0044d9b0	ECX	Car	slot 9 of the table 0xbaa360
+pc-v10	0x00449460	stack+4	Car	the 0x284 bytes 0x437080 allocates, to which it stores the table 0xbaa360
+pc-v10	0x0044d3b0	EDX	Car	the owner's field 0x158, passed at 0x43772a by 0x437710, slot 0xec of the owner's table 0xba94a0, whose slot 0x124 is 0x437080, which stores the car there
+pc-v10	0x00449c70	EAX	Car	the owner's field 0x158, passed at 0x437f14 and 0x437f66 by 0x437e90, slot 0xd0 of the owner's table 0xba94a0, whose slot 0x124 is 0x437080, which stores the car there
+pc-v10	0x004383f0	ECX	Car owner	slot 0x070 of the table 0xba94a0 and of no other
+pc-v10	0x00437280	ECX	Car owner	slot 0x09c of the table 0xba94a0 and of no other
+pc-v10	0x00437740	ECX	Car owner	slot 0x0c4 of the table 0xba94a0 and of no other
+pc-v10	0x004371a0	ECX	Car owner	slot 0x0d4 of the table 0xba94a0 and of no other
+pc-v10	0x00437210	ECX	Car owner	slot 0x0d8 of the table 0xba94a0 and of no other
+pc-v10	0x004371e0	ECX	Car owner	slot 0x0dc of the table 0xba94a0 and of no other
+pc-v10	0x00437710	ECX	Car owner	slot 0x0ec of the table 0xba94a0 and of no other
+pc-v10	0x00437080	ECX	Car owner	slot 0x124 of the table 0xba94a0 and of no other
+pc-v10	0x004372d0	ECX	Car owner	slot 0x134 of the table 0xba94a0 and of no other
+pc-v10	0x00437300	ECX	Car owner	slot 0x138 of the table 0xba94a0 and of no other
+pc-v10	0x00437230	ECX	Car owner	slot 0x13c of the table 0xba94a0 and of no other
+pc-v10	0x004371c0	ECX	Car owner	slot 0x140 of the table 0xba94a0 and of no other
